@@ -29,6 +29,7 @@ Options:
   --patch      Increment patch version.
   --skip-push  Skip pushing release commit and tag to origin.
   --publish    Publish ee-cli to crates.io.
+  --no-verify  Bypass git hooks for the release commit (git commit --no-verify).
   -h, --help   Show this help message.
 
 Examples:
@@ -410,6 +411,7 @@ ensure_tag_absent() {
 main() {
   local run_push=1
   local run_publish=0
+  local no_verify=0
   local version=""
   local bump_kind=""
 
@@ -426,6 +428,10 @@ main() {
         ;;
       --publish)
         run_publish=1
+        shift
+        ;;
+      --no-verify)
+        no_verify=1
         shift
         ;;
       -h|--help)
@@ -506,7 +512,11 @@ main() {
   git add Cargo.lock Cargo.toml "$CHANGELOG_FILE"
   [[ -f "$FUZZ_MANIFEST" ]] && git add "$FUZZ_MANIFEST"
   stage_workspace_manifests
-  git commit -m "release: $tag_name"
+  local commit_args=(-m "release: $tag_name")
+  if (( no_verify )); then
+    commit_args+=(--no-verify)
+  fi
+  git commit "${commit_args[@]}"
 
   git tag -a "$tag_name" -m "release: $tag_name"
 
