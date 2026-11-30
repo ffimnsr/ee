@@ -150,6 +150,17 @@ async fn mcp_new_session(handle: &Harness, id: i64, mcp_servers: Value) -> Strin
     result["sessionId"].as_str().expect("session id").to_string()
 }
 
+/// Reads frames until a JSON-RPC response arrives (session/new may emit an
+/// available-commands update first).
+async fn next_response(handle: &Harness) -> ee_agent_protocol::RawJsonRpcMessage {
+    loop {
+        let frame = handle.next_frame().await;
+        if matches!(frame, ee_agent_protocol::RawJsonRpcMessage::Response(_)) {
+            return frame;
+        }
+    }
+}
+
 #[tokio::test]
 async fn provider_adapter_advertises_mcp_capabilities_acp() {
     let model = Arc::new(FakeModel::new(Vec::new()));
@@ -201,7 +212,7 @@ async fn provider_adapter_session_new_retains_redacted_mcp_servers() {
 }
 
 #[tokio::test]
-async fn provider_adapter_session_new_rejects_unsupported_mcp_transport() {
+async fn provider_adapter_session_new_accepts_http_and_rejects_sse() {
     let model = Arc::new(FakeModel::new(Vec::new()));
     let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), model);
     let (handle, task) = spawn_server(provider);
@@ -219,10 +230,27 @@ async fn provider_adapter_session_new_rejects_unsupported_mcp_transport() {
             }]),
         ),
     ));
-    let error = request_error(handle.next_frame().await);
+    let result = request_result(next_response(&handle).await);
+    let session_id = result["sessionId"].as_str().expect("session id");
+    assert!(!session_id.is_empty());
+
+    handle.send(request(
+        2,
+        "session/new",
+        session_new_params_with_mcp(
+            "/work",
+            json!([{
+                "type": "sse",
+                "name": "legacy",
+                "url": "https://example.com/sse",
+                "headers": [],
+            }]),
+        ),
+    ));
+    let error = request_error(next_response(&handle).await);
     assert!(
-        error.message.contains("streamable-http"),
-        "fail closed with a clear reason: {}",
+        error.message.contains("SSE"),
+        "SSE still fails closed with a clear reason: {}",
         error.message
     );
 

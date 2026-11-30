@@ -55,8 +55,17 @@ impl App {
     }
 
     /// Resolved `session/new` MCP entries for the current config.
+    ///
+    /// The host-local grant snapshot is reloaded for every call so a revoked
+    /// grant or an untrusted workspace drops the forwarded manifest from the
+    /// next session.
     pub(crate) fn mcp_forward_entries(&mut self) -> Vec<McpServer> {
-        self.resolve_mcp_servers().iter().map(forward_entry).collect()
+        self.reload_mcp_server_trust();
+        let trust = self.effective_mcp_server_trust();
+        self.resolve_mcp_servers()
+            .iter()
+            .map(|server| forward_entry(server, trust.as_ref()))
+            .collect()
     }
 
     /// Creates the MCP host bridge on first use (lazy; starts no process

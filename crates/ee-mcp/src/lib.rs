@@ -57,6 +57,7 @@ pub mod proxy;
 pub mod registry;
 pub mod tool_governance;
 pub mod transport;
+pub mod trust;
 
 pub use classify::{SideEffectClass, exact_trust_eligible, side_effect_class};
 pub use config::{

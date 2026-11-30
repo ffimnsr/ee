@@ -97,8 +97,8 @@ pub(crate) fn parse_path_prefix(raw: String) -> Result<PathPrefix, String> {
 pub(crate) fn validate_category(
     category: Option<TrustCategory>,
 ) -> Result<Option<TrustCategory>, String> {
-    if category == Some(TrustCategory::Unknown) {
-        return Err("unknown category cannot scope a rule".to_string());
+    if matches!(category, Some(TrustCategory::Unknown | TrustCategory::Any)) {
+        return Err("unknown and any categories cannot scope a rule".to_string());
     }
     Ok(category)
 }

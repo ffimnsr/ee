@@ -809,7 +809,9 @@ fn parse_document_unfiltered(
         let raw: RawCategoryDefault = entry.clone().try_into().map_err(|error| {
             TrustStoreError::ValidationFailure(format!("invalid category default: {error}"))
         })?;
-        if raw.category == TrustCategory::Unknown || !categories.insert(raw.category) {
+        if matches!(raw.category, TrustCategory::Unknown | TrustCategory::Any)
+            || !categories.insert(raw.category)
+        {
             return Err(TrustStoreError::ValidationFailure(
                 "category default must have unique known category".into(),
             ));

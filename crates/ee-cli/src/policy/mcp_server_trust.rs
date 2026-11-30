@@ -16,6 +16,28 @@ use super::{
     WorkspaceIdentity,
 };
 
+/// Where a stored MCP grant came from.
+///
+/// Builtin grants cover the application-owned `ee` tool manifest. External
+/// grants cover configured stdio/Streamable HTTP servers and always require
+/// per-tool schema digests plus a manifest digest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum McpGrantOrigin {
+    #[default]
+    Builtin,
+    External,
+}
+
+impl McpGrantOrigin {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::External => "external",
+        }
+    }
+}
+
 /// One pinned tool inside a server grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct McpServerToolGrant {
@@ -25,10 +47,12 @@ pub(crate) struct McpServerToolGrant {
     /// Execute pins only: accept any `ee_terminal_create` command text instead
     /// of requiring a validated simple argv.
     pub(crate) unrestricted: bool,
+    /// External pins only: canonical input-schema digest (`sha256:<64hex>`).
+    pub(crate) schema_digest: Option<String>,
 }
 
 impl McpServerToolGrant {
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self, origin: McpGrantOrigin) -> Result<(), String> {
         if self.tool.is_empty() || self.tool.len() > 160 {
             return Err("mcp server tool name must be 1 to 160 bytes".to_string());
         }
@@ -38,6 +62,18 @@ impl McpServerToolGrant {
         if self.tool_schema_version == 0 {
             return Err("mcp server tool schema version must be at least 1".to_string());
         }
+        if let Some(digest) = &self.schema_digest
+            && !ee_mcp::trust::valid_tool_schema_digest(digest)
+        {
+            return Err("mcp server tool schema digest is malformed".to_string());
+        }
+        match origin {
+            McpGrantOrigin::Builtin => self.validate_builtin(),
+            McpGrantOrigin::External => self.validate_external(),
+        }
+    }
+
+    fn validate_builtin(&self) -> Result<(), String> {
         if self.unrestricted && self.category != TrustCategory::Execute {
             return Err("unrestricted pins are allowed only for execute tools".to_string());
         }
@@ -52,7 +88,7 @@ impl McpServerToolGrant {
                     "mcp server grants can cover execute only for ee_terminal_create".to_string()
                 );
             }
-            TrustCategory::Network | TrustCategory::Unknown => {
+            TrustCategory::Network | TrustCategory::Unknown | TrustCategory::Any => {
                 return Err(format!(
                     "mcp server grants cannot cover {} tools",
                     self.category.as_str()
@@ -60,6 +96,42 @@ impl McpServerToolGrant {
             }
         }
         Ok(())
+    }
+
+    fn validate_external(&self) -> Result<(), String> {
+        if self.unrestricted {
+            return Err("unrestricted pins are not allowed for external servers".to_string());
+        }
+        match self.category {
+            TrustCategory::Read
+            | TrustCategory::WriteCreate
+            | TrustCategory::WriteModify
+            | TrustCategory::Delete
+            | TrustCategory::Execute
+            | TrustCategory::Any => {}
+            TrustCategory::Network | TrustCategory::Unknown => {
+                return Err(format!(
+                    "external mcp grants cannot cover {} tools",
+                    self.category.as_str()
+                ));
+            }
+        }
+        if self.schema_digest.is_none() {
+            return Err("external mcp tool pins require a schema digest".to_string());
+        }
+        Ok(())
+    }
+
+    /// Whether this pin authorizes one operation category. `Any` covers the
+    /// write family only; reads and executes always need an exact pin.
+    fn matches_category(&self, category: TrustCategory) -> bool {
+        match self.category {
+            TrustCategory::Any => matches!(
+                category,
+                TrustCategory::WriteCreate | TrustCategory::WriteModify | TrustCategory::Delete
+            ),
+            pin => pin == category,
+        }
     }
 }
 
@@ -72,21 +144,108 @@ pub(crate) struct McpServerGrant {
     pub(crate) transport_identity: String,
     pub(crate) granted_at: String,
     pub(crate) tools: Vec<McpServerToolGrant>,
+    pub(crate) origin: McpGrantOrigin,
+    /// External grants only: digest over the pinned tool manifest.
+    pub(crate) manifest_digest: Option<String>,
+}
+
+/// Raw parts of one grant used by constructors and document loading.
+pub(crate) struct McpGrantSpec {
+    pub id: String,
+    pub workspace: WorkspaceIdentity,
+    pub server: String,
+    pub transport_identity: String,
+    pub granted_at: String,
+    pub tools: Vec<McpServerToolGrant>,
+    pub origin: McpGrantOrigin,
+    pub manifest_digest: Option<String>,
 }
 
 impl McpServerGrant {
+    /// Builds a builtin (`ee` manifest) grant.
     pub(crate) fn new(
         id: String,
         workspace: WorkspaceIdentity,
         server: String,
         transport_identity: String,
         granted_at: String,
-        mut tools: Vec<McpServerToolGrant>,
+        tools: Vec<McpServerToolGrant>,
     ) -> Result<Self, String> {
+        Self::from_spec(McpGrantSpec {
+            id,
+            workspace,
+            server,
+            transport_identity,
+            granted_at,
+            tools,
+            origin: McpGrantOrigin::Builtin,
+            manifest_digest: None,
+        })
+    }
+
+    /// Builds an external stdio/Streamable HTTP grant from a pinned tool list.
+    pub(crate) fn new_external(
+        id: String,
+        workspace: WorkspaceIdentity,
+        server: String,
+        transport_identity: String,
+        granted_at: String,
+        tools: Vec<McpServerToolGrant>,
+        manifest_digest: String,
+    ) -> Result<Self, String> {
+        Self::from_spec(McpGrantSpec {
+            id,
+            workspace,
+            server,
+            transport_identity,
+            granted_at,
+            tools,
+            origin: McpGrantOrigin::External,
+            manifest_digest: Some(manifest_digest),
+        })
+    }
+
+    pub(crate) fn from_spec(spec: McpGrantSpec) -> Result<Self, String> {
+        let McpGrantSpec {
+            id,
+            workspace,
+            server,
+            transport_identity,
+            granted_at,
+            mut tools,
+            origin,
+            manifest_digest,
+        } = spec;
         crate::policy::rules::validate_rule_id(&id)?;
         validate_server(&server)?;
         validate_transport_identity(&transport_identity)?;
         validate_granted_at(&granted_at)?;
+        match origin {
+            McpGrantOrigin::Builtin => {
+                if manifest_digest.is_some() {
+                    return Err("builtin mcp grants cannot carry a manifest digest".to_string());
+                }
+            }
+            McpGrantOrigin::External => {
+                if !ee_mcp::trust::is_external_transport_identity(&transport_identity) {
+                    return Err(
+                        "external mcp grants need a canonical transport fingerprint".to_string()
+                    );
+                }
+                if tools.len() > ee_mcp::trust::MAX_MANIFEST_TOOLS {
+                    return Err(format!(
+                        "external mcp grants are capped at {} tools",
+                        ee_mcp::trust::MAX_MANIFEST_TOOLS
+                    ));
+                }
+                let digest = manifest_digest
+                    .as_deref()
+                    .ok_or_else(|| "external mcp grants require a manifest digest".to_string())?;
+                if !ee_mcp::trust::valid_manifest_digest(digest) {
+                    return Err("external mcp manifest digest is malformed".to_string());
+                }
+            }
+        }
         tools.sort_by(|left, right| left.tool.cmp(&right.tool));
         if tools.windows(2).any(|pair| pair[0].tool == pair[1].tool) {
             return Err("mcp server grant contains a duplicate tool".to_string());
@@ -95,9 +254,32 @@ impl McpServerGrant {
             return Err("mcp server grant needs at least one pinned tool".to_string());
         }
         for tool in &tools {
-            tool.validate()?;
+            tool.validate(origin)?;
         }
-        Ok(Self { id, workspace, server, transport_identity, granted_at, tools })
+        if origin == McpGrantOrigin::External {
+            let entries = tools
+                .iter()
+                .map(|tool| ee_mcp::trust::ManifestEntry {
+                    name: tool.tool.as_str(),
+                    schema_digest: tool.schema_digest.as_deref().unwrap_or_default(),
+                    category: tool.category.as_str(),
+                })
+                .collect::<Vec<_>>();
+            let computed = ee_mcp::trust::manifest_digest(&entries)?;
+            if manifest_digest.as_deref() != Some(computed.as_str()) {
+                return Err("external mcp manifest digest does not match its pins".to_string());
+            }
+        }
+        Ok(Self {
+            id,
+            workspace,
+            server,
+            transport_identity,
+            granted_at,
+            tools,
+            origin,
+            manifest_digest,
+        })
     }
 
     pub(crate) fn matches(&self, operation: &TrustOperation) -> bool {
@@ -127,7 +309,7 @@ impl McpServerGrant {
         self.tools.iter().any(|pin| {
             pin.tool == *tool
                 && pin.tool_schema_version == *tool_schema_version
-                && pin.category == operation.category
+                && pin.matches_category(operation.category)
         })
     }
 
@@ -161,6 +343,26 @@ impl McpServerGrant {
             self.tools.push(pin.clone());
         }
         self.tools.sort_by(|left, right| left.tool.cmp(&right.tool));
+    }
+
+    /// Recomputes the external manifest digest after the pin list changed
+    /// (execute-pin preservation or execute-pin revocation). Builtin grants
+    /// carry no manifest digest and are unchanged.
+    pub(crate) fn refresh_manifest_digest(&mut self) -> Result<(), String> {
+        if self.origin != McpGrantOrigin::External {
+            return Ok(());
+        }
+        let entries = self
+            .tools
+            .iter()
+            .map(|tool| ee_mcp::trust::ManifestEntry {
+                name: tool.tool.as_str(),
+                schema_digest: tool.schema_digest.as_deref().unwrap_or_default(),
+                category: tool.category.as_str(),
+            })
+            .collect::<Vec<_>>();
+        self.manifest_digest = Some(ee_mcp::trust::manifest_digest(&entries)?);
+        Ok(())
     }
 }
 
@@ -382,6 +584,7 @@ pub(crate) fn pinned_server_tools(transport: ee_mcp::ToolTransport) -> Vec<McpSe
                 category,
                 tool_schema_version,
                 unrestricted: false,
+                schema_digest: None,
             })
         })
         .collect::<Vec<_>>();
@@ -418,6 +621,7 @@ pub(crate) fn pinned_execution_tools(transport: ee_mcp::ToolTransport) -> Vec<Mc
                 category: TrustCategory::Execute,
                 tool_schema_version: ee_mcp::EE_TOOL_SCHEMA_VERSION,
                 unrestricted: false,
+                schema_digest: None,
             }]
         }
         _ => Vec::new(),
@@ -485,324 +689,5 @@ pub(crate) fn validate_granted_at(granted_at: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn workspace() -> WorkspaceIdentity {
-        WorkspaceIdentity::from_canonical_root_bytes(b"/workspace")
-    }
-
-    fn operation(
-        workspace: WorkspaceIdentity,
-        transport_identity: &str,
-        tool: &str,
-        category: TrustCategory,
-        tool_schema_version: u64,
-    ) -> TrustOperation {
-        TrustOperation {
-            workspace,
-            agent: None,
-            transport: TransportKind::McpStdio,
-            category,
-            identity: OperationIdentity::Mcp {
-                server: "ee".to_string(),
-                transport_identity: transport_identity.to_string(),
-                tool: tool.to_string(),
-                tool_schema_version,
-                arguments_json: r#"{"path":"src/lib.rs"}"#.to_string(),
-            },
-        }
-    }
-
-    fn grant(transport_identity: &str) -> McpServerGrant {
-        McpServerGrant::new(
-            "mcp_server_test".to_string(),
-            workspace(),
-            "ee".to_string(),
-            transport_identity.to_string(),
-            "2026-11-24T00:00:00Z".to_string(),
-            pinned_server_tools(ee_mcp::ToolTransport::Stdio),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn pinned_tools_cover_workspace_reads_and_writes_only() {
-        let tools = pinned_server_tools(ee_mcp::ToolTransport::Stdio);
-        assert!(tools.iter().any(|tool| tool.tool == "ee_read_text_file"));
-        assert!(tools.iter().any(|tool| tool.tool == "ee_apply_code_action"));
-        assert!(tools.iter().any(|tool| tool.tool == "ee_format_file"));
-        assert!(tools.iter().any(|tool| tool.tool == "ee_rename_symbol"));
-        assert!(tools.iter().any(|tool| tool.tool == "ee_write_text_file"));
-        assert!(tools.iter().any(|tool| tool.tool == "ee_replace_text"));
-        assert!(tools.iter().any(|tool| {
-            tool.tool == "ee_delete_path" && tool.category == TrustCategory::Delete
-        }));
-        assert!(tools.iter().any(|tool| tool.tool == "ee_clear_workspace_memory"));
-        for excluded in [
-            "ee_terminal_create",
-            "ee_terminal_kill",
-            "ee_fetch_url",
-            "ee_web_search",
-            "ee_export_workspace_memory",
-        ] {
-            assert!(
-                !tools.iter().any(|tool| tool.tool == excluded),
-                "{excluded} must not be server-trusted"
-            );
-        }
-        for tool in &tools {
-            assert!(matches!(
-                tool.category,
-                TrustCategory::Read
-                    | TrustCategory::WriteCreate
-                    | TrustCategory::WriteModify
-                    | TrustCategory::Delete
-            ));
-            assert_ne!(tool.tool_schema_version, 0);
-        }
-    }
-
-    #[test]
-    fn execution_opt_in_is_separate_and_pins_terminal_create() {
-        let invocation = McpInvocation {
-            workspace: workspace(),
-            agent: None,
-            transport: TransportKind::McpStdio,
-            transport_identity: "stdio:ee --mcp-proxy".to_string(),
-            server: "ee".to_string(),
-            tool: "ee_terminal_create".to_string(),
-            tool_schema_version: ee_mcp::EE_TOOL_SCHEMA_VERSION,
-            category: TrustCategory::Execute,
-            arguments_json: "{}".to_string(),
-        };
-        assert!(McpServerTrustCandidate::for_invocation(&invocation).is_err());
-        let candidate = McpServerTrustCandidate::for_execution_invocation(&invocation).unwrap();
-        assert!(candidate.execution);
-        assert!(candidate.grant.includes_execution());
-        assert!(candidate.grant.tools.iter().any(|tool| {
-            tool.tool == "ee_terminal_create"
-                && tool.category == TrustCategory::Execute
-                && tool.tool_schema_version == ee_mcp::EE_TOOL_SCHEMA_VERSION
-        }));
-        assert!(candidate.grant.tools.iter().any(|tool| tool.tool == "ee_write_text_file"));
-
-        let trust = McpServerTrust::new(vec![candidate.grant]);
-        let terminal = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_terminal_create",
-            TrustCategory::Execute,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&terminal).is_some());
-    }
-
-    #[test]
-    fn general_retrust_preserves_terminal_execution_pins() {
-        let mut existing = grant("stdio:ee --mcp-proxy");
-        existing.tools.extend(pinned_execution_tools(ee_mcp::ToolTransport::Stdio));
-        assert!(existing.includes_execution());
-        let mut replacement = grant("stdio:ee --mcp-proxy");
-        assert!(!replacement.includes_execution());
-        replacement.preserve_execute_pins(&existing);
-        assert!(replacement.includes_execution());
-        assert!(replacement.tools.iter().any(|tool| {
-            tool.tool == "ee_terminal_create" && tool.category == TrustCategory::Execute
-        }));
-    }
-
-    #[test]
-    fn grant_matches_only_the_pinned_identity() {
-        let trust = McpServerTrust::new(vec![grant("stdio:ee --mcp-proxy")]);
-        let matching = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_apply_code_action",
-            TrustCategory::WriteModify,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&matching).is_some());
-
-        let other_transport = operation(
-            workspace(),
-            "acp:ee",
-            "ee_apply_code_action",
-            TrustCategory::WriteModify,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&other_transport).is_none());
-
-        let other_workspace = operation(
-            WorkspaceIdentity::from_canonical_root_bytes(b"/other"),
-            "stdio:ee --mcp-proxy",
-            "ee_apply_code_action",
-            TrustCategory::WriteModify,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&other_workspace).is_none());
-
-        let other_schema = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_apply_code_action",
-            TrustCategory::WriteModify,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION + 1,
-        );
-        assert!(trust.allows(&other_schema).is_none());
-
-        let unpinned = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_terminal_create",
-            TrustCategory::Execute,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&unpinned).is_none());
-
-        let content_write = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_write_text_file",
-            TrustCategory::WriteModify,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&content_write).is_some());
-
-        let delete = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_delete_path",
-            TrustCategory::Delete,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&delete).is_some());
-
-        let memory_write = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_remember_workspace_fact",
-            TrustCategory::WriteModify,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&memory_write).is_some());
-
-        let wrong_category = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_apply_code_action",
-            TrustCategory::Delete,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&wrong_category).is_none());
-    }
-
-    #[test]
-    fn read_grants_use_the_read_schema_version() {
-        let trust = McpServerTrust::new(vec![grant("stdio:ee --mcp-proxy")]);
-        let read = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_read_text_file",
-            TrustCategory::Read,
-            crate::policy::EE_MCP_SAFE_READ_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&read).is_some());
-        let write_schema = operation(
-            workspace(),
-            "stdio:ee --mcp-proxy",
-            "ee_read_text_file",
-            TrustCategory::Read,
-            ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        );
-        assert!(trust.allows(&write_schema).is_none());
-    }
-
-    #[test]
-    fn malformed_and_dangerous_tool_categories_are_rejected() {
-        for category in [TrustCategory::Execute, TrustCategory::Network, TrustCategory::Unknown] {
-            let tool = McpServerToolGrant {
-                tool: "ee_delete_path".to_string(),
-                category,
-                tool_schema_version: 1,
-                unrestricted: false,
-            };
-            assert!(tool.validate().is_err(), "{category:?} must be rejected");
-        }
-        let delete = McpServerToolGrant {
-            tool: "ee_delete_path".to_string(),
-            category: TrustCategory::Delete,
-            tool_schema_version: 1,
-            unrestricted: false,
-        };
-        assert!(delete.validate().is_ok(), "application-owned delete pins are allowed");
-        let terminal = McpServerToolGrant {
-            tool: "ee_terminal_create".to_string(),
-            category: TrustCategory::Execute,
-            tool_schema_version: ee_mcp::EE_TOOL_SCHEMA_VERSION,
-            unrestricted: true,
-        };
-        assert!(terminal.validate().is_ok(), "terminal execution opt-in is allowed");
-        let wrong_execute = McpServerToolGrant {
-            tool: "ee_format_file".to_string(),
-            category: TrustCategory::Execute,
-            tool_schema_version: ee_mcp::EE_TOOL_SCHEMA_VERSION,
-            unrestricted: false,
-        };
-        assert!(wrong_execute.validate().is_err(), "other execute pins are rejected");
-        assert!(
-            McpServerGrant::new(
-                "mcp_server_test".to_string(),
-                workspace(),
-                "ee".to_string(),
-                "stdio:ee --mcp-proxy".to_string(),
-                "2026-11-24T00:00:00Z".to_string(),
-                Vec::new(),
-            )
-            .is_err()
-        );
-        let duplicate = McpServerToolGrant {
-            tool: "ee_read_text_file".to_string(),
-            category: TrustCategory::Read,
-            tool_schema_version: 1,
-            unrestricted: false,
-        };
-        assert!(
-            McpServerGrant::new(
-                "mcp_server_test".to_string(),
-                workspace(),
-                "ee".to_string(),
-                "stdio:ee --mcp-proxy".to_string(),
-                "2026-11-24T00:00:00Z".to_string(),
-                vec![duplicate.clone(), duplicate],
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn candidate_pins_the_invocation_transport() {
-        let invocation = McpInvocation {
-            workspace: workspace(),
-            agent: None,
-            transport: TransportKind::McpAcp,
-            transport_identity: "acp:ee".to_string(),
-            server: "ee".to_string(),
-            tool: "ee_apply_code_action".to_string(),
-            tool_schema_version: ee_mcp::EE_TOOL_SCHEMA_VERSION,
-            category: TrustCategory::WriteModify,
-            arguments_json: r#"{"path":"src/lib.rs"}"#.to_string(),
-        };
-        let candidate = McpServerTrustCandidate::for_invocation(&invocation).unwrap();
-        assert_eq!(candidate.grant.transport_identity, "acp:ee");
-        assert!(!candidate.grant.tools.is_empty());
-        assert_eq!(candidate.preview.transport_identity.as_deref(), Some("acp:ee"));
-        assert!(
-            candidate
-                .preview
-                .authority_fields()
-                .iter()
-                .any(|(label, value)| label == "server" && value == "ee")
-        );
-    }
-}
+#[path = "mcp_server_trust_tests.rs"]
+mod tests;

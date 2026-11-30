@@ -83,6 +83,7 @@ mod logs;
 mod mcp_cmd;
 #[cfg(feature = "agents")]
 mod mcp_manage_cmd;
+mod mcp_resolver;
 #[cfg(feature = "agents")]
 mod mcp_setup;
 #[allow(dead_code)]

@@ -111,6 +111,12 @@ pub struct ToolDefinition {
     /// class remains write or execute for scheduling and audit purposes.
     #[serde(default)]
     pub host_approval: bool,
+    /// Whether this external MCP tool matched a host-pinned trust manifest.
+    ///
+    /// Policy uses this marker to admit the exact pinned tier while every
+    /// other external tool keeps the conservative approval path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trusted_external: bool,
     /// Whether the opt-in approval classifier may evaluate this tool before its
     /// host request leaves the agent. Native write/terminal bridge tools set
     /// this without changing host-approval policy semantics.
@@ -174,6 +180,7 @@ impl ToolDefinition {
             side_effect_class: SideEffectClass::Read,
             side_effect_subclass: None,
             host_approval: false,
+            trusted_external: false,
             classifier_eligible: false,
             required_capabilities: Vec::new(),
             strict: false,
@@ -258,6 +265,13 @@ impl ToolDefinition {
     #[must_use]
     pub fn host_approval(mut self) -> Self {
         self.host_approval = true;
+        self
+    }
+
+    /// Marks this tool as matching a host-pinned external trust manifest.
+    #[must_use]
+    pub fn trusted_external(mut self) -> Self {
+        self.trusted_external = true;
         self
     }
 

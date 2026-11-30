@@ -85,9 +85,9 @@ pub(crate) use evaluator::{
 pub(crate) use mcp::{McpInvocation, generate_mcp_rule_id};
 #[allow(unused_imports)]
 pub(crate) use mcp_server_trust::{
-    McpServerGrant, McpServerToolGrant, McpServerTrust, McpServerTrustCandidate,
-    generate_mcp_server_grant_id, pinned_execution_tools, pinned_server_tools,
-    pinned_unrestricted_execution_tools,
+    McpGrantOrigin, McpGrantSpec, McpServerGrant, McpServerToolGrant, McpServerTrust,
+    McpServerTrustCandidate, generate_mcp_server_grant_id, pinned_execution_tools,
+    pinned_server_tools, pinned_unrestricted_execution_tools,
 };
 #[allow(unused_imports)]
 pub(crate) use paths::is_protected_relative_path;
@@ -183,6 +183,9 @@ pub(crate) enum TrustCategory {
     Execute,
     Network,
     Unknown,
+    /// Whole-server trust pin: covers write/create/modify/delete in Write
+    /// mode only. External MCP grants are the only producer.
+    Any,
 }
 
 impl TrustCategory {
@@ -196,6 +199,7 @@ impl TrustCategory {
             TrustCategory::Execute => "execute",
             TrustCategory::Network => "network",
             TrustCategory::Unknown => "unknown",
+            TrustCategory::Any => "any",
         }
     }
 }

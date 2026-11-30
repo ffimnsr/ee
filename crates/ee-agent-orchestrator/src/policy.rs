@@ -16,6 +16,8 @@ use crate::permission_rules::{PermissionEffect, PermissionSideEffect, Permission
 use crate::tools::{SideEffectClass, ToolDefinition};
 use crate::workspace_scope::WorkspaceScope;
 
+mod external;
+
 /// Policy knobs for side-effect classes.
 ///
 /// Defaults fail closed: only read-class tools are allowed, and delegate
@@ -258,6 +260,12 @@ impl PolicyEngine {
                     tool.name
                 ));
             }
+        }
+        // A verified external pin bypasses only the class/subclass gate for
+        // its exact tool; permission rules above still apply, and
+        // `check_with_arguments` re-checks resource rules and scope.
+        if tool.trusted_external {
+            return external::check_trusted_external(tool, &self.policy);
         }
         // Notes and workspace-knowledge writes never touch workspace files or
         // processes, so read-only session modes keep them dispatchable. The

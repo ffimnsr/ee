@@ -30,19 +30,42 @@
 //! plumbing only — it maps the SDK's ACP `mcp/*` types onto rmcp's
 //! `Transport<RoleClient>` trait, mirroring the host's server-side bridge in
 //! `ee-agent-host`; no ACP or MCP wire structs are handrolled.
+//!
+//! # External server trust contract
+//!
+//! - Enforced for external stdio and Streamable HTTP servers forwarded by ee
+//!   to an ee-spawned agent (`session/new` `mcpServers`).
+//! - External ACP agents (opencode and similar) spawn their own MCP servers
+//!   and own their tool calls; no ee grant can be enforced there.
+//! - Workspace trust is the outer gate: an undecided or untrusted workspace
+//!   makes every external grant inert.
+//! - A grant pins the canonical workspace identity, server id, canonical
+//!   transport fingerprint, exact tool name, input-schema digest, and
+//!   category. New tools, schema changes, or transport changes never inherit
+//!   trust; `tools/list` annotations are display-only.
+//! - Tiers: `read` works in Ask/Plan/Write after scope checks;
+//!   `write_create`/`write_modify`/`delete` need Write mode; `execute` needs an
+//!   explicit per-tool opt-in and Write mode. `--yolo` pins the exact
+//!   advertised list as `any` (Write mode) and never expands to future tools.
+//! - No `network` or `unknown` categories. Trust is a pinned authority grant,
+//!   not a sandbox: the external server stays outside ee's process boundary.
+//! - Permission rules, workspace scope, and mandatory safeguards still win.
 
 mod acp_transport;
 mod descriptor;
 mod manager;
 mod names;
 mod policy;
+mod resolve;
 mod resource_tools;
 mod schema;
+mod transport;
+mod trust;
 
 pub(crate) use descriptor::McpServerDescriptor;
-pub(crate) use manager::policy_filters_all;
-pub(crate) use manager::{McpBackedTool, McpDiscoveryDiagnostic, McpSessionManager};
+pub(crate) use manager::{McpDiscoveryDiagnostic, McpSessionManager};
 /// Provider-facing MCP tool classification knobs (also re-exported from the
 /// crate root for provider configuration).
 pub use policy::{McpToolClassSpec, McpToolPolicy};
+pub(crate) use resolve::{McpBackedTool, policy_filters_all};
 pub(crate) use resource_tools::resource_tools;

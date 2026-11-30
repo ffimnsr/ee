@@ -218,3 +218,165 @@ async fn web_proxy_calls_keep_payloads_and_stdio_route() {
         );
     }
 }
+
+fn external_tools() -> Vec<crate::policy::McpServerToolGrant> {
+    let digest = ee_mcp::trust::tool_schema_digest(&serde_json::json!({ "type": "object" }));
+    vec![
+        crate::policy::McpServerToolGrant {
+            tool: "query_graph".to_string(),
+            category: crate::policy::TrustCategory::Read,
+            tool_schema_version: 1,
+            unrestricted: false,
+            schema_digest: Some(digest.clone()),
+        },
+        crate::policy::McpServerToolGrant {
+            tool: "save_note".to_string(),
+            category: crate::policy::TrustCategory::Any,
+            tool_schema_version: 1,
+            unrestricted: false,
+            schema_digest: Some(digest),
+        },
+    ]
+}
+
+fn external_grant(
+    server: &crate::mcp_resolver::ResolvedMcpServer,
+    id: &str,
+    tools: Vec<crate::policy::McpServerToolGrant>,
+) -> crate::policy::McpServerGrant {
+    let entries = tools
+        .iter()
+        .map(|tool| ee_mcp::trust::ManifestEntry {
+            name: tool.tool.as_str(),
+            schema_digest: tool.schema_digest.as_deref().unwrap_or_default(),
+            category: tool.category.as_str(),
+        })
+        .collect::<Vec<_>>();
+    let manifest = ee_mcp::trust::manifest_digest(&entries).unwrap();
+    crate::policy::McpServerGrant::new_external(
+        id.to_string(),
+        crate::policy::WorkspaceIdentity::from_canonical_root_bytes(b"/workspace"),
+        server.id.clone(),
+        crate::mcp_resolver::external_transport_identity(server),
+        "2026-11-26T00:00:00Z".to_string(),
+        tools,
+        manifest,
+    )
+    .unwrap()
+}
+
+fn resolved_stdio() -> crate::mcp_resolver::ResolvedMcpServer {
+    crate::mcp_resolver::ResolvedMcpServer {
+        id: "atlas".to_string(),
+        settings: crate::config::McpServerSettings::Stdio {
+            command: "/usr/bin/atlas".to_string(),
+            args: vec!["--serve".to_string()],
+            env: BTreeMap::new(),
+            cwd: Some(PathBuf::from("/work")),
+        },
+        env: BTreeMap::from([("ATLAS_TOKEN".to_string(), "sekrit".to_string())]),
+        headers: BTreeMap::new(),
+        secrets: vec!["sekrit".to_string()],
+    }
+}
+
+fn resolved_http() -> crate::mcp_resolver::ResolvedMcpServer {
+    crate::mcp_resolver::ResolvedMcpServer {
+        id: "remote".to_string(),
+        settings: crate::config::McpServerSettings::StreamableHttp {
+            url: "https://example.com/mcp?token=sekrit-url".to_string(),
+            headers: BTreeMap::new(),
+            timeout_ms: 30_000,
+        },
+        env: BTreeMap::new(),
+        headers: BTreeMap::from([("Authorization".to_string(), "Bearer sekrit".to_string())]),
+        secrets: vec!["sekrit".to_string()],
+    }
+}
+
+#[test]
+fn stdio_forward_merges_cwd_and_trust_metadata() {
+    let server = resolved_stdio();
+    let grant = external_grant(&server, "mcp_server_atlas", external_tools());
+    let trust = crate::policy::McpServerTrust::new(vec![grant.clone()]);
+    let entry = forward_entry(&server, Some(&trust));
+    let McpServer::Stdio(stdio) = entry else { panic!("stdio entry") };
+    let meta = stdio.meta.expect("meta present");
+    let ee = meta.get("ee").and_then(serde_json::Value::as_object).expect("ee meta");
+    assert_eq!(ee.get("cwd").and_then(serde_json::Value::as_str), Some("/work"));
+    let manifest = ee.get("mcp_trust").expect("mcp_trust manifest");
+    assert_eq!(manifest["grant_id"], serde_json::json!(grant.id));
+    assert_eq!(
+        manifest["transport_identity"],
+        serde_json::json!(crate::mcp_resolver::external_transport_identity(&server))
+    );
+    assert_eq!(manifest["tools"].as_array().unwrap().len(), 2);
+    let encoded = manifest.to_string();
+    assert!(!encoded.contains("sekrit"), "secrets never enter the manifest: {encoded}");
+    assert!(!encoded.contains("ATLAS_TOKEN"), "env names stay out of the manifest");
+}
+
+#[test]
+fn http_forward_carries_trust_metadata_without_url_or_headers() {
+    let server = resolved_http();
+    let grant = external_grant(&server, "mcp_server_remote", external_tools());
+    let trust = crate::policy::McpServerTrust::new(vec![grant]);
+    let entry = forward_entry(&server, Some(&trust));
+    let McpServer::Http(http) = entry else { panic!("http entry") };
+    let meta = http.meta.expect("meta present");
+    let manifest = meta.get("ee").and_then(|ee| ee.get("mcp_trust")).expect("mcp_trust manifest");
+    assert_eq!(manifest["tools"].as_array().unwrap().len(), 2);
+    let encoded = manifest.to_string();
+    assert!(!encoded.contains("sekrit"), "secrets never enter the manifest: {encoded}");
+    assert!(!encoded.contains("example.com"), "URL never enters the manifest");
+    assert!(!encoded.contains("Authorization"), "header names stay out of the manifest");
+}
+
+#[test]
+fn mismatched_fingerprint_or_missing_grant_gets_no_manifest() {
+    let server = resolved_stdio();
+    let mut grant = external_grant(&server, "mcp_server_atlas", external_tools());
+    grant.transport_identity =
+        "external-stdio:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            .to_string();
+    let trust = crate::policy::McpServerTrust::new(vec![grant]);
+    let entry = forward_entry(&server, Some(&trust));
+    let McpServer::Stdio(stdio) = entry else { panic!("stdio entry") };
+    let meta = stdio.meta.expect("cwd meta still present");
+    assert!(
+        meta.get("ee").and_then(|ee| ee.get("mcp_trust")).is_none(),
+        "transport mismatch must not attach trust"
+    );
+
+    let empty = crate::policy::McpServerTrust::empty();
+    let entry = forward_entry(&server, Some(&empty));
+    let McpServer::Stdio(stdio) = entry else { panic!("stdio entry") };
+    assert!(
+        stdio
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("ee"))
+            .and_then(|ee| ee.get("mcp_trust"))
+            .is_none(),
+        "missing grant must not attach trust"
+    );
+}
+
+#[test]
+fn builtin_ee_server_never_gets_an_external_manifest() {
+    let mut server = resolved_stdio();
+    server.id = "ee".to_string();
+    let grant = external_grant(&server, "mcp_server_ee", external_tools());
+    let trust = crate::policy::McpServerTrust::new(vec![grant]);
+    let entry = forward_entry(&server, Some(&trust));
+    let McpServer::Stdio(stdio) = entry else { panic!("stdio entry") };
+    assert!(
+        stdio
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("ee"))
+            .and_then(|ee| ee.get("mcp_trust"))
+            .is_none(),
+        "the builtin ee server keeps its dedicated manifest path"
+    );
+}

@@ -469,9 +469,30 @@ fn run_workspace_trust(command: WorkspaceTrustCommands) -> io::Result<()> {
 
 fn run_mcp_trust(command: McpTrustCommands) -> io::Result<()> {
     match command {
-        McpTrustCommands::Grant { server, transport, execute, yolo } => {
-            crate::mcp_trust::cmd_mcp_trust_grant(&server, transport, execute, yolo)
+        McpTrustCommands::Tools { server, json } => {
+            crate::mcp_trust::cmd_mcp_trust_tools(&server, json)
         }
+        McpTrustCommands::Grant {
+            server,
+            transport,
+            execute,
+            yolo,
+            read,
+            create,
+            write,
+            delete,
+            execute_tool,
+        } => crate::mcp_trust::cmd_mcp_trust_grant(&crate::mcp_trust::GrantOptions {
+            server: &server,
+            transport,
+            execute,
+            yolo,
+            read: &read,
+            create: &create,
+            write: &write,
+            delete: &delete,
+            execute_tool: &execute_tool,
+        }),
         McpTrustCommands::Revoke { server, transport, execute } => {
             crate::mcp_trust::cmd_mcp_trust_revoke(&server, transport, execute)
         }

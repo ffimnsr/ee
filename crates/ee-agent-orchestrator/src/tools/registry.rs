@@ -1126,6 +1126,7 @@ pub(crate) fn builtin_tools(session_id: &SessionId) -> Vec<Arc<dyn ServerTool>> 
                 side_effect_class: class,
                 side_effect_subclass: subclass,
                 host_approval: false,
+                trusted_external: false,
                 // Native write/terminal bridge calls are eligible for the opt-in
                 // risk classifier; policy semantics stay unchanged.
                 classifier_eligible: matches!(

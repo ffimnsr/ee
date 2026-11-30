@@ -18,15 +18,13 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::args::McpTrustTransport;
 use crate::policy::{
-    McpServerGrant, McpServerToolGrant, McpServerTrust, TrustCategory, TrustStoreError,
-    WorkspaceIdentity, generate_mcp_server_grant_id, pinned_execution_tools, pinned_server_tools,
+    McpGrantOrigin, McpServerGrant, McpServerToolGrant, McpServerTrust, TrustCategory,
+    TrustStoreError, WorkspaceIdentity,
 };
-use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
 
 /// Schema version of the MCP server trust document.
-pub(crate) const MCP_TRUST_SCHEMA_VERSION: u64 = 2;
+pub(crate) const MCP_TRUST_SCHEMA_VERSION: u64 = 3;
 
 const MCP_TRUST_DIR: &str = "mcp-trust";
 
@@ -52,6 +50,11 @@ struct RawGrant {
     server: String,
     transport_identity: String,
     granted_at: String,
+    /// Missing in v1/v2 documents; defaults to the builtin manifest origin.
+    #[serde(default)]
+    origin: McpGrantOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manifest_digest: Option<String>,
     tools: Vec<RawTool>,
 }
 
@@ -63,6 +66,9 @@ struct RawTool {
     tool_schema_version: u64,
     #[serde(default)]
     unrestricted: bool,
+    /// External pins only; missing in v1/v2 documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schema_digest: Option<String>,
 }
 
 /// Owner-only MCP server trust store for one canonical workspace.
@@ -128,6 +134,7 @@ impl McpTrustStore {
                 && existing.transport_identity == grant.transport_identity
         }) {
             grant.preserve_execute_pins(existing);
+            grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
         }
         grants.retain(|existing| {
             !(existing.server == grant.server
@@ -191,7 +198,33 @@ impl McpTrustStore {
         }) {
             let before = grant.tools.len();
             grant.tools.retain(|tool| tool.category != TrustCategory::Execute);
-            removed = removed.saturating_add(before.saturating_sub(grant.tools.len()));
+            let removed_now = before.saturating_sub(grant.tools.len());
+            if removed_now > 0 {
+                grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
+            }
+            removed = removed.saturating_add(removed_now);
+        }
+        if removed > 0 {
+            grants.retain(|grant| !grant.tools.is_empty());
+            self.save(&McpServerTrust::new(grants))?;
+        }
+        Ok(removed)
+    }
+
+    /// Removes every terminal-execution pin for `server` across transports,
+    /// preserving the other pinned tools. Returns how many pins were removed.
+    pub(crate) fn revoke_execute_server(&self, server: &str) -> Result<usize, TrustStoreError> {
+        let trust = self.load()?;
+        let mut grants = trust.grants().to_vec();
+        let mut removed = 0usize;
+        for grant in grants.iter_mut().filter(|grant| grant.server == server) {
+            let before = grant.tools.len();
+            grant.tools.retain(|tool| tool.category != TrustCategory::Execute);
+            let removed_now = before.saturating_sub(grant.tools.len());
+            if removed_now > 0 {
+                grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
+            }
+            removed = removed.saturating_add(removed_now);
         }
         if removed > 0 {
             grants.retain(|grant| !grant.tools.is_empty());
@@ -238,6 +271,8 @@ fn serialize_document(
                 server: grant.server.clone(),
                 transport_identity: grant.transport_identity.clone(),
                 granted_at: grant.granted_at.clone(),
+                origin: grant.origin,
+                manifest_digest: grant.manifest_digest.clone(),
                 tools: grant
                     .tools
                     .iter()
@@ -246,6 +281,7 @@ fn serialize_document(
                         category: tool.category,
                         tool_schema_version: tool.tool_schema_version,
                         unrestricted: tool.unrestricted,
+                        schema_digest: tool.schema_digest.clone(),
                     })
                     .collect(),
             })
@@ -295,190 +331,24 @@ fn parse_document(
                 category: tool.category,
                 tool_schema_version: tool.tool_schema_version,
                 unrestricted: tool.unrestricted,
+                schema_digest: tool.schema_digest,
             })
             .collect::<Vec<_>>();
         grants.push(
-            McpServerGrant::new(
-                raw.id,
+            McpServerGrant::from_spec(crate::policy::McpGrantSpec {
+                id: raw.id,
                 workspace,
-                raw.server,
-                raw.transport_identity,
-                raw.granted_at,
+                server: raw.server,
+                transport_identity: raw.transport_identity,
+                granted_at: raw.granted_at,
                 tools,
-            )
+                origin: raw.origin,
+                manifest_digest: raw.manifest_digest,
+            })
             .map_err(TrustStoreError::ValidationFailure)?,
         );
     }
     Ok(McpServerTrust::new(grants))
-}
-
-// ── CLI ──────────────────────────────────────────────────────────────────────
-
-pub(crate) fn cmd_mcp_trust_grant(
-    server: &str,
-    transport: McpTrustTransport,
-    execute: bool,
-    yolo: bool,
-) -> io::Result<()> {
-    let workspace = crate::workspace_trust::workspace_root_for_cli()?;
-    require_trusted_workspace(&workspace)?;
-    if server != "ee" {
-        return Err(io::Error::other(
-            "only the built-in ee MCP server has an application-owned pinned tool manifest",
-        ));
-    }
-    let store = McpTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    let existing = store.load().map_err(io::Error::other)?;
-    for tool_transport in transport.selected() {
-        let identity = transport_identity(tool_transport);
-        let id = existing
-            .find(server, identity)
-            .map(|grant| grant.id.clone())
-            .unwrap_or_else(generate_mcp_server_grant_id);
-        let mut tools = pinned_server_tools(tool_transport);
-        let execution_tools = if yolo {
-            crate::policy::pinned_unrestricted_execution_tools(tool_transport)
-        } else if execute {
-            pinned_execution_tools(tool_transport)
-        } else {
-            Vec::new()
-        };
-        tools.extend(execution_tools.iter().cloned());
-        tools.sort_by(|left, right| left.tool.cmp(&right.tool));
-        tools.dedup_by(|left, right| left.tool == right.tool);
-        let execute_granted = !execution_tools.is_empty()
-            || existing
-                .find(server, identity)
-                .is_some_and(crate::policy::McpServerGrant::includes_execution);
-        let unrestricted_granted = yolo
-            || existing
-                .find(server, identity)
-                .is_some_and(crate::policy::McpServerGrant::includes_unrestricted_execution);
-        let grant = McpServerGrant::new(
-            id,
-            *store.workspace(),
-            server.to_string(),
-            identity.to_string(),
-            crate::policy::mcp_server_trust::granted_at_now(),
-            tools,
-        )
-        .map_err(io::Error::other)?;
-        store.add_grant(grant).map_err(io::Error::other)?;
-        println!(
-            "mcp server trust granted: server={server} transport={identity} tools={} execute={execute_granted} unrestricted={unrestricted_granted}",
-            pinned_server_tools(tool_transport).len()
-                + usize::from(execute_granted) * pinned_execution_tools(tool_transport).len()
-        );
-    }
-    println!("host-local store: {}", store.path().display());
-    if yolo {
-        crate::trust_notice::print_yolo_sandbox_notice("MCP terminal");
-        println!(
-            "--yolo covers native ee_terminal_create only; MCP writes and other execute tools keep their pinned trust categories"
-        );
-    }
-    Ok(())
-}
-
-pub(crate) fn cmd_mcp_trust_revoke(
-    server: &str,
-    transport: McpTrustTransport,
-    execute: bool,
-) -> io::Result<()> {
-    let workspace = crate::workspace_trust::workspace_root_for_cli()?;
-    let store = McpTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    let mut removed = 0usize;
-    for tool_transport in transport.selected() {
-        if execute {
-            removed += store
-                .revoke_execute(server, transport_identity(tool_transport))
-                .map_err(io::Error::other)?;
-        } else {
-            removed += store
-                .revoke(server, Some(transport_identity(tool_transport)))
-                .map_err(io::Error::other)?;
-        }
-    }
-    let scope = if execute { "terminal execution" } else { "grants" };
-    println!("mcp server trust revoked: server={server} {scope}={removed}");
-    Ok(())
-}
-
-pub(crate) fn cmd_mcp_trust_status(server: Option<&str>) -> io::Result<()> {
-    let workspace = crate::workspace_trust::workspace_root_for_cli()?;
-    let decision = WorkspaceTrustStore::default_for(&workspace)
-        .map_err(io::Error::other)?
-        .decision()
-        .map_err(io::Error::other)?;
-    let store = McpTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    let trust = store.load().map_err(io::Error::other)?;
-    let label = match decision {
-        Some(WorkspaceTrustDecision::Trusted) => "trusted",
-        Some(WorkspaceTrustDecision::Untrusted) => "untrusted",
-        None => "undecided",
-    };
-    println!("workspace: {}", workspace.display());
-    println!("workspace trust: {label}");
-    println!("mcp trust: {} grant(s)", trust.grants().len());
-    for grant in trust.grants() {
-        if server.is_some_and(|filter| filter != grant.server) {
-            continue;
-        }
-        println!(
-            "  {} server={} transport={} tools={} execute={} unrestricted={} granted_at={}",
-            grant.id,
-            grant.server,
-            grant.transport_identity,
-            grant.tool_count(),
-            grant.includes_execution(),
-            grant.includes_unrestricted_execution(),
-            grant.granted_at
-        );
-        println!(
-            "    tools: {}",
-            grant.tools.iter().map(|tool| tool.tool.as_str()).collect::<Vec<_>>().join(", ")
-        );
-    }
-    println!("host-local store: {}", store.path().display());
-    if decision != Some(WorkspaceTrustDecision::Trusted) {
-        println!(
-            "server grants are inert until the workspace is trusted (`ee do agent trust workspace grant`)"
-        );
-    }
-    Ok(())
-}
-
-fn require_trusted_workspace(workspace: &Path) -> io::Result<()> {
-    let decision = WorkspaceTrustStore::default_for(workspace)
-        .map_err(io::Error::other)?
-        .decision()
-        .map_err(io::Error::other)?;
-    match decision {
-        Some(WorkspaceTrustDecision::Trusted) => Ok(()),
-        Some(WorkspaceTrustDecision::Untrusted) => Err(io::Error::other(
-            "workspace is untrusted; run `ee do agent trust workspace grant` before granting MCP server trust",
-        )),
-        None => Err(io::Error::other(
-            "workspace trust is undecided; run `ee do agent trust workspace grant` before granting MCP server trust",
-        )),
-    }
-}
-
-fn transport_identity(transport: ee_mcp::ToolTransport) -> &'static str {
-    match transport {
-        ee_mcp::ToolTransport::Stdio => "stdio:ee --mcp-proxy",
-        ee_mcp::ToolTransport::Acp => "acp:ee",
-    }
-}
-
-impl McpTrustTransport {
-    pub(crate) fn selected(self) -> Vec<ee_mcp::ToolTransport> {
-        match self {
-            Self::Stdio => vec![ee_mcp::ToolTransport::Stdio],
-            Self::Acp => vec![ee_mcp::ToolTransport::Acp],
-            Self::All => vec![ee_mcp::ToolTransport::Stdio, ee_mcp::ToolTransport::Acp],
-        }
-    }
 }
 
 // ── Owner-only document I/O ──────────────────────────────────────────────────
@@ -622,238 +492,12 @@ fn sync_parent_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn sync_parent_dir(_dir: &Path) {}
 
+mod cli;
+mod discovery;
+pub(crate) use cli::{
+    GrantOptions, cmd_mcp_trust_grant, cmd_mcp_trust_revoke, cmd_mcp_trust_status,
+    cmd_mcp_trust_tools,
+};
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::policy::pinned_unrestricted_execution_tools;
-
-    fn workspace_root(base: &Path, name: &str) -> PathBuf {
-        let root = base.join(name);
-        fs::create_dir_all(&root).expect("workspace dir");
-        root
-    }
-
-    fn grant(workspace: WorkspaceIdentity, transport: &str) -> McpServerGrant {
-        let tool_transport = match transport {
-            "acp:ee" => ee_mcp::ToolTransport::Acp,
-            _ => ee_mcp::ToolTransport::Stdio,
-        };
-        McpServerGrant::new(
-            generate_mcp_server_grant_id(),
-            workspace,
-            "ee".to_string(),
-            transport.to_string(),
-            crate::policy::mcp_server_trust::granted_at_now(),
-            pinned_server_tools(tool_transport),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn round_trip_and_missing_document_is_empty() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
-        let base = temp.path().join("state");
-        let store = McpTrustStore::at(&base, &root).unwrap();
-        assert!(store.load().unwrap().is_empty());
-
-        let first = grant(*store.workspace(), "stdio:ee --mcp-proxy");
-        store.add_grant(first).unwrap();
-        let loaded = store.load().unwrap();
-        assert_eq!(loaded.grants().len(), 1);
-        assert_eq!(loaded.grants()[0].server, "ee");
-        assert_eq!(loaded.grants()[0].transport_identity, "stdio:ee --mcp-proxy");
-        assert!(!loaded.grants()[0].tools.is_empty());
-    }
-
-    #[test]
-    fn grant_file_and_directory_are_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
-        let base = temp.path().join("state");
-        let store = McpTrustStore::at(&base, &root).unwrap();
-        store.add_grant(grant(*store.workspace(), "stdio:ee --mcp-proxy")).unwrap();
-        let file_mode = fs::metadata(store.path()).unwrap().permissions().mode() & 0o777;
-        assert_eq!(file_mode, 0o600);
-        let dir_mode =
-            fs::metadata(store.path().parent().unwrap()).unwrap().permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700);
-    }
-
-    #[test]
-    fn identity_mismatch_and_malformed_documents_fail_closed() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
-        let other = workspace_root(temp.path(), "other");
-        let base = temp.path().join("state");
-        let store = McpTrustStore::at(&base, &root).unwrap();
-        store.add_grant(grant(*store.workspace(), "stdio:ee --mcp-proxy")).unwrap();
-        let text = fs::read_to_string(store.path()).unwrap();
-
-        let foreign_workspace = *McpTrustStore::at(&base, &other).unwrap().workspace();
-        fs::write(
-            store.path(),
-            text.replace(&store.workspace().as_string(), &foreign_workspace.as_string()),
-        )
-        .unwrap();
-        assert!(matches!(store.load(), Err(TrustStoreError::IdentityMismatch)));
-
-        fs::write(store.path(), b"not a trust document").unwrap();
-        assert!(matches!(store.load(), Err(TrustStoreError::ParseFailure(_))));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn non_owner_only_documents_are_rejected() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
-        let base = temp.path().join("state");
-        let store = McpTrustStore::at(&base, &root).unwrap();
-        store.add_grant(grant(*store.workspace(), "stdio:ee --mcp-proxy")).unwrap();
-        fs::set_permissions(store.path(), fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(store.load(), Err(TrustStoreError::PermissionFailure(_))));
-    }
-
-    #[test]
-    fn execute_pins_survive_retrust_and_revoke_separately() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
-        let base = temp.path().join("state");
-        let store = McpTrustStore::at(&base, &root).unwrap();
-        let workspace = *store.workspace();
-        let id = "mcp_server_exec".to_string();
-        let mut tools = pinned_server_tools(ee_mcp::ToolTransport::Stdio);
-        tools.extend(pinned_execution_tools(ee_mcp::ToolTransport::Stdio));
-        let execution = McpServerGrant::new(
-            id.clone(),
-            workspace,
-            "ee".to_string(),
-            "stdio:ee --mcp-proxy".to_string(),
-            crate::policy::mcp_server_trust::granted_at_now(),
-            tools,
-        )
-        .unwrap();
-        store.add_grant(execution).unwrap();
-        assert!(store.load().unwrap().grants()[0].includes_execution());
-
-        // Re-trusting from a general prompt refreshes tools but keeps execute.
-        store.add_grant(grant(workspace, "stdio:ee --mcp-proxy")).unwrap();
-        assert!(store.load().unwrap().grants()[0].includes_execution());
-
-        assert_eq!(store.revoke_execute("ee", "stdio:ee --mcp-proxy").unwrap(), 1);
-        let loaded = store.load().unwrap();
-        assert_eq!(loaded.grants().len(), 1);
-        assert!(!loaded.grants()[0].includes_execution());
-        assert!(!loaded.grants()[0].tools.is_empty());
-    }
-
-    #[test]
-    fn unrestricted_execution_round_trips_and_survives_simple_retrust() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
-        let base = temp.path().join("state");
-        let store = McpTrustStore::at(&base, &root).unwrap();
-        let workspace = *store.workspace();
-        let mut tools = pinned_server_tools(ee_mcp::ToolTransport::Stdio);
-        tools.extend(pinned_unrestricted_execution_tools(ee_mcp::ToolTransport::Stdio));
-        let unrestricted = McpServerGrant::new(
-            String::from("mcp_server_yolo"),
-            workspace,
-            String::from("ee"),
-            String::from("stdio:ee --mcp-proxy"),
-            crate::policy::mcp_server_trust::granted_at_now(),
-            tools,
-        )
-        .unwrap();
-        store.add_grant(unrestricted).unwrap();
-        let loaded = store.load().unwrap();
-        assert!(loaded.grants()[0].includes_execution());
-        assert!(loaded.grants()[0].includes_unrestricted_execution());
-        assert!(fs::read_to_string(store.path()).unwrap().contains("unrestricted = true"));
-
-        // Plain re-trust keeps the yolo pin rather than downgrading it.
-        store.add_grant(grant(workspace, "stdio:ee --mcp-proxy")).unwrap();
-        let loaded = store.load().unwrap();
-        assert!(loaded.grants()[0].includes_execution());
-        assert!(loaded.grants()[0].includes_unrestricted_execution());
-
-        assert_eq!(store.revoke_execute("ee", "stdio:ee --mcp-proxy").unwrap(), 1);
-        assert!(!store.load().unwrap().grants()[0].includes_unrestricted_execution());
-    }
-
-    #[test]
-    fn schema_v1_tools_without_unrestricted_load_as_simple() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
-        let base = temp.path().join("state");
-        let store = McpTrustStore::at(&base, &root).unwrap();
-        let mut tools = pinned_server_tools(ee_mcp::ToolTransport::Stdio);
-        tools.extend(pinned_execution_tools(ee_mcp::ToolTransport::Stdio));
-        store
-            .add_grant(
-                McpServerGrant::new(
-                    String::from("mcp_server_v1"),
-                    *store.workspace(),
-                    String::from("ee"),
-                    String::from("stdio:ee --mcp-proxy"),
-                    crate::policy::mcp_server_trust::granted_at_now(),
-                    tools,
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        let legacy = fs::read_to_string(store.path())
-            .unwrap()
-            .lines()
-            .filter(|line| !line.starts_with("unrestricted ="))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .replace("schema_version = 2", "schema_version = 1");
-        fs::write(store.path(), legacy).unwrap();
-        let loaded = store.load().unwrap();
-        assert!(loaded.grants()[0].includes_execution());
-        assert!(!loaded.grants()[0].includes_unrestricted_execution());
-    }
-
-    #[test]
-    fn replace_and_revoke_are_scoped_to_server_transport() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
-        let base = temp.path().join("state");
-        let store = McpTrustStore::at(&base, &root).unwrap();
-        let workspace = *store.workspace();
-        store.add_grant(grant(workspace, "stdio:ee --mcp-proxy")).unwrap();
-        store.add_grant(grant(workspace, "acp:ee")).unwrap();
-        assert_eq!(store.load().unwrap().grants().len(), 2);
-
-        // Re-granting one transport replaces that grant without duplicating it.
-        store.add_grant(grant(workspace, "stdio:ee --mcp-proxy")).unwrap();
-        assert_eq!(store.load().unwrap().grants().len(), 2);
-
-        assert_eq!(store.revoke("ee", Some("stdio:ee --mcp-proxy")).unwrap(), 1);
-        assert_eq!(store.load().unwrap().grants().len(), 1);
-        let remaining = store.load().unwrap().grants()[0].id.clone();
-        assert_eq!(store.revoke_id(&remaining).unwrap(), 1);
-        assert!(store.load().unwrap().is_empty());
-
-        // `/permissions reset` clears the whole document.
-        store.add_grant(grant(workspace, "stdio:ee --mcp-proxy")).unwrap();
-        store.clear().unwrap();
-        assert!(store.load().unwrap().is_empty());
-    }
-
-    #[test]
-    fn documents_with_execute_tools_are_rejected() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
-        let base = temp.path().join("state");
-        let store = McpTrustStore::at(&base, &root).unwrap();
-        store.add_grant(grant(*store.workspace(), "stdio:ee --mcp-proxy")).unwrap();
-        let mut text = fs::read_to_string(store.path()).unwrap();
-        text = text.replace("category = \"read\"", "category = \"execute\"");
-        fs::write(store.path(), text).unwrap();
-        assert!(matches!(store.load(), Err(TrustStoreError::ValidationFailure(_))));
-    }
-}
+mod tests;

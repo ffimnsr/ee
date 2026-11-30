@@ -66,33 +66,33 @@ Phases:
 
 ### Phase E0 — Contract, threat model, and file-size precondition
 
-- [ ] **Problem:** `ee-agent-orchestrator/src/mcp/manager.rs` is already ~1.6k LOC, and the grant store/CLI files are close to the 1k threshold. Adding feature code directly would violate the file-size rule.
-- [ ] **Fix:** split `mcp/manager.rs` into focused modules (tool resolution/classification, stdio/ACP transports, fake-server tests) until every file is under 1,000 LOC; keep the host-facing API unchanged.
-- [ ] **Fix:** add the contract as doc comments/tests: external stdio + Streamable HTTP, exact pins, read/write/execute tiers, `--yolo` whole-server semantics, no network pins, no sandbox claim, external ACP agents out of scope.
-- [ ] **Acceptance:** no touched code file exceeds 1,000 LOC; existing orchestrator MCP tests pass unchanged.
+- [x] **Problem:** `ee-agent-orchestrator/src/mcp/manager.rs` is already ~1.6k LOC, and the grant store/CLI files are close to the 1k threshold. Adding feature code directly would violate the file-size rule.
+- [x] **Fix:** split `mcp/manager.rs` into focused modules (tool resolution/classification, stdio/ACP transports, fake-server tests) until every file is under 1,000 LOC; keep the host-facing API unchanged.
+- [x] **Fix:** add the contract as doc comments/tests: external stdio + Streamable HTTP, exact pins, read/write/execute tiers, `--yolo` whole-server semantics, no network pins, no sandbox claim, external ACP agents out of scope.
+- [x] **Acceptance:** no touched code file exceeds 1,000 LOC; existing orchestrator MCP tests pass unchanged.
 
 ### Phase E1 — Shared fingerprint/digest helpers and schema v3
 
-- [ ] **Fix:** add `crates/ee-mcp/src/trust.rs` with bounded, secret-free helpers shared by host and agent:
+- [x] **Fix:** add `crates/ee-mcp/src/trust.rs` with bounded, secret-free helpers shared by host and agent:
   - `stdio_transport_identity(command, args, resolved_cwd, sorted env names)` using SHA-256; form `external-stdio:sha256:<64hex>`; values never included.
   - `http_transport_identity(url, sorted header names)` hashing the full URL (query included, so tokens do not leak) plus header names; form `external-http:sha256:<64hex>`.
   - `tool_schema_digest(input_schema)` over canonical JSON (recursively sorted object keys, array order preserved, no whitespace), plus a bounded manifest digest over sorted `(name, digest, category)` entries.
-- [ ] **Fix:** extend the store document to schema v3 with `origin = "builtin" | "external"`, optional `schema_digest`, and optional `manifest_digest`. Missing fields default to `builtin`/`None` so v1/v2 documents still load.
-- [ ] **Fix:** add external-only `any` to the stored category set (`Read`, `WriteCreate`, `WriteModify`, `Delete`, `Execute`, `Any`). Relax `McpServerToolGrant::validate` only for external grants; keep the `ee_terminal_create`-only rule for builtin grants; reject `Network`/`Unknown` and `unrestricted` external pins.
-- [ ] **Tests:** v2 document loads and saves as v3; external grant round-trips; stdio and HTTP fingerprints match canonical inputs and differ on command/args/cwd/env-name/url/header-name changes; builtin execute validation unchanged; duplicate ids/tools rejected; malformed/non-hex digests rejected; workspace identity mismatch rejected; bounded manifest caps (256 tools / 64 KiB) enforced.
+- [x] **Fix:** extend the store document to schema v3 with `origin = "builtin" | "external"`, optional `schema_digest`, and optional `manifest_digest`. Missing fields default to `builtin`/`None` so v1/v2 documents still load.
+- [x] **Fix:** add external-only `any` to the stored category set (`Read`, `WriteCreate`, `WriteModify`, `Delete`, `Execute`, `Any`). Relax `McpServerToolGrant::validate` only for external grants; keep the `ee_terminal_create`-only rule for builtin grants; reject `Network`/`Unknown` and `unrestricted` external pins.
+- [x] **Tests:** v2 document loads and saves as v3; external grant round-trips; stdio and HTTP fingerprints match canonical inputs and differ on command/args/cwd/env-name/url/header-name changes; builtin execute validation unchanged; duplicate ids/tools rejected; malformed/non-hex digests rejected; workspace identity mismatch rejected; bounded manifest caps (256 tools / 64 KiB) enforced.
 
 ### Phase E2 — Discovery and CLI
 
-- [ ] **Fix:** extract the MCP env/header resolver currently private to `app/agents_mcp` into a shared helper (reuse-first, no behavior change), so the CLI can resolve one configured server with the same secret/workspace-trust rules.
-- [ ] **Fix:** add `crates/ee-cli/src/mcp_trust/discovery.rs` (child module of `mcp_trust.rs`, keeping the parent file stable): resolve one server from the effective config, start it with `ee_mcp::McpClientManager` under a bounded current-thread Tokio runtime for both stdio and Streamable HTTP, call `list_tools`, print names/digests/annotations, and always `shutdown()` the manager.
-- [ ] **Fix:** add `ee do agent trust mcp tools --server <id> [--json]`. Print `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint` as informational fields only; never auto-select or auto-classify from them. Do not start a server when the id is the built-in `ee`; point at `ee tools manifest` instead.
-- [ ] **Fix:** extend `McpTrustCommands::Grant` with `--yolo` (external whole-server trust) plus repeatable `--read`, `--create`, `--write`, `--delete`, `--execute-tool`; keep existing `--execute` semantics for the built-in server only and reject `--execute` for external servers; keep `--yolo` as the existing unrestricted-terminal grant for the built-in server; allow `--yolo` with `--read` only (reject `--yolo` with write/delete/execute tier flags as redundant); infer external stdio vs Streamable HTTP from the resolved config; reject explicit `acp`; require the workspace to be trusted before discovery/spawn.
-- [ ] **Fix:** build the grant from the discovered tool list: `--yolo` assigns `any` to every tool, then `--read` flags override those exact tools to `read`; tier-only grants assign exact categories; exact names only; digest from `tool_schema_digest`; transport identity from the shared fingerprint helper; `origin = "external"`; and a `manifest_digest`; preview the pinned tools before writing; print an explicit whole-server trust warning for external `--yolo`.
-- [ ] **Tests:** CLI parsing for every new flag and the `--yolo` conflict matrix; `--yolo --read` produces read pins plus `any` for the rest; discovery with fake stdio and HTTP transports (no real process/network); unknown tool names rejected; duplicate category assignments rejected; explicit `acp` rejected; workspace untrusted rejected; built-in grant path byte-for-byte unchanged.
+- [x] **Fix:** extract the MCP env/header resolver currently private to `app/agents_mcp` into a shared helper (reuse-first, no behavior change), so the CLI can resolve one configured server with the same secret/workspace-trust rules.
+- [x] **Fix:** add `crates/ee-cli/src/mcp_trust/discovery.rs` (child module of `mcp_trust.rs`, keeping the parent file stable): resolve one server from the effective config, start it with `ee_mcp::McpClientManager` under a bounded current-thread Tokio runtime for both stdio and Streamable HTTP, call `list_tools`, print names/digests/annotations, and always `shutdown()` the manager.
+- [x] **Fix:** add `ee do agent trust mcp tools --server <id> [--json]`. Print `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint` as informational fields only; never auto-select or auto-classify from them. Do not start a server when the id is the built-in `ee`; point at `ee tools manifest` instead.
+- [x] **Fix:** extend `McpTrustCommands::Grant` with `--yolo` (external whole-server trust) plus repeatable `--read`, `--create`, `--write`, `--delete`, `--execute-tool`; keep existing `--execute` semantics for the built-in server only and reject `--execute` for external servers; keep `--yolo` as the existing unrestricted-terminal grant for the built-in server; allow `--yolo` with `--read` only (reject `--yolo` with write/delete/execute tier flags as redundant); infer external stdio vs Streamable HTTP from the resolved config; reject explicit `acp`; require the workspace to be trusted before discovery/spawn.
+- [x] **Fix:** build the grant from the discovered tool list: `--yolo` assigns `any` to every tool, then `--read` flags override those exact tools to `read`; tier-only grants assign exact categories; exact names only; digest from `tool_schema_digest`; transport identity from the shared fingerprint helper; `origin = "external"`; and a `manifest_digest`; preview the pinned tools before writing; print an explicit whole-server trust warning for external `--yolo`.
+- [x] **Tests:** CLI parsing for every new flag and the `--yolo` conflict matrix; `--yolo --read` produces read pins plus `any` for the rest; discovery with fake stdio and HTTP transports (no real process/network); unknown tool names rejected; duplicate category assignments rejected; explicit `acp` rejected; workspace untrusted rejected; built-in grant path byte-for-byte unchanged.
 
 ### Phase E3 — Forward the pinned manifest to ee-spawned agents
 
-- [ ] **Fix:** in `app/agents_mcp`, after resolving servers, load effective external grants only when the workspace is trusted; select grants whose `transport_identity` matches the resolved server's current fingerprint; attach a bounded, secret-free `_meta.ee.mcp_trust` manifest to the forwarded `McpServer::Stdio` or `McpServer::Http` entry:
+- [x] **Fix:** in `app/agents_mcp`, after resolving servers, load effective external grants only when the workspace is trusted; select grants whose `transport_identity` matches the resolved server's current fingerprint; attach a bounded, secret-free `_meta.ee.mcp_trust` manifest to the forwarded `McpServer::Stdio` or `McpServer::Http` entry:
   ```json
   {
     "grant_id": "mcp_server_...",
@@ -103,42 +103,42 @@ Phases:
     ]
   }
   ```
-- [ ] **Fix:** merge the trust metadata with the existing `_meta.ee.cwd` entry on stdio instead of replacing it; set `_meta` on HTTP entries too; never include env/header values, URL credentials, or secrets; cap the manifest at 256 tools / 64 KiB and fail closed by not attaching trust when the cap is exceeded.
-- [ ] **Fix:** refresh/reload the grant snapshot before each `session/new`; revoking a grant or untrusting the workspace must remove the manifest from the next session.
-- [ ] **Tests:** session/new carries the manifest for matching stdio and HTTP external grants; no manifest for builtin `ee`, untrusted workspace, config repoint, transport mismatch, or missing grant; env/header values and URL secrets are absent; stdio cwd and trust metadata coexist; cache reload behavior covered.
+- [x] **Fix:** merge the trust metadata with the existing `_meta.ee.cwd` entry on stdio instead of replacing it; set `_meta` on HTTP entries too; never include env/header values, URL credentials, or secrets; cap the manifest at 256 tools / 64 KiB and fail closed by not attaching trust when the cap is exceeded.
+- [x] **Fix:** refresh/reload the grant snapshot before each `session/new`; revoking a grant or untrusting the workspace must remove the manifest from the next session.
+- [x] **Tests:** session/new carries the manifest for matching stdio and HTTP external grants; no manifest for builtin `ee`, untrusted workspace, config repoint, transport mismatch, or missing grant; env/header values and URL secrets are absent; stdio cwd and trust metadata coexist; cache reload behavior covered.
 
 ### Phase E4 — Orchestrator verifies the manifest
 
-- [ ] **Fix:** add `crates/ee-agent-orchestrator/src/mcp/trust.rs` with a bounded manifest parser and verifier: validate digest forms, cap tools/bytes, verify the manifest's server name matches the descriptor's server name, and recompute each discovered tool's schema digest.
-- [ ] **Fix:** carry the parsed manifest on `McpServerDescriptor`; add `McpTransportKind::Http` and accept `McpServer::Http` in `descriptor.rs` (reject SSE). Keep `Debug` redacted and never persist env/header values.
-- [ ] **Fix:** build HTTP discovery on `ee_mcp::transport::build_http_transport` (URL + headers, no OAuth), with the same timeout/cancellation/close handling as stdio. `manager.rs` stays the orchestrator of connections; transport code lives in the split modules from Phase E0.
-- [ ] **Fix:** in tool resolution, mark a discovered tool trusted only when name, schema digest, and category all match a pin. Everything else keeps the existing conservative external classification.
-- [ ] **Fix:** classify trusted tools as: `read -> Read/None`, `write_create -> Write/None`, `write_modify -> Write/Overwrite`, `delete -> Write/Delete`, `execute -> Execute/None`, `any -> Write/Overwrite`, plus a `trusted_external` tier marker on the tool definition for policy and diagnostics.
-- [ ] **Tests:** exact match trusted; name match with schema drift untrusted; new tool untrusted; `any` pin trusted; `readOnlyHint` never changes classification or trust (`readOnlyHint=true` on an untrusted or `any` tool stays conservative/`any`); manifest with unknown category rejected; oversized manifest rejected; stdio and HTTP descriptors both verify; no secrets in diagnostics; descriptor Debug redacted.
+- [x] **Fix:** add `crates/ee-agent-orchestrator/src/mcp/trust.rs` with a bounded manifest parser and verifier: validate digest forms, cap tools/bytes, verify the manifest's server name matches the descriptor's server name, and recompute each discovered tool's schema digest.
+- [x] **Fix:** carry the parsed manifest on `McpServerDescriptor`; add `McpTransportKind::Http` and accept `McpServer::Http` in `descriptor.rs` (reject SSE). Keep `Debug` redacted and never persist env/header values.
+- [x] **Fix:** build HTTP discovery on `ee_mcp::transport::build_http_transport` (URL + headers, no OAuth), with the same timeout/cancellation/close handling as stdio. `manager.rs` stays the orchestrator of connections; transport code lives in the split modules from Phase E0.
+- [x] **Fix:** in tool resolution, mark a discovered tool trusted only when name, schema digest, and category all match a pin. Everything else keeps the existing conservative external classification.
+- [x] **Fix:** classify trusted tools as: `read -> Read/None`, `write_create -> Write/None`, `write_modify -> Write/Overwrite`, `delete -> Write/Delete`, `execute -> Execute/None`, `any -> Write/Overwrite`, plus a `trusted_external` tier marker on the tool definition for policy and diagnostics.
+- [x] **Tests:** exact match trusted; name match with schema drift untrusted; new tool untrusted; `any` pin trusted; `readOnlyHint` never changes classification or trust (`readOnlyHint=true` on an untrusted or `any` tool stays conservative/`any`); manifest with unknown category rejected; oversized manifest rejected; stdio and HTTP descriptors both verify; no secrets in diagnostics; descriptor Debug redacted.
 
 ### Phase E5 — Policy tiers
 
-- [ ] **Fix:** add the trusted-external tier check to `PolicyEngine::check` via a small helper module (keep `policy.rs` stable):
+- [x] **Fix:** add the trusted-external tier check to `PolicyEngine::check` via a small helper module (keep `policy.rs` stable):
   - trusted read: allowed when `allow_read`;
   - trusted write/create/modify/delete: allowed when `allow_write`, bypassing only the destructive-subclass gate for the exact pin;
   - trusted `any`: allowed when `allow_write` (whole-server trust, non-read-only sessions only);
   - trusted execute: allowed when `allow_execute`; no external execute pin exists without the explicit grant opt-in, and the pin is verified against the live tool schema before it can authorize.
-- [ ] **Fix:** Ask/Plan continue to set `allow_write = false` and `allow_execute = false`, so trusted writes and executes stay denied there. Write mode admits them.
-- [ ] **Fix:** `check_with_arguments` still enforces permission rules and workspace scope for trusted tools; a deny rule or out-of-scope path still blocks. No host-approval round-trip is added.
-- [ ] **Tests:** trusted read works in Ask; trusted write/delete denied in Ask and allowed in Write; trusted `any` denied in Ask and allowed in Write; trusted execute denied in Ask and allowed in Write only when pinned with `--execute-tool`; untrusted external tool unchanged; permission deny and scope denial still win; builtin ee proxy behavior unchanged.
+- [x] **Fix:** Ask/Plan continue to set `allow_write = false` and `allow_execute = false`, so trusted writes and executes stay denied there. Write mode admits them.
+- [x] **Fix:** `check_with_arguments` still enforces permission rules and workspace scope for trusted tools; a deny rule or out-of-scope path still blocks. No host-approval round-trip is added.
+- [x] **Tests:** trusted read works in Ask; trusted write/delete denied in Ask and allowed in Write; trusted `any` denied in Ask and allowed in Write; trusted execute denied in Ask and allowed in Write only when pinned with `--execute-tool`; untrusted external tool unchanged; permission deny and scope denial still win; builtin ee proxy behavior unchanged.
 
 ### Phase E6 — Status, revoke, drift, and diagnostics
 
-- [ ] **Fix:** `status --server <id>` prints origin, transport kind/fingerprint, manifest digest, and per-tool category/digest; `revoke --server <id>` drops the whole grant; `revoke --execute` drops only execute pins.
-- [ ] **Fix:** surface bounded orchestrator diagnostics when a manifest is ignored: fingerprint mismatch, manifest digest mismatch, per-tool schema drift, tool missing from `tools/list`, and tools beyond cap. Diagnostics never include env/header values, URL credentials, or secrets.
-- [ ] **Fix:** document/ensure invalidation on workspace untrust, server config change (command/args/cwd/env names, URL, header names), schema drift, server id repoint, and tool removal. Grants never follow runtime advertisement changes.
-- [ ] **Tests:** status output for external grants; revoke variants; config repoint produces no trust; schema drift produces no trust; diagnostics are bounded and secret-free; builtin status/revoke unchanged.
+- [x] **Fix:** `status --server <id>` prints origin, transport kind/fingerprint, manifest digest, and per-tool category/digest; `revoke --server <id>` drops the whole grant; `revoke --execute` drops only execute pins.
+- [x] **Fix:** surface bounded orchestrator diagnostics when a manifest is ignored: fingerprint mismatch, manifest digest mismatch, per-tool schema drift, tool missing from `tools/list`, and tools beyond cap. Diagnostics never include env/header values, URL credentials, or secrets.
+- [x] **Fix:** document/ensure invalidation on workspace untrust, server config change (command/args/cwd/env names, URL, header names), schema drift, server id repoint, and tool removal. Grants never follow runtime advertisement changes.
+- [x] **Tests:** status output for external grants; revoke variants; config repoint produces no trust; schema drift produces no trust; diagnostics are bounded and secret-free; builtin status/revoke unchanged.
 
 ### Phase E7 — Docs, changelog, and validation
 
-- [ ] **Fix:** update `README.md`, `wiki/config.md` if applicable, and `CHANGELOG.md`: external grant scope, stdio + Streamable HTTP support, SSE/OAuth exclusions, `--yolo` semantics and read-only-mode boundary, examples, execute warning, external-ACP-agent boundary, and the explicit "trust is not a sandbox" statement.
-- [ ] **Fix:** tick this section in `ISSUES.md` as phases land; keep the built-in `ee` grant docs aligned.
-- [ ] **Validation:** targeted tests only, quiet mode:
+- [x] **Fix:** update `README.md`, `wiki/config.md` if applicable, and `CHANGELOG.md`: external grant scope, stdio + Streamable HTTP support, SSE/OAuth exclusions, `--yolo` semantics and read-only-mode boundary, examples, execute warning, external-ACP-agent boundary, and the explicit "trust is not a sandbox" statement.
+- [x] **Fix:** tick this section in `ISSUES.md` as phases land; keep the built-in `ee` grant docs aligned.
+- [x] **Validation:** targeted tests only, quiet mode:
   - `cargo test --quiet -p ee-mcp trust`
   - `cargo test --quiet -p ee-cli --features agents mcp_trust`
   - `cargo test --quiet -p ee-cli --features agents agent_mcp`
@@ -146,7 +146,7 @@ Phases:
   - `cargo test --quiet -p ee-agent-orchestrator policy`
   - `cargo clippy --quiet -p ee-mcp -p ee-cli -p ee-agent-orchestrator --all-targets -- -D warnings`
   - `cargo fmt --all -- --check`
-- [ ] **Acceptance:**
+- [x] **Acceptance:**
   - `ee do agent trust mcp grant --server atlas --yolo` pins every advertised tool; Write-mode calls run with no prompts/denials; Ask/Plan run no external tools.
   - `ee do agent trust mcp grant --server atlas --yolo --read query_graph` keeps whole-server trust in Write mode and runs `query_graph` in Ask/Plan.
   - `--read`/`--create`/`--write`/`--delete` pins work in Write mode and stay denied in Ask/Plan.

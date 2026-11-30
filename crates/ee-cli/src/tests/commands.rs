@@ -462,6 +462,115 @@ fn cli_utility_commands_live_under_do() {
     ));
 
     let cli = crate::Cli::try_parse_from([
+        "ee", "do", "agent", "trust", "mcp", "tools", "--server", "atlas", "--json",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Agent {
+                command: crate::AgentCommands::Trust {
+                    command: crate::AgentTrustCommands::Mcp {
+                        command: crate::McpTrustCommands::Tools { server, json }
+                    }
+                }
+            }
+        }) if server == "atlas" && json
+    ));
+
+    let cli = crate::Cli::try_parse_from([
+        "ee",
+        "do",
+        "agent",
+        "trust",
+        "mcp",
+        "grant",
+        "--server",
+        "atlas",
+        "--read",
+        "query_graph",
+        "--create",
+        "save_note",
+        "--write",
+        "edit_note",
+        "--delete",
+        "forget_note",
+        "--execute-tool",
+        "run_command",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Agent {
+                command: crate::AgentCommands::Trust {
+                    command: crate::AgentTrustCommands::Mcp {
+                        command: crate::McpTrustCommands::Grant {
+                            server,
+                            read,
+                            create,
+                            write,
+                            delete,
+                            execute_tool,
+                            ..
+                        }
+                    }
+                }
+            }
+        }) if server == "atlas"
+            && read == vec!["query_graph"]
+            && create == vec!["save_note"]
+            && write == vec!["edit_note"]
+            && delete == vec!["forget_note"]
+            && execute_tool == vec!["run_command"]
+    ));
+
+    let cli = crate::Cli::try_parse_from([
+        "ee",
+        "do",
+        "agent",
+        "trust",
+        "mcp",
+        "grant",
+        "--server",
+        "atlas",
+        "--yolo",
+        "--read",
+        "query_graph",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Agent {
+                command: crate::AgentCommands::Trust {
+                    command: crate::AgentTrustCommands::Mcp {
+                        command: crate::McpTrustCommands::Grant { yolo, read, .. }
+                    }
+                }
+            }
+        }) if yolo && read == vec!["query_graph"]
+    ));
+
+    assert!(
+        crate::Cli::try_parse_from([
+            "ee",
+            "do",
+            "agent",
+            "trust",
+            "mcp",
+            "grant",
+            "--server",
+            "atlas",
+            "--yolo",
+            "--write",
+            "save_note",
+        ])
+        .is_err(),
+        "--yolo cannot be combined with tier flags"
+    );
+
+    let cli = crate::Cli::try_parse_from([
         "ee",
         "do",
         "agent",

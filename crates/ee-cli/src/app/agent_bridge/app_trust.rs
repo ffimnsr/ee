@@ -514,7 +514,7 @@ impl App {
     /// Effective pinned MCP server grants. A missing or malformed store, or an
     /// undecided/untrusted workspace, yields `None`; the evaluator then falls
     /// back to the normal per-tool approval path.
-    pub(super) fn effective_mcp_server_trust(&self) -> Option<crate::policy::McpServerTrust> {
+    pub(crate) fn effective_mcp_server_trust(&self) -> Option<crate::policy::McpServerTrust> {
         if !self.workspace_trusted() {
             return None;
         }

@@ -32,6 +32,8 @@ pub(crate) mod lsp_edits;
 pub(crate) mod mandatory_confirm;
 pub(crate) mod mcp_exec_trust;
 pub(crate) mod mcp_trust;
+#[cfg(feature = "agents")]
+pub(crate) mod mcp_trust_forward;
 pub(crate) mod misc;
 pub(crate) mod modes;
 pub(crate) mod notifications;

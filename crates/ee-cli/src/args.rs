@@ -456,23 +456,53 @@ pub(crate) enum AgentTrustCommands {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum McpTrustCommands {
+    /// Discover one configured external MCP server's tools and schema digests
+    Tools {
+        /// MCP server id to inspect; required, no implicit default
+        #[arg(long, value_name = "SERVER")]
+        server: String,
+        /// Print machine-readable JSON (names, digests, annotations)
+        #[arg(long)]
+        json: bool,
+    },
     /// Grant trust for one MCP server's pinned tools
     Grant {
         /// MCP server id to trust; required, no implicit default
         #[arg(long, value_name = "SERVER")]
         server: String,
-        /// Transport to grant; defaults to both stdio and ACP for this server
+        /// Transport to grant; defaults to both stdio and ACP for the built-in
+        /// ee server. External servers infer their transport from config.
         #[arg(long, value_enum, default_value = "all")]
         transport: McpTrustTransport,
-        /// Also grant terminal execution (`ee_terminal_create`) for this server
+        /// Also grant terminal execution (`ee_terminal_create`) for the
+        /// built-in ee server. Rejected for external servers; use
+        /// --execute-tool or --yolo there.
         #[arg(long)]
         execute: bool,
-        /// Grant unrestricted terminal execution: any `ee_terminal_create`
-        /// command text, including pipes and redirects. Implies --execute;
-        /// runs in the terminal sandbox when its mode is not off, and still
-        /// respects read-only modes, explicit denies, and safeguards
-        #[arg(long)]
+        /// Whole-server trust for an external server. Pins every tool the
+        /// server advertises now as `any` (Write mode); --read refines exact
+        /// tools for Ask/Plan. Future tools never inherit trust. For the
+        /// built-in ee server this keeps its unrestricted-terminal meaning
+        #[arg(
+            long,
+            conflicts_with_all = ["create", "write", "delete", "execute_tool"]
+        )]
         yolo: bool,
+        /// External server: pin exact tool names as read (Ask/Plan/Write)
+        #[arg(long = "read", value_name = "TOOL")]
+        read: Vec<String>,
+        /// External server: pin exact tool names as write-create (Write mode)
+        #[arg(long = "create", value_name = "TOOL")]
+        create: Vec<String>,
+        /// External server: pin exact tool names as write-modify (Write mode)
+        #[arg(long = "write", value_name = "TOOL")]
+        write: Vec<String>,
+        /// External server: pin exact tool names as delete (Write mode)
+        #[arg(long = "delete", value_name = "TOOL")]
+        delete: Vec<String>,
+        /// External server: pin exact tool names as execute (Write mode)
+        #[arg(long = "execute-tool", value_name = "TOOL")]
+        execute_tool: Vec<String>,
     },
     /// Revoke trust for one MCP server
     Revoke {

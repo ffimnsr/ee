@@ -698,13 +698,43 @@ ee do agent trust mcp revoke --server ee
 ee do agent trust mcp revoke --server ee --execute
 ```
 
-`--server` is required for both grant and revoke: the command never infers a server or trusts every configured MCP server. `--transport all` (the default) means both stdio and ACP for the selected server. Only the built-in `ee` server has an application-owned pinned tool manifest; other server ids are rejected until they gain one. MCP server entries themselves are managed with `ee do agent mcp add|list|rm`.
+`--server` is required for both grant and revoke: the command never infers a server or trusts every configured MCP server. `--transport all` (the default) means both stdio and ACP for the built-in `ee` server; external servers infer their transport from config, and an explicit `--transport acp` or `--execute` is rejected for them. The built-in `ee` server uses its application-owned pinned tool manifest. Configured external `[mcp.servers]` entries are discovered first and pinned by exact advertised tool name, input-schema digest, and category over stdio or Streamable HTTP. MCP server entries themselves are managed with `ee do agent mcp add|list|rm`.
 
-The grant is host-local (`$XDG_STATE_HOME/ee/mcp-trust/`), bound to the canonical workspace identity, and inert unless the workspace trust decision is `trusted`. It covers every pinned read tool plus every workspace write tool in the stable `ee` manifest on the selected transport: edit tools, content-bearing file writes, filesystem create/copy/move/delete, and workspace-memory mutations. Content writes still obey the workspace write safety maxima, and built-in safeguards still deny protected paths, path escapes, secret-store writes, and catastrophic deletion. External-network tools are never included; outbound network access keeps its dedicated approval path. New tools or schema changes require a new grant; cross-transport and cross-workspace calls still prompt. Approval prompts for eligible MCP operations offer `Trust MCP server (pinned tools)` with the same preview/confirmation step as `Allow always`. After the grant persists, covered tools dispatch without a per-tool prompt (the status names the workspace or server grant that authorized it) until the grant is revoked or workspace trust is withdrawn.
+The grant is host-local (`$XDG_STATE_HOME/ee/mcp-trust/`), bound to the canonical workspace identity, and inert unless the workspace trust decision is `trusted`. For the built-in server it covers every pinned read tool plus every workspace write tool in the stable `ee` manifest on the selected transport: edit tools, content-bearing file writes, filesystem create/copy/move/delete, and workspace-memory mutations. Content writes still obey the workspace write safety maxima, and built-in safeguards still deny protected paths, path escapes, secret-store writes, and catastrophic deletion. External-network tools are never included; outbound network access keeps its dedicated approval path. New tools or schema changes require a new grant; cross-transport and cross-workspace calls still prompt. Approval prompts for eligible MCP operations offer `Trust MCP server (pinned tools)` with the same preview/confirmation step as `Allow always`. After the grant persists, covered tools dispatch without a per-tool prompt (the status names the workspace or server grant that authorized it) until the grant is revoked or workspace trust is withdrawn.
+
+External servers are discovered before granting so pins use the exact advertised names and schemas:
+
+```sh
+# Inspect exact names, schema digests, and display-only annotations
+# (readOnlyHint, destructiveHint, idempotentHint, openWorldHint)
+ee do agent trust mcp tools --server atlas
+ee do agent trust mcp tools --server atlas --json
+
+# Whole-server trust: every tool advertised now, Write mode only
+ee do agent trust mcp grant --server atlas --yolo
+
+# Whole-server trust plus Ask/Plan reads for selected tools
+ee do agent trust mcp grant --server atlas --yolo \
+  --read query_graph --read search_content
+
+# Explicit tiers: exact names only, no globs or wildcards
+ee do agent trust mcp grant --server atlas \
+  --read query_graph --create save_note --write edit_note --delete forget_fact
+
+# Execute needs an explicit per-tool opt-in unless --yolo is used
+ee do agent trust mcp grant --server atlas --execute-tool run_command
+
+# Status and revoke variants
+ee do agent trust mcp status --server atlas
+ee do agent trust mcp revoke --server atlas
+ee do agent trust mcp revoke --server atlas --execute
+```
+
+External `--yolo` pins the exact advertised list as `any`; repeatable `--read` flags override those exact tools to `read`, and `--yolo` cannot be combined with `--create`/`--write`/`--delete`/`--execute-tool`. Ask/Plan run only the explicit `read` pins; `any` and the write tiers need Write mode, and `execute` needs both the explicit `--execute-tool` pin (or `--yolo`) and Write mode. Future tools, schema changes, and transport changes never inherit trust. `tools/list` annotations are display-only and never authorize a category. Streamable HTTP is supported with the existing header/secret resolver; deprecated HTTP+SSE and OAuth are not. MCP resources are not covered, and external ACP agents that spawn their own MCP servers remain outside ee's grant enforcement. Terminal execution for the built-in server remains the separate opt-in described below.
 
 Terminal execution is an opt-in on top of the pinned read/write server grant: use `ee do agent trust mcp grant --server ee --execute` or the `Trust MCP server + terminal (run commands)` approval option. `--execute` adds `ee_terminal_create` for validated argv commands only; shell wrappers and external cwd still prompt. `--yolo` additionally accepts arbitrary `ee_terminal_create` command text, including pipes, redirects, and shell wrappers; it implies `--execute` and is the MCP equivalent of the workspace yolo grant. Yolo commands still require a non-read-only agent mode, a workspace-contained cwd, and a ready terminal sandbox; with `[agents.terminal_sandbox].mode = "off"` they run unsandboxed, which the grant command warns about. Built-in safeguards, persistent command denies, and mandatory confirms still apply. The execute flags add terminal authority only: MCP writes come from the pinned server grant and keep their workspace write maxima, and other execute tools are not covered. Remove just the execute pin with `ee do agent trust mcp revoke --server ee --execute`; a full revoke drops the whole grant.
 
-This surface covers the built-in `ee` MCP server that ee hosts (stdio proxy and ACP-native routes). External `[mcp.servers]` entries are forwarded to agents and remain agent-owned; ee does not mediate their tool calls.
+This surface covers both the built-in `ee` MCP server that ee hosts (stdio proxy and ACP-native routes) and configured external stdio/Streamable HTTP servers that ee forwards to an ee-spawned agent. Trust is a pinned authority grant, not a sandbox: an external server process or endpoint stays outside ee's process boundary, so accept a grant only for a server you would run otherwise. Workspace trust is the outer gate, the store stays host-local, and permission rules, workspace scope, mandatory safeguards, and persistent denies still win. External ACP agents (opencode and similar) spawn and own their own MCP servers, so no ee grant applies there.
 
 ### OpenRouter root and rubber-duck models
 
