@@ -136,15 +136,25 @@ fn agents_reconnect_loads_persisted_session_and_replays_conversation() {
                     } if text == "first answer"
                 )
             })
+            // The host emits `ThreadCreated` (which flips the thread to Ready)
+            // and streams the load replay before the pane pumps the lifecycle
+            // reply. The persisted prompt is restored in that reply, so waiting
+            // for it here avoids breaking out of the loop too early.
+            && app.agents.threads[0].last_prompt.as_ref().is_some_and(|blocks| {
+                blocks.iter().any(|block| {
+                    matches!(block, ContentBlock::Text(text) if text.text == "hello agent")
+                })
+            })
         {
             break;
         }
         if Instant::now() > deadline {
             panic!(
-                "reconnect replay never applied; threads={} pending_sessions={} pending_replay={:?} fake_log={:?}",
+                "reconnect replay never applied; threads={} pending_sessions={} pending_replay={:?} last_prompt={:?} fake_log={:?}",
                 app.agents.threads.len(),
                 app.agents.pending_sessions.len(),
                 app.agents.pending_replay.keys().collect::<Vec<_>>(),
+                app.agents.threads.first().and_then(|thread| thread.last_prompt.clone()),
                 fake.agent().log(),
             );
         }
@@ -220,6 +230,9 @@ fn reconnect_collapses_replay_chunks_that_arrive_after_the_load_reply() {
                     } if text == "late answer"
                 )
             })
+            // The collapse happens when the pane pumps the load reply, after
+            // `ThreadCreated` may already have flipped the thread to Ready.
+            && app.agents.threads[0].collapsed_response_groups.contains(&1)
     });
 
     assert_eq!(
