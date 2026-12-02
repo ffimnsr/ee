@@ -259,3 +259,94 @@ Deferred boundaries:
 - ACP v2 per-command interception without an agent-process sandbox: ACP v2 has no client terminal methods, so the host cannot wrap an agent-owned command directly.
 - MCP terminal tools keep their own `ee do agent trust mcp grant --execute` route; no cross-route nesting.
 - Optional Linux cgroup v2 aggregate limits remain future work; current limits use inherited rlimits plus process-tree sampling. The plugin runtime now delegates breach policy and process-tree sampling to the shared `ee-sandbox` monitor while retaining its platform-specific raw samplers and Windows job objects.
+
+## Agent Mode Trust Unification and Minimal-Ceremony UX (2026-12-02)
+
+Goal: make the agent-mode trust surface productive by default instead of configured by ceremony. One decision the user already understands (trust this workspace) carries every application-owned, bounded authority automatically; the remaining real authority becomes one-time in-editor prompts with an "always for this workspace" option; the CLI collapses to a short power-user escape hatch. Target happy path: open a trusted repo, answer three one-time prompts, zero CLI commands and zero config keys, versus today's roughly four commands plus `[mcp.proxy]`/profile configuration before an agent is productive.
+
+Inputs (all verified in source on 2026-12-02): `crates/ee-cli/src/args.rs` L127-558 (three grant/revoke pairs under `AgentTrustCommands`), `crates/ee-cli/src/trust_cmd.rs` L8-115 (profile grants, 30-day expiry, bare `grant` selects all profiles), `crates/ee-cli/src/workspace_trust.rs` (decision + terminal/unrestricted grants), `crates/ee-cli/src/mcp_trust.rs` and `mcp_trust/cli.rs` (builtin/external grant paths, `--yolo` overloads), `crates/ee-cli/src/policy/store.rs` (rules store), `crates/ee-cli/src/app/agent_bridge/app_trust.rs` L494 (`App::workspace_trust_store()` returns `policy::TrustStore`, not `WorkspaceTrustStore`), `crates/ee-agent-orchestrator/src/provider_adapter/mod.rs` L504-527 (`mode_policy`), `crates/ee-cli/src/config/agents_settings.rs` (`DEFAULT_READ_ONLY_MODES`, `AgentProcessSandboxMode`, `TerminalSandboxMode`), `crates/ee-cli/src/entry.rs` L149-210 (parse path, setup twins), `crates/ee-cli/src/agent_sessions_cmd.rs` (prune only), `wiki/config.md` L118-122, `README.md` L613-720.
+
+Rules:
+
+- The workspace trust decision stays the outer gate; every auto-follow below activates only on an explicit recorded `trusted` decision and disappears when trust is withdrawn.
+- Auto-follow set is application-owned and bounded only: the safe-read profiles (`mcp_safe_read`, `git_readonly`, `terminal_readonly`), the built-in `ee` MCP manifest (reads in every mode, writes only in Write mode, digest-pinned), and `[mcp.proxy]` enabled by default. Repository configuration still cannot add authority.
+- Protected paths (`policy/paths.rs`), built-in safeguards, mandatory confirms, persistent/session deny precedence, the terminal sandbox default (`granted`), host-local owner-only stores, and fail-closed behavior are unchanged. Auto-follow adds no new authority: it is the same allowlist the profiles granted, minus the opt-in step.
+- External MCP server pins stay explicit per server (third-party code): discovery (`tools`), exact tier pins, drift invalidation.
+- Unrestricted terminal execution stays an explicit opt-in, renamed `--unrestricted` everywhere; external whole-server MCP grants rename `--yolo` to `--all-tools`. One flag, one meaning.
+- The in-editor approval prompt becomes the primary grant UI: `Allow once` / `Always for this workspace` / `Deny`. "Always" writes the same host-local stores the CLI wrote; no second trust vocabulary in the UI.
+- Non-interactive runs never prompt and fail closed exactly as today; CLI grants remain for scripts, CI, and pre-authorization.
+- External ACP agents still own their tool calls; an ee MCP gateway remains out of scope.
+
+Proposed CLI after unification:
+
+```sh
+# Whole picture; bare invocation is status plus guidance
+ee do trust
+
+# The one decision that carries the safe defaults
+ee do trust workspace grant        # also --unrestricted for explicit yolo authority
+ee do trust workspace revoke
+
+# Real authority, power-user path
+ee do trust terminal grant           # prompt-free simple terminal execution
+ee do trust terminal revoke
+
+# External servers only (builtin ee needs no grant)
+ee do trust mcp tools --server <id>
+ee do trust mcp grant --server <id> --read x --create y --write z --delete w --execute-tool e
+ee do trust mcp grant --server <id> --all-tools
+ee do trust mcp revoke --server <id>
+```
+
+Phases:
+
+### Phase P0 — Contract, one docs page, and dead pointers
+
+- [ ] **Problem:** `wiki/commands.md` documents zero agent/trust commands; the trust story is split across `README.md` L613-720 (four sections), `wiki/config.md`, and `wiki/opencode-agent.md`. Three user-facing pointers are dead: `mcp_trust/cli.rs` L171 tells users to run `ee tools manifest` (no such command exists), `wiki/config.md` L120 claims `ee do trust status` is an alias (no `Trust` variant in `DoCommands`), and the `ee do agent sessions` help says "Inspect or prune" while only `Prune` exists.
+- [ ] **Fix:** add one wiki page "Agent trust model" with the layered picture (workspace trust → what auto-follows → what stays explicit → runtime checks: policy, safeguards, sandbox); short pointers from README and `commands.md` replace the duplicated prose. Fix the three dead pointers; document the state-dir fallback chain (`XDG_STATE_HOME` → `dirs::state_dir()` → `data_local_dir`).
+- [ ] **Acceptance:** no doc or help text names a command clap cannot parse; `commands.md` gains the agent/trust section.
+
+### Phase P1 — Unified status and guidance
+
+- [ ] **Problem:** no single status exists; users must know and run `trust workspace status` and `trust mcp status` separately and guess what is effective.
+- [ ] **Fix:** make bare `ee do trust` print one picture: workspace decision, auto-followed authority, terminal grants, MCP grants (built-in plus external with drift diagnostics), sandbox backend and mode, approval classifier, and the effective session mode; end with the next command to change each line. Keep `workspace status` and `mcp status` output as detailed views.
+- [ ] **Tests:** status output for fresh, trusted, drifted, and revoked states; secrets, env values, and header values absent; every named follow-up command parses.
+
+### Phase P2 — Minimal-ceremony defaults
+
+- [ ] **Problem:** the productive path requires `[mcp.proxy]` config, `ee do agent trust grant`, `ee do agent trust mcp grant --server ee`, and `ee do agent trust workspace grant --execute` before an agent stops prompting for routine work; the safe-read profiles are opt-in ceremony around application-owned bounded allowlists; bare `trust grant` silently grants all profiles.
+- [ ] **Fix:** on a `trusted` workspace decision, auto-enable the safe-read profiles and the built-in `ee` manifest (reads in Ask/Plan/Write, writes gated to Write mode, digest-pinned, safeguards unchanged); default `[mcp.proxy]` to enabled; delete the `trust grant`/`trust revoke` profile CLI pair; route the first native terminal request through one prompt (`once` / `always for this workspace` / `never`) whose `always` answer persists the existing `terminal_execution` grant; rename external `--yolo` to `--all-tools` and terminal `--yolo` to `--unrestricted`.
+- [ ] **Fix:** update `ee do agent setup` to end with a trust summary (workspace decision, what auto-followed, the one optional terminal prompt) so setup finishes productive.
+- [ ] **Tests:** untrusted or undecided workspace grants nothing; trusted auto-follows; workspace revoke withdraws every auto-follow; protected paths still prompt; safeguards and mandatory confirms still deny; external server grants unchanged; Ask/Plan still deny trusted writes and executes; the first-use prompt persists and revokes correctly; `--unrestricted` and `--all-tools` reject their old conflicting flag combinations; CHANGELOG records the behavior change.
+
+### Phase P3 — Store and naming consolidation
+
+- [ ] **Problem:** three host-local stores per workspace (`trust/`, `workspace-trust/`, `mcp-trust/`, schema versions 2/3/3) with overlapping rule families, plus the internal collision where `App::workspace_trust_store()` returns `policy::TrustStore` (the rules store) while `workspace_trust::WorkspaceTrustStore` is the decision store — the same naming drift that confuses users, inside the codebase.
+- [ ] **Fix:** consolidate into one `trust/` directory with one workspace identity and clearly separated sections (decision, rules, MCP grants), one schema line; rename the accessor to `rules_trust_store()`; one-time migration from the three legacy paths, then remove the legacy loaders (no compatibility shims, per the upgrade policy).
+- [ ] **Tests:** migration from v2/v3 legacy documents; legacy paths gone after migration; owner-only file modes preserved; workspace identity mismatch rejected; store round-trips.
+
+### Phase P4 — Command-tree unification
+
+- [ ] **Problem:** duplicated entry points and split homes: `ee do agent setup` and `ee do config setup agent` both dispatch `cmd_config_setup_agent`; scripted MCP lives under `ee do agent mcp` while its interactive twin lives under `ee do config setup mcp`; `serve` and `serve-mcp` duplicate `--allow-root`, `--permission-mode`, `--audit-log`, `--session-log-dir`; trust sits under `agent` although the workspace decision is not agent-specific.
+- [ ] **Fix:** move trust to top-level `ee do trust` (making the currently dead doc alias real); keep interactive wizards only under `config setup` with `ee do agent setup` as a printed alias; keep scripted MCP under `ee do agent mcp`; give `serve` and `serve-mcp` one shared help template that states the difference (editor control vs MCP-driver control plane); add `ee do agent sessions list` or correct the help to prune only.
+- [ ] **Tests:** clap tree snapshot; dispatch parity for every moved or aliased command; completions regenerate; no doc references the removed path without its alias.
+
+### Phase P5 — Mode and permission vocabulary
+
+- [ ] **Problem:** five axes never documented against each other: ACP session modes `ask`/`plan`/`write`, headless `--permission-mode ask|rules|deny`, `agents.read_only_modes` (default `ask`/`plan`), orchestrator `ApprovalMode` Ask/Never, and `EE_APPROVAL_CLASSIFIER` off/auto.
+- [ ] **Fix:** one mapping table in the trust-model page plus one line in each help text; state that the classifier is an approval shortcut inside a mode, not a mode.
+- [ ] **Acceptance:** each axis documented once with its effect on reads, writes, execute, and delegates; no axis redefined elsewhere.
+
+Acceptance:
+
+- Opening a trusted workspace and answering three one-time prompts makes an agent productive with zero CLI commands and zero config edits.
+- `ee do trust` alone answers "what is the agent allowed to do here and why".
+- Auto-followed authority is application-owned and bounded only; external MCP pins and unrestricted terminal remain explicit opt-ins.
+- Protected paths, safeguards, mandatory confirms, deny precedence, sandbox defaults, host-local owner-only stores, and fail-closed non-interactive behavior are unchanged and covered by tests.
+- Every touched code file stays below 1,000 LOC; targeted suites (`scripts/run-ee-cli-touched-tests.sh`, orchestrator policy tests) and full-package manual gates pass.
+
+Deferred boundaries:
+
+- An ee MCP gateway that could enforce grants for external ACP agents' own MCP servers; out of scope as in the external MCP trust section.
+- Headless `--permission-mode` value renaming (ask/rules/deny) to match session modes; keep values, document mapping, revisit only with a major version.
+- A graphical trust dashboard in the TUI; `ee do trust` text output is the initial surface.
