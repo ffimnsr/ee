@@ -82,7 +82,6 @@ use crate::runtime_cmd::{
 };
 use crate::schema_cmd::{cmd_completions, cmd_schema_check, cmd_schema_generate, cmd_validate};
 use crate::secrets_cmd::cmd_secrets;
-use crate::trust_cmd::{cmd_agent_trust_grant, cmd_agent_trust_revoke};
 
 #[derive(Debug, Clone)]
 pub(crate) struct StartupLaunch {
@@ -200,8 +199,6 @@ pub fn run_cli() -> io::Result<()> {
                 },
                 DoCommands::Agent { command: AgentCommands::Shell } => {}
                 DoCommands::Agent { command: AgentCommands::Trust { command } } => match command {
-                    AgentTrustCommands::Grant { profiles } => cmd_agent_trust_grant(&profiles)?,
-                    AgentTrustCommands::Revoke { profiles } => cmd_agent_trust_revoke(&profiles)?,
                     AgentTrustCommands::Workspace { command } => run_workspace_trust(command)?,
                     AgentTrustCommands::Mcp { command } => run_mcp_trust(command)?,
                 },
@@ -397,6 +394,7 @@ pub fn run_cli() -> io::Result<()> {
                 },
                 DoCommands::Completions { shell, install } => cmd_completions(shell, install),
                 DoCommands::Secrets { command } => cmd_secrets(command),
+                DoCommands::Trust { command: _ } => crate::trust_status_cmd::cmd_trust_overview()?,
             }
             if !launch_agent_shell {
                 return Ok(());
@@ -459,8 +457,8 @@ pub fn run_cli() -> io::Result<()> {
 
 fn run_workspace_trust(command: WorkspaceTrustCommands) -> io::Result<()> {
     match command {
-        WorkspaceTrustCommands::Grant { execute, yolo } => {
-            workspace_trust::cmd_trust_grant(execute, yolo)
+        WorkspaceTrustCommands::Grant { execute, unrestricted } => {
+            workspace_trust::cmd_trust_grant(execute, unrestricted)
         }
         WorkspaceTrustCommands::Revoke { execute } => workspace_trust::cmd_trust_revoke(execute),
         WorkspaceTrustCommands::Status => workspace_trust::cmd_trust_status(),
@@ -476,7 +474,8 @@ fn run_mcp_trust(command: McpTrustCommands) -> io::Result<()> {
             server,
             transport,
             execute,
-            yolo,
+            unrestricted,
+            all_tools,
             read,
             create,
             write,
@@ -486,7 +485,8 @@ fn run_mcp_trust(command: McpTrustCommands) -> io::Result<()> {
             server: &server,
             transport,
             execute,
-            yolo,
+            unrestricted,
+            all_tools,
             read: &read,
             create: &create,
             write: &write,

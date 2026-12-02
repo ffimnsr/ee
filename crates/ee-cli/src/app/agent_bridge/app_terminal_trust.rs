@@ -7,11 +7,14 @@
 //! agent-owned command permissions (the agent runs those itself), or to
 //! commands whose validated identity leaves the primary workspace.
 
+use ee_agent_host::AgentError;
 use ee_agent_protocol::CreateTerminalRequest;
 
 use super::super::*;
+use super::ActionLogEntry;
+use crate::policy::TrustStoreError;
 
-use super::approval::ApprovalKind;
+use super::approval::{ApprovalChoice, ApprovalKind};
 use super::prompt::ApprovalPrompt;
 use crate::policy::{
     CommandInvocation, is_bare_executable, is_shell_wrapper, terminal_operand_stays_in_workspace,
@@ -211,6 +214,40 @@ impl App {
 
     /// Host-local terminal execution opt-in for the primary workspace. Any
     /// missing, malformed, or untrusted decision fails closed.
+    /// Persists the simple terminal-execution opt-in chosen from the
+    /// first-use approval option onto the workspace trust document.
+    pub(super) fn persist_workspace_terminal_execution(&mut self) -> Result<(), TrustStoreError> {
+        let store =
+            self.workspace_terminal_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
+        store.set_terminal_execution(true)?;
+        self.reload_workspace_trust_store()?;
+        self.agents.action_log.push(ActionLogEntry::TrustRuleMutation {
+            rule_id: None,
+            action: "workspace-terminal-grant".into(),
+            source: "approval-workspace-terminal".into(),
+        });
+        Ok(())
+    }
+
+    /// Resolves the first-use workspace terminal opt-in: persist the grant on
+    /// the workspace trust document, then dispatch the original request once.
+    pub(super) fn resolve_workspace_terminal_choice(&mut self, mut prompt: ApprovalPrompt) {
+        if let Err(error) = self.persist_workspace_terminal_execution() {
+            self.release_prompt_write_lease(&mut prompt);
+            let _ = prompt.reply.send(Err(AgentError::PermissionDenied {
+                reason: format!("workspace terminal trust unavailable: {error}"),
+            }));
+            if let Some(thread) = prompt.thread_index
+                && let Some(thread) = self.agents.threads.get_mut(thread)
+            {
+                thread.push_system("approval denied");
+            }
+            return;
+        }
+        self.backend.status_message = Some(String::from("workspace terminal execution granted"));
+        self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
+    }
+
     pub(crate) fn workspace_terminal_execution_granted(&self) -> bool {
         self.workspace_terminal_trust_store()
             .and_then(|store| store.terminal_execution().ok())

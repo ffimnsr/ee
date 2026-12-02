@@ -121,6 +121,11 @@ pub(crate) enum DoCommands {
         #[command(subcommand)]
         command: SecretsCommands,
     },
+    /// Print the unified agent trust picture for the current workspace
+    Trust {
+        #[command(subcommand)]
+        command: Option<TrustCommands>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -194,7 +199,7 @@ pub(crate) enum AgentCommands {
         #[command(subcommand)]
         command: HarnessCommands,
     },
-    /// Inspect or prune durable agent session history
+    /// Prune durable agent session history
     Sessions {
         #[command(subcommand)]
         command: AgentSessionsCommands,
@@ -440,18 +445,6 @@ pub(crate) enum AgentTrustCommands {
         #[command(subcommand)]
         command: McpTrustCommands,
     },
-    /// Grant all built-in trust profiles, or only profiles named with --profile
-    Grant {
-        /// Built-in host-local profile to grant; repeat to grant multiple profiles
-        #[arg(long = "profile", value_enum)]
-        profiles: Vec<AgentTrustProfile>,
-    },
-    /// Revoke one or more built-in host-local trust profiles
-    Revoke {
-        /// Built-in host-local profile to revoke; repeat to revoke multiple profiles
-        #[arg(long = "profile", value_enum, required = true)]
-        profiles: Vec<AgentTrustProfile>,
-    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -479,15 +472,19 @@ pub(crate) enum McpTrustCommands {
         /// --execute-tool or --yolo there.
         #[arg(long)]
         execute: bool,
-        /// Whole-server trust for an external server. Pins every tool the
-        /// server advertises now as `any` (Write mode); --read refines exact
-        /// tools for Ask/Plan. Future tools never inherit trust. For the
-        /// built-in ee server this keeps its unrestricted-terminal meaning
+        /// Built-in ee server only: also grant unrestricted terminal
+        /// execution (`ee_terminal_create` accepts arbitrary command text).
+        /// Rejected for external servers; use --all-tools there
+        #[arg(long)]
+        unrestricted: bool,
+        /// External server only: pin every tool the server advertises now as
+        /// `any` (Write mode); --read refines exact tools for Ask/Plan.
+        /// Future tools never inherit trust
         #[arg(
-            long,
+            long = "all-tools",
             conflicts_with_all = ["create", "write", "delete", "execute_tool"]
         )]
-        yolo: bool,
+        all_tools: bool,
         /// External server: pin exact tool names as read (Ask/Plan/Write)
         #[arg(long = "read", value_name = "TOOL")]
         read: Vec<String>,
@@ -532,6 +529,14 @@ pub(crate) enum McpTrustTransport {
     All,
 }
 
+/// `ee do trust` subcommands. Bare `ee do trust` prints the unified status.
+#[derive(Debug, Subcommand)]
+pub(crate) enum TrustCommands {
+    /// Print the unified trust status across workspace, terminal, profile,
+    /// and MCP server stores
+    Status,
+}
+
 /// Workspace trust decision for the current directory.
 #[derive(Debug, Subcommand)]
 pub(crate) enum WorkspaceTrustCommands {
@@ -545,7 +550,7 @@ pub(crate) enum WorkspaceTrustCommands {
         /// trusted; commands still respect read-only agent modes, explicit
         /// denies, mandatory confirms, safeguards, and the terminal sandbox
         #[arg(long)]
-        yolo: bool,
+        unrestricted: bool,
     },
     /// Record the current workspace as untrusted and block its secret references
     Revoke {
@@ -555,37 +560,6 @@ pub(crate) enum WorkspaceTrustCommands {
     },
     /// Print the recorded workspace trust decision
     Status,
-}
-
-/// Application-owned trust profiles exposed by the CLI. Project configuration
-/// cannot add values to this enum or grant their authority.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum AgentTrustProfile {
-    /// Bounded ee MCP read tools on stdio and ACP routes
-    #[value(name = "mcp_safe_read")]
-    McpSafeRead,
-    /// Exact workspace-root Git read commands
-    #[value(name = "git_readonly")]
-    GitReadonly,
-    /// Bounded workspace-root terminal inspection commands
-    #[value(name = "terminal_readonly")]
-    TerminalReadonly,
-}
-
-pub(crate) const ALL_AGENT_TRUST_PROFILES: &[AgentTrustProfile] = &[
-    AgentTrustProfile::McpSafeRead,
-    AgentTrustProfile::GitReadonly,
-    AgentTrustProfile::TerminalReadonly,
-];
-
-impl AgentTrustProfile {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::McpSafeRead => "mcp_safe_read",
-            Self::GitReadonly => "git_readonly",
-            Self::TerminalReadonly => "terminal_readonly",
-        }
-    }
 }
 
 #[derive(Debug, Subcommand)]

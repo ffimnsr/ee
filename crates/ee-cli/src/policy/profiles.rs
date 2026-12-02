@@ -17,6 +17,10 @@
 
 use std::time::Duration;
 
+use super::{
+    McpReadProfileRule, ProfileRule, TrustEffect, TrustRule, TrustRuleScope, WorkspaceIdentity,
+};
+
 /// Version of the application-owned profile registry.
 pub(crate) const PROFILE_REGISTRY_VERSION: u64 = 4;
 
@@ -88,6 +92,43 @@ pub(crate) fn mcp_read_profile_matches(profile: &str, tool: &str) -> bool {
 /// Whether `profile` identifies an application-owned MCP read profile.
 pub(crate) fn is_known_mcp_read_profile(profile: &str) -> bool {
     profile == EE_MCP_SAFE_READ_PROFILE
+}
+
+/// Auto-follow rules for a `trusted` workspace decision: the same
+/// application-owned safe-read bundles the old profile CLI granted, minus
+/// the opt-in step. Rules are non-expiring and unbudgeted, so the trust
+/// document gate drops them automatically whenever the workspace decision
+/// is not `trusted` — withdrawal follows the decision with no separate
+/// store write, expiry, or revoke command.
+pub(crate) fn auto_follow_rules(workspace: WorkspaceIdentity) -> Vec<TrustRule> {
+    let scope = TrustRuleScope { workspace, agent: None, expires_at: None, max_uses: None };
+    let mut rules = Vec::with_capacity(4);
+    for (id, transport_identity) in [
+        ("auto_follow_mcp_read_stdio", "stdio:ee --mcp-proxy"),
+        ("auto_follow_mcp_read_acp", "acp:ee"),
+    ] {
+        rules.push(TrustRule::McpReadProfile(McpReadProfileRule {
+            id: id.to_string(),
+            effect: TrustEffect::Allow,
+            scope: scope.clone(),
+            server: "ee".to_string(),
+            transport_identity: transport_identity.to_string(),
+            tool_schema_version: EE_MCP_SAFE_READ_TOOL_SCHEMA_VERSION,
+            profile: EE_MCP_SAFE_READ_PROFILE.to_string(),
+        }));
+    }
+    for (id, profile) in [
+        ("auto_follow_git_readonly", "git_readonly"),
+        ("auto_follow_terminal_readonly", TERMINAL_READONLY_PROFILE),
+    ] {
+        rules.push(TrustRule::Profile(ProfileRule {
+            id: id.to_string(),
+            effect: TrustEffect::Allow,
+            scope: scope.clone(),
+            profile: profile.to_string(),
+        }));
+    }
+    rules
 }
 
 /// Whether `profile` is the built-in workspace-trusted read-only allowlist.

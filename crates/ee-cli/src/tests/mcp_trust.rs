@@ -618,6 +618,9 @@ mod e2e {
         }));
         assert!(grant.tools.len() > 3, "pinned reads must be included too");
 
+        // From here the session runs write-mode: a pinned server grant covers
+        // writes only outside the read-only modes (default ask/plan).
+        app.config.agents.read_only_modes.clear();
         // A different action id and argument set still matches the server grant.
         seed_code_action(&mut app, "act_2", &target_text, "beta-edited", 2);
         proxy_send(&mut stream, 2, action_frame(&target_text, "act_2"));
@@ -785,6 +788,9 @@ mod e2e {
             );
         }
 
+        // From here the session runs write-mode: the stored server grant
+        // covers writes only outside the read-only modes (default ask/plan).
+        app.config.agents.read_only_modes.clear();
         // Content writes and edits stay prompt-free on a different path.
         let second = temp.path().join("write-2.txt");
         fs::write(&second, "old").unwrap();
@@ -993,5 +999,68 @@ mod e2e {
 
         app.shutdown_agents();
         assert!(app.agents.usage_ledger.is_empty(), "usage rows die with the sessions");
+    }
+
+    #[test]
+    fn trusted_workspace_auto_follows_the_builtin_ee_manifest() {
+        let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
+        open_pane_and_wait_ready(&mut app);
+        let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+        let _cwd_restore = CurrentDirGuard::capture();
+        std::env::set_current_dir(temp.path()).unwrap();
+        let state_dir = temp.path().join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+        app.agents.test_trust_store_base = Some(state_dir.clone());
+        WorkspaceTrustStore::at(&state_dir, temp.path())
+            .unwrap()
+            .set_decision(WorkspaceTrustDecision::Trusted)
+            .unwrap();
+        // No stored MCP grant at all: the trusted decision itself carries
+        // the built-in manifest, and grant consumption needs a non-read-only
+        // session.
+        assert!(McpTrustStore::at(&state_dir, temp.path()).unwrap().load().unwrap().is_empty());
+        app.config.agents.read_only_modes.clear();
+
+        let target = temp.path().join("auto-follow.txt");
+        fs::write(&target, "alpha\n").unwrap();
+        let target_text = target.display().to_string();
+        seed_code_action(&mut app, "act_1", &target_text, "alpha-edited", 1);
+        let mut stream = connect_proxy(&app);
+        proxy_send(&mut stream, 1, action_frame(&target_text, "act_1"));
+        wait_until(&mut app, "auto-follow write applied", |_app| {
+            fs::read_to_string(&target).map(|text| text.contains("alpha-edited")).unwrap_or(false)
+        });
+        let reply = proxy_recv(&mut stream);
+        assert!(reply["result"]["value"].is_object(), "structured success: {reply}");
+        // Auto-follow never persists: the store stays empty.
+        assert!(McpTrustStore::at(&state_dir, temp.path()).unwrap().load().unwrap().is_empty());
+
+        // Withdrawing the workspace decision makes the auto-follow inert and
+        // the same request prompts again.
+        WorkspaceTrustStore::at(&state_dir, temp.path())
+            .unwrap()
+            .set_decision(WorkspaceTrustDecision::Untrusted)
+            .unwrap();
+        let target2 = temp.path().join("auto-follow-2.txt");
+        fs::write(&target2, "beta\n").unwrap();
+        let target2_text = target2.display().to_string();
+        seed_code_action(&mut app, "act_2", &target2_text, "beta-edited", 1);
+        proxy_send(&mut stream, 2, action_frame(&target2_text, "act_2"));
+        wait_until(&mut app, "untrusted workspace prompts again", |app| {
+            !app.agents.approvals.is_empty()
+        });
+        assert!(
+            app.agents
+                .approvals
+                .front()
+                .unwrap()
+                .options
+                .iter()
+                .all(|(_, choice)| *choice != ApprovalChoice::AllowServer),
+            "untrusted workspace must not offer server trust"
+        );
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        let reply = proxy_recv(&mut stream);
+        assert!(reply["result"]["error"].is_object(), "denied: {reply}");
     }
 }

@@ -513,11 +513,28 @@ impl App {
         let safeguard = self.built_in_safeguard_for_prompt(&prompt);
         self.attach_always_allows(&mut prompt, &operation);
         self.attach_persistent_deny(&mut prompt, &operation);
+        // First-use workspace terminal opt-in: one prompt can carry every
+        // future simple command in a trusted, non-read-only session.
+        if prompt.mcp.is_none()
+            && matches!(prompt.kind, ApprovalKind::TerminalCreate { .. })
+            && self.workspace_trusted()
+            && !self.workspace_terminal_execution_granted()
+            && self.terminal_auto_gates_allow(&prompt.session_id, &prompt)
+        {
+            prompt.options.push((
+                super::approval::WORKSPACE_TERMINAL_EXEC_LABEL.to_string(),
+                ApprovalChoice::AllowWorkspaceTerminal,
+            ));
+        }
         let trusted_write = self.trusted_write_eligible(&prompt);
         let workspace_execute = self.terminal_execution_trust_eligible(&prompt);
         let workspace_execute_unrestricted =
             workspace_execute && self.workspace_terminal_unrestricted_granted();
-        let server_trust_allowed = self.server_trust_prompt_eligible(&prompt);
+        // Server grants — stored or auto-followed — are consumed only in a
+        // non-read-only session; the flag arms the primary evaluator and the
+        // fallback block applies the same predicate.
+        let server_trust_allowed = self.server_trust_prompt_eligible(&prompt)
+            && self.session_mode_permits_server_grant(&session_id);
         let mut decision = self.evaluate_operation_with_safeguard(
             &operation,
             &session_id,
@@ -561,7 +578,10 @@ impl App {
         // mutations: the primary evaluation keeps the native identity so
         // existing write/session/deny rules still match. When that evaluation
         // falls through to a prompt, the MCP identity behind the same request
-        // may still be covered by a server grant.
+        // may still be covered by a server grant. Read-only modes
+        // (`agents.read_only_modes`, default ask/plan) keep every write and
+        // terminal grant explicit, so a pinned grant — stored or
+        // auto-followed — is consumed only in a non-read-only session.
         if matches!(decision.outcome, TrustOutcome::Confirm)
             && matches!(
                 decision.reason,
@@ -579,6 +599,7 @@ impl App {
                     | ApprovalKind::TerminalCreate { .. }
             )
             && server_trust_allowed
+            && self.session_mode_permits_server_grant(&session_id)
             && let Some(invocation) = prompt.mcp.as_ref()
         {
             let server_operation = invocation.to_operation();
@@ -780,6 +801,7 @@ impl App {
                     | ApprovalChoice::AllowAlwaysPrefix(_)
                     | ApprovalChoice::AllowServer
                     | ApprovalChoice::AllowServerExecution
+                    | ApprovalChoice::AllowWorkspaceTerminal
             )
         });
         prompt.allow_candidates.clear();

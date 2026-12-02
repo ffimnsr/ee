@@ -95,8 +95,9 @@ pub(crate) use paths::is_protected_relative_path;
 pub(crate) use profiles::{
     CuratedProfile, EE_MCP_SAFE_READ_PROFILE, EE_MCP_SAFE_READ_TOOL_SCHEMA_VERSION,
     PROFILE_REGISTRY_VERSION, PROFILES, ProfileArgPolicy, ProfileEntry, ProfileMatch,
-    SAFE_READ_PROFILE, TERMINAL_READONLY_PROFILE, is_known_mcp_read_profile, is_known_profile,
-    is_safe_read_profile, match_profile_candidates, match_profile_entry, mcp_read_profile_matches,
+    SAFE_READ_PROFILE, TERMINAL_READONLY_PROFILE, auto_follow_rules, is_known_mcp_read_profile,
+    is_known_profile, is_safe_read_profile, match_profile_candidates, match_profile_entry,
+    mcp_read_profile_matches,
 };
 #[allow(unused_imports)]
 pub(crate) use rules::{

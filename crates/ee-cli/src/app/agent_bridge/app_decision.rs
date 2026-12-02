@@ -130,6 +130,10 @@ impl App {
             self.resolve_server_trust_choice(prompt);
             return;
         }
+        if matches!(choice, ApprovalChoice::AllowWorkspaceTerminal) {
+            self.resolve_workspace_terminal_choice(prompt);
+            return;
+        }
 
         if matches!(prompt.kind, ApprovalKind::WorkspaceMemoryApproval { .. }) {
             let approved = choice == ApprovalChoice::AllowOnce;
@@ -501,19 +505,26 @@ impl App {
     }
 
     /// Whether an MCP-originated prompt may consume a pinned server grant.
-    /// Content-bearing writes keep the same application safety maxima as the
-    /// workspace-trusted built-in write allow; oversized requests fall back to
+    /// Content-bearing writes keep the same application safety maxima and
+    /// canonical in-workspace targets as the workspace-trusted built-in write
+    /// allow; protected, external, and oversized requests fall back to
     /// per-operation approval.
     pub(super) fn server_trust_prompt_eligible(&self, prompt: &ApprovalPrompt) -> bool {
         if prompt.mcp.is_none() {
             return false;
         }
         match &prompt.kind {
-            ApprovalKind::Write { content, .. } => content.len() as u64 <= MAX_WRITE_FILE_BYTES,
+            ApprovalKind::Write { path, content, .. } => {
+                self.canonical_primary_write_target(path).is_some()
+                    && content.len() as u64 <= MAX_WRITE_FILE_BYTES
+            }
             ApprovalKind::WriteBatch { writes, .. } => {
                 !writes.is_empty()
                     && writes.len() as u64 <= MAX_WRITE_FILES
-                    && writes.iter().all(|write| write.content.len() as u64 <= MAX_WRITE_FILE_BYTES)
+                    && writes.iter().all(|write| {
+                        self.canonical_primary_write_target(&write.path).is_some()
+                            && write.content.len() as u64 <= MAX_WRITE_FILE_BYTES
+                    })
                     && writes.iter().map(|write| write.content.len() as u64).sum::<u64>()
                         <= MAX_WRITE_TOTAL_BYTES
             }
@@ -602,6 +613,18 @@ impl App {
             return true;
         };
         !self.config.agents.read_only_modes.contains(&mode)
+    }
+
+    /// Fail-closed mode gate for consuming a pinned server grant: unlike the
+    /// built-in trusted-write allow (where a mode-less agent backend still
+    /// decides), a session with no advertised mode is treated as read-only so
+    /// grants never dispatch before the mode is known.
+    pub(super) fn session_mode_permits_server_grant(&self, session_id: &str) -> bool {
+        if self.config.agents.read_only_modes.is_empty() {
+            return true;
+        }
+        self.prompt_mode_id(session_id)
+            .is_some_and(|mode| !self.config.agents.read_only_modes.contains(&mode))
     }
 
     /// Advertised agent mode for the prompting session, falling back to the

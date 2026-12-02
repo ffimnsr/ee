@@ -16,6 +16,12 @@ use crate::policy::TrustRule;
 /// host-local workspace trust store, are workspace-wide (no agent binding),
 /// and are offered only while the workspace trust decision is `trusted`.
 pub(crate) const ALWAYS_ALLOW_LABEL: &str = "Allow always";
+
+/// First-use native terminal opt-in: persists the simple terminal-execution
+/// grant on the workspace trust document, offered only while the workspace
+/// trust decision is `trusted` and the session is not read-only.
+pub(crate) const WORKSPACE_TERMINAL_EXEC_LABEL: &str =
+    "Always: terminal commands in this workspace";
 /// One-click trust for a pinned MCP server manifest, offered only on MCP write
 /// prompts while the workspace trust decision is `trusted`.
 pub(crate) const TRUST_MCP_SERVER_LABEL: &str = "Trust MCP server (pinned tools)";
@@ -258,6 +264,9 @@ pub(crate) enum ApprovalChoice {
     /// Preview and persist the explicit terminal-execution opt-in for the
     /// invoking MCP server transport.
     AllowServerExecution,
+    /// Persist the simple terminal-execution opt-in on the workspace trust
+    /// document, then dispatch the original native request once.
+    AllowWorkspaceTerminal,
     /// Preview and persist a narrow host-local deny rule before denying.
     DenyPersistent,
 }
@@ -273,6 +282,7 @@ impl ApprovalChoice {
             ApprovalChoice::AllowAlwaysPrefix(_) => "Allow always (token prefix)",
             ApprovalChoice::AllowServer => TRUST_MCP_SERVER_LABEL,
             ApprovalChoice::AllowServerExecution => TRUST_MCP_SERVER_EXEC_LABEL,
+            ApprovalChoice::AllowWorkspaceTerminal => WORKSPACE_TERMINAL_EXEC_LABEL,
             ApprovalChoice::DenyPersistent => "Deny for this workspace",
         }
     }
@@ -286,6 +296,7 @@ impl ApprovalChoice {
                 | ApprovalChoice::AllowAlwaysPrefix(_)
                 | ApprovalChoice::AllowServer
                 | ApprovalChoice::AllowServerExecution
+                | ApprovalChoice::AllowWorkspaceTerminal
         )
     }
 }
@@ -351,6 +362,7 @@ pub(super) fn session_decision(choice: ApprovalChoice) -> Option<SessionChoice> 
         | ApprovalChoice::AllowAlwaysPrefix(_)
         | ApprovalChoice::AllowServer
         | ApprovalChoice::AllowServerExecution
+        | ApprovalChoice::AllowWorkspaceTerminal
         | ApprovalChoice::DenyPersistent => None,
         ApprovalChoice::AllowSession => Some(SessionChoice::Allow),
         ApprovalChoice::DenySession => Some(SessionChoice::Deny),

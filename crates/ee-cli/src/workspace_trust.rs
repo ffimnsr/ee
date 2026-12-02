@@ -370,8 +370,13 @@ pub(crate) fn workspace_root_for_cli() -> io::Result<PathBuf> {
     Ok(crate::config::find_git_root(&cwd).unwrap_or(cwd))
 }
 
-pub(crate) fn cmd_trust_grant(execute: bool, yolo: bool) -> io::Result<()> {
-    set_current_workspace_decision(WorkspaceTrustDecision::Trusted, execute, yolo, "granted")
+pub(crate) fn cmd_trust_grant(execute: bool, unrestricted: bool) -> io::Result<()> {
+    set_current_workspace_decision(
+        WorkspaceTrustDecision::Trusted,
+        execute,
+        unrestricted,
+        "granted",
+    )
 }
 
 pub(crate) fn cmd_trust_revoke(execute: bool) -> io::Result<()> {
@@ -398,13 +403,13 @@ pub(crate) fn cmd_trust_revoke(execute: bool) -> io::Result<()> {
 fn set_current_workspace_decision(
     decision: WorkspaceTrustDecision,
     execute: bool,
-    yolo: bool,
+    unrestricted: bool,
     verb: &str,
 ) -> io::Result<()> {
     let workspace = workspace_root_for_cli()?;
     let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
     store.set_decision(decision).map_err(io::Error::other)?;
-    if yolo {
+    if unrestricted {
         store.grant_terminal_execution_unrestricted().map_err(io::Error::other)?;
     } else if execute {
         store.set_terminal_execution(true).map_err(io::Error::other)?;
@@ -427,9 +432,9 @@ fn set_current_workspace_decision(
         );
     }
     if unrestricted {
-        crate::trust_notice::print_yolo_sandbox_notice("native ACP v1 terminal");
+        crate::trust_notice::print_unrestricted_sandbox_notice("native ACP v1 terminal");
         println!(
-            "--yolo covers native ACP v1 terminal only; MCP terminal tools and ACP v2 command permissions keep their own routes"
+            "--unrestricted covers native ACP v1 terminal only; MCP terminal tools and ACP v2 command permissions keep their own routes"
         );
     }
     Ok(())

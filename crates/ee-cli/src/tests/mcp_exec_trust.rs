@@ -76,6 +76,10 @@ fn terminal_execution_opt_in_is_separate_and_persists() {
     });
     let _ = proxy_recv(&mut stream);
 
+    // From here the session runs write-mode: the execute pin dispatches only
+    // outside the read-only modes (default ask/plan).
+    app.config.agents.read_only_modes.clear();
+
     // A different command and argument set dispatches without a prompt.
     proxy_send(&mut stream, 2, terminal_frame("git", json!(["stash", "pop"])));
     wait_until(&mut app, "second terminal auto-dispatched", |app| {

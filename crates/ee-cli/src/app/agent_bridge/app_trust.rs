@@ -12,11 +12,10 @@ use crate::policy::{
     FilesystemOperationKind, NetworkMethodClass, NetworkScheme, OperationIdentity, PolicyInput,
     SafeguardCategory, SafeguardMatch, TERMINAL_READONLY_PROFILE, TransportKind, TrustCategory,
     TrustDecision, TrustEffect, TrustOperation, TrustOutcome, TrustRule, TrustStore,
-    TrustStoreDocument, TrustStoreError, WorkspaceIdentity, evaluate, inspect_path_escape,
-    inspect_protected_state_path, inspect_special_file, inspect_terminal_command,
-    is_protected_relative_path, is_safe_read_profile, match_profile_candidates,
-    parse_terminal_command, resolve_command_cwd, split_terminal_policy_command,
-    validate_command_tokens,
+    WorkspaceIdentity, evaluate, inspect_path_escape, inspect_protected_state_path,
+    inspect_special_file, inspect_terminal_command, is_protected_relative_path,
+    is_safe_read_profile, match_profile_candidates, parse_terminal_command, resolve_command_cwd,
+    split_terminal_policy_command, validate_command_tokens,
 };
 
 use super::app_search::paths_equivalent;
@@ -523,6 +522,13 @@ impl App {
                 .mcp_trust_store()
                 .and_then(|store| store.load().ok())
                 .unwrap_or_else(crate::policy::McpServerTrust::empty);
+            // Auto-follow: a trusted workspace covers the built-in ee
+            // manifest on both transports; a stored grant on the same
+            // transport wins over the synthetic one.
+            let trust = super::app_auto_follow::merge_builtin_auto_follow(
+                &trust,
+                self.primary_workspace_identity(),
+            );
             self.agents.mcp_server_trust.replace(Some(trust));
         }
         self.agents.mcp_server_trust.borrow().clone()
@@ -556,58 +562,6 @@ impl App {
     /// wrong-identity decisions fail closed.
     pub(crate) fn workspace_trusted(&self) -> bool {
         self.workspace_secret_ref_policy() == crate::secrets::resolve::WorkspaceRefPolicy::Resolve
-    }
-
-    /// Drops always-allow rules (no expiry, no use budget) when the workspace
-    /// trust decision is not `trusted`, so revocation fails closed for
-    /// existing rules as well as new candidates.
-    fn gated_trust_document(&self, mut document: TrustStoreDocument) -> TrustStoreDocument {
-        if self.workspace_trusted() {
-            return document;
-        }
-        document.rules.retain(|rule| {
-            !(rule.effect() == crate::policy::TrustEffect::Allow
-                && rule.scope().expires_at.is_none()
-                && rule.scope().max_uses.is_none())
-        });
-        document
-    }
-
-    fn empty_trust_document(&self, workspace: WorkspaceIdentity) -> TrustStoreDocument {
-        TrustStoreDocument {
-            workspace,
-            workspace_enabled: false,
-            rules: Vec::new(),
-            tool_defaults: Vec::new(),
-            category_defaults: Vec::new(),
-            global_default: crate::policy::FallbackEffect::Confirm,
-        }
-    }
-
-    pub(super) fn effective_trust_document(
-        &self,
-        workspace: WorkspaceIdentity,
-    ) -> TrustStoreDocument {
-        if self.agents.trust_policy.borrow().is_none() {
-            let document = self
-                .workspace_trust_store()
-                .map(|store| self.gated_trust_document(store.effective_at(self.trust_clock.now())))
-                .unwrap_or_else(|| self.empty_trust_document(workspace));
-            self.agents.trust_policy.replace(Some(document));
-        }
-        self.agents
-            .trust_policy
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| self.empty_trust_document(workspace))
-    }
-
-    pub(crate) fn reload_workspace_trust_store(&self) -> Result<(), TrustStoreError> {
-        let store = self.workspace_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
-        let document = self.gated_trust_document(store.load_at(self.trust_clock.now())?);
-        self.agents.trust_policy.replace(Some(document));
-        self.reload_mcp_server_trust();
-        Ok(())
     }
 
     /// Canonical workspace identity for the primary (working-directory)
@@ -995,6 +949,9 @@ impl App {
     /// Legacy narrow read rules remain audit-only, preserving prompt-free read
     /// behavior unless users explicitly opt into this profile.
     pub(super) fn mcp_read_profile_enforced(&self) -> bool {
+        if self.workspace_trusted() {
+            return true;
+        }
         self.workspace_trust_store().is_some_and(|store| {
             store
                 .effective_at(self.trust_clock.now())

@@ -122,8 +122,8 @@ mod terminal;
 mod text;
 #[allow(dead_code)]
 mod theme;
-mod trust_cmd;
 mod trust_notice;
+mod trust_status_cmd;
 #[allow(dead_code)]
 mod ui;
 pub mod vlf_bench_support;
@@ -139,10 +139,10 @@ pub use entry::run_cli as run;
 
 #[cfg(test)]
 pub(crate) use args::{
-    ALL_AGENT_TRUST_PROFILES, AgentCommands, AgentMcpCommands, AgentSessionsCommands,
-    AgentTrustCommands, AgentTrustProfile, Cli, Commands, ConfigCommands, DoCommands, FileCommands,
-    HarnessCommands, HarnessModeArg, LanguageCommands, McpTrustCommands, McpTrustTransport,
-    PluginCommands, RuntimeCommands, SecretsCommands, WorkspaceTrustCommands,
+    AgentCommands, AgentMcpCommands, AgentSessionsCommands, AgentTrustCommands, Cli, Commands,
+    ConfigCommands, DoCommands, FileCommands, HarnessCommands, HarnessModeArg, LanguageCommands,
+    McpTrustCommands, McpTrustTransport, PluginCommands, RuntimeCommands, SecretsCommands,
+    WorkspaceTrustCommands,
 };
 #[cfg(test)]
 pub(crate) use doctor::doctor_report;
@@ -155,7 +155,5 @@ pub(crate) use runtime_cmd::{
     EffectiveRuntimeLanguageRow, render_runtime_languages_report, render_runtime_report,
     runtime_report_exit_code,
 };
-#[cfg(test)]
-pub(crate) use trust_cmd::{grant_agent_trust_profiles_at, revoke_agent_trust_profiles_at};
 #[cfg(test)]
 pub(crate) use ui::ui;

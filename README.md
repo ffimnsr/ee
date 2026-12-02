@@ -612,32 +612,24 @@ Every `PlannedContextItem` records source, source-local canonical id, freshness 
 
 ### Workspace agent trust
 
-Enable ee proxy when agent supports MCP:
+The ee MCP proxy is enabled by default with agents mode; set
+`[mcp.proxy] enabled = false` to opt out.
 
-```toml
-[mcp.proxy]
-enabled = true
-```
+A `trusted` workspace decision now carries the application-owned safe-read
+authority automatically: the `mcp_safe_read`, `git_readonly`, and
+`terminal_readonly` bundles (`ee_*` safe-read tools on stdio and ACP routes,
+exact workspace-root Git read commands, and direct `pwd`/`ls`/`cat <one
+workspace file>` inspection) plus the built-in `ee` MCP manifest (reads in
+every mode, writes only when the session is not read-only). The profile CLI
+pair was removed: the auto-follow rules are effective-only, never persisted,
+and disappear with the decision. Explicit rules, safeguards, protected paths,
+and mandatory confirms still win, and agents should still prefer
+`ee_list_directory`, `ee_read_text_file`, and `ee_search_*` when available.
 
-Then, from workspace root, grant every built-in safe profile:
-
-```sh
-ee do agent trust grant
-```
-
-Or select built-in profiles explicitly:
-
-```sh
-ee do agent trust grant --profile mcp_safe_read
-ee do agent trust grant --profile terminal_readonly
-ee do agent trust revoke --profile terminal_readonly
-```
-
-Repeat `--profile` to select several. Profile names are application-owned; config cannot add commands or tools. Trust writes only host-local state under `$XDG_STATE_HOME/ee/trust/`, bound to canonical workspace identity. It never reads authority from `.ee.toml`, global config, or agent-provided files.
-
-Grant covers `ee_*` safe-read tools on both stdio and ACP routes, exact workspace-root Git invocations (`git status`, `git diff`, `git log`, `git show`, and `git branch --show-current`), plus direct `pwd`, `ls`, `ls -a`, `ls -l`, `ls -la`, `ls -al`, and `cat <one workspace file>`. `cat` accepts only one relative regular file outside protected paths; flags, multiple paths, secret-like files, external paths, and symlink escapes still prompt. Shell wrappers, other Git arguments, writes, and VCS mutations still prompt. Agents should prefer `ee_list_directory`, `ee_read_text_file`, and `ee_search_*` when available.
-
-A `trusted` workspace decision also auto-allows the application-owned `safe_read` allowlist on the built-in ACP terminal, covering bounded read-only inspection commands (listing, reading, hashing, searching, read-only Git, and language toolchain version probes). The list includes the exact `mk lf` task only: `mk run`, `mk secrets`, `mk watch`, `-c` config overrides, and forwarded trailing arguments still prompt. Built-in safeguards run before this allowlist, so shell-parse failures and special-file mutations stay denied even on a trusted workspace.
+The full layered trust model — which grant lives in which host-local store,
+what always wins over a grant, and the sandbox defaults — is documented once
+in [`wiki/agent-trust.md`](wiki/agent-trust.md); `ee do trust` prints the
+whole picture for the current workspace.
 
 ### Workspace terminal execution trust
 
@@ -645,22 +637,44 @@ Plain workspace trust never authorizes arbitrary command execution. To let an ag
 
 ```sh
 cd /path/to/workspace
-ee do agent trust workspace grant --execute   # simple terminal execution
-ee do agent trust workspace grant --yolo      # unrestricted terminal execution
-ee do agent trust workspace revoke --execute  # remove either terminal opt-in
+ee do agent trust workspace grant --execute      # simple terminal execution
+ee do agent trust workspace grant --unrestricted  # unrestricted terminal execution
+ee do agent trust workspace revoke --execute     # remove either terminal opt-in
 ee do agent trust workspace status
 ```
 
+The first native terminal request in a trusted, non-read-only session also
+prompts once with `Always: terminal commands in this workspace`; answering
+it persists the simple terminal opt-in on the same host-local document.
 
-The opt-in is stored on the same owner-only, host-local workspace trust document (`$XDG_STATE_HOME/ee/workspace-trust/`) and is inert unless the workspace decision is `trusted`. Revoking workspace trust clears it. It applies only to native ACP v1 `terminal/create`: a command is auto-spawned without `--yolo` only when it normalizes to a simple executable + argv (no shell syntax, shell wrappers, or leading environment assignments), the executable is a bare `PATH` name, the canonical cwd stays inside the primary workspace root, every path-like argv operand resolves inside the primary workspace root, the agent mode is not in `agents.read_only_modes` (default `ask`/`plan`), and no loader/path environment override is requested. Extra workspace roots, external directories, external or traversal operands, explicit-path executables, ambiguous option-embedded paths (`--out=/tmp/x`, `-I/usr/include`), protected paths, built-in safeguards, persistent command denies, and mandatory-confirm rules still prompt or deny.
+The opt-in is stored on the same owner-only, host-local workspace trust
+document and is inert unless the workspace decision is `trusted`; revoking
+workspace trust clears it. `--execute` auto-spawns only simple executable +
+argv commands with a bare `PATH` name, a canonical cwd and path-like
+operands inside the primary workspace root, a non-read-only agent mode
+(`agents.read_only_modes`, default `ask`/`plan`), and no loader/path
+environment override; a leading `cd <absolute workspace directory> &&` is
+normalized for eligibility. `--unrestricted` relaxes only the command-shape checks:
+any native ACP v1 terminal text auto-runs behind built-in safeguards,
+persistent/session denies, mandatory confirms, and the terminal sandbox.
+With `[agents.terminal_sandbox].mode = "off"`, yolo commands run
+unsandboxed; do not combine the two unless you accept arbitrary command
+execution with your account.
 
-A leading `cd <absolute workspace directory> &&` is normalized for eligibility, so an agent can enter a subdirectory without falling back to prompts. Only the remainder must parse as a simple command, and the `cd` target must canonicalize inside the primary workspace; the host still executes the original command line.
+Neither grant is a sandbox by itself: accepted commands run with your user
+account. It does not cover MCP `ee_terminal_create` (use
+`ee do agent trust mcp grant --server ee --execute` for validated argv or
+`--unrestricted` for arbitrary text) or ACP v2 agent-owned command permissions.
+Exact eligibility rules and the full command-shape conditions are documented
+in [`wiki/agent-trust.md`](wiki/agent-trust.md).
 
-`--yolo` relaxes the command-shape checks: any native ACP v1 terminal command text, including pipes, redirects, globs, and shell wrappers, auto-runs when the workspace is trusted, the agent mode is not in `agents.read_only_modes`, and the request does not originate from MCP. This is a substantial authority increase. Built-in safeguards, persistent/session denies, and mandatory confirms still run first, and auto-run commands still go through the OS terminal sandbox whenever `[agents.terminal_sandbox].mode` is not `off`. With `mode = "off"`, `--yolo` commands run unsandboxed; do not combine the two unless you accept arbitrary command execution with your account. `--yolo` never covers MCP `ee_terminal_create` or ACP v2 agent-owned command permissions.
-
-Neither grant is a sandbox by itself: accepted commands run with your user account and can reach anything that account can reach. Operand containment is best-effort lexical/canonical validation of path-like argv tokens; it cannot constrain what an accepted program (an interpreter, build tool, or network client) does internally. It does not cover MCP `ee_terminal_create` (use `ee do agent trust mcp grant --server ee --execute` for validated argv or `--yolo` for arbitrary text) or ACP v2 agent-owned command permissions (the agent runs those itself, so ee keeps the curated `safe_read` reply there).
-
-Built-in orchestrator agents (`ee-agent-opencode` and `ee-agent-openrouter`) can also use the opt-in approval classifier (`EE_APPROVAL_CLASSIFIER=auto`). When the classifier returns `low` risk, ee auto-dispatches the call without a prompt only if the workspace is trusted, the agent mode is not read-only, the request is not a mandatory confirm, and the request is not from another agent. Classifier-approved terminal commands are forced through the OS sandbox; a missing sandbox backend falls back to the prompt. The classifier never overrides safeguards, persistent denies, or `ask`/`plan` modes.
+Built-in orchestrator agents (`ee-agent-opencode` and
+`ee-agent-openrouter`) can also use the opt-in approval classifier
+(`EE_APPROVAL_CLASSIFIER=auto`): a `low`-risk verdict auto-dispatches one
+call only on a trusted workspace in a non-read-only mode, with
+classifier-approved terminal commands forced through the OS sandbox. The
+classifier never overrides safeguards, persistent denies, or `ask`/`plan`
+modes.
 
 ### Workspace terminal sandbox
 
@@ -678,11 +692,25 @@ write_paths = []
 wall_seconds = 1800
 ```
 
-The baseline profile reads broadly, writes only inside the workspace plus granted paths and a per-command temp directory, keeps workspace `.git` read-only, masks host `/run` and IPC sockets, and denies network unless `network = "allow"`. Sandbox `HOME` points at the per-command temp directory so tools cannot write host config; host `CARGO_HOME` and `RUSTUP_HOME` are forwarded read-only when present so Rust toolchains stay usable. Sandboxed commands use a fresh per-command process (not the reusable persistent shell) so mounts and temp state cannot leak across calls. Missing, setuid, or unusable bwrap and missing `sandbox-exec` fall back to the approval prompt, or deny with `on_unavailable = "deny"`; there is no silent unsandboxed run. `ee do agent trust workspace status` and `ee do doctor` report backend capability and effective policy.
+The baseline profile reads broadly, writes only inside the workspace plus
+granted paths and a per-command temp directory, keeps workspace `.git`
+read-only, masks host `/run` and IPC sockets, and denies network unless
+`network = "allow"`. Missing, setuid, or unusable `bwrap` and missing
+`sandbox-exec` fall back to the approval prompt, or deny with
+`on_unavailable = "deny"`; there is no silent unsandboxed run. `ee do agent
+trust workspace status` and `ee do doctor` report backend capability and
+effective policy.
 
-For ACP v2, enable `[agents.sandbox] mode = "workspace-write"` to confine the agent subprocess itself: writes are limited to the workspace, granted agent state/cache directories, and its temp directory, while network remains available for model calls. ACP v2 commands the agent runs itself inherit that filesystem containment, but they are not network-contained. If the backend probe fails, the agent starts without containment with a warning and v2 permissions remain on the curated `safe_read`/ask path; no containment claim is made. Without this opt-in, ACP v2 command permissions remain on the curated `safe_read`/ask path with no OS containment claim.
+For ACP v2, enable `[agents.sandbox] mode = "workspace-write"` to confine
+the agent subprocess itself (filesystem containment only; network stays
+available for model calls). Without this opt-in, ACP v2 command permissions
+remain on the curated `safe_read`/ask path with no OS containment claim.
 
-The sandbox is terminal/agent-process scoped, not an account boundary. It does not cover language servers, proc macros, tasks, plugins, the regular terminal, or commands you run later. Kernel/OS bugs and over-broad grants remain; use narrow write paths and deny network by default. See `ee do doctor` for Ubuntu 23.10+ AppArmor guidance when unprivileged user namespaces are blocked.
+The sandbox is terminal/agent-process scoped, not an account boundary. It
+does not cover language servers, proc macros, tasks, plugins, the regular
+terminal, or commands you run later. Per-command process details,
+`HOME`/`CARGO_HOME` forwarding, Ubuntu AppArmor guidance, and scope
+boundaries are documented in [`wiki/agent-trust.md`](wiki/agent-trust.md).
 
 ### MCP server trust
 
@@ -692,15 +720,21 @@ One explicit trust decision can cover the pinned tool surface of the built-in `e
 ee do agent trust mcp grant --server ee
 ee do agent trust mcp grant --server ee --transport stdio
 ee do agent trust mcp grant --server ee --execute
-ee do agent trust mcp grant --server ee --yolo
+ee do agent trust mcp grant --server ee --unrestricted
 ee do agent trust mcp status
 ee do agent trust mcp revoke --server ee
 ee do agent trust mcp revoke --server ee --execute
 ```
 
-`--server` is required for both grant and revoke: the command never infers a server or trusts every configured MCP server. `--transport all` (the default) means both stdio and ACP for the built-in `ee` server; external servers infer their transport from config, and an explicit `--transport acp` or `--execute` is rejected for them. The built-in `ee` server uses its application-owned pinned tool manifest. Configured external `[mcp.servers]` entries are discovered first and pinned by exact advertised tool name, input-schema digest, and category over stdio or Streamable HTTP. MCP server entries themselves are managed with `ee do agent mcp add|list|rm`.
-
-The grant is host-local (`$XDG_STATE_HOME/ee/mcp-trust/`), bound to the canonical workspace identity, and inert unless the workspace trust decision is `trusted`. For the built-in server it covers every pinned read tool plus every workspace write tool in the stable `ee` manifest on the selected transport: edit tools, content-bearing file writes, filesystem create/copy/move/delete, and workspace-memory mutations. Content writes still obey the workspace write safety maxima, and built-in safeguards still deny protected paths, path escapes, secret-store writes, and catastrophic deletion. External-network tools are never included; outbound network access keeps its dedicated approval path. New tools or schema changes require a new grant; cross-transport and cross-workspace calls still prompt. Approval prompts for eligible MCP operations offer `Trust MCP server (pinned tools)` with the same preview/confirmation step as `Allow always`. After the grant persists, covered tools dispatch without a per-tool prompt (the status names the workspace or server grant that authorized it) until the grant is revoked or workspace trust is withdrawn.
+`--server` is required for both grant and revoke: the command never infers a
+server or trusts every configured MCP server. `--transport all` (the
+default) means both stdio and ACP for the built-in `ee` server; external
+servers infer their transport from config, and an explicit `--transport acp`
+or `--execute` is rejected for them. For the built-in server the grant covers
+every pinned read tool plus every workspace write tool in the stable `ee`
+manifest on the selected transport, subject to workspace write safety maxima
+and built-in safeguards. The built-in tool inventory is documented in
+[`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 External servers are discovered before granting so pins use the exact advertised names and schemas:
 
@@ -711,17 +745,17 @@ ee do agent trust mcp tools --server atlas
 ee do agent trust mcp tools --server atlas --json
 
 # Whole-server trust: every tool advertised now, Write mode only
-ee do agent trust mcp grant --server atlas --yolo
+ee do agent trust mcp grant --server atlas --all-tools
 
 # Whole-server trust plus Ask/Plan reads for selected tools
-ee do agent trust mcp grant --server atlas --yolo \
+ee do agent trust mcp grant --server atlas --all-tools \
   --read query_graph --read search_content
 
 # Explicit tiers: exact names only, no globs or wildcards
 ee do agent trust mcp grant --server atlas \
   --read query_graph --create save_note --write edit_note --delete forget_fact
 
-# Execute needs an explicit per-tool opt-in unless --yolo is used
+# Execute needs an explicit per-tool opt-in unless --all-tools is used
 ee do agent trust mcp grant --server atlas --execute-tool run_command
 
 # Status and revoke variants
@@ -730,11 +764,18 @@ ee do agent trust mcp revoke --server atlas
 ee do agent trust mcp revoke --server atlas --execute
 ```
 
-External `--yolo` pins the exact advertised list as `any`; repeatable `--read` flags override those exact tools to `read`, and `--yolo` cannot be combined with `--create`/`--write`/`--delete`/`--execute-tool`. Ask/Plan run only the explicit `read` pins; `any` and the write tiers need Write mode, and `execute` needs both the explicit `--execute-tool` pin (or `--yolo`) and Write mode. Future tools, schema changes, and transport changes never inherit trust. `tools/list` annotations are display-only and never authorize a category. Streamable HTTP is supported with the existing header/secret resolver; deprecated HTTP+SSE and OAuth are not. MCP resources are not covered, and external ACP agents that spawn their own MCP servers remain outside ee's grant enforcement. Terminal execution for the built-in server remains the separate opt-in described below.
+Terminal execution is an opt-in on top of the pinned server grant:
+`--execute` adds `ee_terminal_create` for validated argv commands only, and
+`--unrestricted` additionally accepts arbitrary `ee_terminal_create`
+command text (it implies `--execute`). Remove just the execute pin with
+`ee do agent trust mcp revoke --server ee --execute`; a full revoke drops
+the whole grant.
 
-Terminal execution is an opt-in on top of the pinned read/write server grant: use `ee do agent trust mcp grant --server ee --execute` or the `Trust MCP server + terminal (run commands)` approval option. `--execute` adds `ee_terminal_create` for validated argv commands only; shell wrappers and external cwd still prompt. `--yolo` additionally accepts arbitrary `ee_terminal_create` command text, including pipes, redirects, and shell wrappers; it implies `--execute` and is the MCP equivalent of the workspace yolo grant. Yolo commands still require a non-read-only agent mode, a workspace-contained cwd, and a ready terminal sandbox; with `[agents.terminal_sandbox].mode = "off"` they run unsandboxed, which the grant command warns about. Built-in safeguards, persistent command denies, and mandatory confirms still apply. The execute flags add terminal authority only: MCP writes come from the pinned server grant and keep their workspace write maxima, and other execute tools are not covered. Remove just the execute pin with `ee do agent trust mcp revoke --server ee --execute`; a full revoke drops the whole grant.
-
-This surface covers both the built-in `ee` MCP server that ee hosts (stdio proxy and ACP-native routes) and configured external stdio/Streamable HTTP servers that ee forwards to an ee-spawned agent. Trust is a pinned authority grant, not a sandbox: an external server process or endpoint stays outside ee's process boundary, so accept a grant only for a server you would run otherwise. Workspace trust is the outer gate, the store stays host-local, and permission rules, workspace scope, mandatory safeguards, and persistent denies still win. External ACP agents (opencode and similar) spawn and own their own MCP servers, so no ee grant applies there.
+Tier semantics, drift invalidation, the store layout, and the full threat
+model (trust is a pinned authority grant, not a sandbox; workspace trust is
+the outer gate; permission rules and mandatory safeguards still win;
+external ACP agents stay out of scope) are documented once in
+[`wiki/agent-trust.md`](wiki/agent-trust.md).
 
 ### OpenRouter root and rubber-duck models
 

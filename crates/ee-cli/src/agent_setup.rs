@@ -50,7 +50,44 @@ pub(crate) fn run(user: bool) -> Result<(), String> {
         SetupCandidate::Local(candidate) => setup_local_agent(candidate, scope, true)?,
         SetupCandidate::Registry(agent) => setup_registry_agent(agent, scope, true)?,
     };
-    setup_rubber_duck(&candidates, scope)
+    let result = setup_rubber_duck(&candidates, scope);
+    if result.is_ok() {
+        print_trust_summary();
+    }
+    result
+}
+
+/// Setup finishes with the trust picture so a fresh install is productive:
+/// the recorded workspace decision, what a trusted decision carries
+/// automatically, and the one command that shows the whole state.
+fn print_trust_summary() {
+    let Ok(workspace) = crate::workspace_trust::workspace_root_for_cli() else {
+        return;
+    };
+    let decision = crate::workspace_trust::WorkspaceTrustStore::default_for(&workspace)
+        .ok()
+        .and_then(|store| store.decision().ok())
+        .flatten();
+    let label = match decision {
+        Some(crate::workspace_trust::WorkspaceTrustDecision::Trusted) => "trusted",
+        Some(crate::workspace_trust::WorkspaceTrustDecision::Untrusted) => "untrusted",
+        None => "undecided",
+    };
+    println!();
+    println!("agent trust: workspace {label}");
+    if label == "trusted" {
+        println!("safe-read profiles and the built-in ee MCP manifest follow this decision");
+    } else {
+        println!(
+            "trust it with `ee do agent trust workspace grant` from {} to carry the",
+            workspace.display()
+        );
+        println!("built-in safe-read profiles and the ee MCP manifest automatically");
+    }
+    println!(
+        "terminal commands stay explicit: the first prompt offers `Always: terminal commands in this workspace`"
+    );
+    println!("whole picture: `ee do trust`");
 }
 
 fn collect_candidates() -> Result<Vec<SetupCandidate>, String> {

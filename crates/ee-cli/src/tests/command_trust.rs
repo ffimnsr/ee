@@ -818,4 +818,76 @@ mod e2e {
         assert!(killed.is_ok(), "cancellation works through the trusted path");
         app.shutdown_agents();
     }
+
+    #[test]
+    fn first_use_prompt_can_carry_workspace_terminal_execution() {
+        let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
+        open_pane_and_wait_ready(&mut app);
+        let state_dir = temp.path().join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+        app.agents.test_trust_store_base = Some(state_dir.clone());
+        let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+        let _cwd_restore = CurrentDirGuard::capture();
+        std::env::set_current_dir(temp.path()).unwrap();
+        crate::workspace_trust::WorkspaceTrustStore::at(&state_dir, temp.path())
+            .expect("workspace trust store")
+            .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+            .unwrap();
+        // The opt-in is offered only where the grant would work: a trusted,
+        // non-read-only session.
+        app.config.agents.read_only_modes.clear();
+
+        // First native terminal request prompts with the workspace opt-in.
+        let _reply1 =
+            app.queue_terminal_approval_for_test("s1", None, "git", &["stash"], &[], None);
+        wait_until(&mut app, "terminal approval queued", |app| !app.agents.approvals.is_empty());
+        let index = app
+            .agents
+            .approvals
+            .front()
+            .unwrap()
+            .options
+            .iter()
+            .position(|(_, choice)| *choice == ApprovalChoice::AllowWorkspaceTerminal)
+            .expect("first-use workspace terminal opt-in offered");
+        open_pane_and_select(&mut app, index);
+        wait_until(&mut app, "terminal spawned and grant persisted", |app| {
+            app.agents.terminals.tracked_count() == 1
+                && crate::workspace_trust::WorkspaceTrustStore::at(&state_dir, temp.path())
+                    .expect("workspace trust store")
+                    .terminal_execution()
+                    .unwrap()
+        });
+
+        // The grant carries every later simple command: no prompt.
+        let _reply2 = app.queue_terminal_approval_for_test("s1", None, "git", &["diff"], &[], None);
+        wait_until(&mut app, "second terminal auto-dispatched", |app| {
+            app.agents.terminals.tracked_count() == 2 && app.agents.approvals.is_empty()
+        });
+
+        // Revoking the terminal opt-in restores the prompt path.
+        crate::workspace_trust::WorkspaceTrustStore::at(&state_dir, temp.path())
+            .expect("workspace trust store")
+            .set_terminal_execution(false)
+            .unwrap();
+        app.reload_workspace_trust_store().unwrap();
+        // `git stash` sits outside every auto-follow allowlist, so the revoked
+        // grant leaves it on the prompt path.
+        let _reply3 =
+            app.queue_terminal_approval_for_test("s1", None, "git", &["stash"], &[], None);
+        wait_until(&mut app, "terminal prompts again after revoke", |app| {
+            !app.agents.approvals.is_empty()
+        });
+        assert!(
+            app.agents
+                .approvals
+                .front()
+                .unwrap()
+                .options
+                .iter()
+                .any(|(_, choice)| { matches!(choice, ApprovalChoice::AllowWorkspaceTerminal) }),
+            "revoking the grant restores both the prompt and its opt-in"
+        );
+        app.shutdown_agents();
+    }
 }

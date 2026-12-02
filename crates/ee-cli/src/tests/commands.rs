@@ -21,23 +21,14 @@ use crate::picker::PickerKind;
 use crate::tests::helpers::*;
 
 #[test]
-fn agent_trust_grant_persists_host_local_read_and_git_rules() {
-    let state = tempfile::tempdir().unwrap();
+fn auto_follow_rules_cover_every_safe_read_profile() {
     let workspace = tempfile::tempdir().unwrap();
-    let store = crate::policy::TrustStore::at(state.path(), workspace.path()).unwrap();
+    let identity = crate::policy::WorkspaceIdentity::from_canonical_root_bytes(
+        workspace.path().as_os_str().as_encoded_bytes(),
+    );
+    let rules = crate::policy::auto_follow_rules(identity);
 
-    let document = crate::grant_agent_trust_profiles_at(
-        &store,
-        crate::policy::clock::fixture_now(),
-        crate::ALL_AGENT_TRUST_PROFILES,
-    )
-    .unwrap();
-    assert!(document.workspace_enabled);
-    assert!(store.path().starts_with(state.path().join("trust")));
-    assert!(!store.path().starts_with(workspace.path()));
-
-    let read_rules = document
-        .rules
+    let read_rules = rules
         .iter()
         .filter_map(|rule| match rule {
             crate::policy::TrustRule::McpReadProfile(rule) => Some(rule),
@@ -54,74 +45,28 @@ fn agent_trust_grant_persists_host_local_read_and_git_rules() {
     }));
     for profile in ["git_readonly", crate::policy::TERMINAL_READONLY_PROFILE] {
         assert!(
-            document.rules.iter().any(|rule| {
+            rules.iter().any(|rule| {
                 matches!(rule, crate::policy::TrustRule::Profile(rule) if rule.profile == profile)
             }),
-            "missing {profile} grant"
+            "missing {profile} auto-follow rule"
         );
     }
 }
 
 #[test]
-fn agent_trust_profiles_are_selective_and_revocable() {
-    let state = tempfile::tempdir().unwrap();
+fn auto_follow_rules_withdraw_with_the_trust_gate() {
     let workspace = tempfile::tempdir().unwrap();
-    let store = crate::policy::TrustStore::at(state.path(), workspace.path()).unwrap();
-    let now = crate::policy::clock::fixture_now();
-
-    let terminal = crate::grant_agent_trust_profiles_at(
-        &store,
-        now,
-        &[crate::AgentTrustProfile::TerminalReadonly],
-    )
-    .unwrap();
-    assert!(terminal.workspace_enabled);
-    assert!(terminal.rules.iter().any(|rule| {
-        matches!(rule, crate::policy::TrustRule::Profile(rule)
-            if rule.profile == crate::policy::TERMINAL_READONLY_PROFILE)
-    }));
-    assert!(!terminal.rules.iter().any(|rule| {
-        matches!(rule, crate::policy::TrustRule::Profile(rule) if rule.profile == "git_readonly")
-    }));
-    assert!(
-        !terminal
-            .rules
-            .iter()
-            .any(|rule| matches!(rule, crate::policy::TrustRule::McpReadProfile(_)))
+    let identity = crate::policy::WorkspaceIdentity::from_canonical_root_bytes(
+        workspace.path().as_os_str().as_encoded_bytes(),
     );
-
-    assert_eq!(
-        crate::revoke_agent_trust_profiles_at(
-            &store,
-            now,
-            &[crate::AgentTrustProfile::TerminalReadonly],
-        )
-        .unwrap(),
-        1
-    );
-    let after_revoke = store.load_at(now).unwrap();
-    assert!(after_revoke.workspace_enabled, "revoke keeps the workspace gate for other rules");
-    assert!(after_revoke.rules.is_empty());
-
-    let mcp =
-        crate::grant_agent_trust_profiles_at(&store, now, &[crate::AgentTrustProfile::McpSafeRead])
-            .unwrap();
-    assert_eq!(
-        mcp.rules
-            .iter()
-            .filter(|rule| matches!(rule, crate::policy::TrustRule::McpReadProfile(_)))
-            .count(),
-        2
-    );
-    assert_eq!(
-        crate::revoke_agent_trust_profiles_at(
-            &store,
-            now,
-            &[crate::AgentTrustProfile::McpSafeRead],
-        )
-        .unwrap(),
-        2
-    );
+    // Auto-follow rules are exactly the shape the untrusted gate drops:
+    // Allow effect with no expiry and no use budget, so withdrawing the
+    // workspace decision removes them without a separate revoke command.
+    for rule in crate::policy::auto_follow_rules(identity) {
+        assert_eq!(rule.effect(), crate::policy::TrustEffect::Allow);
+        assert!(rule.scope().expires_at.is_none());
+        assert!(rule.scope().max_uses.is_none());
+    }
 }
 
 #[test]
@@ -383,69 +328,44 @@ fn cli_utility_commands_live_under_do() {
             && args.library_root.as_deref() == Some(std::path::Path::new("/tmp/lib"))
     ));
 
-    let cli = crate::Cli::try_parse_from(["ee", "do", "agent", "trust", "grant"]).unwrap();
-
-    assert!(matches!(
-        cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Agent {
-                command: crate::AgentCommands::Trust {
-                    command: crate::AgentTrustCommands::Grant { profiles }
-                }
-            }
-        }) if profiles.is_empty()
-    ));
+    // The profile grant/revoke CLI pair was removed: a trusted workspace
+    // auto-follows the safe-read profiles (see `ee do trust`).
+    assert!(crate::Cli::try_parse_from(["ee", "do", "agent", "trust", "grant"]).is_err());
+    assert!(
+        crate::Cli::try_parse_from([
+            "ee",
+            "do",
+            "agent",
+            "trust",
+            "grant",
+            "--profile",
+            "terminal_readonly",
+        ])
+        .is_err()
+    );
+    assert!(
+        crate::Cli::try_parse_from([
+            "ee",
+            "do",
+            "agent",
+            "trust",
+            "revoke",
+            "--profile",
+            "terminal_readonly",
+        ])
+        .is_err()
+    );
 
     let cli = crate::Cli::try_parse_from([
         "ee",
         "do",
         "agent",
         "trust",
+        "mcp",
         "grant",
-        "--profile",
-        "terminal_readonly",
-        "--profile",
-        "git_readonly",
-    ])
-    .unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Agent {
-                command: crate::AgentCommands::Trust {
-                    command: crate::AgentTrustCommands::Grant { profiles }
-                }
-            }
-        }) if profiles == vec![
-            crate::AgentTrustProfile::TerminalReadonly,
-            crate::AgentTrustProfile::GitReadonly,
-        ]
-    ));
-
-    let cli = crate::Cli::try_parse_from([
+        "--server",
         "ee",
-        "do",
-        "agent",
-        "trust",
-        "revoke",
-        "--profile",
-        "terminal_readonly",
-    ])
-    .unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Agent {
-                command: crate::AgentCommands::Trust {
-                    command: crate::AgentTrustCommands::Revoke { profiles }
-                }
-            }
-        }) if profiles == vec![crate::AgentTrustProfile::TerminalReadonly]
-    ));
-    assert!(crate::Cli::try_parse_from(["ee", "do", "agent", "trust", "revoke"]).is_err());
-
-    let cli = crate::Cli::try_parse_from([
-        "ee", "do", "agent", "trust", "mcp", "grant", "--server", "ee", "--yolo",
+        "--unrestricted",
     ])
     .unwrap();
     assert!(matches!(
@@ -454,7 +374,7 @@ fn cli_utility_commands_live_under_do() {
             command: crate::DoCommands::Agent {
                 command: crate::AgentCommands::Trust {
                     command: crate::AgentTrustCommands::Mcp {
-                        command: crate::McpTrustCommands::Grant { yolo: true, .. }
+                        command: crate::McpTrustCommands::Grant { unrestricted: true, .. }
                     }
                 }
             }
@@ -534,7 +454,7 @@ fn cli_utility_commands_live_under_do() {
         "grant",
         "--server",
         "atlas",
-        "--yolo",
+        "--all-tools",
         "--read",
         "query_graph",
     ])
@@ -545,11 +465,11 @@ fn cli_utility_commands_live_under_do() {
             command: crate::DoCommands::Agent {
                 command: crate::AgentCommands::Trust {
                     command: crate::AgentTrustCommands::Mcp {
-                        command: crate::McpTrustCommands::Grant { yolo, read, .. }
+                        command: crate::McpTrustCommands::Grant { all_tools, read, .. }
                     }
                 }
             }
-        }) if yolo && read == vec!["query_graph"]
+        }) if all_tools && read == vec!["query_graph"]
     ));
 
     assert!(
@@ -562,12 +482,12 @@ fn cli_utility_commands_live_under_do() {
             "grant",
             "--server",
             "atlas",
-            "--yolo",
+            "--all-tools",
             "--write",
             "save_note",
         ])
         .is_err(),
-        "--yolo cannot be combined with tier flags"
+        "--all-tools cannot be combined with tier flags"
     );
 
     let cli = crate::Cli::try_parse_from([
@@ -588,7 +508,7 @@ fn cli_utility_commands_live_under_do() {
                     command: crate::AgentTrustCommands::Workspace {
                         command: crate::WorkspaceTrustCommands::Grant {
                             execute: true,
-                            yolo: false,
+                            unrestricted: false,
                         }
                     }
                 }
@@ -611,9 +531,16 @@ fn cli_utility_commands_live_under_do() {
         })
     ));
 
-    let cli =
-        crate::Cli::try_parse_from(["ee", "do", "agent", "trust", "workspace", "grant", "--yolo"])
-            .unwrap();
+    let cli = crate::Cli::try_parse_from([
+        "ee",
+        "do",
+        "agent",
+        "trust",
+        "workspace",
+        "grant",
+        "--unrestricted",
+    ])
+    .unwrap();
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Do {
@@ -622,7 +549,7 @@ fn cli_utility_commands_live_under_do() {
                     command: crate::AgentTrustCommands::Workspace {
                         command: crate::WorkspaceTrustCommands::Grant {
                             execute: false,
-                            yolo: true,
+                            unrestricted: true,
                         }
                     }
                 }
@@ -725,8 +652,8 @@ fn cli_utility_commands_live_under_do() {
         })
     ));
     assert!(
-        crate::Cli::try_parse_from(["ee", "do", "trust", "status"]).is_err(),
-        "top-level do trust alias must be removed"
+        crate::Cli::try_parse_from(["ee", "do", "trust", "status"]).is_ok(),
+        "top-level do trust is the unified status entry"
     );
     assert!(
         crate::Cli::try_parse_from(["ee", "do", "mcp", "trust", "status"]).is_err(),
@@ -1725,4 +1652,40 @@ fn agent_sessions_prune_parses() {
             }
         }) if args.older_than_days == 30 && !args.all && !args.dry_run
     ));
+}
+
+#[test]
+fn trust_command_parses_bare_and_status() {
+    let cli = crate::Cli::try_parse_from(["ee", "do", "trust"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do { command: crate::DoCommands::Trust { command: None } })
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "status"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Trust { command: Some(crate::args::TrustCommands::Status) }
+        })
+    ));
+}
+
+#[test]
+fn trust_status_guidance_commands_parse() {
+    // Every command the unified status prints under "next:" must parse.
+    let guidance = [
+        vec!["ee", "do", "agent", "trust", "workspace", "grant"],
+        vec!["ee", "do", "agent", "trust", "mcp", "grant", "--server", "ee"],
+        vec!["ee", "do", "agent", "trust", "workspace", "grant", "--execute"],
+        vec!["ee", "do", "agent", "trust", "mcp", "revoke", "--server", "atlas"],
+        vec!["ee", "do", "agent", "trust", "workspace", "status"],
+        vec!["ee", "do", "agent", "trust", "mcp", "status"],
+    ];
+    for argv in guidance {
+        assert!(
+            crate::Cli::try_parse_from(argv.clone()).is_ok(),
+            "status guidance command must parse: {argv:?}"
+        );
+    }
 }

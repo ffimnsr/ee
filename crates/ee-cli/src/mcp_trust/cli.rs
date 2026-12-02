@@ -2,8 +2,8 @@
 //!
 //! Built-in `ee` grants keep their application-owned manifest behavior.
 //! External servers are discovered first, then pinned by exact advertised tool
-//! name, input-schema digest, and category. `--yolo` is the only whole-server
-//! option and still pins the exact advertised list.
+//! name, input-schema digest, and category. `--all-tools` is the only
+//! whole-server option and still pins the exact advertised list.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -28,7 +28,8 @@ pub(crate) struct GrantOptions<'a> {
     pub server: &'a str,
     pub transport: McpTrustTransport,
     pub execute: bool,
-    pub yolo: bool,
+    pub unrestricted: bool,
+    pub all_tools: bool,
     pub read: &'a [String],
     pub create: &'a [String],
     pub write: &'a [String],
@@ -56,6 +57,11 @@ fn grant_builtin(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()>
             "--read/--create/--write/--delete/--execute-tool are external-server flags; the built-in ee grant uses its application-owned manifest",
         ));
     }
+    if options.all_tools {
+        return Err(io::Error::other(
+            "--all-tools is an external-server flag; the built-in ee grant uses its application-owned manifest",
+        ));
+    }
     let server = options.server;
     let store = McpTrustStore::default_for(workspace).map_err(io::Error::other)?;
     let existing = store.load().map_err(io::Error::other)?;
@@ -66,12 +72,12 @@ fn grant_builtin(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()>
             .map(|grant| grant.id.clone())
             .unwrap_or_else(generate_mcp_server_grant_id);
         let (tools, execution_added) =
-            builtin_grant_tools(tool_transport, options.execute, options.yolo);
+            builtin_grant_tools(tool_transport, options.execute, options.unrestricted);
         let execute_granted = execution_added
             || existing
                 .find(server, identity)
                 .is_some_and(crate::policy::McpServerGrant::includes_execution);
-        let unrestricted_granted = options.yolo
+        let unrestricted_granted = options.unrestricted
             || existing
                 .find(server, identity)
                 .is_some_and(crate::policy::McpServerGrant::includes_unrestricted_execution);
@@ -92,10 +98,10 @@ fn grant_builtin(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()>
         );
     }
     println!("host-local store: {}", store.path().display());
-    if options.yolo {
-        crate::trust_notice::print_yolo_sandbox_notice("MCP terminal");
+    if options.unrestricted {
+        crate::trust_notice::print_unrestricted_sandbox_notice("MCP terminal");
         println!(
-            "--yolo covers native ee_terminal_create only; MCP writes and other execute tools keep their pinned trust categories"
+            "--unrestricted covers native ee_terminal_create only; MCP writes and other execute tools keep their pinned trust categories"
         );
     }
     Ok(())
@@ -112,8 +118,8 @@ fn grant_external(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()
         delete: options.delete,
         execute: options.execute_tool,
     };
-    let mut pins =
-        build_external_pins(&discovered.tools, options.yolo, &tiers).map_err(io::Error::other)?;
+    let mut pins = build_external_pins(&discovered.tools, options.all_tools, &tiers)
+        .map_err(io::Error::other)?;
     let manifest = manifest_digest(&pins)
         .map_err(|error| io::Error::other(format!("invalid pins: {error}")))?;
 
@@ -156,9 +162,9 @@ fn grant_external(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()
         grant.tool_count()
     );
     println!("host-local store: {}", store.path().display());
-    if options.yolo {
+    if options.all_tools {
         println!(
-            "warning: whole-server trust pins the {} advertised tool(s) only; new tools, schema changes, or transport changes never inherit trust, and trust is not a sandbox",
+            "warning: whole-server trust (--all-tools) pins the {} advertised tool(s) only; new tools, schema changes, or transport changes never inherit trust, and trust is not a sandbox",
             grant.tool_count()
         );
     }
@@ -168,7 +174,7 @@ fn grant_external(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()
 pub(crate) fn cmd_mcp_trust_tools(server: &str, json: bool) -> io::Result<()> {
     let workspace = crate::workspace_trust::workspace_root_for_cli()?;
     if server == "ee" {
-        let message = "the built-in ee MCP server is application-owned; inspect its pinned tools with `ee tools manifest`";
+        let message = "the built-in ee MCP server is application-owned; its pinned tools are documented in `docs/MCP_TOOLS.md` and listed per session by the `ee_tools_manifest` tool";
         if json {
             println!(
                 "{}",
@@ -314,7 +320,13 @@ fn check_external_flags(options: &GrantOptions<'_>) -> Result<(), String> {
     }
     if options.execute {
         return Err(
-            "--execute is the built-in ee_terminal_create flag; use --execute-tool <TOOL> or --yolo for an external server"
+            "--execute is the built-in ee_terminal_create flag; use --execute-tool <TOOL> or --all-tools for an external server"
+                .to_string(),
+        );
+    }
+    if options.unrestricted {
+        return Err(
+            "--unrestricted is the built-in ee_terminal_create flag; use --all-tools for an external server"
                 .to_string(),
         );
     }
@@ -324,10 +336,10 @@ fn check_external_flags(options: &GrantOptions<'_>) -> Result<(), String> {
 fn builtin_grant_tools(
     transport: ee_mcp::ToolTransport,
     execute: bool,
-    yolo: bool,
+    unrestricted: bool,
 ) -> (Vec<McpServerToolGrant>, bool) {
     let mut tools = pinned_server_tools(transport);
-    let execution_tools = if yolo {
+    let execution_tools = if unrestricted {
         crate::policy::pinned_unrestricted_execution_tools(transport)
     } else if execute {
         pinned_execution_tools(transport)
@@ -343,7 +355,7 @@ fn builtin_grant_tools(
 
 fn build_external_pins(
     tools: &[DiscoveredTool],
-    yolo: bool,
+    all_tools: bool,
     tiers: &TierSelections<'_>,
 ) -> Result<Vec<McpServerToolGrant>, String> {
     if tools.is_empty() {
@@ -374,14 +386,16 @@ fn build_external_pins(
         }
     }
 
-    if yolo {
+    if all_tools {
         if !tiers.create.is_empty()
             || !tiers.write.is_empty()
             || !tiers.delete.is_empty()
             || !tiers.execute.is_empty()
         {
-            return Err("--yolo cannot be combined with --create/--write/--delete/--execute-tool"
-                .to_string());
+            return Err(
+                "--all-tools cannot be combined with --create/--write/--delete/--execute-tool"
+                    .to_string(),
+            );
         }
         return Ok(tools
             .iter()
@@ -401,7 +415,7 @@ fn build_external_pins(
         let available =
             tools.iter().take(16).map(|tool| tool.name.as_str()).collect::<Vec<_>>().join(", ");
         return Err(format!(
-            "no tools selected; run `ee do agent trust mcp tools --server <SERVER>` and pass --read/--create/--write/--delete/--execute-tool, or --yolo. Advertised tools: {available}"
+            "no tools selected; run `ee do agent trust mcp tools --server <SERVER>` and pass --read/--create/--write/--delete/--execute-tool, or --all-tools. Advertised tools: {available}"
         ));
     }
 
@@ -564,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn yolo_pins_every_tool_as_any_and_read_overrides_exact_names() {
+    fn all_tools_pins_every_tool_as_any_and_read_overrides_exact_names() {
         let read = names(&["query_graph"]);
         let empty = Vec::new();
         let tiers = TierSelections {
@@ -627,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_yolo_conflicting_selections_fail_closed() {
+    fn empty_and_all_tools_conflicting_selections_fail_closed() {
         let empty = empty();
         let tiers = TierSelections {
             read: &empty,
@@ -704,7 +718,8 @@ mod tests {
             server: "atlas",
             transport: McpTrustTransport::Acp,
             execute: false,
-            yolo: false,
+            unrestricted: false,
+            all_tools: false,
             read: &empty,
             create: &empty,
             write: &empty,
@@ -718,6 +733,9 @@ mod tests {
 
         let options = GrantOptions { execute: true, ..options };
         assert!(check_external_flags(&options).unwrap_err().contains("--execute-tool"));
+
+        let options = GrantOptions { unrestricted: true, ..options };
+        assert!(check_external_flags(&options).unwrap_err().contains("--all-tools"));
     }
 
     #[test]
@@ -737,10 +755,10 @@ mod tests {
                     .any(|tool| { tool.category == TrustCategory::Execute && !tool.unrestricted })
             );
 
-            let (yolo_tools, added) = builtin_grant_tools(transport, false, true);
+            let (unrestricted_tools, added) = builtin_grant_tools(transport, false, true);
             assert!(added);
             assert!(
-                yolo_tools
+                unrestricted_tools
                     .iter()
                     .any(|tool| { tool.category == TrustCategory::Execute && tool.unrestricted })
             );
