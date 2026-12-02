@@ -56,6 +56,71 @@
 - add `scripts/language-catalog/sync.sh` + `generate.py` pipeline emitting `references/language-catalog.json` and checked-in Rust catalogs
 - add runtime catalog validation tests for git-pinned grammar sources and detection data
 
+## 0.11.20 - 2026-12-02
+
+### Features
+
+- allow exact mk lf in workspace-trusted safe read (`f22f2a8`)
+- add ACP v2 client tool continuity behind per-agent opt-in (`4d8bb7c`)
+- import standard mcpServers JSON from workspace and user config (`8991678`)
+- add explicit workspace terminal execution grant (`c74f74f`)
+- persist full session transcripts, archives, and prune (`21ee436`)
+- hardening terminal (`1b1235d`)
+- sandbox terminal and agent processes on Linux and macOS (`ad26955`)
+- add provider-scoped /usage command to ee-agent-opencode (`5873330`)
+- show session model and reasoning effort in pane (`9b3355f`)
+- add read-on-demand @ref file mentions (`5206357`)
+- auto-run trusted sandboxed commands and honor classifier approval (`f7d8542`)
+- add unrestricted terminal execution grant (`3554e19`)
+- unify trust CLI and add MCP server management (`ff5b2e2`)
+- add mcp yolo trust (`1cc2927`)
+- cache classifier verdicts and preview write diffs (`fed0fe6`)
+- run inv/dom proposers and probe rollouts concurrently (`edbfc7a`)
+- update harness and fix hint on harness end (`7b195ff`)
+- add harness status update on chat area (`f30dcf3`)
+- add external MCP server trust for stdio and streamable HTTP (`7f60eca`)
+
+
+### Fixes
+
+- open mention picker for bare @ completion (`3a38e92`)
+- bind Ctrl-W to delete previous word in composer (`e266210`)
+- keep failed turns retryable while the connection is alive (`c8a73b4`)
+- keep failed turns retryable while the connection is alive (`2294682`)
+- unify yolo terminal gates and tighten sandbox env (`73ff97b`)
+- toggle only clicked tool detail on mouse click (`ab7a1a9`)
+- tap the host event pump instead of stealing its receiver (`8bf798f`)
+- answer child approvals by ACP request id (`24cbb84`)
+- stream progress lines before the child exits (`f959808`)
+- collapse turn system notices with response groups (`b35e9be`)
+- regenerate checked-in config schema (`b0df9fd`)
+- resolve nested skill script references during adopt (`e77f829`)
+- wait for reconnect restore before asserting (`7a4ff0b`)
+
+
+### Documentation
+
+- add artifact for subagents ACP (`337fedd`)
+- add external agent support trust (`a0689b4`)
+
+
+### CI
+
+- run all-features tests and pin test workspaces (`0743d17`)
+- disable macOS runners pending hosted arm64 capacity (`b6c80f4`)
+
+
+### Maintenance
+
+- remove top-level trust and mcp aliases (`19eba4e`)
+- remove backup from commits (`f4285d1`)
+
+
+### Other Changes
+
+- update release to have no verify flag (`8ffc4e5`)
+
+
 ## 0.11.19 - 2026-11-25
 
 ### Fixes
