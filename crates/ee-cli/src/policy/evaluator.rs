@@ -38,7 +38,7 @@ pub(crate) struct PolicyInput<'a> {
     /// Host-local workspace gate; required for read and curated-profile
     /// operations, and never sufficient by itself.
     pub(crate) workspace_enabled: bool,
-    /// Injected host-local workspace trust decision (`ee do agent trust workspace`): enables
+    /// Injected host-local workspace trust decision (`ee do trust workspace`): enables
     /// the built-in read-only safe allowlist for `safe_read` profile
     /// operations. The evaluator never reads the decision itself.
     pub(crate) safe_read_enabled: bool,
@@ -54,7 +54,7 @@ pub(crate) struct PolicyInput<'a> {
     /// workspace cwd, no shell syntax or wrapper, and no execution-affecting
     /// environment overrides.
     pub(crate) workspace_execute_enabled: bool,
-    /// Injected host-local unrestricted terminal grant (`--yolo`). The caller
+    /// Injected host-local unrestricted terminal grant (`--unrestricted`). The caller
     /// sets this only for a trusted, explicitly granted, non-read-only native
     /// terminal request; explicit denies, mandatory confirms, and safeguards
     /// still run before this allowance.

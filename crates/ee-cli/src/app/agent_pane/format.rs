@@ -510,7 +510,10 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
         "/memory enable|disable [--delete]|status|list|search <query>|show <key>|forget <key>|retract <key>|clear|export [--with-values]|import <path>",
         "persist local canonical-workspace memory policy; deletion and mutations confirm once",
     ),
-    ("/approval", "default|autopilot|bypass; bypass keeps validation"),
+    (
+        "/approval",
+        "default|autopilot|bypass; auto-answer prompts inside the current mode; bypass keeps validation",
+    ),
     (
         "/permissions",
         "list|inspect|disable|enable|revoke|reload|reset|test|preview host-local policy",
@@ -519,7 +522,10 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/mention <path>", "attach redacted file snapshot to next prompt only"),
     ("/add-dir <path>", "confirm extra root for capable agent sessions"),
     ("/tasks | /ps", "list owned background terminals; subagent tasks when supported"),
-    ("/mode", "select agent-advertised mode"),
+    (
+        "/mode",
+        "select agent-advertised mode (ask/plan read-only; write allows writes, execute, delegates)",
+    ),
     ("/queue <message>", "run message after current turn; /queue list manages follow-ups"),
     ("/details", "on|off|toggle sanitized transcript tool detail"),
     ("/transcript", "raw|grouped|toggle|open|export local transcript"),

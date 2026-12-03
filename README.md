@@ -637,10 +637,10 @@ Plain workspace trust never authorizes arbitrary command execution. To let an ag
 
 ```sh
 cd /path/to/workspace
-ee do agent trust workspace grant --execute      # simple terminal execution
-ee do agent trust workspace grant --unrestricted  # unrestricted terminal execution
-ee do agent trust workspace revoke --execute     # remove either terminal opt-in
-ee do agent trust workspace status
+ee do trust workspace grant --execute      # simple terminal execution
+ee do trust workspace grant --unrestricted  # unrestricted terminal execution
+ee do trust workspace revoke --execute     # remove either terminal opt-in
+ee do trust workspace status
 ```
 
 The first native terminal request in a trusted, non-read-only session also
@@ -663,18 +663,17 @@ execution with your account.
 
 Neither grant is a sandbox by itself: accepted commands run with your user
 account. It does not cover MCP `ee_terminal_create` (use
-`ee do agent trust mcp grant --server ee --execute` for validated argv or
+`ee do trust mcp grant --server ee --execute` for validated argv or
 `--unrestricted` for arbitrary text) or ACP v2 agent-owned command permissions.
 Exact eligibility rules and the full command-shape conditions are documented
 in [`wiki/agent-trust.md`](wiki/agent-trust.md).
 
 Built-in orchestrator agents (`ee-agent-opencode` and
 `ee-agent-openrouter`) can also use the opt-in approval classifier
-(`EE_APPROVAL_CLASSIFIER=auto`): a `low`-risk verdict auto-dispatches one
-call only on a trusted workspace in a non-read-only mode, with
-classifier-approved terminal commands forced through the OS sandbox. The
-classifier never overrides safeguards, persistent denies, or `ask`/`plan`
-modes.
+(`EE_APPROVAL_CLASSIFIER=auto`). It is an approval shortcut inside the active
+mode, not a mode of its own; safeguards, persistent denies, and `ask`/`plan`
+modes always win. Its exact limits are in the
+[vocabulary table](wiki/agent-trust.md#4-mode-and-permission-vocabulary).
 
 ### Workspace terminal sandbox
 
@@ -717,13 +716,13 @@ boundaries are documented in [`wiki/agent-trust.md`](wiki/agent-trust.md).
 One explicit trust decision can cover the pinned tool surface of the built-in `ee` MCP server instead of approving each MCP write prompt:
 
 ```sh
-ee do agent trust mcp grant --server ee
-ee do agent trust mcp grant --server ee --transport stdio
-ee do agent trust mcp grant --server ee --execute
-ee do agent trust mcp grant --server ee --unrestricted
-ee do agent trust mcp status
-ee do agent trust mcp revoke --server ee
-ee do agent trust mcp revoke --server ee --execute
+ee do trust mcp grant --server ee
+ee do trust mcp grant --server ee --transport stdio
+ee do trust mcp grant --server ee --execute
+ee do trust mcp grant --server ee --unrestricted
+ee do trust mcp status
+ee do trust mcp revoke --server ee
+ee do trust mcp revoke --server ee --execute
 ```
 
 `--server` is required for both grant and revoke: the command never infers a
@@ -741,34 +740,34 @@ External servers are discovered before granting so pins use the exact advertised
 ```sh
 # Inspect exact names, schema digests, and display-only annotations
 # (readOnlyHint, destructiveHint, idempotentHint, openWorldHint)
-ee do agent trust mcp tools --server atlas
-ee do agent trust mcp tools --server atlas --json
+ee do trust mcp tools --server atlas
+ee do trust mcp tools --server atlas --json
 
 # Whole-server trust: every tool advertised now, Write mode only
-ee do agent trust mcp grant --server atlas --all-tools
+ee do trust mcp grant --server atlas --all-tools
 
 # Whole-server trust plus Ask/Plan reads for selected tools
-ee do agent trust mcp grant --server atlas --all-tools \
+ee do trust mcp grant --server atlas --all-tools \
   --read query_graph --read search_content
 
 # Explicit tiers: exact names only, no globs or wildcards
-ee do agent trust mcp grant --server atlas \
+ee do trust mcp grant --server atlas \
   --read query_graph --create save_note --write edit_note --delete forget_fact
 
 # Execute needs an explicit per-tool opt-in unless --all-tools is used
-ee do agent trust mcp grant --server atlas --execute-tool run_command
+ee do trust mcp grant --server atlas --execute-tool run_command
 
 # Status and revoke variants
-ee do agent trust mcp status --server atlas
-ee do agent trust mcp revoke --server atlas
-ee do agent trust mcp revoke --server atlas --execute
+ee do trust mcp status --server atlas
+ee do trust mcp revoke --server atlas
+ee do trust mcp revoke --server atlas --execute
 ```
 
 Terminal execution is an opt-in on top of the pinned server grant:
 `--execute` adds `ee_terminal_create` for validated argv commands only, and
 `--unrestricted` additionally accepts arbitrary `ee_terminal_create`
 command text (it implies `--execute`). Remove just the execute pin with
-`ee do agent trust mcp revoke --server ee --execute`; a full revoke drops
+`ee do trust mcp revoke --server ee --execute`; a full revoke drops
 the whole grant.
 
 Tier semantics, drift invalidation, the store layout, and the full threat

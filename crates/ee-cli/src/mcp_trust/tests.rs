@@ -3,6 +3,7 @@ use crate::policy::pinned_unrestricted_execution_tools;
 use crate::policy::{
     TrustCategory, generate_mcp_server_grant_id, pinned_execution_tools, pinned_server_tools,
 };
+use std::fs;
 
 fn workspace_root(base: &Path, name: &str) -> PathBuf {
     let root = base.join(name);
@@ -373,23 +374,32 @@ fn schema_v2_document_loads_and_saves_as_v3() {
     let workspace = *store.workspace();
     store.add_grant(grant(workspace, "stdio:ee --mcp-proxy")).unwrap();
     let text = fs::read_to_string(store.path()).unwrap();
-    assert!(text.contains("schema_version = 3"), "{text}");
+    assert!(text.contains("schema_version = 1"), "{text}");
     assert!(text.contains("origin = \"builtin\""), "{text}");
 
-    let legacy = text
-        .replace("schema_version = 3", "schema_version = 2")
-        .lines()
-        .filter(|line| !line.starts_with("origin ="))
-        .collect::<Vec<_>>()
-        .join("\n");
-    fs::write(store.path(), legacy).unwrap();
+    // Downgrade to the pre-unification layout: a v2-style document in
+    // `<base>/mcp-trust/` with no unified document.
+    let legacy = format!(
+        "schema_version = 2\n\n[workspace]\nidentity = \"{}\"\n\n[[servers]]\nid = \"mcp_server_x\"\nserver = \"ee\"\ntransport_identity = \"stdio:ee --mcp-proxy\"\ngranted_at = \"2026-01-01T00:00:00Z\"\ntools = [{{ tool = \"ee_read_text_file\", category = \"read\", tool_schema_version = 1 }}]\n",
+        store.workspace().as_string()
+    );
+    fs::remove_file(store.path()).unwrap();
+    let legacy_dir = base.join("mcp-trust");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    let legacy_path = legacy_dir.join(format!("{}.toml", store.workspace().hex()));
+    fs::write(&legacy_path, legacy).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&legacy_path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&legacy_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
     let loaded = store.load().unwrap();
     assert_eq!(loaded.grants()[0].origin, McpGrantOrigin::Builtin);
     assert!(loaded.grants()[0].manifest_digest.is_none());
+    assert!(!legacy_path.exists(), "legacy mcp file removed after migration");
 
     store.add_grant(grant(workspace, "acp:ee")).unwrap();
     let saved = fs::read_to_string(store.path()).unwrap();
-    assert!(saved.contains("schema_version = 3"), "{saved}");
+    assert!(saved.contains("schema_version = 1"), "{saved}");
     assert!(saved.contains("origin = \"builtin\""), "{saved}");
 }
 
@@ -415,7 +425,7 @@ fn external_grant_round_trips_with_transport_and_schema_digests() {
     assert!(grant.tools.iter().any(|tool| tool.category == TrustCategory::Any));
 
     let text = fs::read_to_string(store.path()).unwrap();
-    assert!(text.contains("schema_version = 3"), "{text}");
+    assert!(text.contains("schema_version = 1"), "{text}");
     assert!(text.contains("origin = \"external\""), "{text}");
     assert!(text.contains("schema_digest = \"sha256:"), "{text}");
     assert!(text.contains("manifest_digest = \"sha256:"), "{text}");

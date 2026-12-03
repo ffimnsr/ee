@@ -132,18 +132,16 @@ pub(crate) enum DoCommands {
 pub(crate) enum AgentCommands {
     /// Launch the editor directly into the agents TUI
     Shell,
-    /// Manage host-local workspace and MCP trust grants
-    Trust {
-        #[command(subcommand)]
-        command: AgentTrustCommands,
-    },
-    /// Discover and configure an installed ACP agent server
+    /// Discover and configure an installed ACP agent server (alias of
+    /// `ee do config setup agent`)
     Setup {
         /// Write agent server configuration to the user config layer instead of the workspace
         #[arg(long, action = clap::ArgAction::SetTrue)]
         user: bool,
     },
-    /// Run the headless agent host without the editor
+    /// Headless agent host — editor control plane: serves the remote JSON-RPC
+    /// protocol to a web/driver client over stdio or WebSocket. The MCP
+    /// control-plane twin is `serve-mcp`
     Serve {
         /// Serve the remote JSON-RPC protocol over stdio (default transport)
         #[arg(long, action = clap::ArgAction::SetTrue)]
@@ -163,7 +161,9 @@ pub(crate) enum AgentCommands {
         /// Workspace root the headless handler may touch; repeat for multiple roots
         #[arg(long = "allow-root", value_name = "DIR")]
         allow_roots: Vec<PathBuf>,
-        /// Approval posture: ask (default), rules, or deny
+        /// Remote approval posture: ask surfaces to the client, rules uses
+        /// stored rules only, deny fails closed. Session modes still gate
+        /// reads, writes, execute, and delegates
         #[arg(long = "permission-mode", value_name = "MODE")]
         permission_mode: Option<String>,
         /// Append remote decisions to this audit log instead of the state dir
@@ -173,13 +173,16 @@ pub(crate) enum AgentCommands {
         #[arg(long = "session-log-dir", value_name = "DIR")]
         session_log_dir: Option<PathBuf>,
     },
-    /// Serve agent control tools to an MCP driver over stdio
+    /// Headless agent host — MCP control plane: serves agent control tools
+    /// to an MCP driver over stdio. The editor control-plane twin is `serve`
     #[command(name = "serve-mcp")]
     ServeMcp {
         /// Workspace root the headless handler may touch; repeat for multiple roots
         #[arg(long = "allow-root", value_name = "DIR")]
         allow_roots: Vec<PathBuf>,
-        /// Approval posture: ask (default), rules, or deny
+        /// Remote approval posture: ask surfaces to the client, rules uses
+        /// stored rules only, deny fails closed. Session modes still gate
+        /// reads, writes, execute, and delegates
         #[arg(long = "permission-mode", value_name = "MODE")]
         permission_mode: Option<String>,
         /// Append remote decisions to this audit log instead of the state dir
@@ -434,20 +437,6 @@ pub(crate) struct AgentMcpRemoveArgs {
 }
 
 #[derive(Debug, Subcommand)]
-pub(crate) enum AgentTrustCommands {
-    /// Manage workspace trust and terminal execution grants
-    Workspace {
-        #[command(subcommand)]
-        command: WorkspaceTrustCommands,
-    },
-    /// Manage host-local MCP server trust grants
-    Mcp {
-        #[command(subcommand)]
-        command: McpTrustCommands,
-    },
-}
-
-#[derive(Debug, Subcommand)]
 pub(crate) enum McpTrustCommands {
     /// Discover one configured external MCP server's tools and schema digests
     Tools {
@@ -469,7 +458,7 @@ pub(crate) enum McpTrustCommands {
         transport: McpTrustTransport,
         /// Also grant terminal execution (`ee_terminal_create`) for the
         /// built-in ee server. Rejected for external servers; use
-        /// --execute-tool or --yolo there.
+        /// --execute-tool or --all-tools there.
         #[arg(long)]
         execute: bool,
         /// Built-in ee server only: also grant unrestricted terminal
@@ -535,6 +524,39 @@ pub(crate) enum TrustCommands {
     /// Print the unified trust status across workspace, terminal, profile,
     /// and MCP server stores
     Status,
+    /// Manage the workspace trust decision
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceTrustCommands,
+    },
+    /// Manage the prompt-free terminal execution opt-in (requires a trusted
+    /// workspace)
+    Terminal {
+        #[command(subcommand)]
+        command: TerminalTrustCommands,
+    },
+    /// Manage host-local MCP server trust grants
+    Mcp {
+        #[command(subcommand)]
+        command: McpTrustCommands,
+    },
+}
+
+/// `ee do trust terminal` subcommands: the dedicated prompt-free terminal
+/// opt-in on the workspace trust document, separate from the decision.
+#[derive(Debug, Subcommand)]
+pub(crate) enum TerminalTrustCommands {
+    /// Grant simple terminal execution; `--unrestricted` accepts arbitrary
+    /// command text. Requires the workspace to be trusted
+    Grant {
+        /// Grant unrestricted terminal execution instead: any command text,
+        /// including pipes, redirects, and globs, still behind safeguards,
+        /// denies, mandatory confirms, and the terminal sandbox
+        #[arg(long)]
+        unrestricted: bool,
+    },
+    /// Remove either terminal execution opt-in, keeping the trust decision
+    Revoke,
 }
 
 /// Workspace trust decision for the current directory.

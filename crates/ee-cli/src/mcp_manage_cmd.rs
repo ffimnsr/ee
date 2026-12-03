@@ -89,9 +89,7 @@ fn add(args: &AgentMcpAddArgs) -> io::Result<()> {
     let path = config::write_mcp_server(scope, id, &server).map_err(io::Error::other)?;
     println!("mcp server {id} written to {} ({})", path.display(), scope_label(scope));
     match id {
-        "ee" => println!(
-            "trust grants for the built-in server: ee do agent trust mcp grant --server ee"
-        ),
+        "ee" => println!("trust grants for the built-in server: ee do trust mcp grant --server ee"),
         _ => println!(
             "agent-owned server: ee forwards this entry to agents; trust grants cover only the built-in ee server"
         ),
@@ -150,7 +148,7 @@ fn remove(args: &AgentMcpRemoveArgs) -> io::Result<()> {
         println!("removed mcp server {id} from {} ({})", path.display(), scope_label(scope));
         if id == "ee" {
             println!(
-                "pinned trust grants are separate; remove them with `ee do agent trust mcp revoke --server ee`"
+                "pinned trust grants are separate; remove them with `ee do trust mcp revoke --server ee`"
             );
         }
     } else {

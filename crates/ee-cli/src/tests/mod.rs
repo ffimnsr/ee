@@ -15,6 +15,7 @@ pub(crate) mod app;
 pub(crate) mod blob_frames;
 #[cfg(feature = "agents")]
 pub(crate) mod builtin_tool_safeguards;
+pub(crate) mod cli_tree;
 pub(crate) mod command_profiles;
 pub(crate) mod command_trust;
 pub(crate) mod commands;

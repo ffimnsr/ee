@@ -45,7 +45,7 @@
 //!   trust; `tools/list` annotations are display-only.
 //! - Tiers: `read` works in Ask/Plan/Write after scope checks;
 //!   `write_create`/`write_modify`/`delete` need Write mode; `execute` needs an
-//!   explicit per-tool opt-in and Write mode. `--yolo` pins the exact
+//!   explicit per-tool opt-in and Write mode. `--all-tools` pins the exact
 //!   advertised list as `any` (Write mode) and never expands to future tools.
 //! - No `network` or `unknown` categories. Trust is a pinned authority grant,
 //!   not a sandbox: the external server stays outside ee's process boundary.

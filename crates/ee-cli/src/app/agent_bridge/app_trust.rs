@@ -397,7 +397,7 @@ impl App {
 
     fn protected_state_paths(&self) -> Vec<PathBuf> {
         let mut protected = Vec::new();
-        if let Some(store) = self.workspace_trust_store() {
+        if let Some(store) = self.rules_trust_store() {
             protected.push(store.path().to_path_buf());
         }
         if let Ok(vault) = crate::secrets::default_vault_path() {
@@ -490,9 +490,12 @@ impl App {
         })
     }
 
-    /// The host-local trust store for the primary workspace, or `None` when
-    /// no state directory is available (fail closed: empty effective rules).
-    pub(crate) fn workspace_trust_store(&self) -> Option<TrustStore> {
+    /// The host-local rules store for the primary workspace (`[rules]`
+    /// section of the unified trust document), or `None` when no state
+    /// directory is available (fail closed: empty effective rules). Named
+    /// `rules_trust_store` to stay distinct from
+    /// `workspace_trust::WorkspaceTrustStore`, the `[decision]` view.
+    pub(crate) fn rules_trust_store(&self) -> Option<TrustStore> {
         #[cfg(test)]
         if let Some(base) = self.agents.test_trust_store_base.as_deref() {
             return TrustStore::at(base, &self.working_dir).ok();
@@ -952,7 +955,7 @@ impl App {
         if self.workspace_trusted() {
             return true;
         }
-        self.workspace_trust_store().is_some_and(|store| {
+        self.rules_trust_store().is_some_and(|store| {
             store
                 .effective_at(self.trust_clock.now())
                 .rules

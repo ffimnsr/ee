@@ -55,6 +55,8 @@ pub(crate) mod rules;
 pub(crate) mod safeguards;
 pub(crate) mod session;
 pub(crate) mod store;
+pub(crate) mod store_format;
+pub(crate) mod store_layout;
 pub(crate) mod templates;
 pub(crate) mod usage;
 

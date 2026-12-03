@@ -102,7 +102,7 @@ pub fn setup_manifest() -> SetupManifest {
             {
                 let mut classifier = input(
                     "approval_classifier",
-                    "Tool approval classifier (off, auto; auto approves low-risk calls)",
+                    "Tool approval classifier (off, auto; auto approves low-risk calls; an approval shortcut inside a mode, not a mode)",
                     Some("off"),
                     true,
                     BEHAVIOR_SECTION,

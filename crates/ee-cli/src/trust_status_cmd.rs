@@ -6,8 +6,8 @@
 //! config-missing drift flag), the sandbox backend and policy, the approval
 //! classifier, and the configured read-only modes, followed by the exact
 //! command that changes each line. Detailed views stay where they already
-//! exist: `ee do agent trust workspace status` and
-//! `ee do agent trust mcp status`.
+//! exist: `ee do trust workspace status` and
+//! `ee do trust mcp status`.
 
 use std::fmt::Write as _;
 use std::io;
@@ -50,9 +50,7 @@ struct TrustOverview {
     process_sandbox: String,
     classifier: &'static str,
     read_only_modes: String,
-    decision_path: PathBuf,
-    rules_path: PathBuf,
-    mcp_path: PathBuf,
+    store_path: PathBuf,
 }
 
 /// `ee do trust` / `ee do trust status` entry point.
@@ -150,9 +148,7 @@ fn collect_at(
                 .collect::<Vec<_>>()
                 .join(", ")
         },
-        decision_path: decision_store.path().to_path_buf(),
-        rules_path: rules_store.path().to_path_buf(),
-        mcp_path: mcp_store.path().to_path_buf(),
+        store_path: decision_store.path().to_path_buf(),
     })
 }
 
@@ -214,9 +210,11 @@ fn render(overview: &TrustOverview) -> String {
     let _ = writeln!(text, "agent process sandbox: {}", overview.process_sandbox);
     let _ = writeln!(text, "approval classifier: {}", overview.classifier);
     let _ = writeln!(text, "read-only modes: {}", overview.read_only_modes);
-    let _ = writeln!(text, "store: workspace decision {}", overview.decision_path.display());
-    let _ = writeln!(text, "store: rules + profiles {}", overview.rules_path.display());
-    let _ = writeln!(text, "store: mcp grants {}", overview.mcp_path.display());
+    let _ = writeln!(
+        text,
+        "store: unified trust document {} (sections: decision, rules, mcp grants)",
+        overview.store_path.display()
+    );
     let _ = writeln!(text, "next:");
     for hint in guidance_lines(overview) {
         let _ = writeln!(text, "  - {hint}");
@@ -232,29 +230,26 @@ fn granted_label(granted: bool) -> &'static str {
 fn guidance_lines(overview: &TrustOverview) -> Vec<String> {
     let mut next = Vec::new();
     if !overview.trusted {
-        next.push("trust the workspace first: `ee do agent trust workspace grant`".to_string());
+        next.push("trust the workspace first: `ee do trust workspace grant`".to_string());
     }
     if overview.trusted && !overview.mcp_grants.iter().any(|grant| grant.origin == "builtin") {
         next.push(
-            "cover the built-in ee MCP manifest: `ee do agent trust mcp grant --server ee`"
-                .to_string(),
+            "cover the built-in ee MCP manifest: `ee do trust mcp grant --server ee`".to_string(),
         );
     }
     if overview.trusted && !overview.terminal {
         next.push(
-            "optional prompt-free terminal: `ee do agent trust workspace grant --execute`"
-                .to_string(),
+            "optional prompt-free terminal: `ee do trust workspace grant --execute`".to_string(),
         );
     }
     for grant in overview.mcp_grants.iter().filter(|grant| grant.stale) {
         next.push(format!(
-            "remove the stale grant for `{}`: `ee do agent trust mcp revoke --server {}`",
+            "remove the stale grant for `{}`: `ee do trust mcp revoke --server {}`",
             grant.server, grant.server
         ));
     }
     next.push(
-        "detailed views: `ee do agent trust workspace status` and `ee do agent trust mcp status`"
-            .to_string(),
+        "detailed views: `ee do trust workspace status` and `ee do trust mcp status`".to_string(),
     );
     next
 }
@@ -326,7 +321,7 @@ mod tests {
         assert!(text.contains("mcp server grants: (none)"), "{text}");
         assert!(text.contains("terminal sandbox backend: sandbox backend missing"), "{text}");
         assert!(
-            text.contains("trust the workspace first: `ee do agent trust workspace grant`"),
+            text.contains("trust the workspace first: `ee do trust workspace grant`"),
             "{text}"
         );
     }
@@ -377,11 +372,11 @@ mod tests {
         assert!(
             text.contains(
                 "remove the stale grant for `atlas`: \
-`ee do agent trust mcp revoke --server atlas`"
+`ee do trust mcp revoke --server atlas`"
             ),
             "{text}"
         );
-        assert!(!text.contains("ee do agent trust grant"), "{text}");
+        assert!(!text.contains("ee do trust grant"), "{text}");
     }
 
     #[test]
@@ -444,7 +439,7 @@ mod tests {
         assert!(text.contains("workspace: untrusted"), "{text}");
         assert!(text.contains("server=ee origin=builtin"), "{text}");
         assert!(
-            text.contains("trust the workspace first: `ee do agent trust workspace grant`"),
+            text.contains("trust the workspace first: `ee do trust workspace grant`"),
             "{text}"
         );
     }

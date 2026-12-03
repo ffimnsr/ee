@@ -75,7 +75,7 @@ impl App {
             )
         })?;
         let rule_id = candidate.rule.id().to_string();
-        let store = self.workspace_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
+        let store = self.rules_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
         store.add_rule(candidate.rule.clone())?;
         self.reload_workspace_trust_store()?;
         self.agents.action_log.push(ActionLogEntry::TrustRuleMutation {

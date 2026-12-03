@@ -814,7 +814,7 @@
           "minimum": 0
         },
         "read_only_modes": {
-          "description": "Agent modes that never receive trusted-workspace write auto-approval.\nDefaults to `[\"ask\", \"plan\"]`; repository layers may only add modes.",
+          "description": "Agent modes that never receive trusted-workspace write auto-approval.\nDefaults to `[\"ask\", \"plan\"]`; repository layers may only add modes.\nOnly the listed modes lose trusted auto-approval; each mode's own\nread/write/execute classes are unchanged.",
           "type": [
             "array",
             "null"
@@ -838,7 +838,7 @@
           "description": "Declarative `allow`/`ask`/`deny` permission rules for external agent\n`session/request_permission` calls (`[agents.permissions]` table)."
         },
         "remote_permission_mode": {
-          "description": "Remote approval posture for headless drivers: `ask` (default), `rules`,\nor `deny`. Repository layers may narrow but not widen it.",
+          "description": "Remote approval posture for headless drivers: `ask` (default) surfaces\nto the client, `rules` uses stored rules only, and `deny` refuses\nimmediately. Session modes still gate tool classes. Repository layers\nmay narrow but not widen it.",
           "type": [
             "string",
             "null"
@@ -959,7 +959,7 @@
           }
         },
         "env": {
-          "description": "Environment variables for the agent subprocess. An exact\n`secret://<name>` value is resolved from the host-bound encrypted\nsecrets store (`ee do secrets`) only when the agent launches.\nUser-layer values resolve unconditionally; workspace (`Ancestor`)\nvalues resolve only when the host-local workspace trust decision\nallows it (`ee do agent trust workspace`), and system-layer references are rejected.\nEnv values are exact-reference-only: a value that merely embeds the\nprefix is rejected so a mistaken template never reaches the agent\nprocess unresolved.",
+          "description": "Environment variables for the agent subprocess. An exact\n`secret://<name>` value is resolved from the host-bound encrypted\nsecrets store (`ee do secrets`) only when the agent launches.\nUser-layer values resolve unconditionally; workspace (`Ancestor`)\nvalues resolve only when the host-local workspace trust decision\nallows it (`ee do trust workspace`), and system-layer references are rejected.\nEnv values are exact-reference-only: a value that merely embeds the\nprefix is rejected so a mistaken template never reaches the agent\nprocess unresolved.",
           "type": "object",
           "additionalProperties": {
             "type": "string"

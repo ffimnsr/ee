@@ -3,7 +3,7 @@
 //!
 //! This is a separate explicit opt-in on top of the host-local workspace
 //! trust decision. It never applies to MCP-originated terminal tools (those
-//! keep their own `ee do agent trust mcp grant --server ee --execute` grant), to ACP v2
+//! keep their own `ee do trust mcp grant --server ee --execute` grant), to ACP v2
 //! agent-owned command permissions (the agent runs those itself), or to
 //! commands whose validated identity leaves the primary workspace.
 
@@ -78,7 +78,7 @@ impl App {
         self.trusted_mode_allows(session_id) && self.auto_sandbox_ready(prompt)
     }
 
-    /// Common gates for unrestricted terminal grants (workspace `--yolo` and
+    /// Common gates for unrestricted terminal grants (workspace `--unrestricted` and
     /// MCP unrestricted execute pins): auto gates plus a workspace-contained
     /// cwd, because these paths skip command-shape validation.
     pub(super) fn unrestricted_terminal_gates_allow(

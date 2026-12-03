@@ -79,7 +79,7 @@ fn print_trust_summary() {
         println!("safe-read profiles and the built-in ee MCP manifest follow this decision");
     } else {
         println!(
-            "trust it with `ee do agent trust workspace grant` from {} to carry the",
+            "trust it with `ee do trust workspace grant` from {} to carry the",
             workspace.display()
         );
         println!("built-in safe-read profiles and the ee MCP manifest automatically");
@@ -223,7 +223,7 @@ fn configure_agent_setup(
             if has_secret_references {
                 println!(
                     "This workspace now references stored secrets; ee asks once whether the \
-                     workspace is trusted (`ee do agent trust workspace grant|revoke|status`)."
+                     workspace is trusted (`ee do trust workspace grant|revoke|status`)."
                 );
             }
         }

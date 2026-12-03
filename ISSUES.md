@@ -321,21 +321,21 @@ Phases:
 
 ### Phase P3 — Store and naming consolidation
 
-- [ ] **Problem:** three host-local stores per workspace (`trust/`, `workspace-trust/`, `mcp-trust/`, schema versions 2/3/3) with overlapping rule families, plus the internal collision where `App::workspace_trust_store()` returns `policy::TrustStore` (the rules store) while `workspace_trust::WorkspaceTrustStore` is the decision store — the same naming drift that confuses users, inside the codebase.
-- [ ] **Fix:** consolidate into one `trust/` directory with one workspace identity and clearly separated sections (decision, rules, MCP grants), one schema line; rename the accessor to `rules_trust_store()`; one-time migration from the three legacy paths, then remove the legacy loaders (no compatibility shims, per the upgrade policy).
-- [ ] **Tests:** migration from v2/v3 legacy documents; legacy paths gone after migration; owner-only file modes preserved; workspace identity mismatch rejected; store round-trips.
+- [x] **Problem:** three host-local stores per workspace (`trust/`, `workspace-trust/`, `mcp-trust/`, schema versions 2/3/3) with overlapping rule families, plus the internal collision where `App::workspace_trust_store()` returns `policy::TrustStore` (the rules store) while `workspace_trust::WorkspaceTrustStore` is the decision store — the same naming drift that confuses users, inside the codebase.
+- [x] **Fix:** consolidate into one `trust/` directory with one workspace identity and clearly separated sections (decision, rules, MCP grants), one schema line; rename the accessor to `rules_trust_store()`; one-time migration from the three legacy paths, then remove the legacy loaders (no compatibility shims, per the upgrade policy).
+- [x] **Tests:** migration from v2/v3 legacy documents; legacy paths gone after migration; owner-only file modes preserved; workspace identity mismatch rejected; store round-trips.
 
 ### Phase P4 — Command-tree unification
 
-- [ ] **Problem:** duplicated entry points and split homes: `ee do agent setup` and `ee do config setup agent` both dispatch `cmd_config_setup_agent`; scripted MCP lives under `ee do agent mcp` while its interactive twin lives under `ee do config setup mcp`; `serve` and `serve-mcp` duplicate `--allow-root`, `--permission-mode`, `--audit-log`, `--session-log-dir`; trust sits under `agent` although the workspace decision is not agent-specific.
-- [ ] **Fix:** move trust to top-level `ee do trust` (making the currently dead doc alias real); keep interactive wizards only under `config setup` with `ee do agent setup` as a printed alias; keep scripted MCP under `ee do agent mcp`; give `serve` and `serve-mcp` one shared help template that states the difference (editor control vs MCP-driver control plane); add `ee do agent sessions list` or correct the help to prune only.
-- [ ] **Tests:** clap tree snapshot; dispatch parity for every moved or aliased command; completions regenerate; no doc references the removed path without its alias.
+- [x] **Problem:** duplicated entry points and split homes: `ee do agent setup` and `ee do config setup agent` both dispatch `cmd_config_setup_agent`; scripted MCP lives under `ee do agent mcp` while its interactive twin lives under `ee do config setup mcp`; `serve` and `serve-mcp` duplicate `--allow-root`, `--permission-mode`, `--audit-log`, `--session-log-dir`; trust sits under `agent` although the workspace decision is not agent-specific.
+- [x] **Fix:** move trust to top-level `ee do trust` (making the currently dead doc alias real); keep interactive wizards only under `config setup` with `ee do agent setup` as a printed alias; keep scripted MCP under `ee do agent mcp`; give `serve` and `serve-mcp` one shared help template that states the difference (editor control vs MCP-driver control plane); add `ee do agent sessions list` or correct the help to prune only.
+- [x] **Tests:** clap tree snapshot; dispatch parity for every moved or aliased command; completions regenerate; no doc references the removed path without its alias.
 
 ### Phase P5 — Mode and permission vocabulary
 
-- [ ] **Problem:** five axes never documented against each other: ACP session modes `ask`/`plan`/`write`, headless `--permission-mode ask|rules|deny`, `agents.read_only_modes` (default `ask`/`plan`), orchestrator `ApprovalMode` Ask/Never, and `EE_APPROVAL_CLASSIFIER` off/auto.
-- [ ] **Fix:** one mapping table in the trust-model page plus one line in each help text; state that the classifier is an approval shortcut inside a mode, not a mode.
-- [ ] **Acceptance:** each axis documented once with its effect on reads, writes, execute, and delegates; no axis redefined elsewhere.
+- [x] **Problem:** five axes never documented against each other: ACP session modes `ask`/`plan`/`write`, headless `--permission-mode ask|rules|deny`, `agents.read_only_modes` (default `ask`/`plan`), orchestrator `ApprovalMode` Ask/Never, and `EE_APPROVAL_CLASSIFIER` off/auto.
+- [x] **Fix:** one mapping table in the trust-model page plus one line in each help text; state that the classifier is an approval shortcut inside a mode, not a mode.
+- [x] **Acceptance:** each axis documented once with its effect on reads, writes, execute, and delegates; no axis redefined elsewhere.
 
 Acceptance:
 

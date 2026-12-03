@@ -58,6 +58,10 @@ pub(crate) enum SandboxMode {
 }
 
 /// Approval capability visible to the model.
+///
+/// `Ask` means the host can answer approval prompts; `Never` means the active
+/// mode disables host-approved side effects, so those actions are denied
+/// before any client request. Derived from `ToolPolicy`, never a user setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApprovalMode {
     /// The host can answer approval prompts.

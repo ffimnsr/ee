@@ -47,7 +47,7 @@ impl App {
     ) -> TrustStoreDocument {
         if self.agents.trust_policy.borrow().is_none() {
             let document = self
-                .workspace_trust_store()
+                .rules_trust_store()
                 .map(|store| self.gated_trust_document(store.effective_at(self.trust_clock.now())))
                 .unwrap_or_else(|| self.empty_trust_document(workspace));
             self.agents.trust_policy.replace(Some(document));
@@ -60,7 +60,7 @@ impl App {
     }
 
     pub(crate) fn reload_workspace_trust_store(&self) -> Result<(), TrustStoreError> {
-        let store = self.workspace_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
+        let store = self.rules_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
         let document = self.gated_trust_document(store.load_at(self.trust_clock.now())?);
         self.agents.trust_policy.replace(Some(document));
         self.reload_mcp_server_trust();

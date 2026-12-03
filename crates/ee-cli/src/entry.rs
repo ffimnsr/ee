@@ -65,9 +65,9 @@ pub(crate) fn coalesce_input_events(events: Vec<Event>) -> Vec<Event> {
         .collect()
 }
 use crate::args::{
-    AgentCommands, AgentSessionsCommands, AgentTrustCommands, Cli, Commands, ConfigCommands,
-    ConfigSetupCommands, DoCommands, FileCommands, LanguageCommands, McpTrustCommands,
-    PluginCommands, RuntimeCommands, SchemaCommands, WorkspaceTrustCommands,
+    AgentCommands, AgentSessionsCommands, Cli, Commands, ConfigCommands, ConfigSetupCommands,
+    DoCommands, FileCommands, LanguageCommands, McpTrustCommands, PluginCommands, RuntimeCommands,
+    SchemaCommands, TrustCommands, WorkspaceTrustCommands,
 };
 use crate::config_cmd::{
     cmd_config_get, cmd_config_init, cmd_config_set, cmd_config_setup_agent, cmd_config_setup_mcp,
@@ -198,11 +198,11 @@ pub fn run_cli() -> io::Result<()> {
                     }
                 },
                 DoCommands::Agent { command: AgentCommands::Shell } => {}
-                DoCommands::Agent { command: AgentCommands::Trust { command } } => match command {
-                    AgentTrustCommands::Workspace { command } => run_workspace_trust(command)?,
-                    AgentTrustCommands::Mcp { command } => run_mcp_trust(command)?,
-                },
                 DoCommands::Agent { command: AgentCommands::Setup { user } } => {
+                    println!(
+                        "`ee do agent setup` is an alias of `ee do config setup agent`; \
+                         interactive wizards live under `ee do config setup`"
+                    );
                     cmd_config_setup_agent(user)
                 }
                 DoCommands::Agent {
@@ -394,7 +394,16 @@ pub fn run_cli() -> io::Result<()> {
                 },
                 DoCommands::Completions { shell, install } => cmd_completions(shell, install),
                 DoCommands::Secrets { command } => cmd_secrets(command),
-                DoCommands::Trust { command: _ } => crate::trust_status_cmd::cmd_trust_overview()?,
+                DoCommands::Trust { command } => match command {
+                    None | Some(TrustCommands::Status) => {
+                        crate::trust_status_cmd::cmd_trust_overview()?
+                    }
+                    Some(TrustCommands::Workspace { command }) => run_workspace_trust(command)?,
+                    Some(TrustCommands::Terminal { command }) => {
+                        crate::workspace_trust::cli::run_terminal_trust(command)?
+                    }
+                    Some(TrustCommands::Mcp { command }) => run_mcp_trust(command)?,
+                },
             }
             if !launch_agent_shell {
                 return Ok(());

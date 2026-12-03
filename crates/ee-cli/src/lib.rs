@@ -139,10 +139,9 @@ pub use entry::run_cli as run;
 
 #[cfg(test)]
 pub(crate) use args::{
-    AgentCommands, AgentMcpCommands, AgentSessionsCommands, AgentTrustCommands, Cli, Commands,
-    ConfigCommands, DoCommands, FileCommands, HarnessCommands, HarnessModeArg, LanguageCommands,
-    McpTrustCommands, McpTrustTransport, PluginCommands, RuntimeCommands, SecretsCommands,
-    WorkspaceTrustCommands,
+    AgentCommands, AgentMcpCommands, AgentSessionsCommands, Cli, Commands, ConfigCommands,
+    DoCommands, FileCommands, HarnessCommands, HarnessModeArg, LanguageCommands, McpTrustCommands,
+    McpTrustTransport, PluginCommands, RuntimeCommands, SecretsCommands, WorkspaceTrustCommands,
 };
 #[cfg(test)]
 pub(crate) use doctor::doctor_report;

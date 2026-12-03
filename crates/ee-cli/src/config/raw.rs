@@ -158,14 +158,18 @@ pub(crate) struct AgentsToml {
     pub max_concurrent_prompts: Option<usize>,
     /// Agent modes that never receive trusted-workspace write auto-approval.
     /// Defaults to `["ask", "plan"]`; repository layers may only add modes.
+    /// Only the listed modes lose trusted auto-approval; each mode's own
+    /// read/write/execute classes are unchanged.
     pub read_only_modes: Option<Vec<String>>,
     /// Bridge-approval alignment policy (`[agents.approval]` table).
     pub approval: Option<AgentApprovalToml>,
     /// Declarative `allow`/`ask`/`deny` permission rules for external agent
     /// `session/request_permission` calls (`[agents.permissions]` table).
     pub permissions: Option<serde_json::Value>,
-    /// Remote approval posture for headless drivers: `ask` (default), `rules`,
-    /// or `deny`. Repository layers may narrow but not widen it.
+    /// Remote approval posture for headless drivers: `ask` (default) surfaces
+    /// to the client, `rules` uses stored rules only, and `deny` refuses
+    /// immediately. Session modes still gate tool classes. Repository layers
+    /// may narrow but not widen it.
     pub remote_permission_mode: Option<String>,
     #[serde(default)]
     pub servers: BTreeMap<String, AgentServerToml>,
@@ -487,7 +491,7 @@ pub(crate) struct AgentServerToml {
     /// secrets store (`ee do secrets`) only when the agent launches.
     /// User-layer values resolve unconditionally; workspace (`Ancestor`)
     /// values resolve only when the host-local workspace trust decision
-    /// allows it (`ee do agent trust workspace`), and system-layer references are rejected.
+    /// allows it (`ee do trust workspace`), and system-layer references are rejected.
     /// Env values are exact-reference-only: a value that merely embeds the
     /// prefix is rejected so a mistaken template never reaches the agent
     /// process unresolved.

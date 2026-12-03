@@ -1,4 +1,4 @@
-//! `ee do agent trust mcp grant|tools|revoke|status` command bodies.
+//! `ee do trust mcp grant|tools|revoke|status` command bodies.
 //!
 //! Built-in `ee` grants keep their application-owned manifest behavior.
 //! External servers are discovered first, then pinned by exact advertised tool
@@ -297,7 +297,7 @@ pub(crate) fn cmd_mcp_trust_status(server: Option<&str>) -> io::Result<()> {
     println!("host-local store: {}", store.path().display());
     if decision != Some(WorkspaceTrustDecision::Trusted) {
         println!(
-            "server grants are inert until the workspace is trusted (`ee do agent trust workspace grant`)"
+            "server grants are inert until the workspace is trusted (`ee do trust workspace grant`)"
         );
     }
     Ok(())
@@ -415,7 +415,7 @@ fn build_external_pins(
         let available =
             tools.iter().take(16).map(|tool| tool.name.as_str()).collect::<Vec<_>>().join(", ");
         return Err(format!(
-            "no tools selected; run `ee do agent trust mcp tools --server <SERVER>` and pass --read/--create/--write/--delete/--execute-tool, or --all-tools. Advertised tools: {available}"
+            "no tools selected; run `ee do trust mcp tools --server <SERVER>` and pass --read/--create/--write/--delete/--execute-tool, or --all-tools. Advertised tools: {available}"
         ));
     }
 
@@ -528,11 +528,11 @@ fn check_trusted_decision(decision: Option<WorkspaceTrustDecision>) -> Result<()
     match decision {
         Some(WorkspaceTrustDecision::Trusted) => Ok(()),
         Some(WorkspaceTrustDecision::Untrusted) => Err(
-            "workspace is untrusted; run `ee do agent trust workspace grant` before granting MCP server trust"
+            "workspace is untrusted; run `ee do trust workspace grant` before granting MCP server trust"
                 .to_string(),
         ),
         None => Err(
-            "workspace trust is undecided; run `ee do agent trust workspace grant` before granting MCP server trust"
+            "workspace trust is undecided; run `ee do trust workspace grant` before granting MCP server trust"
                 .to_string(),
         ),
     }

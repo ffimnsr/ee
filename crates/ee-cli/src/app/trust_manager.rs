@@ -46,7 +46,7 @@ impl App {
     }
 
     fn permissions_summary(&mut self) {
-        let Some(store) = self.workspace_trust_store() else {
+        let Some(store) = self.rules_trust_store() else {
             self.permissions_notice("trust store unavailable; effective policy fails closed");
             return;
         };
@@ -85,7 +85,7 @@ impl App {
     }
 
     fn permissions_list(&mut self) {
-        let Some(store) = self.workspace_trust_store() else {
+        let Some(store) = self.rules_trust_store() else {
             self.permissions_notice("trust store unavailable; effective policy fails closed");
             return;
         };
@@ -170,7 +170,7 @@ impl App {
             }
             return;
         }
-        let Some(store) = self.workspace_trust_store() else {
+        let Some(store) = self.rules_trust_store() else {
             self.permissions_notice("trust store unavailable; effective policy fails closed");
             return;
         };
@@ -206,7 +206,7 @@ impl App {
             }
             return;
         }
-        let Some(store) = self.workspace_trust_store() else {
+        let Some(store) = self.rules_trust_store() else {
             self.permissions_notice("trust store unavailable; policy unchanged");
             return;
         };
@@ -245,7 +245,7 @@ impl App {
     }
 
     fn permissions_reset(&mut self) {
-        let Some(store) = self.workspace_trust_store() else {
+        let Some(store) = self.rules_trust_store() else {
             self.permissions_notice("trust store unavailable; policy unchanged");
             return;
         };
@@ -296,7 +296,7 @@ impl App {
             ));
             return;
         }
-        let Some(store) = self.workspace_trust_store() else {
+        let Some(store) = self.rules_trust_store() else {
             self.permissions_notice("trust store unavailable; tester verdict: confirm");
             return;
         };

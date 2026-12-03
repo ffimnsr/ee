@@ -221,7 +221,7 @@ impl App {
                 "workspace trust decision is not trusted".into(),
             ));
         }
-        let store = self.workspace_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
+        let store = self.rules_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
         let managed = store.load_for_management_at(self.trust_clock.now())?;
         if let Some(existing) = managed.document.rules.iter().find(|rule| {
             rule.effect() == TrustEffect::Allow

@@ -1,9 +1,9 @@
 //! Host-local MCP server trust store and CLI.
 //!
-//! The store is a sibling of the workspace trust decision and rule store under
-//! the platform state directory:
-//! `<state>/mcp-trust/<workspace_hex_digest>.toml`.  It never lives inside the
-//! repository, and every grant is pinned to the canonical workspace identity.
+//! The store is the `[mcp]` section of the unified per-workspace trust
+//! document (`policy::store_layout::unified_document_path`), next to the
+//! decision and rules sections.  It never lives inside the repository, and
+//! every grant is pinned to the canonical workspace identity.
 //!
 //! Fail-closed rules mirror the existing trust stores:
 //! - missing file is an empty grant set,
@@ -14,10 +14,9 @@
 //!   pins, network/unknown categories, and empty tool lists are rejected at
 //!   load.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use crate::policy::store_layout;
 use crate::policy::{
     McpGrantOrigin, McpServerGrant, McpServerToolGrant, McpServerTrust, TrustCategory,
     TrustStoreError, WorkspaceIdentity,
@@ -25,8 +24,6 @@ use crate::policy::{
 
 /// Schema version of the MCP server trust document.
 pub(crate) const MCP_TRUST_SCHEMA_VERSION: u64 = 3;
-
-const MCP_TRUST_DIR: &str = "mcp-trust";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,8 +80,11 @@ impl McpTrustStore {
         base_state_dir: &Path,
         workspace_root: &Path,
     ) -> Result<Self, TrustStoreError> {
-        let workspace = canonical_workspace_identity(workspace_root)?;
-        Ok(Self { path: trust_path_from(base_state_dir, &workspace), workspace })
+        let workspace = store_layout::canonical_workspace_identity(workspace_root)?;
+        Ok(Self {
+            path: store_layout::unified_document_path(base_state_dir, &workspace),
+            workspace,
+        })
     }
 
     pub(crate) fn default_for(workspace_root: &Path) -> Result<Self, TrustStoreError> {
@@ -103,21 +103,25 @@ impl McpTrustStore {
     /// Effective grants. A missing document is an empty grant set; every
     /// document-level problem is an error so callers fail closed.
     pub(crate) fn load(&self) -> Result<McpServerTrust, TrustStoreError> {
-        let bytes = match read_verified_document(&self.path) {
-            Ok(bytes) => bytes,
-            Err(TrustStoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(McpServerTrust::empty());
-            }
-            Err(error) => return Err(error),
+        let section =
+            store_layout::load_section(&self.path, &self.workspace, store_layout::Section::Mcp)?;
+        let Some(section) = section else {
+            return Ok(McpServerTrust::empty());
         };
-        parse_document(&bytes, self.workspace)
+        let text = compose_mcp_text(&section, self.workspace)?;
+        parse_document(text.as_bytes(), self.workspace)
     }
 
     /// Atomically replaces the document.
     pub(crate) fn save(&self, trust: &McpServerTrust) -> Result<(), TrustStoreError> {
         let text = serialize_document(self.workspace, trust)?;
         parse_document(text.as_bytes(), self.workspace)?;
-        atomic_write(&self.path, text.as_bytes())
+        store_layout::save_section(
+            &self.path,
+            &self.workspace,
+            store_layout::Section::Mcp,
+            mcp_section_value(&text)?,
+        )
     }
 
     /// Adds one grant, replacing the previous grant for the same server and
@@ -236,24 +240,57 @@ impl McpTrustStore {
     /// Removes every grant document for this workspace. Used by explicit
     /// `/permissions reset confirm`.
     pub(crate) fn clear(&self) -> Result<(), TrustStoreError> {
-        match fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(TrustStoreError::Io(error)),
-        }
+        self.save(&McpServerTrust::empty())
     }
 }
 
-fn canonical_workspace_identity(root: &Path) -> Result<WorkspaceIdentity, TrustStoreError> {
-    let canonical = fs::canonicalize(root).map_err(TrustStoreError::Io)?;
-    if !canonical.is_dir() {
-        return Err(TrustStoreError::ValidationFailure("workspace root is not a directory".into()));
-    }
-    Ok(WorkspaceIdentity::from_canonical_root_bytes(canonical.as_os_str().as_encoded_bytes()))
+/// Wraps an mcp-section value into a full synthetic document the parser
+/// accepts; the section never stores its own schema version or identity.
+fn compose_mcp_text(
+    section: &toml::Value,
+    workspace: WorkspaceIdentity,
+) -> Result<String, TrustStoreError> {
+    let mut table = section
+        .as_table()
+        .cloned()
+        .ok_or_else(|| TrustStoreError::ParseFailure("mcp section must be a table".into()))?;
+    table.insert("schema_version".into(), toml::Value::Integer(MCP_TRUST_SCHEMA_VERSION as i64));
+    table.insert(
+        "workspace".into(),
+        toml::Value::Table(
+            [("identity".to_string(), toml::Value::String(workspace.as_string()))]
+                .into_iter()
+                .collect(),
+        ),
+    );
+    toml::to_string(&toml::Value::Table(table)).map_err(|error| {
+        TrustStoreError::ParseFailure(format!("cannot compose mcp document: {error}"))
+    })
 }
 
-fn trust_path_from(base_state_dir: &Path, workspace: &WorkspaceIdentity) -> PathBuf {
-    base_state_dir.join(MCP_TRUST_DIR).join(format!("{}.toml", workspace.hex()))
+/// Serializes an mcp document and strips the synthetic keys, yielding the
+/// `[mcp]` section value.
+fn mcp_section_value(text: &str) -> Result<toml::Value, TrustStoreError> {
+    let mut value: toml::Value = toml::from_str(text).map_err(|error| {
+        TrustStoreError::ParseFailure(format!("cannot reparse mcp document: {error}"))
+    })?;
+    let table = value
+        .as_table_mut()
+        .ok_or_else(|| TrustStoreError::ParseFailure("mcp document must be a table".into()))?;
+    table.remove("schema_version");
+    table.remove("workspace");
+    Ok(value)
+}
+
+/// Migration helper: parses one legacy mcp grants document and returns the
+/// current-shape `[mcp]` section value for the unified document.
+pub(crate) fn legacy_mcp_section(
+    bytes: &[u8],
+    expected: WorkspaceIdentity,
+) -> Result<toml::Value, TrustStoreError> {
+    let trust = parse_document(bytes, expected)?;
+    let text = serialize_document(expected, &trust)?;
+    mcp_section_value(&text)
 }
 
 fn serialize_document(
@@ -350,147 +387,6 @@ fn parse_document(
     }
     Ok(McpServerTrust::new(grants))
 }
-
-// ── Owner-only document I/O ──────────────────────────────────────────────────
-
-#[cfg(unix)]
-fn read_verified_document(path: &Path) -> Result<Vec<u8>, TrustStoreError> {
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let mut file =
-        OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(
-            |error| {
-                if error.raw_os_error() == Some(libc::ELOOP) {
-                    TrustStoreError::PermissionFailure(path.to_path_buf())
-                } else {
-                    TrustStoreError::Io(error)
-                }
-            },
-        )?;
-    let metadata = file.metadata().map_err(TrustStoreError::Io)?;
-    verify_document_metadata(path, &metadata)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(TrustStoreError::Io)?;
-    Ok(bytes)
-}
-
-#[cfg(not(unix))]
-fn read_verified_document(_path: &Path) -> Result<Vec<u8>, TrustStoreError> {
-    Err(TrustStoreError::PlatformAclUnsupported)
-}
-
-#[cfg(unix)]
-fn verify_document_metadata(path: &Path, meta: &fs::Metadata) -> Result<(), TrustStoreError> {
-    use std::os::unix::fs::PermissionsExt;
-
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(TrustStoreError::PermissionFailure(path.to_path_buf()));
-    }
-    if meta.permissions().mode() & 0o777 != 0o600 {
-        return Err(TrustStoreError::PermissionFailure(path.to_path_buf()));
-    }
-    let Some(parent) = path.parent() else {
-        return Err(TrustStoreError::PermissionFailure(path.to_path_buf()));
-    };
-    let parent_meta = fs::symlink_metadata(parent).map_err(TrustStoreError::Io)?;
-    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
-        return Err(TrustStoreError::PermissionFailure(parent.to_path_buf()));
-    }
-    if parent_meta.permissions().mode() & 0o777 != 0o700 {
-        return Err(TrustStoreError::PermissionFailure(parent.to_path_buf()));
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn ensure_document_dir(dir: &Path) -> Result<(), TrustStoreError> {
-    use std::os::unix::fs::PermissionsExt;
-    match fs::symlink_metadata(dir) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(dir).map_err(TrustStoreError::Io)?;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-                .map_err(TrustStoreError::Io)?;
-            Ok(())
-        }
-        Err(error) => Err(TrustStoreError::Io(error)),
-        Ok(meta) => {
-            if meta.file_type().is_symlink()
-                || !meta.is_dir()
-                || meta.permissions().mode() & 0o777 != 0o700
-            {
-                return Err(TrustStoreError::PermissionFailure(dir.to_path_buf()));
-            }
-            Ok(())
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn ensure_document_dir(_dir: &Path) -> Result<(), TrustStoreError> {
-    Err(TrustStoreError::PlatformAclUnsupported)
-}
-
-#[cfg(unix)]
-fn open_private_temp(path: &Path) -> Result<fs::File, TrustStoreError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(TrustStoreError::WriteFailure)
-}
-
-#[cfg(not(unix))]
-fn open_private_temp(_path: &Path) -> Result<fs::File, TrustStoreError> {
-    Err(TrustStoreError::PlatformAclUnsupported)
-}
-
-fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), TrustStoreError> {
-    let dir = path.parent().ok_or_else(|| {
-        TrustStoreError::WriteFailure(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "mcp trust path has no parent directory",
-        ))
-    })?;
-    ensure_document_dir(dir)?;
-    let temp = unique_temp_path(dir)?;
-    let result = (|| -> Result<(), TrustStoreError> {
-        let mut file = open_private_temp(&temp)?;
-        file.write_all(contents).map_err(TrustStoreError::WriteFailure)?;
-        file.sync_all().map_err(TrustStoreError::WriteFailure)?;
-        drop(file);
-        fs::rename(&temp, path).map_err(TrustStoreError::RenameFailure)?;
-        sync_parent_dir(dir);
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
-}
-
-fn unique_temp_path(dir: &Path) -> Result<PathBuf, TrustStoreError> {
-    use rand::TryRngCore as _;
-    let mut bytes = [0u8; 8];
-    rand::rngs::OsRng.try_fill_bytes(&mut bytes).map_err(|_| {
-        TrustStoreError::WriteFailure(io::Error::other("entropy source unavailable"))
-    })?;
-    let random_hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(dir.join(format!(".mcp-trust.tmp-{}-{random_hex}", std::process::id())))
-}
-
-#[cfg(unix)]
-fn sync_parent_dir(dir: &Path) {
-    if let Ok(dir_file) = fs::File::open(dir) {
-        let _ = dir_file.sync_all();
-    }
-}
-
-#[cfg(not(unix))]
-fn sync_parent_dir(_dir: &Path) {}
 
 mod cli;
 mod discovery;

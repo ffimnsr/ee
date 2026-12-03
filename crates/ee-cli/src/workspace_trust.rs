@@ -5,9 +5,9 @@
 //! the user explicitly trusts that workspace (VS Code-style first-open
 //! confirmation). The same decision gates always-allow approval candidates
 //! and stored always-allow rules. The decision is a separate owner-only file
-//! per canonical workspace under the ee state directory. It intentionally
-//! mirrors the path, permission, identity, and atomic-write invariants of the
-//! rule trust store in `policy::store` without extending that 1K-LOC document.
+//! per canonical workspace: the `[decision]` section of the unified trust
+//! document (`policy::store_layout`), sharing its path, permission, identity,
+//! and atomic-write invariants.
 //!
 //! Fail-closed rules:
 //! - A missing decision is undecided and denies workspace references.
@@ -16,21 +16,24 @@
 //! - User-layer references are unaffected; they are user-owned config.
 
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::config::EditorSettings;
+use crate::policy::store_layout;
 use crate::policy::{TrustStoreError, WorkspaceIdentity};
-use crate::secrets::resolve::{
-    WorkspaceRefPolicy, WorkspaceSecretReference, workspace_secret_references,
+use crate::secrets::resolve::WorkspaceRefPolicy;
+
+pub(crate) mod cli;
+
+#[cfg(test)]
+use cli::trust_prompt_text;
+pub(crate) use cli::{
+    cmd_trust_grant, cmd_trust_revoke, cmd_trust_status, ensure_workspace_secret_trust,
+    workspace_root_for_cli,
 };
 
 /// Schema version of the workspace trust decision file.
 pub(crate) const WORKSPACE_TRUST_SCHEMA_VERSION: u64 = 3;
-
-const WORKSPACE_TRUST_DIR: &str = "workspace-trust";
 
 /// Recorded workspace trust decision. `None` on disk means undecided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,8 +121,11 @@ impl WorkspaceTrustStore {
         base_state_dir: &Path,
         workspace_root: &Path,
     ) -> Result<Self, TrustStoreError> {
-        let workspace = canonical_workspace_identity(workspace_root)?;
-        Ok(Self { path: decision_path_from(base_state_dir, &workspace), workspace })
+        let workspace = store_layout::canonical_workspace_identity(workspace_root)?;
+        Ok(Self {
+            path: store_layout::unified_document_path(base_state_dir, &workspace),
+            workspace,
+        })
     }
 
     /// The store under the platform state directory for `workspace_root`.
@@ -163,14 +169,16 @@ impl WorkspaceTrustStore {
     }
 
     fn record(&self) -> Result<Option<WorkspaceTrustRecord>, TrustStoreError> {
-        let bytes = match read_verified_decision(&self.path) {
-            Ok(bytes) => bytes,
-            Err(TrustStoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
+        let section = store_layout::load_section(
+            &self.path,
+            &self.workspace,
+            store_layout::Section::Decision,
+        )?;
+        let Some(section) = section else {
+            return Ok(None);
         };
-        parse_decision_document(&bytes, self.workspace).map(Some)
+        let text = compose_decision_text(&section, self.workspace)?;
+        parse_decision_document(text.as_bytes(), self.workspace).map(Some)
     }
 
     /// Atomically records a decision, creating the owner-only directory on
@@ -203,7 +211,7 @@ impl WorkspaceTrustStore {
         let Some(record) = self.record()? else {
             if granted {
                 return Err(TrustStoreError::ValidationFailure(
-                    "workspace trust decision is not recorded; run `ee do agent trust workspace grant` first"
+                    "workspace trust decision is not recorded; run `ee do trust workspace grant` first"
                         .into(),
                 ));
             }
@@ -224,13 +232,14 @@ impl WorkspaceTrustStore {
         self.write_record(record.decision, terminal_execution)
     }
 
-    /// Records the unrestricted grant (`ee do agent trust workspace grant --yolo`). It still
+    /// Records the unrestricted grant (`ee do trust workspace grant --unrestricted`).
+    /// It still
     /// requires a trusted workspace and never widens scope beyond native ACP
     /// v1 terminal requests.
     pub(crate) fn grant_terminal_execution_unrestricted(&self) -> Result<(), TrustStoreError> {
         let Some(record) = self.record()? else {
             return Err(TrustStoreError::ValidationFailure(
-                "workspace trust decision is not recorded; run `ee do agent trust workspace grant` first"
+                "workspace trust decision is not recorded; run `ee do trust workspace grant` first"
                     .into(),
             ));
         };
@@ -254,8 +263,73 @@ impl WorkspaceTrustStore {
             SystemTime::now(),
         )?;
         parse_decision_document(text.as_bytes(), self.workspace)?;
-        atomic_write(&self.path, text.as_bytes())
+        store_layout::save_section(
+            &self.path,
+            &self.workspace,
+            store_layout::Section::Decision,
+            decision_section_value(&text)?,
+        )
     }
+}
+
+/// Wraps a decision-section value into a full synthetic document the parser
+/// accepts; the section never stores its own schema version or identity.
+fn compose_decision_text(
+    section: &toml::Value,
+    workspace: WorkspaceIdentity,
+) -> Result<String, TrustStoreError> {
+    let mut document = toml::Value::Table(
+        [
+            (
+                "schema_version".to_string(),
+                toml::Value::Integer(WORKSPACE_TRUST_SCHEMA_VERSION as i64),
+            ),
+            (
+                "workspace".to_string(),
+                toml::Value::Table(
+                    [("identity".to_string(), toml::Value::String(workspace.as_string()))]
+                        .into_iter()
+                        .collect(),
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let table = document.as_table_mut().expect("synthetic document is a table");
+    table.insert("trust".to_string(), section.clone());
+    toml::to_string(&document).map_err(|error| {
+        TrustStoreError::ParseFailure(format!("cannot compose decision document: {error}"))
+    })
+}
+
+/// Serializes a decision document and strips the synthetic keys, yielding
+/// the `[decision]` section value.
+fn decision_section_value(text: &str) -> Result<toml::Value, TrustStoreError> {
+    let value: toml::Value = toml::from_str(text).map_err(|error| {
+        TrustStoreError::ParseFailure(format!("cannot reparse decision document: {error}"))
+    })?;
+    value
+        .as_table()
+        .and_then(|table| table.get("trust"))
+        .cloned()
+        .ok_or_else(|| TrustStoreError::ValidationFailure("missing [trust] table".into()))
+}
+
+/// Migration helper: parses one legacy decision document and returns the
+/// current-shape `[decision]` section value for the unified document.
+pub(crate) fn legacy_decision_section(
+    bytes: &[u8],
+    expected: WorkspaceIdentity,
+) -> Result<toml::Value, TrustStoreError> {
+    let record = parse_decision_document(bytes, expected)?;
+    let text = serialize_decision_document(
+        expected,
+        record.decision,
+        record.terminal_execution,
+        SystemTime::now(),
+    )?;
+    decision_section_value(&text)
 }
 
 /// Workspace reference policy for one launch, fail closed: only an explicit
@@ -276,241 +350,7 @@ pub(crate) fn store_policy(store: &WorkspaceTrustStore) -> WorkspaceRefPolicy {
     }
 }
 
-/// Startup gate: when the merged config contains workspace-layer secret
-/// references and no decision was recorded yet, ask once whether the
-/// workspace is trusted. Non-interactive runs never prompt; references stay
-/// blocked until `ee do agent trust workspace grant` records a decision.
-pub(crate) fn ensure_workspace_secret_trust(
-    config: &EditorSettings,
-    workspace_root: &Path,
-) -> Result<(), String> {
-    if !config.agents.enabled {
-        return Ok(());
-    }
-    let references = workspace_secret_references(config);
-    if references.is_empty() {
-        return Ok(());
-    }
-    let store =
-        WorkspaceTrustStore::default_for(workspace_root).map_err(|error| error.to_string())?;
-    match store.decision().map_err(|error| error.to_string())? {
-        Some(WorkspaceTrustDecision::Trusted) => Ok(()),
-        Some(WorkspaceTrustDecision::Untrusted) => Ok(()),
-        None => {
-            if !io::stdin().is_terminal() {
-                return Err(String::from(
-                    "workspace secret references are blocked until this workspace is trusted; \
-                     run `ee do agent trust workspace grant` from the workspace",
-                ));
-            }
-            println!("{}", trust_prompt_text(workspace_root, &references));
-            let trusted = confirm("Trust this workspace? [y/N]: ")?;
-            let decision = if trusted {
-                WorkspaceTrustDecision::Trusted
-            } else {
-                WorkspaceTrustDecision::Untrusted
-            };
-            store.set_decision(decision).map_err(|error| error.to_string())?;
-            match decision {
-                WorkspaceTrustDecision::Trusted => {
-                    println!(
-                        "Workspace trusted. Change this later with `ee do agent trust workspace revoke`."
-                    )
-                }
-                WorkspaceTrustDecision::Untrusted => println!(
-                    "Workspace untrusted: its secret references stay blocked; \
-                     use `ee do agent trust workspace grant` to allow them."
-                ),
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Bounded prompt text for the startup decision. Shows reference names only;
-/// stored values never appear.
-pub(crate) fn trust_prompt_text(
-    workspace_root: &Path,
-    references: &[WorkspaceSecretReference],
-) -> String {
-    const MAX_LISTED: usize = 8;
-    let mut text = String::new();
-    let _ = writeln!(text, "Workspace {} defines secret references:", workspace_root.display());
-    for reference in references.iter().take(MAX_LISTED) {
-        let _ = writeln!(text, "  {} -> {}", reference.location, reference.reference);
-    }
-    if references.len() > MAX_LISTED {
-        let _ = writeln!(text, "  ... and {} more", references.len() - MAX_LISTED);
-    }
-    let _ = write!(
-        text,
-        "Stored secret values stay encrypted and host-bound; trusting this workspace \
-         lets its config hand them to the agent processes and MCP servers it defines."
-    );
-    text
-}
-
-fn confirm(prompt: &str) -> Result<bool, String> {
-    print!("{prompt}");
-    io::stdout().flush().map_err(|error| format!("cannot write trust prompt: {error}"))?;
-    let mut line = String::new();
-    let read = io::stdin()
-        .read_line(&mut line)
-        .map_err(|error| format!("cannot read trust input: {error}"))?;
-    if read == 0 {
-        return Err(String::from("trust input closed"));
-    }
-    Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
-}
-
-// ── CLI ──────────────────────────────────────────────────────────────────────
-
-pub(crate) fn workspace_root_for_cli() -> io::Result<PathBuf> {
-    let cwd = std::env::current_dir()?;
-    Ok(crate::config::find_git_root(&cwd).unwrap_or(cwd))
-}
-
-pub(crate) fn cmd_trust_grant(execute: bool, unrestricted: bool) -> io::Result<()> {
-    set_current_workspace_decision(
-        WorkspaceTrustDecision::Trusted,
-        execute,
-        unrestricted,
-        "granted",
-    )
-}
-
-pub(crate) fn cmd_trust_revoke(execute: bool) -> io::Result<()> {
-    let workspace = workspace_root_for_cli()?;
-    let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    if execute {
-        let had_grant = store.terminal_execution().unwrap_or(false);
-        store.set_terminal_execution(false).map_err(io::Error::other)?;
-        if had_grant {
-            println!("workspace terminal execution revoked for {}", workspace.display());
-        } else {
-            println!("no terminal execution grant recorded for {}", workspace.display());
-        }
-        println!("workspace trust decision unchanged");
-        println!("host-local decision file: {}", store.path().display());
-        return Ok(());
-    }
-    store.set_decision(WorkspaceTrustDecision::Untrusted).map_err(io::Error::other)?;
-    println!("workspace trust revoked for {}", workspace.display());
-    println!("host-local decision file: {}", store.path().display());
-    Ok(())
-}
-
-fn set_current_workspace_decision(
-    decision: WorkspaceTrustDecision,
-    execute: bool,
-    unrestricted: bool,
-    verb: &str,
-) -> io::Result<()> {
-    let workspace = workspace_root_for_cli()?;
-    let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    store.set_decision(decision).map_err(io::Error::other)?;
-    if unrestricted {
-        store.grant_terminal_execution_unrestricted().map_err(io::Error::other)?;
-    } else if execute {
-        store.set_terminal_execution(true).map_err(io::Error::other)?;
-    }
-    let terminal = store.terminal_execution().unwrap_or(false);
-    let unrestricted = store.terminal_execution_unrestricted().unwrap_or(false);
-    println!("workspace trust {verb} for {}", workspace.display());
-    println!(
-        "terminal execution: {}",
-        match (terminal, unrestricted) {
-            (_, true) => "granted (unrestricted shell commands)",
-            (true, false) => "granted (simple commands with an in-workspace cwd)",
-            (false, _) => "not granted",
-        }
-    );
-    println!("host-local decision file: {}", store.path().display());
-    if terminal {
-        println!(
-            "warning: terminal execution is not a sandbox; granted commands run with your user account"
-        );
-    }
-    if unrestricted {
-        crate::trust_notice::print_unrestricted_sandbox_notice("native ACP v1 terminal");
-        println!(
-            "--unrestricted covers native ACP v1 terminal only; MCP terminal tools and ACP v2 command permissions keep their own routes"
-        );
-    }
-    Ok(())
-}
-
-pub(crate) fn cmd_trust_status() -> io::Result<()> {
-    let workspace = workspace_root_for_cli()?;
-    let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    let decision = store.decision().map_err(io::Error::other)?;
-    let terminal = store.terminal_execution().unwrap_or(false);
-    let unrestricted = store.terminal_execution_unrestricted().unwrap_or(false);
-    let label = match decision {
-        Some(WorkspaceTrustDecision::Trusted) => "trusted",
-        Some(WorkspaceTrustDecision::Untrusted) => "untrusted",
-        None => "undecided",
-    };
-    println!("workspace: {}", workspace.display());
-    println!("workspace trust: {label}");
-    println!(
-        "terminal execution: {}",
-        match (decision, terminal, unrestricted) {
-            (Some(WorkspaceTrustDecision::Trusted), _, true) => {
-                "granted (unrestricted shell commands)"
-            }
-            (Some(WorkspaceTrustDecision::Trusted), true, false) => "granted (simple commands)",
-            (_, true, _) => "granted but inert (workspace not trusted)",
-            _ => "not granted",
-        }
-    );
-    println!("host-local decision file: {}", store.path().display());
-    println!("terminal sandbox: {}", ee_sandbox::cached_probe().summary());
-    let settings = crate::config::load_config(None);
-    let sandbox = &settings.agents.terminal_sandbox;
-    println!(
-        "terminal sandbox policy: mode={} read={} network={} on_unavailable={} write_paths={}",
-        sandbox.mode.label(),
-        sandbox.read.label(),
-        sandbox.network.label(),
-        sandbox.on_unavailable.label(),
-        sandbox.write_paths.len()
-    );
-    println!("agent process sandbox: mode={}", settings.agents.sandbox.mode.label());
-    if decision.is_none() {
-        println!(
-            "workspace secret references stay blocked until the workspace is trusted \
-             (`ee do agent trust workspace grant`)"
-        );
-    }
-    if !terminal {
-        println!(
-            "terminal commands stay on the approval path; grant simple execution with \
-             `ee do agent trust workspace grant --execute` or unrestricted execution with \
-             `ee do agent trust workspace grant --yolo`"
-        );
-    }
-    Ok(())
-}
-
 // ── Paths and document I/O ───────────────────────────────────────────────────
-
-/// Canonical workspace identity: `SHA-256("ee.workspace.v1\0" +
-/// canonical_workspace_root_path_bytes)`; the root must resolve to a
-/// directory.
-fn canonical_workspace_identity(root: &Path) -> Result<WorkspaceIdentity, TrustStoreError> {
-    let canonical = fs::canonicalize(root).map_err(TrustStoreError::Io)?;
-    if !canonical.is_dir() {
-        return Err(TrustStoreError::ValidationFailure("workspace root is not a directory".into()));
-    }
-    Ok(WorkspaceIdentity::from_canonical_root_bytes(canonical.as_os_str().as_encoded_bytes()))
-}
-
-/// `<base_state_dir>/workspace-trust/<workspace_hex_digest>.toml`; the raw
-/// workspace path never appears in the filename.
-fn decision_path_from(base_state_dir: &Path, workspace: &WorkspaceIdentity) -> PathBuf {
-    base_state_dir.join(WORKSPACE_TRUST_DIR).join(format!("{}.toml", workspace.hex()))
-}
 
 fn serialize_decision_document(
     workspace: WorkspaceIdentity,
@@ -645,157 +485,12 @@ fn parse_decision_document(
     Ok(WorkspaceTrustRecord { decision, terminal_execution })
 }
 
-/// Owner-only read: rejects symlinks, non-regular files, unsafe modes, and
-/// unsafe parent directories. Non-Unix platforms fail closed.
-#[cfg(unix)]
-fn read_verified_decision(path: &Path) -> Result<Vec<u8>, TrustStoreError> {
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let mut file =
-        OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(
-            |error| {
-                if error.raw_os_error() == Some(libc::ELOOP) {
-                    TrustStoreError::PermissionFailure(path.to_path_buf())
-                } else {
-                    TrustStoreError::Io(error)
-                }
-            },
-        )?;
-    let metadata = file.metadata().map_err(TrustStoreError::Io)?;
-    verify_decision_metadata(path, &metadata)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(TrustStoreError::Io)?;
-    Ok(bytes)
-}
-
-#[cfg(not(unix))]
-fn read_verified_decision(_path: &Path) -> Result<Vec<u8>, TrustStoreError> {
-    Err(TrustStoreError::PlatformAclUnsupported)
-}
-
-#[cfg(unix)]
-fn verify_decision_metadata(path: &Path, meta: &fs::Metadata) -> Result<(), TrustStoreError> {
-    use std::os::unix::fs::PermissionsExt;
-
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(TrustStoreError::PermissionFailure(path.to_path_buf()));
-    }
-    if meta.permissions().mode() & 0o777 != 0o600 {
-        return Err(TrustStoreError::PermissionFailure(path.to_path_buf()));
-    }
-    let Some(parent) = path.parent() else {
-        return Err(TrustStoreError::PermissionFailure(path.to_path_buf()));
-    };
-    let parent_meta = fs::symlink_metadata(parent).map_err(TrustStoreError::Io)?;
-    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
-        return Err(TrustStoreError::PermissionFailure(parent.to_path_buf()));
-    }
-    if parent_meta.permissions().mode() & 0o777 != 0o700 {
-        return Err(TrustStoreError::PermissionFailure(parent.to_path_buf()));
-    }
-    Ok(())
-}
-
-/// Creates the decision directory with mode `0700` on Unix (when newly
-/// created) and rejects symlink or non-directory parents.
-#[cfg(unix)]
-fn ensure_decision_dir(dir: &Path) -> Result<(), TrustStoreError> {
-    use std::os::unix::fs::PermissionsExt;
-    match fs::symlink_metadata(dir) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(dir).map_err(TrustStoreError::Io)?;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-                .map_err(TrustStoreError::Io)?;
-            Ok(())
-        }
-        Err(error) => Err(TrustStoreError::Io(error)),
-        Ok(meta) => {
-            if meta.file_type().is_symlink()
-                || !meta.is_dir()
-                || meta.permissions().mode() & 0o777 != 0o700
-            {
-                return Err(TrustStoreError::PermissionFailure(dir.to_path_buf()));
-            }
-            Ok(())
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn ensure_decision_dir(_dir: &Path) -> Result<(), TrustStoreError> {
-    Err(TrustStoreError::PlatformAclUnsupported)
-}
-
-#[cfg(unix)]
-fn open_private_temp(path: &Path) -> Result<fs::File, TrustStoreError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(TrustStoreError::WriteFailure)
-}
-
-#[cfg(not(unix))]
-fn open_private_temp(_path: &Path) -> Result<fs::File, TrustStoreError> {
-    Err(TrustStoreError::PlatformAclUnsupported)
-}
-
-/// Replaces `path` atomically: unique same-directory temp file with mode
-/// `0600`, flush, rename, then best-effort parent flush. Failed writes remove
-/// the temp file and leave any previous decision intact.
-fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), TrustStoreError> {
-    let dir = path.parent().ok_or_else(|| {
-        TrustStoreError::WriteFailure(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "workspace trust path has no parent directory",
-        ))
-    })?;
-    ensure_decision_dir(dir)?;
-    let temp = unique_temp_path(dir)?;
-    let result = (|| -> Result<(), TrustStoreError> {
-        let mut file = open_private_temp(&temp)?;
-        file.write_all(contents).map_err(TrustStoreError::WriteFailure)?;
-        file.sync_all().map_err(TrustStoreError::WriteFailure)?;
-        drop(file);
-        fs::rename(&temp, path).map_err(TrustStoreError::RenameFailure)?;
-        sync_parent_dir(dir);
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
-}
-
-/// Unique sibling temporary file (pid plus OS-random bytes).
-fn unique_temp_path(dir: &Path) -> Result<PathBuf, TrustStoreError> {
-    use rand::TryRngCore as _;
-    let mut bytes = [0u8; 8];
-    rand::rngs::OsRng.try_fill_bytes(&mut bytes).map_err(|_| {
-        TrustStoreError::WriteFailure(io::Error::other("entropy source unavailable"))
-    })?;
-    let random_hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(dir.join(format!(".workspace-trust.tmp-{}-{random_hex}", std::process::id())))
-}
-
-/// Best-effort directory flush so the rename is durable where supported.
-#[cfg(unix)]
-fn sync_parent_dir(dir: &Path) {
-    if let Ok(dir_file) = fs::File::open(dir) {
-        let _ = dir_file.sync_all();
-    }
-}
-
-#[cfg(not(unix))]
-fn sync_parent_dir(_dir: &Path) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::EditorSettings;
+    use crate::secrets::resolve::WorkspaceSecretReference;
+    use std::fs;
 
     fn workspace_root(base: &Path, name: &str) -> PathBuf {
         let root = base.join(name);
@@ -891,36 +586,53 @@ mod tests {
         assert!(!store.terminal_execution_unrestricted().unwrap());
     }
 
+    /// Writes one legacy decision document at the pre-unification
+    /// `<base>/workspace-trust/` path with owner-only modes.
+    fn write_legacy_decision(base: &Path, store: &WorkspaceTrustStore, legacy: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let legacy_dir = base.join("workspace-trust");
+        fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_path = legacy_dir.join(format!("{}.toml", store.workspace().hex()));
+        fs::write(&legacy_path, legacy).unwrap();
+        fs::set_permissions(&legacy_path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&legacy_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        legacy_path
+    }
+
     #[test]
-    fn version_two_boolean_execution_reads_as_simple() {
+    fn legacy_version_two_decision_migrates_with_simple_execution() {
         let temp = tempfile::tempdir().unwrap();
         let root = workspace_root(temp.path(), "repo");
         let base = temp.path().join("state");
         let store = store_for(&base, &root);
-        store.set_decision(WorkspaceTrustDecision::Trusted).unwrap();
         let legacy = format!(
             "schema_version = 2\n\n[workspace]\nidentity = \"{}\"\n\n[trust]\ndecision = \"trusted\"\ndecided_at = \"2026-01-01T00:00:00Z\"\nterminal_execution = true\n",
             store.workspace().as_string()
         );
-        fs::write(store.path(), legacy).unwrap();
+        let legacy_path = write_legacy_decision(&base, &store, &legacy);
+
         assert!(store.terminal_execution().unwrap());
         assert!(!store.terminal_execution_unrestricted().unwrap());
+        assert!(!legacy_path.exists(), "legacy decision file removed after migration");
+        assert!(store.path().exists(), "unified document written");
+        assert!(store.terminal_execution().unwrap(), "decision survives in the unified document");
     }
 
     #[test]
-    fn version_one_documents_read_as_not_granted() {
+    fn legacy_version_one_decision_migrates_without_execution() {
         let temp = tempfile::tempdir().unwrap();
         let root = workspace_root(temp.path(), "repo");
         let base = temp.path().join("state");
         let store = store_for(&base, &root);
-        store.set_decision(WorkspaceTrustDecision::Trusted).unwrap();
         let legacy = format!(
             "schema_version = 1\n\n[workspace]\nidentity = \"{}\"\n\n[trust]\ndecision = \"trusted\"\ndecided_at = \"2026-01-01T00:00:00Z\"\n",
             store.workspace().as_string()
         );
-        fs::write(store.path(), legacy).unwrap();
+        let legacy_path = write_legacy_decision(&base, &store, &legacy);
+
         assert_eq!(store.decision().unwrap(), Some(WorkspaceTrustDecision::Trusted));
         assert!(!store.terminal_execution().unwrap(), "v1 never carries execution authority");
+        assert!(!legacy_path.exists(), "legacy decision file removed after migration");
     }
 
     #[test]
@@ -966,17 +678,15 @@ mod tests {
 
         let identity = store.workspace().as_string();
         let cases = [
+            format!("schema_version = 9\n[workspace]\nidentity = \"{identity}\"\n"),
             format!(
-                "schema_version = 9\n[workspace]\nidentity = \"{identity}\"\n[trust]\ndecision = \"trusted\"\ndecided_at = \"2026-01-01T00:00:00Z\"\n"
+                "schema_version = 1\n[workspace]\nidentity = \"{identity}\"\n[decision]\ndecision = \"maybe\"\ndecided_at = \"2026-01-01T00:00:00Z\"\nterminal_execution = \"none\"\n"
             ),
             format!(
-                "schema_version = 1\nextra = true\n[workspace]\nidentity = \"{identity}\"\n[trust]\ndecision = \"trusted\"\ndecided_at = \"2026-01-01T00:00:00Z\"\n"
+                "schema_version = 1\n[workspace]\nidentity = \"{identity}\"\n[decision]\ndecision = \"trusted\"\n"
             ),
             format!(
-                "schema_version = 1\n[workspace]\nidentity = \"{identity}\"\n[trust]\ndecision = \"maybe\"\ndecided_at = \"2026-01-01T00:00:00Z\"\n"
-            ),
-            format!(
-                "schema_version = 1\n[workspace]\nidentity = \"{identity}\"\n[trust]\ndecision = \"trusted\"\n"
+                "schema_version = 1\n[workspace]\nidentity = \"{identity}\"\n[decision]\ndecision = \"trusted\"\ndecided_at = \"2026-01-01T00:00:00Z\"\nterminal_execution = \"none\"\nextra = true\n"
             ),
         ];
         for text in cases {
@@ -993,17 +703,7 @@ mod tests {
         }
 
         // The parse failures above must not have replaced the file.
-        fs::write(
-            &path,
-            serialize_decision_document(
-                *store.workspace(),
-                WorkspaceTrustDecision::Untrusted,
-                TerminalExecutionGrant::None,
-                SystemTime::UNIX_EPOCH,
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        store.set_decision(WorkspaceTrustDecision::Untrusted).unwrap();
         assert_eq!(store.decision().unwrap(), Some(WorkspaceTrustDecision::Untrusted));
     }
 

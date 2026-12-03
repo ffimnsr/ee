@@ -19,7 +19,7 @@
 //! only transports and discovers. Authority over an external tool comes from a
 //! host-local grant pinned to the workspace, server id, canonical transport
 //! fingerprint, exact tool name, schema digest, and category. Workspace trust
-//! is the outer gate. `--yolo` trust pins the exact advertised tool list at
+//! is the outer gate. `--all-tools` trust pins the exact advertised tool list at
 //! grant time and never expands to future tools. Trust is not a sandbox: the
 //! external server process/endpoint stays outside ee's process boundary.
 

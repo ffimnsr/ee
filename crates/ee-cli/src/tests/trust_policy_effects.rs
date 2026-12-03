@@ -353,8 +353,9 @@ max_uses = 20
     assert_eq!(migrated.argv, ["status"]);
 
     let migrated_text = fs::read_to_string(store.path()).unwrap();
-    assert!(migrated_text.contains("schema_version = 2"));
-    assert!(migrated_text.contains("[[command_rules]]"));
+    assert!(migrated_text.contains("schema_version = 1"));
+    assert!(migrated_text.contains("[rules.policy]"));
+    assert!(migrated_text.contains("[[rules.command_rules]]"));
     assert!(migrated_text.contains("effect = \"allow\""));
     assert!(!migrated_text.contains("command_allow"));
 }
