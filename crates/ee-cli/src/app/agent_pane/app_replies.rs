@@ -249,7 +249,15 @@ impl App {
         } else if self.agents.elicitations.get(session_id).is_some_and(|queue| !queue.is_empty()) {
             ThreadUiState::AwaitingElicitation
         } else if self.agents.threads[index].host.is_turn_running() {
-            ThreadUiState::Running
+            // A cancellation acknowledgement means the cancel request was
+            // sent, not that the turn stopped. Keep `Cancelling` until the
+            // authoritative `TurnCancelled` event lands instead of flickering
+            // back to `Running`.
+            if self.agents.threads[index].state == ThreadUiState::Cancelling {
+                ThreadUiState::Cancelling
+            } else {
+                ThreadUiState::Running
+            }
         } else {
             ThreadUiState::Ready
         };

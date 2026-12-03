@@ -113,7 +113,10 @@ fn stop_all_cancels_every_thread_and_clears_queues() {
             .contains("cancelling 2 running turn(s)")
     );
 
-    wait_until(&mut app, "both cancellations resolve", |app| app.agents.pending_cancels.is_empty());
+    wait_until(&mut app, "both cancellations resolve", |app| {
+        app.agents.pending_cancels.is_empty()
+            && app.agents.threads.iter().all(|thread| thread.state == ThreadUiState::Ready)
+    });
     assert_eq!(app.agents.threads[0].state, ThreadUiState::Ready);
     assert_eq!(app.agents.threads[1].state, ThreadUiState::Ready);
 }
