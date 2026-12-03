@@ -74,8 +74,8 @@ pub use mcp_over_acp::{EeProxyMode, EeProxyToolProfile, MCP_OVER_ACP_MAX_FRAME_B
 pub use permission::PermissionBroker;
 pub use permission_rules::{
     PermissionEffect, PermissionRule, PermissionRuleError, PermissionRules, PermissionRuleset,
-    PermissionSideEffect, PermissionTarget, SAVED_PERMISSIONS_FILE, saved_permissions_path,
-    wildcard_match,
+    PermissionSideEffect, PermissionTarget, SAVED_PERMISSIONS_FILE, SavedPermissionStore,
+    load_saved_permissions, saved_permissions_path, wildcard_match,
 };
 pub use process::{AgentProcessConfig, STDERR_MAX_LINE_BYTES, STDERR_MAX_LINES, StderrCapture};
 pub use reducer::{

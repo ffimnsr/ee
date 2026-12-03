@@ -281,6 +281,9 @@ pub(crate) struct AgentPaneState {
     /// Test-only override for the config home used by host permission rules.
     /// Keeps saved `agent-permissions.json` state out of the developer config.
     pub(crate) test_config_home: Option<PathBuf>,
+    /// Test-only override for the sandbox backend probe, so matrix tests can
+    /// exercise unavailable-backend paths without depending on the host.
+    pub(crate) test_sandbox_available: Option<bool>,
     /// Pending elicitation requests, FIFO within each session. Empty-string key
     /// represents connection-scoped requests without ACP session identity.
     pub(crate) elicitations: BTreeMap<String, VecDeque<ElicitationPrompt>>,
@@ -291,6 +294,9 @@ pub(crate) struct AgentPaneState {
     pub(crate) write_leases: crate::app::write_leases::WriteLeaseCoordinator,
     pub(crate) next_write_turn_id: u64,
     pub(crate) error: Option<String>,
+    /// One-shot startup guidance shown at the top of the first agent
+    /// transcript when no terminal prompt was available.
+    pub(crate) startup_trust_notice: Option<String>,
     pub(crate) previous_editor_mode: Option<Mode>,
     pub(crate) host: Option<AgentHostBridge>,
     /// Session ids that already emitted `ThreadCreated` (event may beat the
@@ -399,11 +405,13 @@ impl Default for AgentPaneState {
             external_read_roots: BTreeSet::new(),
             test_reference_cache_base: None,
             test_config_home: None,
+            test_sandbox_available: None,
             elicitations: BTreeMap::new(),
             approvals: VecDeque::new(),
             write_leases: crate::app::write_leases::WriteLeaseCoordinator::default(),
             next_write_turn_id: 0,
             error: None,
+            startup_trust_notice: None,
             previous_editor_mode: None,
             host: None,
             created_sessions: BTreeSet::new(),

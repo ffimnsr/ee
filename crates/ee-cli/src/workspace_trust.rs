@@ -28,7 +28,7 @@ pub(crate) mod cli;
 #[cfg(test)]
 use cli::trust_prompt_text;
 pub(crate) use cli::{
-    cmd_trust_grant, cmd_trust_revoke, cmd_trust_status, ensure_workspace_secret_trust,
+    StartupTrust, cmd_trust_grant, cmd_trust_revoke, cmd_trust_status, ensure_workspace_trust,
     workspace_root_for_cli,
 };
 
@@ -232,7 +232,7 @@ impl WorkspaceTrustStore {
         self.write_record(record.decision, terminal_execution)
     }
 
-    /// Records the unrestricted grant (`ee do trust workspace grant --unrestricted`).
+    /// Records the unrestricted grant (`ee do trust terminal grant --unrestricted`).
     /// It still
     /// requires a trusted workspace and never widens scope beyond native ACP
     /// v1 terminal requests.
@@ -726,13 +726,10 @@ mod tests {
         assert_eq!(store_policy(&store), WorkspaceRefPolicy::Deny);
     }
 
-    #[test]
-    fn startup_gate_is_silent_without_enabled_workspace_references() {
+    fn workspace_reference_config() -> EditorSettings {
         use crate::config::{AgentEnvValue, AgentServerSettings};
         use std::collections::BTreeMap;
 
-        let temp = tempfile::tempdir().unwrap();
-        let root = workspace_root(temp.path(), "repo");
         let mut config = EditorSettings::default();
         let mut env = BTreeMap::new();
         env.insert(
@@ -753,23 +750,118 @@ mod tests {
                 protocol: crate::config::AgentProtocol::V1,
             },
         );
+        config
+    }
 
-        // Agents mode explicitly off: no trust prompt, no store access.
+    #[test]
+    fn startup_gate_is_silent_when_agents_are_disabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path(), "repo");
+        let store = store_for(&temp.path().join("state"), &root);
+        let mut config = EditorSettings::default();
         config.agents.enabled = false;
-        assert!(!config.agents.enabled);
-        assert!(ensure_workspace_secret_trust(&config, &root).is_ok());
+        let mut prompts = 0;
 
-        // Agents mode on but no workspace-layer references: still silent.
-        config.agents.enabled = true;
-        let server = config.agents.servers.get_mut("alpha").expect("server");
-        server.env.insert(
-            String::from("OPENROUTER_API_KEY"),
-            AgentEnvValue {
-                layer: crate::config::ConfigLayerKind::UserXdg,
-                raw: String::from("secret://alpha-key"),
-            },
+        let outcome = cli::ensure_workspace_trust_with(&config, &root, &store, true, &mut |_| {
+            prompts += 1;
+            Ok(false)
+        })
+        .unwrap();
+
+        assert_eq!(outcome, StartupTrust::NoAction);
+        assert_eq!(prompts, 0);
+        assert_eq!(store.decision().unwrap(), None);
+        assert!(!store.path().exists(), "no store access when agents are disabled");
+    }
+
+    #[test]
+    fn startup_gate_asks_once_without_secret_references_and_remembers_decline() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path(), "repo");
+        let store = store_for(&temp.path().join("state"), &root);
+        let config = EditorSettings::default();
+        let mut prompts = 0;
+
+        let outcome = cli::ensure_workspace_trust_with(&config, &root, &store, true, &mut |_| {
+            prompts += 1;
+            assert!(!store.path().exists(), "decision is written only after the answer");
+            Ok(false)
+        })
+        .unwrap();
+
+        assert_eq!(outcome, StartupTrust::NoAction);
+        assert_eq!(prompts, 1);
+        assert_eq!(store.decision().unwrap(), Some(WorkspaceTrustDecision::Untrusted));
+
+        let second = cli::ensure_workspace_trust_with(&config, &root, &store, true, &mut |_| {
+            panic!("untrusted decision must not ask again")
+        })
+        .unwrap();
+        assert_eq!(second, StartupTrust::NoAction);
+    }
+
+    #[test]
+    fn startup_gate_skips_recorded_decisions_in_both_directions() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path(), "repo");
+        let store = store_for(&temp.path().join("state"), &root);
+        let config = EditorSettings::default();
+
+        store.set_decision(WorkspaceTrustDecision::Trusted).unwrap();
+        assert_eq!(
+            cli::ensure_workspace_trust_with(&config, &root, &store, true, &mut |_| panic!(
+                "trusted decision must not ask"
+            ),)
+            .unwrap(),
+            StartupTrust::NoAction
         );
-        assert!(ensure_workspace_secret_trust(&config, &root).is_ok());
+
+        store.set_decision(WorkspaceTrustDecision::Untrusted).unwrap();
+        assert_eq!(
+            cli::ensure_workspace_trust_with(&config, &root, &store, true, &mut |_| panic!(
+                "untrusted decision must not ask"
+            ),)
+            .unwrap(),
+            StartupTrust::NoAction
+        );
+    }
+
+    #[test]
+    fn startup_gate_is_fail_closed_and_notice_only_non_interactively() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path(), "repo");
+        let store = store_for(&temp.path().join("state"), &root);
+
+        let notice = cli::ensure_workspace_trust_with(
+            &EditorSettings::default(),
+            &root,
+            &store,
+            false,
+            &mut |_| panic!("non-interactive runs never prompt"),
+        )
+        .unwrap();
+        assert!(matches!(notice, StartupTrust::Notice(_)));
+        assert_eq!(store.decision().unwrap(), None);
+        assert!(!store.path().exists());
+
+        let error = cli::ensure_workspace_trust_with(
+            &workspace_reference_config(),
+            &root,
+            &store,
+            false,
+            &mut |_| panic!("non-interactive runs never prompt"),
+        )
+        .expect_err("workspace references stay fail-closed without a decision");
+        assert!(error.contains("ee do trust workspace grant"), "{error}");
+        assert_eq!(store.decision().unwrap(), None);
+    }
+
+    #[test]
+    fn prompt_text_explains_trust_without_references() {
+        let text = trust_prompt_text(Path::new("/repo"), &[]);
+        assert!(text.contains("no recorded trust decision"), "{text}");
+        assert!(text.contains("safe-read profiles"), "{text}");
+        assert!(text.contains("secret references"), "{text}");
     }
 
     #[test]

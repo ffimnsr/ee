@@ -37,6 +37,21 @@ fn write_permission_tool_call(path: &str, content: &str) -> Value {
     })
 }
 
+/// Trusts the temp workspace and pins it with a git-rooted active buffer so
+/// parallel tests that change the process cwd cannot move the trust lookup.
+fn trust_workspace(app: &mut App, temp: &tempfile::TempDir) {
+    fs::create_dir_all(temp.path().join(".git")).unwrap();
+    let file = temp.path().join("workspace.txt");
+    fs::write(&file, "workspace\n").unwrap();
+    let id = app.backend.open_buffer(Some(file)).unwrap();
+    app.backend.switch_to_id(id).unwrap();
+    let state = temp.path().join(".ee-test-state");
+    crate::workspace_trust::WorkspaceTrustStore::at(&state, &app.current_workspace_root())
+        .expect("workspace trust store")
+        .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+        .expect("trusted");
+}
+
 fn terminal_permission_tool_call(command: &str) -> Value {
     json!({
         "toolCallId": "call-terminal",
@@ -158,7 +173,6 @@ fn agent_permission_reject_denies_matching_write_without_prompt() {
 
     wait_until(&mut app, "agent permission prompt", |app| app.agents.permission().is_some());
     press(&mut app, KeyCode::Right, KeyModifiers::NONE);
-    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE); // Deny (reject_once)
 
     wait_until(&mut app, "denied write answered", |_| fake.agent().response_with_id(103).is_some());
@@ -211,6 +225,7 @@ fn agent_permission_allow_always_covers_repeated_bridge_writes() {
         .emit(write_text_file(103, "s1", &path, content))
         .emit(write_text_file(104, "s1", &path, content));
     let (mut app, fake) = agents_app_in(&temp, script);
+    trust_workspace(&mut app, &temp);
     open_pane_and_wait_ready(&mut app);
 
     wait_until(&mut app, "agent permission prompt", |app| app.agents.permission().is_some());
@@ -610,7 +625,6 @@ fn heuristic_mode_propagates_opaque_rejection() {
     open_pane_and_wait_ready(&mut app);
 
     wait_until(&mut app, "agent permission prompt", |app| app.agents.permission().is_some());
-    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
     press(&mut app, KeyCode::Right, KeyModifiers::NONE);
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE); // Deny (reject_once)
 

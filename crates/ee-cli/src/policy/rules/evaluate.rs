@@ -41,6 +41,7 @@ impl TrustRule {
             TrustRule::McpRead(rule) => &rule.id,
             TrustRule::McpReadProfile(rule) => &rule.id,
             TrustRule::Profile(rule) => &rule.id,
+            TrustRule::AcpPermission(rule) => &rule.id,
             TrustRule::Write(rule) => &rule.id,
             TrustRule::Network(rule) => &rule.id,
             TrustRule::McpDeny(rule) => &rule.id,
@@ -58,6 +59,7 @@ impl TrustRule {
             TrustRule::McpRead(rule) => &rule.scope,
             TrustRule::McpReadProfile(rule) => &rule.scope,
             TrustRule::Profile(rule) => &rule.scope,
+            TrustRule::AcpPermission(rule) => &rule.scope,
             TrustRule::Write(rule) => &rule.scope,
             TrustRule::Network(rule) => &rule.scope,
             TrustRule::McpDeny(rule) => &rule.scope,
@@ -75,6 +77,7 @@ impl TrustRule {
             TrustRule::McpRead(rule) => &mut rule.scope,
             TrustRule::McpReadProfile(rule) => &mut rule.scope,
             TrustRule::Profile(rule) => &mut rule.scope,
+            TrustRule::AcpPermission(rule) => &mut rule.scope,
             TrustRule::Write(rule) => &mut rule.scope,
             TrustRule::Network(rule) => &mut rule.scope,
             TrustRule::McpDeny(rule) => &mut rule.scope,
@@ -92,6 +95,7 @@ impl TrustRule {
             TrustRule::McpRead(rule) => rule.effect,
             TrustRule::McpReadProfile(rule) => rule.effect,
             TrustRule::Profile(rule) => rule.effect,
+            TrustRule::AcpPermission(rule) => rule.effect,
             TrustRule::Write(rule) => rule.effect,
             TrustRule::Network(rule) => rule.effect,
             TrustRule::McpDeny(rule) => rule.effect,
@@ -198,6 +202,10 @@ impl TrustRule {
                 };
                 rule.profile == *profile
             }
+            // ACP permission rules are evaluated by the ACP permission broker,
+            // not by the ee-owned host bridge. They are stored here so one
+            // document lists, revokes, resets, and gates them.
+            TrustRule::AcpPermission(_) => false,
             TrustRule::Write(rule) => {
                 let OperationIdentity::Write {
                     relative_path,

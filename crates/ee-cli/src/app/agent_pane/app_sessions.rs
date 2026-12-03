@@ -929,6 +929,16 @@ impl App {
             "session {} ({session_id})",
             if restored { "restored" } else { "started" }
         ));
+        let index = self.agents.threads.len() - 1;
+        self.push_startup_trust_notice(index);
         self.persist_agent_workspace();
+    }
+
+    pub(super) fn push_startup_trust_notice(&mut self, index: usize) {
+        if let Some(notice) = self.agents.startup_trust_notice.take()
+            && let Some(thread) = self.agents.threads.get_mut(index)
+        {
+            thread.push_system(notice);
+        }
     }
 }

@@ -2,56 +2,25 @@
 //!
 //! Bare `ee do trust` and `ee do trust status` print the same unified
 //! picture: the workspace decision, terminal execution grants, safe-read
-//! profile grants, built-in and external MCP server grants (with a
-//! config-missing drift flag), the sandbox backend and policy, the approval
-//! classifier, and the configured read-only modes, followed by the exact
-//! command that changes each line. Detailed views stay where they already
-//! exist: `ee do trust workspace status` and
-//! `ee do trust mcp status`.
+//! profiles, built-in and external MCP server grants (with a config-missing
+//! drift flag), ACP permission rules, alignment and classifier state, the
+//! sandbox backend and policy, and the configured read-only modes, followed
+//! by the exact command that changes each line. The report is collected by
+//! [`crate::effective_authority`] and shared with the in-editor
+//! `/permissions` summary.
 
 use std::fmt::Write as _;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
 use crate::config::EditorSettings;
+use crate::effective_authority::{
+    self, AuthorityInputs, ClassifierMode, EffectiveAuthority, McpAuthorityGrant,
+};
 use crate::mcp_trust::McpTrustStore;
 use crate::policy::{TrustRule, TrustStore};
-use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
-
-/// One MCP grant line in the unified status.
-struct McpGrantLine {
-    server: String,
-    origin: &'static str,
-    transport: String,
-    tools: usize,
-    execute: bool,
-    unrestricted: bool,
-    /// External grant whose server id has no `[mcp.servers]` entry in the
-    /// merged effective config, so its pins can never match a session.
-    stale: bool,
-}
-
-/// Everything the unified status prints, collected up front so rendering
-/// stays pure and testable without touching real user state.
-struct TrustOverview {
-    workspace: String,
-    decision: &'static str,
-    trusted: bool,
-    terminal: bool,
-    terminal_unrestricted: bool,
-    /// Explicit profile rules in the rules store (legacy pre-unification
-    /// grants); the safe-read profiles themselves now auto-follow the
-    /// trusted decision.
-    explicit_profiles: Vec<String>,
-    mcp_grants: Vec<McpGrantLine>,
-    sandbox_backend: String,
-    terminal_sandbox: String,
-    process_sandbox: String,
-    classifier: &'static str,
-    read_only_modes: String,
-    store_path: PathBuf,
-}
+use crate::workspace_trust::WorkspaceTrustStore;
 
 /// `ee do trust` / `ee do trust status` entry point.
 pub(crate) fn cmd_trust_overview() -> io::Result<()> {
@@ -60,110 +29,99 @@ pub(crate) fn cmd_trust_overview() -> io::Result<()> {
         io::Error::new(io::ErrorKind::NotFound, "cannot resolve the user state directory")
     })?;
     let settings = crate::config::load_config(None);
-    let backend = ee_sandbox::cached_probe().summary();
-    let overview = collect_at(&state_dir, &workspace, &settings, &backend)?;
+    let probe = ee_sandbox::cached_probe();
+    let overview = collect_at(StatusInputs {
+        state_dir: &state_dir,
+        workspace_root: &workspace,
+        settings: &settings,
+        sandbox_backend: &probe.summary(),
+        sandbox_available: probe.available,
+        acp_config_dir: crate::config::xi_core_config_dir().as_deref(),
+        process_classifier: effective_authority::process_classifier(),
+    })?;
     print!("{}", render(&overview));
     Ok(())
 }
 
-/// Collects the whole picture from the three host-local stores under one
-/// explicit state directory, so tests stay isolated from real user state.
-fn collect_at(
-    state_dir: &Path,
-    workspace_root: &Path,
-    settings: &EditorSettings,
-    sandbox_backend: &str,
-) -> io::Result<TrustOverview> {
+/// Inputs for one status collection.
+struct StatusInputs<'a> {
+    state_dir: &'a Path,
+    workspace_root: &'a Path,
+    settings: &'a EditorSettings,
+    sandbox_backend: &'a str,
+    sandbox_available: bool,
+    acp_config_dir: Option<&'a Path>,
+    process_classifier: ClassifierMode,
+}
+
+/// Collects the whole picture from the host-local stores under one explicit
+/// state directory, so tests stay isolated from real user state.
+fn collect_at(input: StatusInputs<'_>) -> io::Result<EffectiveAuthority> {
     let decision_store =
-        WorkspaceTrustStore::at(state_dir, workspace_root).map_err(io::Error::other)?;
+        WorkspaceTrustStore::at(input.state_dir, input.workspace_root).map_err(io::Error::other)?;
     let decision = decision_store.decision().map_err(io::Error::other)?;
-    let (decision_label, trusted) = match decision {
-        Some(WorkspaceTrustDecision::Trusted) => ("trusted", true),
-        Some(WorkspaceTrustDecision::Untrusted) => ("untrusted", false),
-        None => ("undecided", false),
-    };
     let terminal = decision_store.terminal_execution().unwrap_or(false);
     let terminal_unrestricted = decision_store.terminal_execution_unrestricted().unwrap_or(false);
 
-    let rules_store = TrustStore::at(state_dir, workspace_root).map_err(io::Error::other)?;
-    let document = rules_store.effective_at(SystemTime::now());
-    let mut mcp_safe_read = false;
-    let mut explicit_profiles = Vec::new();
-    for rule in &document.rules {
-        match rule {
-            TrustRule::McpReadProfile(_) => mcp_safe_read = true,
-            TrustRule::Profile(rule) => explicit_profiles.push(rule.profile.clone()),
-            _ => {}
+    let rules_store =
+        TrustStore::at(input.state_dir, input.workspace_root).map_err(io::Error::other)?;
+    if let Some(config_dir) = input.acp_config_dir {
+        match crate::acp_permissions::import_legacy_agent_permissions(
+            &rules_store,
+            Some(config_dir),
+            SystemTime::now(),
+        ) {
+            Ok(outcome) => {
+                if let Some(notice) = outcome.notice {
+                    eprintln!("ee: warning: {notice}");
+                }
+            }
+            Err(error) => {
+                eprintln!("ee: warning: legacy saved ACP permissions not imported: {error}");
+            }
         }
     }
-    if mcp_safe_read {
-        explicit_profiles.insert(0, "mcp_safe_read".to_string());
-    }
+    let document = rules_store.effective_at(SystemTime::now());
+    let managed =
+        rules_store.load_for_management_at(SystemTime::now()).map_err(io::Error::other)?;
+    let legacy_acp_disabled = managed
+        .document
+        .rules
+        .iter()
+        .filter(|rule| {
+            matches!(rule.untemplated(), TrustRule::AcpPermission(rule) if rule.legacy)
+                && managed.state(rule.id()).is_some_and(|state| !state.enabled)
+        })
+        .count();
 
-    let mcp_store = McpTrustStore::at(state_dir, workspace_root).map_err(io::Error::other)?;
+    let mcp_store =
+        McpTrustStore::at(input.state_dir, input.workspace_root).map_err(io::Error::other)?;
     let grants = mcp_store.load().map_err(io::Error::other)?;
-    let mut mcp_grants = Vec::new();
-    for grant in grants.grants() {
-        let origin = grant.origin.as_str();
-        let stale = origin == "external" && !settings.mcp.servers.contains_key(&grant.server);
-        mcp_grants.push(McpGrantLine {
-            server: grant.server.clone(),
-            origin,
-            transport: grant.transport_identity.clone(),
-            tools: grant.tool_count(),
-            execute: grant.includes_execution(),
-            unrestricted: grant.includes_unrestricted_execution(),
-            stale,
-        });
-    }
 
-    let sandbox = &settings.agents.terminal_sandbox;
-    Ok(TrustOverview {
-        workspace: workspace_root.display().to_string(),
-        decision: decision_label,
-        trusted,
+    Ok(effective_authority::collect(AuthorityInputs {
+        workspace: input.workspace_root.display().to_string(),
+        identity: *rules_store.workspace(),
+        decision,
         terminal,
         terminal_unrestricted,
-        explicit_profiles,
-        mcp_grants,
-        sandbox_backend: sandbox_backend.to_string(),
-        terminal_sandbox: format!(
-            "mode={} read={} network={} on_unavailable={} write_paths={}",
-            sandbox.mode.label(),
-            sandbox.read.label(),
-            sandbox.network.label(),
-            sandbox.on_unavailable.label(),
-            sandbox.write_paths.len()
-        ),
-        process_sandbox: format!("mode={}", settings.agents.sandbox.mode.label()),
-        classifier: classifier_label(),
-        read_only_modes: if settings.agents.read_only_modes.is_empty() {
-            "(none configured)".to_string()
-        } else {
-            settings
-                .agents
-                .read_only_modes
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
-        },
-        store_path: decision_store.path().to_path_buf(),
-    })
-}
-
-/// The approval classifier shortcut is visible only when explicitly armed.
-fn classifier_label() -> &'static str {
-    match std::env::var("EE_APPROVAL_CLASSIFIER") {
-        Ok(value) if value.trim().eq_ignore_ascii_case("auto") => "auto",
-        _ => "off",
-    }
+        effective_rules: &document.rules,
+        stored_mcp_grants: grants.grants(),
+        settings: &input.settings.agents,
+        mcp_servers: &input.settings.mcp.servers,
+        legacy_acp_disabled,
+        sandbox_backend: input.sandbox_backend.to_string(),
+        sandbox_available: input.sandbox_available,
+        session_approvals: Vec::new(),
+        active_modes: Vec::new(),
+        process_classifier: input.process_classifier,
+        store_path: rules_store.path().to_path_buf(),
+    }))
 }
 
 /// Renders the collected overview, including the exact commands that change
 /// each line. Every command printed here must parse against the current
 /// clap tree; `tests/commands.rs` pins that contract.
-fn render(overview: &TrustOverview) -> String {
+fn render(overview: &EffectiveAuthority) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "agent trust status for {}", overview.workspace);
     let _ = writeln!(text, "workspace: {}", overview.decision);
@@ -173,43 +131,28 @@ fn render(overview: &TrustOverview) -> String {
         granted_label(overview.terminal),
         granted_label(overview.terminal_unrestricted)
     );
-    let _ = writeln!(
-        text,
-        "safe-read profiles: {}",
-        if overview.trusted {
-            "auto (follows workspace trust)".to_string()
-        } else if overview.explicit_profiles.is_empty() {
-            "none".to_string()
-        } else {
-            format!("{} (explicit; inert until trusted)", overview.explicit_profiles.join(", "))
-        }
-    );
+    let _ = writeln!(text, "safe-read profiles: {}", safe_read_label(overview));
     if overview.mcp_grants.is_empty() {
         let _ = writeln!(text, "mcp server grants: (none)");
     } else {
         let _ = writeln!(text, "mcp server grants:");
         for grant in &overview.mcp_grants {
-            let mut line = format!(
-                "  server={} origin={} transport={} tools={}",
-                grant.server, grant.origin, grant.transport, grant.tools
-            );
-            if grant.execute {
-                line.push_str(" execute");
-            }
-            if grant.unrestricted {
-                line.push_str(" unrestricted");
-            }
-            if grant.stale {
-                line.push_str(" (stale: no config entry)");
-            }
-            let _ = writeln!(text, "{line}");
+            let _ = writeln!(text, "  {}", mcp_grant_line(grant));
         }
     }
-    let _ = writeln!(text, "terminal sandbox backend: {}", overview.sandbox_backend);
+    effective_authority::render_acp_authority(&mut text, overview);
+    let _ = writeln!(text, "approval alignment: {}", overview.alignment);
+    effective_authority::render_classifier_authority(&mut text, overview);
+    effective_authority::render_mode_authority(&mut text, overview);
+    let _ = writeln!(text, "remote permission mode: {}", overview.remote_permission_mode);
+    let _ = writeln!(
+        text,
+        "terminal sandbox backend: {} ({})",
+        overview.sandbox_backend,
+        if overview.sandbox_available { "available" } else { "unavailable" }
+    );
     let _ = writeln!(text, "terminal sandbox policy: {}", overview.terminal_sandbox);
     let _ = writeln!(text, "agent process sandbox: {}", overview.process_sandbox);
-    let _ = writeln!(text, "approval classifier: {}", overview.classifier);
-    let _ = writeln!(text, "read-only modes: {}", overview.read_only_modes);
     let _ = writeln!(
         text,
         "store: unified trust document {} (sections: decision, rules, mcp grants)",
@@ -222,25 +165,58 @@ fn render(overview: &TrustOverview) -> String {
     text
 }
 
+fn safe_read_label(overview: &EffectiveAuthority) -> String {
+    if overview.trusted {
+        let profiles = overview.auto_profiles.join(", ");
+        if profiles.is_empty() {
+            "auto (follows workspace trust)".to_string()
+        } else {
+            format!("auto (follows workspace trust): {profiles}")
+        }
+    } else if overview.explicit_profiles.is_empty() {
+        "none".to_string()
+    } else {
+        format!("{} (explicit; inert until trusted)", overview.explicit_profiles.join(", "))
+    }
+}
+
+fn mcp_grant_line(grant: &McpAuthorityGrant) -> String {
+    let mut line = format!(
+        "server={} origin={} transport={} tools={}",
+        grant.server, grant.origin, grant.transport, grant.tools
+    );
+    if grant.execute {
+        line.push_str(" execute");
+    }
+    if grant.unrestricted {
+        line.push_str(" unrestricted");
+    }
+    if grant.stale {
+        line.push_str(" (stale: no config entry)");
+    }
+    if !grant.effective {
+        line.push_str(" (inert: workspace not trusted)");
+    }
+    line
+}
+
 fn granted_label(granted: bool) -> &'static str {
     if granted { "granted" } else { "not granted" }
 }
 
 /// The commands that change each status line, in the order the lines print.
-fn guidance_lines(overview: &TrustOverview) -> Vec<String> {
+fn guidance_lines(overview: &EffectiveAuthority) -> Vec<String> {
     let mut next = Vec::new();
     if !overview.trusted {
         next.push("trust the workspace first: `ee do trust workspace grant`".to_string());
     }
-    if overview.trusted && !overview.mcp_grants.iter().any(|grant| grant.origin == "builtin") {
+    if overview.trusted && !overview.mcp_builtin_effective {
         next.push(
             "cover the built-in ee MCP manifest: `ee do trust mcp grant --server ee`".to_string(),
         );
     }
     if overview.trusted && !overview.terminal {
-        next.push(
-            "optional prompt-free terminal: `ee do trust workspace grant --execute`".to_string(),
-        );
+        next.push("optional prompt-free terminal: `ee do trust terminal grant`".to_string());
     }
     for grant in overview.mcp_grants.iter().filter(|grant| grant.stale) {
         next.push(format!(
@@ -257,15 +233,52 @@ fn guidance_lines(overview: &TrustOverview) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::McpServerSettings;
+    use crate::config::{
+        AgentEnvValue, AgentProtocol, AgentServerSettings, ConfigLayerKind, McpServerSettings,
+    };
     use crate::policy::mcp_server_trust::{McpServerGrant, pinned_server_tools};
+    use crate::policy::{
+        ACP_PERMISSION_IDENTITY_VERSION, AcpPermissionRule, TrustEffect, TrustRule, TrustRuleScope,
+        TrustStore,
+    };
+    use crate::workspace_trust::WorkspaceTrustDecision;
     use std::collections::BTreeMap;
     use std::fs;
+    use std::path::PathBuf;
 
     fn workspace_root(base: &Path) -> PathBuf {
         let root = base.join("repo");
         fs::create_dir_all(&root).expect("workspace dir");
         root
+    }
+
+    fn collect_default(base: &Path, root: &Path, settings: &EditorSettings) -> EffectiveAuthority {
+        collect_at(StatusInputs {
+            state_dir: base,
+            workspace_root: root,
+            settings,
+            sandbox_backend: "sandbox ready",
+            sandbox_available: true,
+            acp_config_dir: None,
+            process_classifier: ClassifierMode::Off,
+        })
+        .expect("collect")
+    }
+
+    fn agent_server(env: &[(&str, &str)]) -> AgentServerSettings {
+        AgentServerSettings {
+            label: None,
+            command: "ee-agent-opencode".to_string(),
+            args: Vec::new(),
+            env: env
+                .iter()
+                .map(|(key, value)| {
+                    ((*key).to_string(), AgentEnvValue::new(ConfigLayerKind::UserXdg, *value))
+                })
+                .collect(),
+            cwd: None,
+            protocol: AgentProtocol::V1,
+        }
     }
 
     fn external_grant(workspace: crate::policy::WorkspaceIdentity, server: &str) -> McpServerGrant {
@@ -303,27 +316,103 @@ mod tests {
     }
 
     #[test]
+    fn legacy_global_acp_file_imports_once_as_disabled_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path());
+        let base = temp.path().join("state");
+        let config = temp.path().join("config").join("ee");
+        fs::create_dir_all(&config).unwrap();
+        let legacy_path = config.join("agent-permissions.json");
+        fs::write(
+            &legacy_path,
+            r#"{"rules":[{"action":"bash","resource":"cargo test","effect":"allow"}]}"#,
+        )
+        .unwrap();
+        WorkspaceTrustStore::at(&base, &root)
+            .expect("decision store")
+            .set_decision(WorkspaceTrustDecision::Trusted)
+            .expect("trusted");
+
+        let overview = collect_at(StatusInputs {
+            state_dir: &base,
+            workspace_root: &root,
+            settings: &EditorSettings::default(),
+            sandbox_backend: "sandbox ready",
+            sandbox_available: true,
+            acp_config_dir: Some(&config),
+            process_classifier: ClassifierMode::Off,
+        })
+        .expect("collect");
+        assert_eq!(overview.legacy_acp_disabled, 1);
+        assert!(overview.acp_saved.rules.is_empty());
+        assert!(!legacy_path.exists(), "legacy file is imported once then removed");
+        let text = render(&overview);
+        assert!(text.contains("acp legacy import: 1 disabled row(s)"), "{text}");
+
+        let second = collect_at(StatusInputs {
+            state_dir: &base,
+            workspace_root: &root,
+            settings: &EditorSettings::default(),
+            sandbox_backend: "sandbox ready",
+            sandbox_available: true,
+            acp_config_dir: Some(&config),
+            process_classifier: ClassifierMode::Off,
+        })
+        .expect("collect");
+        assert_eq!(second.legacy_acp_disabled, 1, "rows remain visible");
+    }
+
+    #[test]
     fn fresh_workspace_is_undecided_with_no_grants_and_guidance() {
         let temp = tempfile::tempdir().unwrap();
         let root = workspace_root(temp.path());
         let base = temp.path().join("state");
 
-        let overview =
-            collect_at(&base, &root, &EditorSettings::default(), "sandbox backend missing")
-                .expect("collect");
+        let overview = collect_default(&base, &root, &EditorSettings::default());
 
         assert!(!overview.trusted);
         assert!(overview.explicit_profiles.is_empty());
+        assert!(overview.auto_profiles.is_empty());
         assert!(overview.mcp_grants.is_empty());
+        assert!(!overview.mcp_builtin_effective);
         let text = render(&overview);
         assert!(text.contains("workspace: undecided"), "{text}");
         assert!(text.contains("safe-read profiles: none"), "{text}");
         assert!(text.contains("mcp server grants: (none)"), "{text}");
-        assert!(text.contains("terminal sandbox backend: sandbox backend missing"), "{text}");
+        assert!(text.contains("terminal sandbox backend: sandbox ready (available)"), "{text}");
         assert!(
             text.contains("trust the workspace first: `ee do trust workspace grant`"),
             "{text}"
         );
+        assert!(!text.contains("mcp grant --server ee"), "{text}");
+    }
+
+    #[test]
+    fn status_names_mode_classification_and_unclassified_fail_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path());
+        let base = temp.path().join("state");
+
+        let overview = collect_default(&base, &root, &EditorSettings::default());
+        let text = render(&overview);
+        assert!(
+            text.contains(
+                "agent session mode: ask=read-only (builtin), plan=read-only (builtin), \
+                 write=writable (builtin)"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("unknown advertised modes fail closed for trusted writes and terminal"),
+            "{text}"
+        );
+        assert!(text.contains("approval alignment: exact"), "{text}");
+
+        let mut settings = EditorSettings::default();
+        settings.agents.read_only_modes.insert(String::from("review"));
+        let overview = collect_default(&base, &root, &settings);
+        let text = render(&overview);
+        assert!(text.contains("review=read-only (config)"), "{text}");
     }
 
     #[test]
@@ -354,19 +443,24 @@ mod tests {
             .add_grant(external_grant(*mcp_store.workspace(), "atlas"))
             .expect("external grant written");
 
-        let overview =
-            collect_at(&base, &root, &EditorSettings::default(), "sandbox ready").expect("collect");
+        let overview = collect_default(&base, &root, &EditorSettings::default());
 
         assert_eq!(overview.decision, "trusted");
         assert!(overview.trusted);
         assert!(overview.terminal);
         assert!(overview.explicit_profiles.is_empty());
-        assert_eq!(overview.mcp_grants.len(), 2);
+        assert!(overview.auto_profiles.contains(&"ee_mcp_safe_read".to_string()));
+        assert_eq!(overview.mcp_grants.len(), 3);
+        assert!(overview.mcp_builtin_effective);
         let text = render(&overview);
         assert!(text.contains("workspace: trusted"), "{text}");
         assert!(text.contains("safe-read profiles: auto (follows workspace trust)"), "{text}");
         assert!(text.contains("terminal: simple execution granted"), "{text}");
         assert!(text.contains("server=ee origin=builtin transport=stdio:ee --mcp-proxy"), "{text}");
+        assert!(
+            text.contains("server=ee origin=builtin (auto-followed) transport=acp:ee"),
+            "{text}"
+        );
         assert!(text.contains("server=atlas origin=external"), "{text}");
         assert!(text.contains("(stale: no config entry)"), "{text}");
         assert!(
@@ -376,7 +470,33 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(!text.contains("ee do trust grant"), "{text}");
+        assert!(!text.contains("ee do trust mcp grant --server ee"), "{text}");
+    }
+
+    #[test]
+    fn trusted_workspace_without_stored_grants_reports_auto_followed_builtin() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path());
+        let base = temp.path().join("state");
+
+        let decision_store = WorkspaceTrustStore::at(&base, &root).expect("decision store");
+        decision_store.set_decision(WorkspaceTrustDecision::Trusted).expect("trusted");
+
+        let overview = collect_default(&base, &root, &EditorSettings::default());
+
+        assert!(overview.trusted);
+        assert!(overview.mcp_builtin_effective);
+        assert_eq!(overview.mcp_grants.len(), 2);
+        assert!(
+            overview
+                .mcp_grants
+                .iter()
+                .all(|grant| grant.server == "ee" && grant.origin == "builtin (auto-followed)")
+        );
+        let text = render(&overview);
+        assert!(text.contains("origin=builtin (auto-followed)"), "{text}");
+        assert!(!text.contains("mcp server grants: (none)"), "{text}");
+        assert!(!text.contains("mcp grant --server ee"), "{text}");
     }
 
     #[test]
@@ -401,7 +521,7 @@ mod tests {
             },
         );
 
-        let overview = collect_at(&base, &root, &settings, "sandbox ready").expect("collect");
+        let overview = collect_default(&base, &root, &settings);
         assert_eq!(overview.mcp_grants.len(), 1);
         assert!(!overview.mcp_grants[0].stale, "config entry keeps the grant live");
         let text = render(&overview);
@@ -433,14 +553,153 @@ mod tests {
             .expect("grant written");
         decision_store.set_decision(WorkspaceTrustDecision::Untrusted).expect("untrusted");
 
-        let overview =
-            collect_at(&base, &root, &EditorSettings::default(), "sandbox ready").expect("collect");
+        let overview = collect_default(&base, &root, &EditorSettings::default());
+        assert_eq!(overview.mcp_grants.len(), 1);
+        assert!(!overview.mcp_builtin_effective);
         let text = render(&overview);
         assert!(text.contains("workspace: untrusted"), "{text}");
         assert!(text.contains("server=ee origin=builtin"), "{text}");
+        assert!(text.contains("(inert: workspace not trusted)"), "{text}");
         assert!(
             text.contains("trust the workspace first: `ee do trust workspace grant`"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn saved_acp_allow_rules_are_reported_with_scope_and_redacted_resource() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path());
+        let base = temp.path().join("state");
+        let decision_store = WorkspaceTrustStore::at(&base, &root).expect("decision store");
+        decision_store.set_decision(WorkspaceTrustDecision::Trusted).expect("trusted");
+        let trust = TrustStore::at(&base, &root).expect("trust store");
+        trust
+            .add_rule(TrustRule::AcpPermission(AcpPermissionRule {
+                id: "acp_permission_test".to_string(),
+                effect: TrustEffect::Allow,
+                scope: TrustRuleScope {
+                    workspace: *trust.workspace(),
+                    agent: Some("opencode".to_string()),
+                    expires_at: None,
+                    max_uses: None,
+                },
+                action: "bash".to_string(),
+                resource: "cargo test".to_string(),
+                identity_version: ACP_PERMISSION_IDENTITY_VERSION,
+                legacy: false,
+            }))
+            .expect("saved ACP rule");
+
+        let overview = collect_at(StatusInputs {
+            state_dir: &base,
+            workspace_root: &root,
+            settings: &EditorSettings::default(),
+            sandbox_backend: "sandbox ready",
+            sandbox_available: true,
+            acp_config_dir: None,
+            process_classifier: ClassifierMode::Off,
+        })
+        .expect("collect");
+
+        assert_eq!(overview.acp_saved.rules.len(), 1);
+        assert_eq!(overview.acp_saved.rules[0].action, "bash");
+        assert_eq!(overview.acp_saved.rules[0].resource, "<redacted>");
+        assert_eq!(overview.acp_saved.scope, "workspace (unified trust document)");
+        let text = render(&overview);
+        assert!(
+            text.contains(
+                "acp saved allow-always: 1 of 1 (scope: workspace (unified trust document))"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("cargo test"), "{text}");
+    }
+
+    #[test]
+    fn classifier_is_resolved_per_agent_server_environment() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path());
+        let base = temp.path().join("state");
+
+        let mut settings = EditorSettings::default();
+        settings
+            .agents
+            .servers
+            .insert("opencode".to_string(), agent_server(&[("EE_APPROVAL_CLASSIFIER", "auto")]));
+        settings
+            .agents
+            .servers
+            .insert("openrouter".to_string(), agent_server(&[("EE_APPROVAL_CLASSIFIER", "off")]));
+        settings.agents.servers.insert(
+            "secret".to_string(),
+            agent_server(&[("EE_APPROVAL_CLASSIFIER", "secret://classifier")]),
+        );
+
+        let overview = collect_default(&base, &root, &settings);
+        let opencode = overview
+            .classifiers
+            .iter()
+            .find(|classifier| classifier.agent == "opencode")
+            .expect("opencode classifier");
+        assert_eq!(opencode.mode, "auto");
+        assert_eq!(opencode.source, "server env");
+        let openrouter = overview
+            .classifiers
+            .iter()
+            .find(|classifier| classifier.agent == "openrouter")
+            .expect("openrouter classifier");
+        assert_eq!(openrouter.mode, "off");
+        let secret = overview
+            .classifiers
+            .iter()
+            .find(|classifier| classifier.agent == "secret")
+            .expect("secret classifier");
+        assert_eq!(secret.mode, "unknown");
+        assert!(secret.source.contains("secret reference"));
+
+        let text = render(&overview);
+        assert!(text.contains("agent=opencode auto (server env)"), "{text}");
+        assert!(text.contains("agent=openrouter off (server env)"), "{text}");
+
+        let mut process_only = EditorSettings::default();
+        process_only.agents.servers.clear();
+        let overview = collect_at(StatusInputs {
+            state_dir: &base,
+            workspace_root: &root,
+            settings: &process_only,
+            sandbox_backend: "sandbox ready",
+            sandbox_available: true,
+            acp_config_dir: None,
+            process_classifier: ClassifierMode::Auto,
+        })
+        .expect("collect");
+        assert_eq!(overview.classifiers.len(), 1);
+        assert_eq!(overview.classifiers[0].mode, "auto");
+        assert_eq!(overview.classifiers[0].source, "process env");
+        let text = render(&overview);
+        assert!(text.contains("agent=(no agents configured) auto (process env)"), "{text}");
+    }
+
+    #[test]
+    fn configured_acp_rules_are_reported_and_invalid_shapes_fail_visible() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path());
+        let base = temp.path().join("state");
+
+        let mut settings = EditorSettings::default();
+        settings.agents.permissions = Some(serde_json::json!({"bash": {"cargo test": "deny"}}));
+        let overview = collect_default(&base, &root, &settings);
+        assert!(overview.acp_configured.error.is_none());
+        assert_eq!(overview.acp_configured.rules.len(), 1);
+        assert_eq!(overview.acp_configured.rules[0].effect, "deny");
+        assert_eq!(overview.acp_configured.rules[0].resource, "<redacted>");
+
+        settings.agents.permissions = Some(serde_json::json!({"bash": 42}));
+        let overview = collect_default(&base, &root, &settings);
+        assert!(overview.acp_configured.rules.is_empty());
+        assert!(overview.acp_configured.error.is_some());
+        let text = render(&overview);
+        assert!(text.contains("invalid [agents.permissions]"), "{text}");
     }
 }

@@ -2,6 +2,10 @@
 use super::validate::is_zero;
 use super::*;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 // ── Raw TOML forms (canonical field order, deny_unknown_fields) ─────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +89,21 @@ pub(crate) struct RawProfileRule {
     pub(crate) effect: TrustEffect,
     pub(crate) agent: Option<String>,
     pub(crate) profile: String,
+    pub(crate) expires_at: Option<String>,
+    pub(crate) max_uses: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawAcpPermissionRule {
+    pub(crate) id: String,
+    pub(crate) effect: TrustEffect,
+    pub(crate) agent: Option<String>,
+    pub(crate) action: String,
+    pub(crate) resource: String,
+    pub(crate) identity_version: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) legacy: bool,
     pub(crate) expires_at: Option<String>,
     pub(crate) max_uses: Option<u64>,
 }

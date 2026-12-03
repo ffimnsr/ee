@@ -64,6 +64,7 @@ impl App {
         let document = self.gated_trust_document(store.load_at(self.trust_clock.now())?);
         self.agents.trust_policy.replace(Some(document));
         self.reload_mcp_server_trust();
+        self.reload_host_permission_rules();
         Ok(())
     }
 }

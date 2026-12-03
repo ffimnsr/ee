@@ -6,6 +6,7 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ee_agent_host::AgentConnectionOptions;
 use ee_agent_remote::{RemoteHost, RemoteHostConfig, RemotePermissionMode};
@@ -106,10 +107,19 @@ pub(crate) fn build_host_inputs(
     let mode = resolve_mode(
         permission_mode.as_deref().or(settings.agents.remote_permission_mode.as_deref()),
     );
-    let permission_rules = crate::app::agent_pane::host_permission_rules(
-        settings.agents.permissions.as_ref(),
-        crate::config::xi_core_config_dir().as_deref(),
-    );
+    let permission_rules = {
+        let saved = crate::app::agent_pane::acp_permission_store(&roots[0], None);
+        if let Some(store) = saved.as_deref() {
+            crate::app::agent_pane::import_legacy_acp_permissions(
+                store,
+                crate::config::xi_core_config_dir().as_deref(),
+            );
+        }
+        crate::app::agent_pane::host_permission_rules(
+            settings.agents.permissions.as_ref(),
+            saved.map(|store| store as Arc<dyn ee_agent_host::SavedPermissionStore>),
+        )
+    };
     let workspace_policy = crate::workspace_trust::workspace_secret_policy(&roots[0]);
     let workspace_memory = settings.agents.workspace_memory.to_host_config(roots.clone());
     let store = match crate::secrets::SecretStore::default() {

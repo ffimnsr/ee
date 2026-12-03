@@ -814,7 +814,7 @@
           "minimum": 0
         },
         "read_only_modes": {
-          "description": "Agent modes that never receive trusted-workspace write auto-approval.\nDefaults to `[\"ask\", \"plan\"]`; repository layers may only add modes.\nOnly the listed modes lose trusted auto-approval; each mode's own\nread/write/execute classes are unchanged.",
+          "description": "Agent modes that never receive trusted-workspace write auto-approval.\nBuilt-in `ask` and `plan` are always read-only and `write` is the only\nbuilt-in writable mode. This list adds provider-specific read-only mode\nids; any other advertised id is unclassified and fails closed for\ntrusted writes and terminal. An explicit empty list is the documented\nopt-out: every advertised mode then permits trusted auto-approval.\nDefaults to `[\"ask\", \"plan\"]`; repository layers may only add modes.",
           "type": [
             "array",
             "null"

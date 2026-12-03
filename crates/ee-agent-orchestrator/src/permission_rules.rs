@@ -2,9 +2,10 @@
 //!
 //! Mirrors the reference `permission.ts` / `permission/saved.ts` shape: a
 //! ruleset is an ordered list of `action`/`resource` wildcard rules whose
-//! effect is `allow`, `ask`, or `deny`. Rules are matched last-wins, and a
-//! configured deny always wins over any allow. Saved approvals are allow-only
-//! rules remembered after the user chooses an `allow_always` option.
+//! effect is `allow`, `ask`, or `deny`. Precedence is deny-first: explicit
+//! deny wins over confirm, confirm wins over allow, regardless of insertion
+//! order. Saved approvals are allow-only rules remembered after the user
+//! chooses an `allow_always` option and are agent-scoped.
 //!
 //! The host broker consults the ruleset before it asks the client, so an
 //! `allow`/`deny` decision never performs an ACP `session/request_permission`
@@ -109,6 +110,8 @@ impl PermissionSideEffect {
 }
 
 /// One permission rule with wildcard `action` and `resource` patterns.
+/// One permission rule. `agent` is `None` for configured rules that apply to
+/// every agent and `Some(id)` for a saved approval scoped to one agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionRule {
     /// Tool-name or side-effect-class pattern.
@@ -117,17 +120,43 @@ pub struct PermissionRule {
     pub resource: String,
     /// What the rule decides.
     pub effect: PermissionEffect,
+    /// Agent id that owns this saved rule; `None` applies to every agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 impl PermissionRule {
-    /// Creates a rule.
+    /// Creates a rule that applies to every agent.
     #[must_use]
     pub fn new(
         action: impl Into<String>,
         resource: impl Into<String>,
         effect: PermissionEffect,
     ) -> Self {
-        Self { action: action.into(), resource: resource.into(), effect }
+        Self { action: action.into(), resource: resource.into(), effect, agent: None }
+    }
+
+    /// Scopes this rule to one agent id.
+    #[must_use]
+    pub fn with_agent(mut self, agent: impl Into<String>) -> Self {
+        let agent = agent.into();
+        self.agent = (!agent.trim().is_empty()).then_some(agent);
+        self
+    }
+
+    /// Whether this rule may decide a request from `agent`.
+    #[must_use]
+    pub fn applies_to(&self, agent: Option<&str>) -> bool {
+        match self.agent.as_deref() {
+            None => true,
+            Some(rule_agent) => agent == Some(rule_agent),
+        }
+    }
+
+    /// Whether this rule matches `target` for `agent`.
+    #[must_use]
+    pub fn matches_for(&self, agent: Option<&str>, target: &PermissionTarget) -> bool {
+        self.applies_to(agent) && self.matches(target)
     }
 
     /// Whether this rule matches `target`.
@@ -143,7 +172,8 @@ impl PermissionRule {
     }
 }
 
-/// Ordered ruleset. Last matching rule wins; no match means [`PermissionEffect::Ask`].
+/// Ordered ruleset. Explicit deny wins over confirm, confirm wins over allow,
+/// regardless of insertion order; no match means [`PermissionEffect::Ask`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionRuleset {
     rules: Vec<PermissionRule>,
@@ -181,14 +211,29 @@ impl PermissionRuleset {
         self.rules.is_empty()
     }
 
-    /// Evaluates the ruleset for one target (last match wins).
+    /// Evaluates the ruleset for one target (explicit deny, then confirm,
+    /// then allow; no match asks).
     #[must_use]
     pub fn evaluate(&self, target: &PermissionTarget) -> PermissionEffect {
-        self.rules
-            .iter()
-            .rev()
-            .find(|rule| rule.matches(target))
-            .map_or(PermissionEffect::Ask, |rule| rule.effect)
+        self.evaluate_for(None, target)
+    }
+
+    /// Evaluates the ruleset for one target and agent. Explicit deny wins over
+    /// every confirm, confirm wins over every allow, regardless of order.
+    #[must_use]
+    pub fn evaluate_for(&self, agent: Option<&str>, target: &PermissionTarget) -> PermissionEffect {
+        let matching = |effect: PermissionEffect| {
+            self.rules.iter().any(|rule| rule.effect == effect && rule.matches_for(agent, target))
+        };
+        if matching(PermissionEffect::Deny) {
+            PermissionEffect::Deny
+        } else if matching(PermissionEffect::Ask) {
+            PermissionEffect::Ask
+        } else if matching(PermissionEffect::Allow) {
+            PermissionEffect::Allow
+        } else {
+            PermissionEffect::Ask
+        }
     }
 
     /// Parses a config value.
@@ -385,12 +430,29 @@ fn resource_of(fields: &ee_agent_protocol::ToolCallUpdateFields) -> String {
     fields.title.as_deref().filter(|title| !title.trim().is_empty()).unwrap_or("*").to_string()
 }
 
+/// Persistence sink for saved ACP `allow_always` approvals. Implementations
+/// own scope and trust gating; the host never writes a permit itself.
+pub trait SavedPermissionStore: Send + Sync + std::fmt::Debug {
+    /// Loads active saved rules. A malformed store returns an error and the
+    /// caller fails closed with no saved authority.
+    fn load(&self) -> Result<PermissionRuleset, PermissionRuleError>;
+    /// Persists one saved approval. Errors are logged by the caller and never
+    /// grant in-memory authority.
+    fn remember(&self, rule: &PermissionRule) -> Result<(), PermissionRuleError>;
+}
+
+#[derive(Debug, Clone)]
+enum SavedPersistence {
+    File(PathBuf),
+    Store(std::sync::Arc<dyn SavedPermissionStore>),
+}
+
 /// Configured rules plus allow-only saved approvals.
 #[derive(Debug, Clone, Default)]
 pub struct PermissionRules {
     configured: PermissionRuleset,
     saved: PermissionRuleset,
-    persistence: Option<PathBuf>,
+    persistence: Option<SavedPersistence>,
 }
 
 impl PermissionRules {
@@ -400,25 +462,34 @@ impl PermissionRules {
         Self { configured, saved: PermissionRuleset::empty(), persistence: None }
     }
 
-    /// Loads saved approvals from `path`, then attaches persistence so future
-    /// `allow_always` decisions are written back. A malformed file is treated
-    /// as empty (fail closed: nothing is auto-allowed) and logged.
+    /// Loads saved approvals from `path`, then attaches file persistence so
+    /// future `allow_always` decisions are written back. A malformed file is
+    /// treated as empty (fail closed: nothing is auto-allowed) and logged.
     #[must_use]
     pub fn with_persistence(mut self, path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        match fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<SavedPermissions>(&text) {
-                Ok(saved) => self.saved = PermissionRuleset::new(saved.rules),
-                Err(error) => {
-                    tracing::warn!(%error, path = %path.display(), "ignoring malformed saved permissions");
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        match load_saved_permissions(&path) {
+            Ok(saved) => self.saved = saved,
             Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "could not read saved permissions");
+                tracing::warn!(%error, path = %path.display(), "ignoring malformed saved permissions");
             }
         }
-        self.persistence = Some(path);
+        self.persistence = Some(SavedPersistence::File(path));
+        self
+    }
+
+    /// Loads saved approvals from an injected store and sends future
+    /// `allow_always` rules back to it. The store owns workspace and trust
+    /// scope; a load error leaves saved authority empty.
+    #[must_use]
+    pub fn with_store(mut self, store: std::sync::Arc<dyn SavedPermissionStore>) -> Self {
+        match store.load() {
+            Ok(saved) => self.saved = saved,
+            Err(error) => {
+                tracing::warn!(%error, "ignoring unreadable saved permissions");
+            }
+        }
+        self.persistence = Some(SavedPersistence::Store(store));
         self
     }
 
@@ -434,54 +505,87 @@ impl PermissionRules {
         &self.saved
     }
 
-    /// Decides one target.
-    ///
-    /// A configured deny always wins; a configured allow permits immediately;
-    /// otherwise a saved allow permits; otherwise the request asks.
+    /// Decides one target for an unspecified agent.
     #[must_use]
     pub fn decide(&self, target: &PermissionTarget) -> PermissionEffect {
-        match self.configured.evaluate(target) {
-            PermissionEffect::Deny => PermissionEffect::Deny,
-            PermissionEffect::Allow => PermissionEffect::Allow,
-            PermissionEffect::Ask => {
-                if self.saved.evaluate(target) == PermissionEffect::Allow {
-                    PermissionEffect::Allow
-                } else {
-                    PermissionEffect::Ask
-                }
-            }
+        self.decide_for(None, target)
+    }
+
+    /// Decides one target for `agent` with one precedence rule:
+    /// explicit deny wins over any confirm, a confirm wins over every allow,
+    /// then configured allow, then saved allow. No later rule can re-enable a
+    /// denied identity.
+    #[must_use]
+    pub fn decide_for(&self, agent: Option<&str>, target: &PermissionTarget) -> PermissionEffect {
+        let matching = |effect: PermissionEffect| {
+            self.configured
+                .rules()
+                .iter()
+                .any(|rule| rule.effect == effect && rule.matches_for(agent, target))
+        };
+        if matching(PermissionEffect::Deny) {
+            return PermissionEffect::Deny;
+        }
+        if matching(PermissionEffect::Ask) {
+            return PermissionEffect::Ask;
+        }
+        if matching(PermissionEffect::Allow) {
+            return PermissionEffect::Allow;
+        }
+        if self.saved.evaluate_for(agent, target) == PermissionEffect::Allow {
+            PermissionEffect::Allow
+        } else {
+            PermissionEffect::Ask
         }
     }
 
-    /// Remembers an `allow_always` decision as a saved allow rule.
+    /// Remembers an `allow_always` decision as a saved allow rule for every
+    /// agent.
     pub fn remember_allow(&mut self, target: &PermissionTarget) {
-        let rule = PermissionRule::new(
-            target.action.clone(),
-            target.resource.clone(),
-            PermissionEffect::Allow,
-        );
+        self.remember_allow_for(None, target);
+    }
+
+    /// Remembers an `allow_always` decision as a saved allow rule scoped to
+    /// `agent` (or every agent when `None`).
+    pub fn remember_allow_for(&mut self, agent: Option<&str>, target: &PermissionTarget) {
+        let rule = PermissionRule {
+            action: target.action.clone(),
+            resource: target.resource.clone(),
+            effect: PermissionEffect::Allow,
+            agent: agent.map(str::to_string),
+        };
         self.saved.rules.retain(|existing| {
             !(existing.action == rule.action
                 && existing.resource == rule.resource
-                && existing.effect == PermissionEffect::Allow)
+                && existing.effect == PermissionEffect::Allow
+                && existing.agent == rule.agent)
         });
-        self.saved.rules.push(rule);
-        self.persist();
+        self.saved.rules.push(rule.clone());
+        if let Err(error) = self.persist(&rule) {
+            self.saved.rules.pop();
+            tracing::warn!(%error, "saved permission was not persisted and is not active");
+        }
     }
 
-    fn persist(&self) {
-        let Some(path) = self.persistence.as_ref() else { return };
-        let saved = SavedPermissions { rules: self.saved.rules.clone() };
-        let result =
-            serde_json::to_string_pretty(&saved).map_err(std::io::Error::other).and_then(|text| {
-                if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty())
-                {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(path, text)
-            });
-        if let Err(error) = result {
-            tracing::warn!(%error, path = %path.display(), "could not persist saved permissions");
+    fn persist(&self, rule: &PermissionRule) -> Result<(), String> {
+        let Some(persistence) = self.persistence.as_ref() else { return Ok(()) };
+        match persistence {
+            SavedPersistence::File(path) => {
+                let saved = SavedPermissions { rules: self.saved.rules.clone() };
+                serde_json::to_string_pretty(&saved).map_err(|error| error.to_string()).and_then(
+                    |text| {
+                        if let Some(parent) =
+                            path.parent().filter(|parent| !parent.as_os_str().is_empty())
+                        {
+                            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                        }
+                        fs::write(path, text).map_err(|error| error.to_string())
+                    },
+                )
+            }
+            SavedPersistence::Store(store) => {
+                store.remember(rule).map_err(|error| error.to_string())
+            }
         }
     }
 }
@@ -499,7 +603,9 @@ pub struct PermissionRuleError {
 }
 
 impl PermissionRuleError {
-    fn new(message: impl Into<String>) -> Self {
+    /// Creates a typed permission-rule error.
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
         Self { message: message.into() }
     }
 }
@@ -519,6 +625,28 @@ pub const SAVED_PERMISSIONS_FILE: &str = "agent-permissions.json";
 #[must_use]
 pub fn saved_permissions_path(config_dir: &Path) -> PathBuf {
     config_dir.join(SAVED_PERMISSIONS_FILE)
+}
+
+/// Loads saved `allow_always` approvals from `path` without attaching a
+/// persistence sink.
+///
+/// A missing file is an empty ruleset (no saved authority). Malformed JSON or
+/// an unreadable file is an error so status surfaces can report the split
+/// instead of silently pretending no saved rule exists.
+pub fn load_saved_permissions(path: &Path) -> Result<PermissionRuleset, PermissionRuleError> {
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str::<SavedPermissions>(&text)
+            .map(|saved| PermissionRuleset::new(saved.rules))
+            .map_err(|error| {
+                PermissionRuleError::new(format!("invalid saved permissions: {error}"))
+            }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(PermissionRuleset::empty())
+        }
+        Err(error) => {
+            Err(PermissionRuleError::new(format!("could not read saved permissions: {error}")))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -695,5 +823,98 @@ mod tests {
         fs::write(&path, "not json").expect("write");
         let rules = PermissionRules::new(PermissionRuleset::empty()).with_persistence(&path);
         assert!(rules.saved().is_empty());
+    }
+
+    #[test]
+    fn saved_loader_reports_missing_empty_and_malformed_distinctly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("agent-permissions.json");
+        assert!(load_saved_permissions(&path).expect("missing is empty").is_empty());
+
+        fs::write(&path, "not json").expect("write");
+        assert!(load_saved_permissions(&path).is_err());
+
+        fs::write(
+            &path,
+            r#"{"rules":[{"action":"bash","resource":"cargo test","effect":"allow"}]}"#,
+        )
+        .expect("write");
+        let loaded = load_saved_permissions(&path).expect("valid saved rules");
+        assert_eq!(loaded.rules().len(), 1);
+        assert_eq!(loaded.rules()[0].action, "bash");
+    }
+
+    #[derive(Debug, Default)]
+    struct RecordingStore {
+        rules: std::sync::Mutex<Vec<PermissionRule>>,
+    }
+
+    impl SavedPermissionStore for RecordingStore {
+        fn load(&self) -> Result<PermissionRuleset, PermissionRuleError> {
+            Ok(PermissionRuleset::new(self.rules.lock().expect("rules poisoned").clone()))
+        }
+
+        fn remember(&self, rule: &PermissionRule) -> Result<(), PermissionRuleError> {
+            self.rules.lock().expect("rules poisoned").push(rule.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn saved_store_is_agent_scoped_and_persists_agent_on_allow_always() {
+        let store = std::sync::Arc::new(RecordingStore::default());
+        store.rules.lock().unwrap().push(
+            PermissionRule::new("bash", "cargo test", PermissionEffect::Allow)
+                .with_agent("agent-a"),
+        );
+        let mut rules = PermissionRules::new(PermissionRuleset::empty())
+            .with_store(store.clone() as std::sync::Arc<dyn SavedPermissionStore>);
+        let target = target("bash", "cargo test", PermissionSideEffect::Execute);
+        assert_eq!(rules.decide_for(Some("agent-a"), &target), PermissionEffect::Allow);
+        assert_eq!(rules.decide_for(Some("agent-b"), &target), PermissionEffect::Ask);
+
+        rules.remember_allow_for(Some("agent-b"), &target);
+        let persisted = store.rules.lock().unwrap();
+        assert!(persisted.iter().any(|rule| rule.agent.as_deref() == Some("agent-b")));
+    }
+
+    #[test]
+    fn rejected_saved_store_never_grants_in_memory_authority() {
+        #[derive(Debug)]
+        struct DenyingStore;
+        impl SavedPermissionStore for DenyingStore {
+            fn load(&self) -> Result<PermissionRuleset, PermissionRuleError> {
+                Ok(PermissionRuleset::empty())
+            }
+            fn remember(&self, _rule: &PermissionRule) -> Result<(), PermissionRuleError> {
+                Err(PermissionRuleError::new("workspace is not trusted"))
+            }
+        }
+        let mut rules = PermissionRules::new(PermissionRuleset::empty())
+            .with_store(std::sync::Arc::new(DenyingStore));
+        let target = target("bash", "cargo test", PermissionSideEffect::Execute);
+        rules.remember_allow(&target);
+        assert_eq!(rules.decide(&target), PermissionEffect::Ask);
+    }
+
+    #[test]
+    fn explicit_deny_and_confirm_outrank_every_allow_source() {
+        let deny_then_allow = PermissionRuleset::new(vec![
+            PermissionRule::new("bash", "rm *", PermissionEffect::Deny),
+            PermissionRule::new("bash", "*", PermissionEffect::Allow),
+        ]);
+        assert_eq!(
+            deny_then_allow.evaluate(&target("bash", "rm -rf /", PermissionSideEffect::Execute)),
+            PermissionEffect::Deny
+        );
+
+        let mut rules = PermissionRules::new(PermissionRuleset::new(vec![PermissionRule::new(
+            "bash",
+            "*",
+            PermissionEffect::Ask,
+        )]));
+        let ask = target("bash", "cargo test", PermissionSideEffect::Execute);
+        rules.remember_allow(&ask);
+        assert_eq!(rules.decide(&ask), PermissionEffect::Ask, "confirm outranks saved allow");
     }
 }

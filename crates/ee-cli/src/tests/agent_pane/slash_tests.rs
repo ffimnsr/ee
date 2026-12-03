@@ -1,5 +1,6 @@
 //! `impl App` agents-pane tests: slash_tests domain.
 use super::*;
+use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
 
 mod session_flow;
 
@@ -115,7 +116,7 @@ fn phase_one_slash_commands_are_local_and_safe() {
     let help = app.agents.threads[0].system_notices().join("\n");
     assert!(help.contains("Local slash commands:"));
     assert!(help.contains(
-        "/approval — default|autopilot|bypass; auto-answer prompts inside the current mode; bypass keeps validation"
+        "/approval — default|autopilot|bypass for host bridge tool prompts only; ACP permission prompts use [agents.permissions]; see wiki/agent-trust.md#permit-mechanisms-at-a-glance"
     ));
     assert!(help.contains("Provider-owned slash commands"));
 
@@ -519,12 +520,24 @@ fn agent_fork_selected_response_action_seeds_from_selected_group() {
 
 #[test]
 fn approval_slash_command_scopes_modes_to_active_session_and_confirms_bypass() {
-    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    fs::create_dir_all(temp.path().join(".git")).unwrap();
+    let file = temp.path().join("workspace.txt");
+    fs::write(&file, "workspace\n").unwrap();
+    let id = app.backend.open_buffer(Some(file)).unwrap();
+    app.backend.switch_to_id(id).unwrap();
+    let state = temp.path().join(".ee-test-state");
+    app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
+    app.agents.test_trust_store_base = Some(state.clone());
+    WorkspaceTrustStore::at(&state, &app.current_workspace_root())
+        .expect("decision store")
+        .set_decision(WorkspaceTrustDecision::Trusted)
+        .expect("trusted");
     open_pane_and_wait_ready(&mut app);
 
     type_text(&mut app, "/approval");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(app.backend.status_message.as_deref(), Some("tool approvals: default"));
+    assert_eq!(app.backend.status_message.as_deref(), Some("host tool approvals: default"));
 
     type_text(&mut app, "/approval autopilot");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -543,7 +556,7 @@ fn approval_slash_command_scopes_modes_to_active_session_and_confirms_bypass() {
         })
         .collect();
     assert!(
-        rendered.iter().any(|row| row.contains("enable bypass tool approvals")),
+        rendered.iter().any(|row| row.contains("enable bypass host tool approvals")),
         "confirmation missing: {rendered:#?}"
     );
 

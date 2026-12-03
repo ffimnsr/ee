@@ -301,6 +301,30 @@ impl TrustStore {
         Ok(managed.document)
     }
 
+    /// Appends a rule that is visible in management surfaces but disabled, so
+    /// it grants no authority. Used by the legacy ACP permission import.
+    pub(crate) fn add_rule_disabled(
+        &self,
+        rule: TrustRule,
+        source: &str,
+        now: SystemTime,
+    ) -> Result<TrustStoreDocument, TrustStoreError> {
+        let mut managed = self.load_for_management_at(now)?;
+        if managed.document.rules.iter().any(|existing| existing.same_matcher(&rule)) {
+            return Ok(managed.document);
+        }
+        let rule_id = rule.id().to_string();
+        managed.document.rules.push(rule);
+        managed.rule_states.push(RuleState {
+            rule_id,
+            enabled: false,
+            created_at: store_format::format_system_time(now),
+            source: source.to_string(),
+        });
+        self.write_managed(&managed)?;
+        Ok(managed.document)
+    }
+
     pub(crate) fn mutate_rule_at(
         &self,
         rule_id: &str,

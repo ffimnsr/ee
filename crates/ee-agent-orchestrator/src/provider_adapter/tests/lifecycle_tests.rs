@@ -74,6 +74,25 @@ async fn provider_adapter_new_session_creates_orchestrator_state() {
     handle.shutdown(task).await;
 }
 
+#[test]
+fn ask_and_plan_share_tool_policy_and_only_plan_adds_planning() {
+    let base = PolicyEngine::default();
+    let ask = mode_policy(&base, &SessionModeId::new(ASK_MODE_ID)).expect("ask policy");
+    let plan = mode_policy(&base, &SessionModeId::new(PLAN_MODE_ID)).expect("plan policy");
+    let write = mode_policy(&base, &SessionModeId::new(WRITE_MODE_ID)).expect("write policy");
+
+    assert_eq!(ask.policy(), plan.policy(), "ask and plan share one tool policy");
+    assert!(!ask.policy().allow_write);
+    assert!(!ask.policy().allow_execute);
+    assert!(!ask.policy().allow_delegate);
+    assert!(!ask.policy().allow_host_approved_side_effects);
+    assert_eq!(write.policy(), base.policy(), "write preserves the base policy");
+    assert!(
+        mode_policy(&base, &SessionModeId::new("review")).is_err(),
+        "the built-in adapter rejects unadvertised modes"
+    );
+}
+
 #[tokio::test]
 async fn provider_adapter_mode_switch_enforces_effective_tool_policy() {
     use crate::tools::{SideEffectClass, ToolDefinition};

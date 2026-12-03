@@ -496,10 +496,9 @@ impl App {
             && self.config.agents.terminal_sandbox.mode != crate::config::TerminalSandboxMode::Off
             && self.config.agents.terminal_sandbox.on_unavailable
                 == crate::config::TerminalSandboxUnavailable::Deny
-            && !ee_sandbox::cached_probe().available
+            && !self.terminal_auto_dispatch_allowed(&prompt)
         {
-            let reason =
-                format!("terminal sandbox unavailable: {}", ee_sandbox::cached_probe().summary());
+            let reason = self.terminal_sandbox_deny_reason(&prompt);
             let _ = prompt
                 .reply
                 .send(Err(ee_agent_host::AgentError::PermissionDenied { reason: reason.clone() }));
@@ -578,10 +577,10 @@ impl App {
         // mutations: the primary evaluation keeps the native identity so
         // existing write/session/deny rules still match. When that evaluation
         // falls through to a prompt, the MCP identity behind the same request
-        // may still be covered by a server grant. Read-only modes
-        // (`agents.read_only_modes`, default ask/plan) keep every write and
-        // terminal grant explicit, so a pinned grant — stored or
-        // auto-followed — is consumed only in a non-read-only session.
+        // may still be covered by a server grant. Read-only or unclassified
+        // modes (built-in ask/plan plus `agents.read_only_modes` ids) keep every
+        // write and terminal grant explicit, so a pinned grant — stored or
+        // auto-followed — is consumed only in a writable session.
         if matches!(decision.outcome, TrustOutcome::Confirm)
             && matches!(
                 decision.reason,
@@ -662,7 +661,9 @@ impl App {
                 return;
             }
             TrustDecision { outcome: TrustOutcome::Allow, reason, rule_id } => {
-                if *reason == DecisionReason::McpServerAllow {
+                if *reason == DecisionReason::McpServerAllow
+                    && self.terminal_auto_dispatch_allowed(&prompt)
+                {
                     // Pinned server grant: dispatch without a prompt and without
                     // inventing a per-session decision; the audit trail already
                     // carries the grant id.
@@ -676,11 +677,13 @@ impl App {
                         thread.push_turn_notice(summary.clone());
                     }
                     self.backend.status_message = Some(summary);
-                    prompt.auto_sandboxed = self.auto_sandbox_ready(&prompt);
+                    prompt.auto_sandboxed = self.terminal_auto_dispatch_allowed(&prompt);
                     self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
                     return;
                 }
-                if *reason == DecisionReason::BuiltInAllow {
+                if *reason == DecisionReason::BuiltInAllow
+                    && self.terminal_auto_dispatch_allowed(&prompt)
+                {
                     // Workspace-trusted allowlist: dispatch silently, never
                     // record a session decision, and keep the audit trail
                     // entry for the automatic allow.
@@ -697,7 +700,7 @@ impl App {
                         thread.push_turn_notice(summary.clone());
                     }
                     self.backend.status_message = Some(summary);
-                    prompt.auto_sandboxed = self.auto_sandbox_ready(&prompt);
+                    prompt.auto_sandboxed = self.terminal_auto_dispatch_allowed(&prompt);
                     self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
                     return;
                 }
@@ -728,6 +731,7 @@ impl App {
         let approval_mode =
             self.agents.approval_modes.get(&session_id).copied().unwrap_or_default();
         if decision.reason != DecisionReason::MandatoryConfirm
+            && self.terminal_auto_dispatch_allowed(&prompt)
             && self.tool_approval_mode_allows(approval_mode, &prompt, &operation)
         {
             let summary = format!("tool auto-approved ({})", approval_mode.label());
@@ -737,7 +741,7 @@ impl App {
                 thread.push_turn_notice(summary.clone());
             }
             self.backend.status_message = Some(summary);
-            prompt.auto_sandboxed = self.auto_sandbox_ready(&prompt);
+            prompt.auto_sandboxed = self.terminal_auto_dispatch_allowed(&prompt);
             self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
             return;
         }
@@ -747,7 +751,7 @@ impl App {
         // stays sandboxed.
         if prompt.classifier_auto
             && decision.reason != DecisionReason::MandatoryConfirm
-            && self.auto_sandbox_ready(&prompt)
+            && self.terminal_auto_dispatch_allowed(&prompt)
         {
             let summary = String::from("auto-approved by approval classifier");
             if let Some(thread_index) = thread_index

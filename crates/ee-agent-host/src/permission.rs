@@ -45,6 +45,7 @@ struct BrokerState {
 pub struct PermissionBroker {
     state: Arc<Mutex<BrokerState>>,
     rules: Arc<Mutex<Arc<PermissionRules>>>,
+    agent: Option<String>,
 }
 
 impl PermissionBroker {
@@ -55,10 +56,17 @@ impl PermissionBroker {
     }
 
     /// Creates a broker that settles `allow`/`deny` rules before notifying the
-    /// client and remembers `allow_always` answers.
+    /// client and remembers `allow_always` answers for every agent.
     #[must_use]
     pub fn with_rules(rules: Arc<PermissionRules>) -> Self {
-        Self { state: Arc::default(), rules: Arc::new(Mutex::new(rules)) }
+        Self::with_rules_for_agent(rules, None)
+    }
+
+    /// Creates a broker scoped to one agent id so saved `allow_always` rules
+    /// are keyed per agent and only that agent's saved rules apply.
+    #[must_use]
+    pub fn with_rules_for_agent(rules: Arc<PermissionRules>, agent: Option<String>) -> Self {
+        Self { state: Arc::default(), rules: Arc::new(Mutex::new(rules)), agent }
     }
 
     /// Replaces the active ruleset. Safe to call while requests are pending;
@@ -83,7 +91,7 @@ impl PermissionBroker {
     ) -> Option<RequestPermissionOutcome> {
         let target = PermissionTarget::from_tool_call(tool_call);
         let rules = self.rules.lock().expect("permission rules poisoned").clone();
-        match rules.decide(&target) {
+        match rules.decide_for(self.agent.as_deref(), &target) {
             PermissionEffect::Allow => select_option(
                 options,
                 &[PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways],
@@ -161,7 +169,7 @@ impl PermissionBroker {
             == Some(PermissionOptionKind::AllowAlways)
         {
             let mut rules = self.rules.lock().expect("permission rules poisoned");
-            Arc::make_mut(&mut *rules).remember_allow(&pending.target);
+            Arc::make_mut(&mut *rules).remember_allow_for(self.agent.as_deref(), &pending.target);
         }
         pending.respond.send(outcome).is_ok()
     }

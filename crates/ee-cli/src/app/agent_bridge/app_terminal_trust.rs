@@ -75,7 +75,7 @@ impl App {
         session_id: &str,
         prompt: &ApprovalPrompt,
     ) -> bool {
-        self.trusted_mode_allows(session_id) && self.auto_sandbox_ready(prompt)
+        self.trusted_mode_allows(session_id) && self.terminal_auto_dispatch_allowed(prompt)
     }
 
     /// Common gates for unrestricted terminal grants (workspace `--unrestricted` and
@@ -201,15 +201,47 @@ impl App {
         })
     }
 
-    /// Whether an auto-approved terminal can run under the configured sandbox.
-    /// Non-terminal operations have no sandbox requirement.
-    pub(super) fn auto_sandbox_ready(&self, prompt: &ApprovalPrompt) -> bool {
+    fn sandbox_backend_available(&self) -> bool {
+        #[cfg(test)]
+        if let Some(available) = self.agents.test_sandbox_available {
+            return available;
+        }
+        ee_sandbox::cached_probe().available
+    }
+
+    /// Actionable reason for the `on_unavailable = "deny"` fail-closed path.
+    /// Names whether the backend is missing or this command cannot be
+    /// contained, instead of reporting both as "unavailable".
+    pub(super) fn terminal_sandbox_deny_reason(&self, prompt: &ApprovalPrompt) -> String {
+        let ApprovalKind::TerminalCreate { request } = &prompt.kind else {
+            return String::from("terminal sandbox unavailable");
+        };
+        if !self.sandbox_backend_available() {
+            return format!(
+                "terminal sandbox unavailable: {}",
+                ee_sandbox::cached_probe().summary()
+            );
+        }
+        match self.terminal_sandbox_spec(request) {
+            Ok(_) => String::from("terminal sandbox unavailable"),
+            Err(error) => format!("terminal sandbox cannot contain this command: {error}"),
+        }
+    }
+
+    /// One gate for every auto-resolved terminal path. Returns false when the
+    /// configured sandbox is required but its backend/spec is unavailable, so
+    /// the caller must fall through to the explicit approval prompt. `mode =
+    /// off` explicitly permits unsandboxed auto-dispatch, and non-terminal
+    /// prompts have no sandbox requirement.
+    pub(super) fn terminal_auto_dispatch_allowed(&self, prompt: &ApprovalPrompt) -> bool {
         let ApprovalKind::TerminalCreate { request } = &prompt.kind else {
             return true;
         };
-        let mode = self.config.agents.terminal_sandbox.mode;
-        mode == crate::config::TerminalSandboxMode::Off
-            || (ee_sandbox::cached_probe().available && self.terminal_sandbox_spec(request).is_ok())
+        terminal_sandbox_dispatch_allowed(
+            self.config.agents.terminal_sandbox.mode,
+            self.sandbox_backend_available(),
+            self.terminal_sandbox_spec(request).is_ok(),
+        )
     }
 
     /// Host-local terminal execution opt-in for the primary workspace. Any
@@ -261,7 +293,7 @@ impl App {
             .unwrap_or(false)
     }
 
-    fn workspace_terminal_trust_store(&self) -> Option<WorkspaceTrustStore> {
+    pub(crate) fn workspace_terminal_trust_store(&self) -> Option<WorkspaceTrustStore> {
         let root = self.current_workspace_root();
         #[cfg(test)]
         if let Some(base) = self.agents.test_trust_store_base.as_deref() {
@@ -269,6 +301,14 @@ impl App {
         }
         WorkspaceTrustStore::default_for(&root).ok()
     }
+}
+
+fn terminal_sandbox_dispatch_allowed(
+    mode: crate::config::TerminalSandboxMode,
+    backend_available: bool,
+    spec_ok: bool,
+) -> bool {
+    mode == crate::config::TerminalSandboxMode::Off || (backend_available && spec_ok)
 }
 
 fn terminal_env_allows_trust(request: &CreateTerminalRequest) -> bool {
@@ -282,4 +322,22 @@ fn terminal_env_allows_trust(request: &CreateTerminalRequest) -> bool {
             && !upper.starts_with("LD_")
             && !upper.starts_with("DYLD_")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_sandbox_dispatch_allowed;
+    use crate::config::TerminalSandboxMode;
+
+    #[test]
+    fn sandbox_dispatch_gate_matrix() {
+        for mode in [TerminalSandboxMode::Granted, TerminalSandboxMode::All] {
+            assert!(terminal_sandbox_dispatch_allowed(mode, true, true));
+            assert!(!terminal_sandbox_dispatch_allowed(mode, false, true));
+            assert!(!terminal_sandbox_dispatch_allowed(mode, true, false));
+            assert!(!terminal_sandbox_dispatch_allowed(mode, false, false));
+        }
+        assert!(terminal_sandbox_dispatch_allowed(TerminalSandboxMode::Off, false, false));
+        assert!(terminal_sandbox_dispatch_allowed(TerminalSandboxMode::Off, true, false));
+    }
 }

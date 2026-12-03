@@ -642,24 +642,25 @@ Plain workspace trust never authorizes arbitrary command execution. To let an ag
 
 ```sh
 cd /path/to/workspace
-ee do trust workspace grant --execute      # simple terminal execution
-ee do trust workspace grant --unrestricted  # unrestricted terminal execution
-ee do trust workspace revoke --execute     # remove either terminal opt-in
+ee do trust terminal grant            # simple terminal execution
+ee do trust terminal grant --unrestricted  # unrestricted terminal execution
+ee do trust terminal revoke           # remove either terminal opt-in
 ee do trust workspace status
 ```
 
-The first native terminal request in a trusted, non-read-only session also
+The first native terminal request in a trusted, writable-mode session also
 prompts once with `Always: terminal commands in this workspace`; answering
 it persists the simple terminal opt-in on the same host-local document.
 
 The opt-in is stored on the same owner-only, host-local workspace trust
 document and is inert unless the workspace decision is `trusted`; revoking
-workspace trust clears it. `--execute` auto-spawns only simple executable +
+workspace trust clears it. `terminal grant` auto-spawns only simple executable +
 argv commands with a bare `PATH` name, a canonical cwd and path-like
-operands inside the primary workspace root, a non-read-only agent mode
-(`agents.read_only_modes`, default `ask`/`plan`), and no loader/path
-environment override; a leading `cd <absolute workspace directory> &&` is
-normalized for eligibility. `--unrestricted` relaxes only the command-shape checks:
+operands inside the primary workspace root, a classified writable agent mode
+(built-in `write`; built-in `ask`/`plan` and any id listed in
+`agents.read_only_modes` stay explicit, and unclassified advertised ids fail
+closed), and no loader/path environment override; a leading `cd <absolute workspace directory> &&` is
+normalized for eligibility. `terminal grant --unrestricted` relaxes only the command-shape checks:
 any native ACP v1 terminal text auto-runs behind built-in safeguards,
 persistent/session denies, mandatory confirms, and the terminal sandbox.
 With `[agents.terminal_sandbox].mode = "off"`, yolo commands run

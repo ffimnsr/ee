@@ -105,6 +105,7 @@ pub struct AgentManager {
     events: mpsc::UnboundedSender<AgentEvent>,
     options: AgentConnectionOptions,
     workspace_memory: Arc<WorkspaceMemoryHost>,
+    permission_rules: Arc<Mutex<Arc<PermissionRules>>>,
     connections: Arc<Mutex<BTreeMap<String, AgentConnection>>>,
 }
 
@@ -150,6 +151,7 @@ impl AgentManager {
         workspace_memory: Arc<WorkspaceMemoryHost>,
     ) -> Self {
         Self {
+            permission_rules: Arc::new(Mutex::new(config.permission_rules.clone())),
             config: Arc::new(config),
             handler,
             events,
@@ -157,6 +159,20 @@ impl AgentManager {
             workspace_memory,
             connections: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// Replaces the ACP permission rules on every live connection and on
+    /// connections created later. Used after workspace trust or saved permits
+    /// change so revocation takes effect without restarting the host.
+    pub fn set_permission_rules(&self, rules: Arc<PermissionRules>) {
+        *self.permission_rules.lock().expect("permission rules poisoned") = rules.clone();
+        for connection in self.connections.lock().expect("connections poisoned").values() {
+            connection.set_permission_rules(rules.clone());
+        }
+    }
+
+    fn permission_rules(&self) -> Arc<PermissionRules> {
+        self.permission_rules.lock().expect("permission rules poisoned").clone()
     }
 
     /// Sanitized workspace-memory status. Never exposes database path or raw storage errors.
@@ -411,7 +427,7 @@ impl AgentManager {
                 self.events.clone(),
                 options,
                 self.workspace_memory.clone(),
-                self.config.permission_rules.clone(),
+                self.permission_rules(),
                 factory.build(),
             )?;
             self.connections
@@ -427,7 +443,7 @@ impl AgentManager {
             self.events.clone(),
             options,
             self.workspace_memory.clone(),
-            self.config.permission_rules.clone(),
+            self.permission_rules(),
         )
         .await?;
         self.connections
@@ -594,7 +610,7 @@ impl AgentManager {
                 .unwrap_or_default(),
             ee_proxy_enabled: self.config.ee_proxy_enabled,
             workspace_memory: self.config.workspace_memory.clone(),
-            permission_rules: self.config.permission_rules.clone(),
+            permission_rules: self.permission_rules(),
             #[cfg(feature = "test-utils")]
             fake_transports: self
                 .config

@@ -140,7 +140,8 @@ impl AgentConnection {
         let (terminate_tx, terminate_rx) = watch::channel(false);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let handler_capabilities = handler.capabilities();
-        let broker = PermissionBroker::with_rules(permission_rules);
+        let broker =
+            PermissionBroker::with_rules_for_agent(permission_rules, Some(agent_id.clone()));
         let process = Arc::new(Mutex::new(process));
         let threads = Arc::new(Mutex::new(HashMap::new()));
         let mcp = McpOverAcpRegistry::new(

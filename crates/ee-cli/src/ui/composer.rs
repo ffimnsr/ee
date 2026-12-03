@@ -215,15 +215,15 @@ pub(super) fn approval_mode_confirmation_composer_lines(
     Some((
         vec![
             Line::from(Span::styled(
-                "enable bypass tool approvals?",
+                "enable bypass host tool approvals?",
                 Style::default().fg(theme::FG_WARNING).add_modifier(Modifier::BOLD),
             )),
             Line::from(Span::styled(
-                "  validated writes and terminal commands will run without approval dialogs for this session.",
+                "  validated host-bridge writes and terminal commands will run without approval dialogs for this session.",
                 theme_style(theme::FG_TEXT),
             )),
             Line::from(Span::styled(
-                "  workspace, secret, revision, and command validation remain enforced.",
+                "  ACP agent permission prompts are unaffected; workspace, secret, revision, and command validation remain enforced.",
                 theme_style(theme::FG_TEXT),
             )),
             Line::from(Span::styled("  Enter enable · Esc cancel", theme_style(theme::FG_DIM))),

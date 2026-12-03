@@ -114,6 +114,22 @@ impl From<&ProfileRule> for RawProfileRule {
     }
 }
 
+impl From<&AcpPermissionRule> for RawAcpPermissionRule {
+    fn from(rule: &AcpPermissionRule) -> Self {
+        Self {
+            id: rule.id.clone(),
+            effect: rule.effect,
+            agent: rule.scope.agent.clone(),
+            action: rule.action.clone(),
+            resource: rule.resource.clone(),
+            identity_version: rule.identity_version,
+            legacy: rule.legacy,
+            expires_at: rule.scope.expires_at.map(format_expiry),
+            max_uses: rule.scope.max_uses,
+        }
+    }
+}
+
 impl From<&WriteRule> for RawWriteRule {
     fn from(rule: &WriteRule) -> Self {
         Self {

@@ -9,35 +9,66 @@ use crate::config::EditorSettings;
 use crate::secrets::resolve::{WorkspaceSecretReference, workspace_secret_references};
 use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
 
-/// Startup gate: when the merged config contains workspace-layer secret
-/// references and no decision was recorded yet, ask once whether the
-/// workspace is trusted. Non-interactive runs never prompt; references stay
-/// blocked until `ee do trust workspace grant` records a decision.
-pub(crate) fn ensure_workspace_secret_trust(
+/// Outcome of the first-open workspace trust gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StartupTrust {
+    /// A decision exists, agents are disabled, or the prompt was answered.
+    NoAction,
+    /// No terminal is available; the pane should surface this guidance and
+    /// keep every grant fail-closed.
+    Notice(String),
+}
+
+/// Startup gate: when agents are enabled and no decision was recorded yet,
+/// ask once whether the workspace is trusted. The decision is independent of
+/// whether the merged config carries workspace-layer `secret://` references.
+/// Non-interactive runs never prompt; they return a notice and stay
+/// fail-closed until `ee do trust workspace grant` records a decision.
+pub(crate) fn ensure_workspace_trust(
     config: &EditorSettings,
     workspace_root: &Path,
-) -> Result<(), String> {
-    if !config.agents.enabled {
-        return Ok(());
-    }
-    let references = workspace_secret_references(config);
-    if references.is_empty() {
-        return Ok(());
-    }
+) -> Result<StartupTrust, String> {
     let store =
         WorkspaceTrustStore::default_for(workspace_root).map_err(|error| error.to_string())?;
+    ensure_workspace_trust_with(
+        config,
+        workspace_root,
+        &store,
+        io::stdin().is_terminal(),
+        &mut confirm,
+    )
+}
+
+pub(super) fn ensure_workspace_trust_with(
+    config: &EditorSettings,
+    workspace_root: &Path,
+    store: &WorkspaceTrustStore,
+    interactive: bool,
+    confirm_answer: &mut dyn FnMut(&str) -> Result<bool, String>,
+) -> Result<StartupTrust, String> {
+    if !config.agents.enabled {
+        return Ok(StartupTrust::NoAction);
+    }
     match store.decision().map_err(|error| error.to_string())? {
-        Some(WorkspaceTrustDecision::Trusted) => Ok(()),
-        Some(WorkspaceTrustDecision::Untrusted) => Ok(()),
+        Some(WorkspaceTrustDecision::Trusted) | Some(WorkspaceTrustDecision::Untrusted) => {
+            Ok(StartupTrust::NoAction)
+        }
         None => {
-            if !io::stdin().is_terminal() {
-                return Err(String::from(
-                    "workspace secret references are blocked until this workspace is trusted; \
-                     run `ee do trust workspace grant` from the workspace",
-                ));
+            let references = workspace_secret_references(config);
+            if !interactive {
+                if !references.is_empty() {
+                    return Err(String::from(
+                        "workspace secret references are blocked until this workspace is trusted; \
+                         run `ee do trust workspace grant` from the workspace",
+                    ));
+                }
+                return Ok(StartupTrust::Notice(String::from(
+                    "workspace trust is not recorded; writes, terminal commands, and safe-read \
+                     profiles stay fail-closed. Run `ee do trust workspace grant` to enable them.",
+                )));
             }
             println!("{}", trust_prompt_text(workspace_root, &references));
-            let trusted = confirm("Trust this workspace? [y/N]: ")?;
+            let trusted = confirm_answer("Trust this workspace? [y/N]: ")?;
             let decision = if trusted {
                 WorkspaceTrustDecision::Trusted
             } else {
@@ -45,17 +76,15 @@ pub(crate) fn ensure_workspace_secret_trust(
             };
             store.set_decision(decision).map_err(|error| error.to_string())?;
             match decision {
-                WorkspaceTrustDecision::Trusted => {
-                    println!(
-                        "Workspace trusted. Change this later with `ee do trust workspace revoke`."
-                    )
-                }
+                WorkspaceTrustDecision::Trusted => println!(
+                    "Workspace trusted. Change this later with `ee do trust workspace revoke`."
+                ),
                 WorkspaceTrustDecision::Untrusted => println!(
-                    "Workspace untrusted: its secret references stay blocked; \
-                     use `ee do trust workspace grant` to allow them."
+                    "Workspace untrusted: no workspace grants; secret references stay blocked. \
+                     Use `ee do trust workspace grant` to change this."
                 ),
             }
-            Ok(())
+            Ok(StartupTrust::NoAction)
         }
     }
 }
@@ -68,6 +97,19 @@ pub(crate) fn trust_prompt_text(
 ) -> String {
     const MAX_LISTED: usize = 8;
     let mut text = String::new();
+    if references.is_empty() {
+        let _ = writeln!(
+            text,
+            "Workspace {} has no recorded trust decision.",
+            workspace_root.display()
+        );
+        let _ = write!(
+            text,
+            "Trusting enables application-owned safe-read profiles and Always options. \
+             Workspace secret references, when present, resolve only after trust."
+        );
+        return text;
+    }
     let _ = writeln!(text, "Workspace {} defines secret references:", workspace_root.display());
     for reference in references.iter().take(MAX_LISTED) {
         let _ = writeln!(text, "  {} -> {}", reference.location, reference.reference);
@@ -103,32 +145,31 @@ pub(crate) fn workspace_root_for_cli() -> io::Result<PathBuf> {
     Ok(crate::config::find_git_root(&cwd).unwrap_or(cwd))
 }
 
-pub(crate) fn cmd_trust_grant(execute: bool, unrestricted: bool) -> io::Result<()> {
-    set_current_workspace_decision(
-        WorkspaceTrustDecision::Trusted,
-        execute,
-        unrestricted,
-        "granted",
-    )
-}
-
-pub(crate) fn cmd_trust_revoke(execute: bool) -> io::Result<()> {
+pub(crate) fn cmd_trust_grant() -> io::Result<()> {
     let workspace = workspace_root_for_cli()?;
     let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    if execute {
-        let had_grant = store.terminal_execution().unwrap_or(false);
-        store.set_terminal_execution(false).map_err(io::Error::other)?;
-        if had_grant {
-            println!("workspace terminal execution revoked for {}", workspace.display());
-        } else {
-            println!("no terminal execution grant recorded for {}", workspace.display());
+    store.set_decision(WorkspaceTrustDecision::Trusted).map_err(io::Error::other)?;
+    let terminal = store.terminal_execution().unwrap_or(false);
+    let unrestricted = store.terminal_execution_unrestricted().unwrap_or(false);
+    println!("workspace trust granted for {}", workspace.display());
+    println!(
+        "terminal execution: {}",
+        match (terminal, unrestricted) {
+            (_, true) => "granted (unrestricted shell commands)",
+            (true, false) => "granted (simple commands with an in-workspace cwd)",
+            (false, _) => "not granted; use `ee do trust terminal grant`",
         }
-        println!("workspace trust decision unchanged");
-        println!("host-local decision file: {}", store.path().display());
-        return Ok(());
-    }
+    );
+    println!("host-local decision file: {}", store.path().display());
+    Ok(())
+}
+
+pub(crate) fn cmd_trust_revoke() -> io::Result<()> {
+    let workspace = workspace_root_for_cli()?;
+    let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
     store.set_decision(WorkspaceTrustDecision::Untrusted).map_err(io::Error::other)?;
     println!("workspace trust revoked for {}", workspace.display());
+    println!("terminal execution: not granted (cleared with the decision)");
     println!("host-local decision file: {}", store.path().display());
     Ok(())
 }
@@ -167,46 +208,6 @@ pub(crate) fn run_terminal_trust(command: TerminalTrustCommands) -> io::Result<(
     }
     println!("workspace trust decision unchanged");
     println!("host-local decision file: {}", store.path().display());
-    Ok(())
-}
-
-fn set_current_workspace_decision(
-    decision: WorkspaceTrustDecision,
-    execute: bool,
-    unrestricted: bool,
-    verb: &str,
-) -> io::Result<()> {
-    let workspace = workspace_root_for_cli()?;
-    let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    store.set_decision(decision).map_err(io::Error::other)?;
-    if unrestricted {
-        store.grant_terminal_execution_unrestricted().map_err(io::Error::other)?;
-    } else if execute {
-        store.set_terminal_execution(true).map_err(io::Error::other)?;
-    }
-    let terminal = store.terminal_execution().unwrap_or(false);
-    let unrestricted = store.terminal_execution_unrestricted().unwrap_or(false);
-    println!("workspace trust {verb} for {}", workspace.display());
-    println!(
-        "terminal execution: {}",
-        match (terminal, unrestricted) {
-            (_, true) => "granted (unrestricted shell commands)",
-            (true, false) => "granted (simple commands with an in-workspace cwd)",
-            (false, _) => "not granted",
-        }
-    );
-    println!("host-local decision file: {}", store.path().display());
-    if terminal {
-        println!(
-            "warning: terminal execution is not a sandbox; granted commands run with your user account"
-        );
-    }
-    if unrestricted {
-        crate::trust_notice::print_unrestricted_sandbox_notice("native ACP v1 terminal");
-        println!(
-            "--unrestricted covers native ACP v1 terminal only; MCP terminal tools and ACP v2 command permissions keep their own routes"
-        );
-    }
     Ok(())
 }
 

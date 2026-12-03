@@ -347,8 +347,10 @@ pub(crate) struct AgentsSettings {
     /// Maximum provider prompts in flight on each configured agent connection.
     pub max_concurrent_prompts: usize,
     /// Agent modes that never receive trusted-workspace write auto-approval.
-    /// Only these modes lose trusted auto-approval; the session mode still
-    /// owns which tool classes exist.
+    /// Built-in `ask`/`plan` are always read-only; this list adds
+    /// provider-specific read-only ids, and unclassified advertised ids fail
+    /// closed. An explicit empty list opts every advertised mode into trusted
+    /// auto-approval. The session mode still owns which tool classes exist.
     pub read_only_modes: BTreeSet<String>,
     pub servers: BTreeMap<String, AgentServerSettings>,
     /// Named read-only reference sources. Never workspace or write roots.

@@ -90,6 +90,13 @@ fn approval_modes_auto_approve_validated_native_writes() {
         let path = file.to_string_lossy().to_string();
         let script = base_script().emit(write_text_file(103, "s1", &path, "changed\n"));
         let (mut app, fake) = agents_app_in(&temp, script);
+        fs::create_dir_all(temp.path().join(".git")).unwrap();
+        open_buffer_and_wait(&mut app, &file);
+        let state = temp.path().join(".ee-test-state");
+        crate::workspace_trust::WorkspaceTrustStore::at(&state, &app.current_workspace_root())
+            .expect("workspace trust store")
+            .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+            .expect("trusted");
         app.agents.approval_modes.insert(String::from("s1"), mode);
 
         open_pane_and_wait_ready(&mut app);

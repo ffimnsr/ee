@@ -26,6 +26,7 @@ fn terminal_runtime_language_name(language: &str) -> String {
     }
 }
 
+mod acp_permissions;
 #[allow(dead_code)]
 mod agent_bootstrap;
 #[cfg(feature = "agents")]
@@ -56,6 +57,8 @@ mod clipboard;
 mod config;
 mod config_cmd;
 mod doctor;
+#[allow(dead_code)]
+mod effective_authority;
 mod entry;
 mod file_cmd;
 #[allow(dead_code)]
@@ -88,6 +91,7 @@ mod mcp_resolver;
 mod mcp_setup;
 #[allow(dead_code)]
 mod mcp_trust;
+mod mode_vocabulary;
 pub mod perf;
 #[allow(dead_code)]
 mod picker;
@@ -120,7 +124,6 @@ mod setup_prompt;
 mod terminal;
 #[allow(dead_code)]
 mod text;
-#[allow(dead_code)]
 mod theme;
 mod trust_notice;
 mod trust_status_cmd;

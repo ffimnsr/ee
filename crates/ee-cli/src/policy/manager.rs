@@ -140,6 +140,7 @@ fn matcher_label(rule: &TrustRule) -> &'static str {
         TrustRule::McpRead(_) => "mcp-read-path-prefix",
         TrustRule::McpReadProfile(_) => "mcp-read-profile",
         TrustRule::Profile(_) => "curated-profile",
+        TrustRule::AcpPermission(_) => "acp-permission",
         TrustRule::Write(_) => "write-path-prefix",
         TrustRule::Network(_) => "network-structured",
         TrustRule::McpDeny(_) => "mcp-identity",

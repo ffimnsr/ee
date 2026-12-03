@@ -8,8 +8,9 @@ use std::time::SystemTime;
 use serde::Serialize;
 
 use super::rules::{
-    RawCommandRule, RawFilesystemRule, RawMcpReadProfileRule, RawMcpReadRule, RawMcpRule,
-    RawNetworkRule, RawProfileRule, RawReadPathRule, RawToolRule, RawWriteRule, validate_rule_id,
+    RawAcpPermissionRule, RawCommandRule, RawFilesystemRule, RawMcpReadProfileRule, RawMcpReadRule,
+    RawMcpRule, RawNetworkRule, RawProfileRule, RawReadPathRule, RawToolRule, RawWriteRule,
+    validate_rule_id,
 };
 use super::store::{
     CategoryDefaultRule, ManagedTrustDocument, RuleState, ToolDefaultRule, TrustStoreDocument,
@@ -41,7 +42,7 @@ const V1_DOCUMENT_KEYS: [&str; 10] = [
     "write_allow",
 ];
 
-const DOCUMENT_KEYS: [&str; 17] = [
+const DOCUMENT_KEYS: [&str; 18] = [
     "schema_version",
     "workspace",
     "policy",
@@ -51,6 +52,7 @@ const DOCUMENT_KEYS: [&str; 17] = [
     "mcp_read_rules",
     "mcp_read_profile_rules",
     "profile_rules",
+    "acp_permission_rules",
     "write_rules",
     "network_rules",
     "filesystem_rules",
@@ -261,6 +263,9 @@ fn parse_document_unfiltered(
     parse_rules(table, "profile_rules", &mut rules, |raw| {
         super::rules::ProfileRule::from_raw(raw, identity).map(TrustRule::Profile)
     })?;
+    parse_rules(table, "acp_permission_rules", &mut rules, |raw| {
+        super::rules::AcpPermissionRule::from_raw(raw, identity).map(TrustRule::AcpPermission)
+    })?;
     parse_rules(table, "write_rules", &mut rules, |raw| {
         super::rules::WriteRule::from_raw(raw, identity).map(TrustRule::Write)
     })?;
@@ -454,6 +459,8 @@ struct RawDocument {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     profile_rules: Vec<RawProfileRule>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    acp_permission_rules: Vec<RawAcpPermissionRule>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     write_rules: Vec<RawWriteRule>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     network_rules: Vec<RawNetworkRule>,
@@ -502,6 +509,7 @@ fn serialize_document_with_states(
     let mut mcp_read_allow: Vec<RawMcpReadRule> = Vec::new();
     let mut mcp_read_profile_allow: Vec<RawMcpReadProfileRule> = Vec::new();
     let mut profile_allow: Vec<RawProfileRule> = Vec::new();
+    let mut acp_permission_rules: Vec<RawAcpPermissionRule> = Vec::new();
     let mut write_allow: Vec<RawWriteRule> = Vec::new();
     let mut network_rules: Vec<RawNetworkRule> = Vec::new();
     let mut filesystem_rules: Vec<RawFilesystemRule> = Vec::new();
@@ -521,6 +529,7 @@ fn serialize_document_with_states(
             TrustRule::McpRead(rule) => mcp_read_allow.push(rule.into()),
             TrustRule::McpReadProfile(rule) => mcp_read_profile_allow.push(rule.into()),
             TrustRule::Profile(rule) => profile_allow.push(rule.into()),
+            TrustRule::AcpPermission(rule) => acp_permission_rules.push(rule.into()),
             TrustRule::Write(rule) => write_allow.push(rule.into()),
             TrustRule::Network(rule) => network_rules.push(rule.into()),
             TrustRule::McpDeny(rule) => mcp_allow.push(rule.into()),
@@ -535,6 +544,7 @@ fn serialize_document_with_states(
     mcp_read_allow.sort_by(|a, b| a.id.cmp(&b.id));
     mcp_read_profile_allow.sort_by(|a, b| a.id.cmp(&b.id));
     profile_allow.sort_by(|a, b| a.id.cmp(&b.id));
+    acp_permission_rules.sort_by(|a, b| a.id.cmp(&b.id));
     write_allow.sort_by(|a, b| a.id.cmp(&b.id));
     network_rules.sort_by(|a, b| a.id.cmp(&b.id));
     filesystem_rules.sort_by(|a, b| a.id.cmp(&b.id));
@@ -558,6 +568,7 @@ fn serialize_document_with_states(
         mcp_read_rules: mcp_read_allow,
         mcp_read_profile_rules: mcp_read_profile_allow,
         profile_rules: profile_allow,
+        acp_permission_rules,
         write_rules: write_allow,
         network_rules,
         filesystem_rules,

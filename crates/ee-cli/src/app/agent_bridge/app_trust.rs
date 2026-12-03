@@ -169,6 +169,11 @@ impl App {
         prompt: &ApprovalPrompt,
         operation: &TrustOperation,
     ) -> bool {
+        // Workspace trust is the outer gate: autopilot/bypass never turn an
+        // undecided or untrusted workspace into a prompt-free side effect.
+        if !self.workspace_trusted() {
+            return false;
+        }
         if matches!(prompt.kind, ApprovalKind::WorkspaceMemoryApproval { .. }) {
             return false;
         }

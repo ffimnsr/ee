@@ -275,7 +275,7 @@ impl App {
                     "" => match self.active_tool_approval_mode() {
                         Some(mode) => {
                             self.backend.status_message =
-                                Some(format!("tool approvals: {}", mode.label()));
+                                Some(format!("host tool approvals: {}", mode.label()));
                         }
                         None => {
                             self.backend.status_message =

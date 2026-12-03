@@ -208,6 +208,25 @@ pub(crate) struct ProfileRule {
     pub(crate) profile: String,
 }
 
+/// Saved agent-owned ACP permission ("Always") scoped to the workspace and
+/// agent. `action`/`resource` are the normalized permission target; the
+/// identity version invalidates rules when target normalization changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AcpPermissionRule {
+    pub(crate) id: String,
+    pub(crate) effect: TrustEffect,
+    pub(crate) scope: TrustRuleScope,
+    pub(crate) action: String,
+    pub(crate) resource: String,
+    pub(crate) identity_version: u64,
+    /// Imported from the legacy global file and never active until the user
+    /// re-approves it in this workspace.
+    pub(crate) legacy: bool,
+}
+
+/// Current ACP permission target-normalization version.
+pub(crate) const ACP_PERMISSION_IDENTITY_VERSION: u64 = 1;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WriteRule {
     pub(crate) id: String,
@@ -275,6 +294,7 @@ pub(crate) enum TrustRule {
     McpRead(McpReadRule),
     McpReadProfile(McpReadProfileRule),
     Profile(ProfileRule),
+    AcpPermission(AcpPermissionRule),
     Write(WriteRule),
     Network(NetworkRule),
     McpDeny(McpDenyRule),
@@ -315,6 +335,13 @@ impl TrustRule {
                     && a.max_total_bytes == b.max_total_bytes
                     && a.max_file_bytes == b.max_file_bytes
             }
+            (Self::AcpPermission(a), Self::AcpPermission(b)) => {
+                a.effect == b.effect
+                    && a.scope.agent == b.scope.agent
+                    && a.action == b.action
+                    && a.resource == b.resource
+                    && a.identity_version == b.identity_version
+            }
             (Self::Network(a), Self::Network(b)) => {
                 a.effect == b.effect
                     && a.scheme == b.scheme
@@ -348,8 +375,8 @@ pub(crate) fn generate_tool_rule_id() -> String {
 pub(crate) use json::canonicalize_arguments_json;
 pub(crate) use parse::normalize_host;
 pub(crate) use raw::{
-    RawCommandRule, RawFilesystemRule, RawMcpReadProfileRule, RawMcpReadRule, RawMcpRule,
-    RawNetworkRule, RawProfileRule, RawReadPathRule, RawToolRule, RawWriteRule,
+    RawAcpPermissionRule, RawCommandRule, RawFilesystemRule, RawMcpReadProfileRule, RawMcpReadRule,
+    RawMcpRule, RawNetworkRule, RawProfileRule, RawReadPathRule, RawToolRule, RawWriteRule,
 };
 pub(crate) use validate::validate_rule_id;
 

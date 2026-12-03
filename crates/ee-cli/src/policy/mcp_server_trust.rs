@@ -593,6 +593,48 @@ pub(crate) fn pinned_server_tools(transport: ee_mcp::ToolTransport) -> Vec<McpSe
     tools
 }
 
+/// Synthetic builtin grants for every transport without a stored grant: the
+/// pinned manifest (reads in every mode, writes gated by session mode and
+/// workspace write maxima). Execute and unrestricted terminal pins stay
+/// explicit opt-ins; a stored grant on the same transport wins.
+pub(crate) fn builtin_auto_follow_grants(workspace: WorkspaceIdentity) -> Vec<McpServerGrant> {
+    let mut grants = Vec::new();
+    for (id, transport, identity) in [
+        ("auto_follow_ee_stdio", ee_mcp::ToolTransport::Stdio, "stdio:ee --mcp-proxy"),
+        ("auto_follow_ee_acp", ee_mcp::ToolTransport::Acp, "acp:ee"),
+    ] {
+        if let Ok(grant) = McpServerGrant::new(
+            id.to_string(),
+            workspace,
+            "ee".to_string(),
+            identity.to_string(),
+            granted_at_now(),
+            pinned_server_tools(transport),
+        ) {
+            grants.push(grant);
+        }
+    }
+    grants
+}
+
+/// Merges synthetic builtin grants into a loaded trust set for transports
+/// that carry no stored grant.
+pub(crate) fn merge_builtin_auto_follow(
+    trust: &McpServerTrust,
+    workspace: WorkspaceIdentity,
+) -> McpServerTrust {
+    let mut grants = trust.grants().to_vec();
+    for grant in builtin_auto_follow_grants(workspace) {
+        let stored = grants.iter().any(|existing| {
+            existing.server == "ee" && existing.transport_identity == grant.transport_identity
+        });
+        if !stored {
+            grants.push(grant);
+        }
+    }
+    McpServerTrust::new(grants)
+}
+
 /// Operation category produced by the approval path for one write tool.
 /// Most write tools normalize to `WriteModify`; filesystem mutations keep
 /// their distinct create/delete categories.

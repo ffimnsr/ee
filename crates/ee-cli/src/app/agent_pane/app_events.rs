@@ -584,7 +584,16 @@ impl App {
                 return;
             }
         }
-        let options = request.options.clone();
+        let options = if self.workspace_trusted() {
+            request.options.clone()
+        } else {
+            request
+                .options
+                .iter()
+                .filter(|option| option.kind != PermissionOptionKind::AllowAlways)
+                .cloned()
+                .collect()
+        };
         let titles: Vec<String> = options.iter().map(|option| option.name.clone()).collect();
         let tool_title =
             request.tool_call.fields.title.clone().unwrap_or_else(|| String::from("tool call"));

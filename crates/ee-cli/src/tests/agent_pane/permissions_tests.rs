@@ -2,6 +2,309 @@
 use super::*;
 
 #[test]
+fn permissions_summary_reports_shared_effective_authority() {
+    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
+    app.agents.test_trust_store_base = Some(temp.path().join(".ee-test-state"));
+    open_pane_and_wait_ready(&mut app);
+    app.agents.approval_modes.insert("s1".to_string(), crate::app::ToolApprovalMode::Bypass);
+
+    type_text(&mut app, "/permissions");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let notices = app.agents.threads[0].system_notices().join("\n");
+    assert!(notices.contains("effective: decision="), "{notices}");
+    assert!(notices.contains("terminal-simple="), "{notices}");
+    assert!(notices.contains("builtin-mcp="), "{notices}");
+    assert!(notices.contains("acp saved allow-always: 0 of 0"), "{notices}");
+    assert!(notices.contains("session=bypass (session-only, not persisted)"), "{notices}");
+    assert!(notices.contains("host tool approvals: session=bypass"), "{notices}");
+    assert!(notices.contains("approval alignment="), "{notices}");
+    assert!(notices.contains("agent session mode: ask=read-only (builtin)"), "{notices}");
+    assert!(notices.contains("active agent mode: session=s1 ask=read-only (builtin)"), "{notices}");
+    assert!(notices.contains("approval classifier: agent=fake"), "{notices}");
+    assert!(notices.contains("remote permission mode:"), "{notices}");
+}
+
+use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
+
+fn permission_request_with_always(
+    id: i64,
+    session_id: &str,
+    tool_call_id: &str,
+    title: &str,
+) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": session_id,
+            "toolCall": {
+                "toolCallId": tool_call_id,
+                "title": title,
+                "name": "bash",
+                "kind": "execute",
+                "rawInput": { "command": "cargo test" }
+            },
+            "options": [
+                { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+                { "optionId": "allow_always", "name": "Always", "kind": "allow_always" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+            ]
+        }
+    })
+}
+
+fn always_script() -> FakeAgentScript {
+    base_script().wait_for("session/prompt").emit(permission_request_with_always(
+        700,
+        "s1",
+        "call-always",
+        "Always?",
+    ))
+}
+
+fn two_always_script() -> FakeAgentScript {
+    two_session_script()
+        .wait_for("session/prompt")
+        .emit(permission_request_with_always(700, "s1", "call-always", "Always?"))
+        .wait_for("session/prompt")
+        .emit(permission_request_with_always(701, "s2", "call-again", "Again?"))
+}
+
+fn first_permission_options(app: &App) -> Vec<ee_agent_protocol::PermissionOptionKind> {
+    app.agents
+        .permission()
+        .expect("pending permission")
+        .options
+        .iter()
+        .map(|option| option.kind)
+        .collect()
+}
+
+/// Pins the workspace root for trust lookups. Pane tests run in parallel and
+/// share the process cwd, so a workspace without an active git-rooted buffer
+/// resolves trust against whichever test changed cwd last.
+fn pin_workspace(app: &mut App, temp: &tempfile::TempDir) {
+    fs::create_dir_all(temp.path().join(".git")).unwrap();
+    let file = temp.path().join("workspace.txt");
+    fs::write(&file, "workspace\n").unwrap();
+    let id = app.backend.open_buffer(Some(file)).unwrap();
+    app.backend.switch_to_id(id).unwrap();
+}
+
+#[test]
+fn allow_always_is_hidden_until_workspace_is_trusted() {
+    let (mut app, temp, _fake) = fake_agents_app(always_script());
+    pin_workspace(&mut app, &temp);
+    app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
+    let state = temp.path().join(".ee-test-state");
+    app.agents.test_trust_store_base = Some(state.clone());
+    open_pane_and_wait_ready(&mut app);
+    type_text(&mut app, "run");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "pending permission", |app| app.agents.permission().is_some());
+    assert!(
+        !first_permission_options(&app)
+            .contains(&ee_agent_protocol::PermissionOptionKind::AllowAlways),
+        "undecided workspace must not offer Always"
+    );
+
+    let (mut trusted_app, trusted_temp, _fake) = fake_agents_app(always_script());
+    pin_workspace(&mut trusted_app, &trusted_temp);
+    trusted_app.agents.test_config_home = Some(trusted_temp.path().join(".ee-test-config"));
+    let trusted_state = trusted_temp.path().join(".ee-test-state");
+    trusted_app.agents.test_trust_store_base = Some(trusted_state.clone());
+    WorkspaceTrustStore::at(&trusted_state, &trusted_app.current_workspace_root())
+        .expect("decision store")
+        .set_decision(WorkspaceTrustDecision::Trusted)
+        .expect("trusted");
+    open_pane_and_wait_ready(&mut trusted_app);
+    type_text(&mut trusted_app, "run");
+    press(&mut trusted_app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut trusted_app, "pending permission", |app| app.agents.permission().is_some());
+    assert!(
+        first_permission_options(&trusted_app)
+            .contains(&ee_agent_protocol::PermissionOptionKind::AllowAlways),
+        "trusted workspace keeps Always"
+    );
+}
+
+#[test]
+fn saved_acp_rule_answers_once_then_revoke_restores_the_prompt() {
+    let (mut app, temp, fake) = fake_agents_app(two_always_script());
+    pin_workspace(&mut app, &temp);
+    app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
+    let state = temp.path().join(".ee-test-state");
+    app.agents.test_trust_store_base = Some(state.clone());
+    let root = app.working_dir.clone();
+    WorkspaceTrustStore::at(&state, &root)
+        .expect("decision store")
+        .set_decision(WorkspaceTrustDecision::Trusted)
+        .expect("trusted");
+    let saved = crate::acp_permissions::WorkspaceAcpPermissionStore::at(&state, &root)
+        .expect("saved store");
+    saved
+        .remember_rule(
+            &ee_agent_host::PermissionRule::new(
+                "bash",
+                "cargo test",
+                ee_agent_host::PermissionEffect::Allow,
+            )
+            .with_agent("fake"),
+        )
+        .expect("saved rule");
+
+    open_pane_and_wait_ready(&mut app);
+    open_second_thread(&mut app);
+    app.focus_thread(0);
+    type_text(&mut app, "run");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "saved rule auto-answer", |_| {
+        fake.agent().response_with_id(700).is_some()
+    });
+    assert!(app.agents.permission().is_none(), "saved ACP rule hides the prompt");
+
+    let managed = saved
+        .trust_store()
+        .load_for_management_at(SystemTime::now())
+        .expect("managed trust document");
+    let id = managed.document.rules[0].id().to_string();
+    saved
+        .trust_store()
+        .mutate_rule_at(&id, crate::policy::RuleMutation::Revoke, SystemTime::now())
+        .expect("revoke saved ACP rule");
+    app.reload_workspace_trust_store().expect("reload revoked trust");
+
+    app.focus_thread(1);
+    type_text(&mut app, "run again");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "prompt after revoke", |app| app.agents.permission().is_some());
+    assert!(
+        first_permission_options(&app)
+            .contains(&ee_agent_protocol::PermissionOptionKind::AllowOnce),
+        "revoked rule falls back to the explicit prompt"
+    );
+}
+
+#[test]
+fn permissions_list_and_revoke_cover_saved_acp_rules() {
+    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    pin_workspace(&mut app, &temp);
+    app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
+    let state = temp.path().join(".ee-test-state");
+    app.agents.test_trust_store_base = Some(state.clone());
+    let root = app.working_dir.clone();
+    WorkspaceTrustStore::at(&state, &root)
+        .expect("decision store")
+        .set_decision(WorkspaceTrustDecision::Trusted)
+        .expect("trusted");
+    let trust = crate::policy::TrustStore::at(&state, &root).expect("trust store");
+    trust
+        .add_rule(crate::policy::TrustRule::AcpPermission(crate::policy::AcpPermissionRule {
+            id: "acp_permission_test".to_string(),
+            effect: crate::policy::TrustEffect::Allow,
+            scope: crate::policy::TrustRuleScope {
+                workspace: *trust.workspace(),
+                agent: Some("fake".to_string()),
+                expires_at: None,
+                max_uses: None,
+            },
+            action: "bash".to_string(),
+            resource: "cargo test".to_string(),
+            identity_version: crate::policy::ACP_PERMISSION_IDENTITY_VERSION,
+            legacy: false,
+        }))
+        .expect("saved ACP rule");
+
+    open_pane_and_wait_ready(&mut app);
+    type_text(&mut app, "/permissions list");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let listed = app.agents.threads[0].system_notices().join("\n");
+    assert!(listed.contains("id:acp_permission_test"), "{listed}");
+    assert!(listed.contains("matcher:acp-permission"), "{listed}");
+
+    type_text(&mut app, "/permissions inspect acp_permission_test");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let inspected = app.agents.threads[0].system_notices().join("\n");
+    assert!(inspected.contains("id:acp_permission_test"), "{inspected}");
+    assert!(inspected.contains("agent:fake"), "{inspected}");
+
+    type_text(&mut app, "/permissions revoke acp_permission_test");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let managed = trust.load_for_management_at(SystemTime::now()).expect("managed trust");
+    assert!(
+        managed.document.rules.iter().all(|rule| rule.id() != "acp_permission_test"),
+        "revoke removes the saved ACP rule"
+    );
+}
+
+#[test]
+fn startup_trust_notice_is_shown_in_the_first_agent_transcript() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    let notice = "workspace trust is not recorded; writes and terminal commands stay fail-closed";
+    app.agents.startup_trust_notice = Some(notice.to_string());
+    open_pane_and_wait_ready(&mut app);
+    let notices = app.agents.threads[0].system_notices().join("\n");
+    assert!(notices.contains(notice), "{notices}");
+    assert!(app.agents.startup_trust_notice.is_none(), "notice is one-shot");
+}
+
+#[test]
+fn approval_modes_require_workspace_trust_and_explain_the_degrade() {
+    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    pin_workspace(&mut app, &temp);
+    app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
+    let state = temp.path().join(".ee-test-state");
+    app.agents.test_trust_store_base = Some(state.clone());
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/approval autopilot");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        app.agents.approval_modes.is_empty(),
+        "untrusted workspace must not store an auto-approval mode"
+    );
+    let notices = app.agents.threads[0].system_notices().join("\n");
+    assert!(notices.contains("workspace is not trusted"), "{notices}");
+
+    WorkspaceTrustStore::at(&state, &app.current_workspace_root())
+        .expect("decision store")
+        .set_decision(WorkspaceTrustDecision::Trusted)
+        .expect("trusted");
+    type_text(&mut app, "/approval autopilot");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.agents.approval_modes.get("s1"),
+        Some(&crate::app::ToolApprovalMode::Autopilot),
+        "trusted workspace stores the mode"
+    );
+}
+
+#[test]
+fn bypass_host_approvals_does_not_suppress_acp_permission_prompts() {
+    let (mut app, temp, _fake) = fake_agents_app(always_script());
+    pin_workspace(&mut app, &temp);
+    app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
+    let state = temp.path().join(".ee-test-state");
+    app.agents.test_trust_store_base = Some(state.clone());
+    WorkspaceTrustStore::at(&state, &app.current_workspace_root())
+        .expect("decision store")
+        .set_decision(WorkspaceTrustDecision::Trusted)
+        .expect("trusted");
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/approval bypass");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.agents.approval_modes.get("s1"), Some(&crate::app::ToolApprovalMode::Bypass));
+
+    type_text(&mut app, "run");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "ACP permission still prompts", |app| app.agents.permission().is_some());
+}
+
+#[test]
 fn concurrent_permissions_are_session_scoped_and_fifo() {
     let script = two_session_script()
         .wait_for("session/prompt")

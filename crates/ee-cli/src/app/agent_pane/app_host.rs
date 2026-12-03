@@ -1,8 +1,10 @@
 //! `impl App`: host worker ensure/start, reconnect, focus management.
 
+use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use ee_agent_host::{AgentManager, AgentManagerConfig};
+use ee_agent_host::{AgentManager, AgentManagerConfig, SavedPermissionStore};
 use tokio::sync::mpsc as tokio_mpsc;
 
 use super::super::*;
@@ -10,13 +12,15 @@ use super::super::*;
 use super::host::AgentHostBridge;
 use super::state::{PendingFork, PendingSession};
 use super::thread_ui::ThreadUiState;
+use crate::acp_permissions::{WorkspaceAcpPermissionStore, import_legacy_agent_permissions};
 
 /// Builds the host permission rules from the merged `[agents.permissions]`
 /// layer. A malformed ruleset fails closed to deny-all so it can never
-/// silently allow external agent permission requests.
+/// silently allow external agent permission requests. Saved `AllowAlways`
+/// permits come from the injected workspace-scoped store.
 pub(crate) fn host_permission_rules(
     raw: Option<&serde_json::Value>,
-    config_home: Option<&std::path::Path>,
+    saved: Option<Arc<dyn SavedPermissionStore>>,
 ) -> Arc<ee_agent_host::PermissionRules> {
     let configured = match raw {
         Some(value) => match ee_agent_host::PermissionRuleset::from_value(value) {
@@ -31,13 +35,80 @@ pub(crate) fn host_permission_rules(
         None => ee_agent_host::PermissionRuleset::default(),
     };
     let rules = ee_agent_host::PermissionRules::new(configured);
-    let rules = match config_home {
-        Some(dir) => rules.with_persistence(ee_agent_host::saved_permissions_path(dir)),
+    let rules = match saved {
+        Some(store) => rules.with_store(store),
         None => rules,
     };
     Arc::new(rules)
 }
+
+/// Builds the workspace-scoped saved-permit store. Tests inject the
+/// host-local state base so they never touch the developer's real permits.
+pub(crate) fn acp_permission_store(
+    workspace_root: &Path,
+    test_state_base: Option<&Path>,
+) -> Option<Arc<WorkspaceAcpPermissionStore>> {
+    let store = match test_state_base {
+        Some(base) => WorkspaceAcpPermissionStore::at(base, workspace_root),
+        None => WorkspaceAcpPermissionStore::default_for(workspace_root),
+    };
+    match store {
+        Ok(store) => Some(Arc::new(store)),
+        Err(error) => {
+            eprintln!("ee: warning: saved ACP permissions unavailable: {error}");
+            None
+        }
+    }
+}
+
+/// Imports the legacy global saved-permission file once, as disabled rows.
+pub(crate) fn import_legacy_acp_permissions(
+    store: &WorkspaceAcpPermissionStore,
+    config_dir: Option<&Path>,
+) {
+    match import_legacy_agent_permissions(store.trust_store(), config_dir, SystemTime::now()) {
+        Ok(outcome) => {
+            if let Some(notice) = outcome.notice {
+                eprintln!("ee: warning: {notice}");
+            }
+        }
+        Err(error) => eprintln!("ee: warning: legacy saved ACP permissions not imported: {error}"),
+    }
+}
 impl App {
+    fn acp_permission_store_for_host(&self) -> Option<Arc<WorkspaceAcpPermissionStore>> {
+        let workspace_root = self.working_dir.clone();
+        #[cfg(test)]
+        {
+            acp_permission_store(&workspace_root, self.agents.test_trust_store_base.as_deref())
+        }
+        #[cfg(not(test))]
+        {
+            acp_permission_store(&workspace_root, None)
+        }
+    }
+
+    fn build_host_permission_rules(&self) -> Arc<ee_agent_host::PermissionRules> {
+        let saved_store = self.acp_permission_store_for_host();
+        if let Some(store) = saved_store.as_deref() {
+            let config_dir =
+                self.agents.test_config_home.clone().or_else(crate::config::xi_core_config_dir);
+            import_legacy_acp_permissions(store, config_dir.as_deref());
+        }
+        host_permission_rules(
+            self.config.agents.permissions.as_ref(),
+            saved_store.map(|store| store as Arc<dyn SavedPermissionStore>),
+        )
+    }
+
+    /// Rebuilds the host permission rules after workspace trust, saved ACP
+    /// permits, or `[agents.permissions]` change, so revocation takes effect
+    /// on live connections without restarting the host.
+    pub(crate) fn reload_host_permission_rules(&self) {
+        if let Some(host) = &self.agents.host {
+            host.manager.set_permission_rules(self.build_host_permission_rules());
+        }
+    }
     /// Phase 7 shutdown orchestration, called before the app exits:
     /// cancels running turns, resolves pending approvals/elicitations as
     /// cancelled, kills agent-owned terminals, and stops MCP servers and
@@ -201,15 +272,10 @@ impl App {
             return;
         }
         let servers = self.config.agents.servers.clone();
-        let mut config = AgentManagerConfig::default();
-        config.permission_rules = host_permission_rules(
-            self.config.agents.permissions.as_ref(),
-            self.agents
-                .test_config_home
-                .clone()
-                .or_else(crate::config::xi_core_config_dir)
-                .as_deref(),
-        );
+        let mut config = AgentManagerConfig {
+            permission_rules: self.build_host_permission_rules(),
+            ..AgentManagerConfig::default()
+        };
         // Host-local workspace trust: workspace-layer `secret://` references
         // resolve only for an explicitly trusted workspace (fail closed for
         // undecided, unreadable, or revoked decisions).

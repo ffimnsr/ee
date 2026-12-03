@@ -64,6 +64,11 @@ impl AgentConnection {
         self.send_command(|tx| ConnectionCommand::SetModel { request, tx }).await
     }
 
+    /// Replaces the permission rules used by this connection's broker.
+    pub fn set_permission_rules(&self, rules: Arc<PermissionRules>) {
+        self.inner.broker.set_rules(rules);
+    }
+
     /// Resolves a pending permission request; returns `false` for stale or
     /// unknown ids (duplicate-response guard).
     pub fn respond_permission(

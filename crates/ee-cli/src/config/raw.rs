@@ -157,9 +157,12 @@ pub(crate) struct AgentsToml {
     /// Per-connection prompt concurrency. Valid range: 1 through 32.
     pub max_concurrent_prompts: Option<usize>,
     /// Agent modes that never receive trusted-workspace write auto-approval.
+    /// Built-in `ask` and `plan` are always read-only and `write` is the only
+    /// built-in writable mode. This list adds provider-specific read-only mode
+    /// ids; any other advertised id is unclassified and fails closed for
+    /// trusted writes and terminal. An explicit empty list is the documented
+    /// opt-out: every advertised mode then permits trusted auto-approval.
     /// Defaults to `["ask", "plan"]`; repository layers may only add modes.
-    /// Only the listed modes lose trusted auto-approval; each mode's own
-    /// read/write/execute classes are unchanged.
     pub read_only_modes: Option<Vec<String>>,
     /// Bridge-approval alignment policy (`[agents.approval]` table).
     pub approval: Option<AgentApprovalToml>,

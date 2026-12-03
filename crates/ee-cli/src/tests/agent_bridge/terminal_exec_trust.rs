@@ -49,6 +49,26 @@ fn native_app(temp: &tempfile::TempDir) -> App {
     app
 }
 
+fn custom_mode_app(temp: &tempfile::TempDir) -> App {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+        .wait_for("session/new")
+        .respond(json!({
+            "sessionId": "s1",
+            "modes": {
+                "currentModeId": "review",
+                "availableModes": [{ "id": "review", "name": "Review" }],
+            },
+        }))
+        .wait_for("session/set_mode")
+        .respond(json!({}));
+    let (mut app, _fake) = agents_app_in(temp, script);
+    open_pane_and_wait_ready(&mut app);
+    pin_workspace_root(&mut app, temp);
+    app
+}
+
 fn queue_terminal(
     app: &mut App,
     command: &str,
@@ -56,6 +76,92 @@ fn queue_terminal(
     cwd: Option<std::path::PathBuf>,
 ) -> tokio::sync::oneshot::Receiver<ee_agent_host::ClientRequestResult> {
     app.queue_terminal_approval_for_test("s1", None, command, args, &[], cwd)
+}
+
+#[test]
+fn auto_modes_fall_back_to_prompt_when_sandbox_backend_is_unavailable() {
+    for mode in [crate::app::ToolApprovalMode::Autopilot, crate::app::ToolApprovalMode::Bypass] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = native_app(&temp);
+        trust_workspace(&mut app, &temp, false);
+        app.config.agents.read_only_modes.clear();
+        app.agents.test_sandbox_available = Some(false);
+        app.agents.approval_modes.insert(String::from("s1"), mode);
+
+        let _reply = queue_terminal(&mut app, "git", &["status"], None);
+        wait_until(&mut app, "explicit fallback prompt", |app| !app.agents.approvals.is_empty());
+        assert_eq!(
+            app.agents.terminals.tracked_count(),
+            0,
+            "{mode:?} must not spawn unsandboxed when the sandbox is unavailable"
+        );
+    }
+}
+
+#[test]
+fn on_unavailable_deny_blocks_auto_dispatch_even_with_spec_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = native_app(&temp);
+    trust_workspace(&mut app, &temp, false);
+    app.config.agents.read_only_modes.clear();
+    app.agents.test_sandbox_available = Some(false);
+    app.config.agents.terminal_sandbox.on_unavailable =
+        crate::config::TerminalSandboxUnavailable::Deny;
+    app.agents.approval_modes.insert(String::from("s1"), crate::app::ToolApprovalMode::Bypass);
+
+    let mut reply = queue_terminal(&mut app, "git", &["status"], None);
+    let result = reply.try_recv().expect("deny must resolve without a prompt");
+    assert!(result.is_err(), "deny fails closed");
+    assert!(app.agents.approvals.is_empty());
+    assert_eq!(app.agents.terminals.tracked_count(), 0);
+}
+
+#[test]
+fn persistent_allow_also_falls_back_when_sandbox_is_unavailable() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = native_app(&temp);
+    trust_workspace(&mut app, &temp, false);
+    app.config.agents.read_only_modes.clear();
+    app.agents.test_sandbox_available = Some(false);
+    let state = temp.path().join("terminal-trust-state");
+    let store = TrustStore::at(&state, temp.path()).unwrap();
+    store
+        .add_rule(TrustRule::Command(CommandRule {
+            id: String::from("persistent_terminal_fallback"),
+            effect: TrustEffect::Allow,
+            scope: TrustRuleScope {
+                workspace: *store.workspace(),
+                agent: None,
+                expires_at: None,
+                max_uses: None,
+            },
+            executable: String::from("git"),
+            match_mode: MatchMode::ArgvExact,
+            argv: vec![String::from("status")],
+        }))
+        .unwrap();
+    app.reload_workspace_trust_store().unwrap();
+
+    let _reply = queue_terminal(&mut app, "git", &["status"], None);
+    wait_until(&mut app, "persistent allow fallback prompt", |app| {
+        !app.agents.approvals.is_empty()
+    });
+    assert_eq!(app.agents.terminals.tracked_count(), 0);
+}
+
+#[test]
+fn unclassified_custom_mode_keeps_terminal_grant_explicit() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = custom_mode_app(&temp);
+    trust_workspace(&mut app, &temp, true);
+
+    let _reply = queue_terminal(&mut app, "touch", &["custom-mode"], None);
+    wait_until(&mut app, "custom mode terminal prompt", |app| !app.agents.approvals.is_empty());
+    assert_eq!(
+        app.agents.terminals.tracked_count(),
+        0,
+        "an unclassified advertised mode never auto-runs terminal commands"
+    );
 }
 
 #[test]

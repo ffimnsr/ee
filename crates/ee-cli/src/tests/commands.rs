@@ -786,7 +786,8 @@ fn trust_status_guidance_commands_parse() {
     let guidance = [
         vec!["ee", "do", "trust", "workspace", "grant"],
         vec!["ee", "do", "trust", "mcp", "grant", "--server", "ee"],
-        vec!["ee", "do", "trust", "workspace", "grant", "--execute"],
+        vec!["ee", "do", "trust", "terminal", "grant"],
+        vec!["ee", "do", "trust", "terminal", "revoke"],
         vec!["ee", "do", "trust", "mcp", "revoke", "--server", "atlas"],
         vec!["ee", "do", "trust", "workspace", "status"],
         vec!["ee", "do", "trust", "mcp", "status"],

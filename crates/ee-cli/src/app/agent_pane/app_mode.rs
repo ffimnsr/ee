@@ -369,12 +369,23 @@ impl App {
             return;
         };
         let session_id = self.agents.threads[active].session_id.clone();
+        if mode != crate::app::agent_bridge::ToolApprovalMode::Default && !self.workspace_trusted()
+        {
+            self.agents.approval_modes.remove(&session_id);
+            let notice = String::from(
+                "host tool approvals: workspace is not trusted; autopilot/bypass require \
+                 `ee do trust workspace grant` first",
+            );
+            self.agents.threads[active].push_system(notice.clone());
+            self.backend.status_message = Some(notice);
+            return;
+        }
         if mode == crate::app::agent_bridge::ToolApprovalMode::Default {
             self.agents.approval_modes.remove(&session_id);
         } else {
             self.agents.approval_modes.insert(session_id, mode);
         }
-        let summary = format!("tool approvals: {}", mode.label());
+        let summary = format!("host tool approvals: {}", mode.label());
         self.agents.threads[active].push_system(summary.clone());
         self.backend.status_message = Some(summary);
     }

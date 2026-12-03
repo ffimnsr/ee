@@ -66,6 +66,7 @@ impl App {
                     self.agents.threads[index].host = thread;
                     self.agents.threads[index].state = ThreadUiState::Ready;
                     self.agents.threads[index].push_system(String::from("session reconnected"));
+                    self.push_startup_trust_notice(index);
                     self.sync_thread_snapshot_fields(index);
                     if self.agents.workspace_restore.is_none() {
                         self.agents.active_thread = Some(index);

@@ -403,17 +403,49 @@ fn cli_utility_commands_live_under_do() {
         "--all-tools cannot be combined with tier flags"
     );
 
-    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "grant", "--execute"])
-        .unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "grant"]).unwrap();
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
                 command: Some(crate::args::TrustCommands::Workspace {
-                    command: crate::WorkspaceTrustCommands::Grant {
-                        execute: true,
-                        unrestricted: false,
-                    }
+                    command: crate::WorkspaceTrustCommands::Grant
+                })
+            }
+        })
+    ));
+    assert!(
+        crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "grant", "--execute"])
+            .is_err(),
+        "terminal authority moved to `ee do trust terminal"
+    );
+    assert!(
+        crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "grant", "--unrestricted"])
+            .is_err(),
+        "terminal authority moved to `ee do trust terminal"
+    );
+
+    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "terminal", "grant"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Trust {
+                command: Some(crate::args::TrustCommands::Terminal {
+                    command: crate::args::TerminalTrustCommands::Grant { unrestricted: false }
+                })
+            }
+        })
+    ));
+
+    let cli =
+        crate::Cli::try_parse_from(["ee", "do", "trust", "terminal", "grant", "--unrestricted"])
+            .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Trust {
+                command: Some(crate::args::TrustCommands::Terminal {
+                    command: crate::args::TerminalTrustCommands::Grant { unrestricted: true }
                 })
             }
         })
@@ -431,35 +463,22 @@ fn cli_utility_commands_live_under_do() {
         })
     ));
 
-    let cli =
-        crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "grant", "--unrestricted"])
-            .unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "revoke"]).unwrap();
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
                 command: Some(crate::args::TrustCommands::Workspace {
-                    command: crate::WorkspaceTrustCommands::Grant {
-                        execute: false,
-                        unrestricted: true,
-                    }
+                    command: crate::WorkspaceTrustCommands::Revoke
                 })
             }
         })
     ));
-
-    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "revoke", "--execute"])
-        .unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Trust {
-                command: Some(crate::args::TrustCommands::Workspace {
-                    command: crate::WorkspaceTrustCommands::Revoke { execute: true }
-                })
-            }
-        })
-    ));
+    assert!(
+        crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "revoke", "--execute"])
+            .is_err(),
+        "terminal authority moved to `ee do trust terminal"
+    );
 
     let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "mcp", "grant", "--server", "ee"])
         .unwrap();

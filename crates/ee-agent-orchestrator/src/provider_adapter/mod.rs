@@ -501,6 +501,10 @@ fn session_modes(current_mode: SessionModeId) -> SessionModeState {
     modes
 }
 
+/// Effective tool policy for one advertised session mode.
+///
+/// `ask` and `plan` intentionally share this read-only policy; `plan` only
+/// adds planning behavior in `prompt`. `write` preserves the base policy.
 fn mode_policy(base: &PolicyEngine, mode: &SessionModeId) -> Result<PolicyEngine, ProviderError> {
     let mut policy: ToolPolicy = base.policy().clone();
     match mode.to_string().as_str() {

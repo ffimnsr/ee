@@ -351,17 +351,27 @@ impl App {
     pub(super) fn resolve_persistent_allow(&mut self, mut prompt: ApprovalPrompt, rule_id: String) {
         let session_id = prompt.session_id.clone();
         match &prompt.kind {
-            ApprovalKind::TerminalCreate { .. } => match prompt.kind {
-                ApprovalKind::TerminalCreate { request } => self.spawn_trusted_terminal(
-                    &request,
-                    &session_id,
-                    prompt.agent_id.as_deref(),
-                    Some(rule_id),
-                    prompt.reply,
-                    true,
-                ),
-                _ => unreachable!(),
-            },
+            ApprovalKind::TerminalCreate { .. } => {
+                if !self.terminal_auto_dispatch_allowed(&prompt) {
+                    self.agents.alignment_stats.prompts_queued += 1;
+                    self.agents.approvals.push_back(prompt);
+                    self.backend.status_message = Some(String::from(
+                        "terminal sandbox unavailable; explicit approval required",
+                    ));
+                    return;
+                }
+                match prompt.kind {
+                    ApprovalKind::TerminalCreate { request } => self.spawn_trusted_terminal(
+                        &request,
+                        &session_id,
+                        prompt.agent_id.as_deref(),
+                        Some(rule_id),
+                        prompt.reply,
+                        true,
+                    ),
+                    _ => unreachable!(),
+                }
+            }
             ApprovalKind::Write { .. } | ApprovalKind::WriteBatch { .. } => {
                 self.dispatch_write_prompt(prompt, Some(rule_id));
             }
@@ -567,8 +577,8 @@ impl App {
     /// explicit approval path.  Requests beyond the write safety maxima
     /// (files, per-file bytes, total bytes) also stay explicit: trust is
     /// implicit consent for routine writes, not for unbounded ones.  Read-only
-    /// agent modes (`agents.read_only_modes`, default `ask`/`plan`) also stay
-    /// explicit.
+    /// or unclassified agent modes (built-in `ask`/`plan` and
+    /// `agents.read_only_modes` ids) also stay explicit.
     pub(super) fn trusted_write_eligible(&self, prompt: &ApprovalPrompt) -> bool {
         if prompt
             .mcp
@@ -599,20 +609,17 @@ impl App {
     }
 
     /// Whether the prompting session's active agent mode permits implicit
-    /// consent for writes or terminal execution. Modes are agent-advertised ids
-    /// with no capability flags, so only the configured read-only set is
-    /// trusted to mean "no side effects". Prompts that map to no live thread
-    /// (proxy-originated app tools) fall back to the active thread's mode; with
-    /// no mode information at all the agent backend still decides, so the
-    /// trusted paths stay enabled.
+    /// consent for writes or terminal execution. The classification comes from
+    /// one shared mode descriptor: built-in `ask`/`plan` are read-only, `write`
+    /// is writable, ids listed in `agents.read_only_modes` are read-only, and
+    /// any other advertised id is unclassified and fails closed. Prompts that
+    /// map to no live thread (proxy-originated app tools) fall back to the
+    /// active thread's mode; with no mode information at all the agent backend
+    /// still decides, so the trusted paths stay enabled.
     pub(super) fn trusted_mode_allows(&self, session_id: &str) -> bool {
-        if self.config.agents.read_only_modes.is_empty() {
-            return true;
-        }
-        let Some(mode) = self.prompt_mode_id(session_id) else {
-            return true;
-        };
-        !self.config.agents.read_only_modes.contains(&mode)
+        let mode = self.prompt_mode_id(session_id);
+        crate::mode_vocabulary::classify(mode.as_deref(), &self.config.agents.read_only_modes)
+            .permits_trusted_side_effects()
     }
 
     /// Fail-closed mode gate for consuming a pinned server grant: unlike the
@@ -620,11 +627,9 @@ impl App {
     /// decides), a session with no advertised mode is treated as read-only so
     /// grants never dispatch before the mode is known.
     pub(super) fn session_mode_permits_server_grant(&self, session_id: &str) -> bool {
-        if self.config.agents.read_only_modes.is_empty() {
-            return true;
-        }
-        self.prompt_mode_id(session_id)
-            .is_some_and(|mode| !self.config.agents.read_only_modes.contains(&mode))
+        let mode = self.prompt_mode_id(session_id);
+        crate::mode_vocabulary::classify(mode.as_deref(), &self.config.agents.read_only_modes)
+            .permits_server_grant()
     }
 
     /// Advertised agent mode for the prompting session, falling back to the

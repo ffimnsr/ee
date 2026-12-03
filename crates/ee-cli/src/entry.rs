@@ -452,13 +452,18 @@ pub fn run_cli() -> io::Result<()> {
         let _ = app.backend.open_buffer(Some(path));
     }
 
-    // VS Code-style workspace trust: workspaces whose config carries
-    // `secret://` references ask once whether they are trusted. Fail closed
-    // when no decision is recorded (prompt skipped non-interactively).
-    if let Err(err) =
-        workspace_trust::ensure_workspace_secret_trust(&app.config, &app.current_workspace_root())
-    {
-        eprintln!("ee: warning: {err}");
+    // VS Code-style workspace trust: when agents are enabled and no decision
+    // is recorded, ask once whether the workspace is trusted. Non-interactive
+    // runs keep every grant fail-closed and surface the same guidance in the
+    // pane/status line.
+    match workspace_trust::ensure_workspace_trust(&app.config, &app.current_workspace_root()) {
+        Ok(workspace_trust::StartupTrust::NoAction) => {}
+        Ok(workspace_trust::StartupTrust::Notice(notice)) => {
+            eprintln!("ee: {notice}");
+            app.backend.status_message = Some(notice.clone());
+            app.agents.startup_trust_notice = Some(notice);
+        }
+        Err(err) => eprintln!("ee: warning: {err}"),
     }
 
     run(&mut app, shutdown)
@@ -466,10 +471,8 @@ pub fn run_cli() -> io::Result<()> {
 
 fn run_workspace_trust(command: WorkspaceTrustCommands) -> io::Result<()> {
     match command {
-        WorkspaceTrustCommands::Grant { execute, unrestricted } => {
-            workspace_trust::cmd_trust_grant(execute, unrestricted)
-        }
-        WorkspaceTrustCommands::Revoke { execute } => workspace_trust::cmd_trust_revoke(execute),
+        WorkspaceTrustCommands::Grant => workspace_trust::cmd_trust_grant(),
+        WorkspaceTrustCommands::Revoke => workspace_trust::cmd_trust_revoke(),
         WorkspaceTrustCommands::Status => workspace_trust::cmd_trust_status(),
     }
 }

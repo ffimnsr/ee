@@ -515,11 +515,11 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ),
     (
         "/approval",
-        "default|autopilot|bypass; auto-answer prompts inside the current mode; bypass keeps validation",
+        "default|autopilot|bypass for host bridge tool prompts only; ACP permission prompts use [agents.permissions]; see wiki/agent-trust.md#permit-mechanisms-at-a-glance",
     ),
     (
         "/permissions",
-        "list|inspect|disable|enable|revoke|reload|reset|test|preview host-local policy",
+        "list|inspect|disable|enable|revoke|reload|reset|test|preview host bridge rules; ACP saved permits are separate; see wiki/agent-trust.md#permit-mechanisms-at-a-glance",
     ),
     ("/context", "list|status|add|remove|clear session snapshots"),
     ("/mention <path>", "attach redacted file snapshot to next prompt only"),
@@ -527,7 +527,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/tasks | /ps", "list owned background terminals; subagent tasks when supported"),
     (
         "/mode",
-        "select agent-advertised mode (ask/plan read-only; write allows writes, execute, delegates)",
+        "select agent-advertised mode; ask and plan share the read-only tool policy (plan only adds planning), write allows writes/execute/delegates, unclassified custom ids fail closed for trusted writes",
     ),
     ("/queue <message>", "run message after current turn; /queue list manages follow-ups"),
     ("/details", "on|off|toggle sanitized transcript tool detail"),

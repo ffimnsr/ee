@@ -192,6 +192,45 @@ impl ProfileRule {
     }
 }
 
+impl AcpPermissionRule {
+    pub(crate) fn from_raw(
+        raw: RawAcpPermissionRule,
+        workspace: WorkspaceIdentity,
+    ) -> Result<Self, String> {
+        if raw.effect != TrustEffect::Allow {
+            return Err("saved ACP permissions are allow-only".to_string());
+        }
+        if raw.identity_version != ACP_PERMISSION_IDENTITY_VERSION {
+            return Err(format!(
+                "unsupported ACP permission identity version {}",
+                raw.identity_version
+            ));
+        }
+        let id = validate_rule_id(&raw.id)?;
+        let agent = optional_non_empty("agent", raw.agent)?;
+        let action = require_non_empty("action", &raw.action)?;
+        validate_no_control("action", &action)?;
+        if action.chars().count() > 160 {
+            return Err("action must be at most 160 characters".to_string());
+        }
+        let resource = require_non_empty("resource", &raw.resource)?;
+        validate_no_control("resource", &resource)?;
+        if resource.chars().count() > 4096 {
+            return Err("resource must be at most 4096 characters".to_string());
+        }
+        let (expires_at, max_uses) = parse_effect_scope(raw.effect, raw.expires_at, raw.max_uses)?;
+        Ok(Self {
+            id,
+            effect: raw.effect,
+            scope: TrustRuleScope { workspace, agent, expires_at, max_uses },
+            action,
+            resource,
+            identity_version: raw.identity_version,
+            legacy: raw.legacy,
+        })
+    }
+}
+
 impl WriteRule {
     pub(crate) fn from_raw(
         raw: RawWriteRule,

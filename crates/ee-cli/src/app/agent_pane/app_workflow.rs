@@ -87,9 +87,13 @@ impl App {
         };
         let thread = &self.agents.threads[active];
         let snapshot = thread.host.snapshot();
-        let mode = snapshot
-            .current_mode
-            .map_or_else(|| String::from("unavailable"), |mode| mode.0.to_string());
+        let mode_id = snapshot.current_mode.as_ref().map(|mode| mode.0.to_string());
+        let mode = mode_id.clone().unwrap_or_else(|| String::from("unavailable"));
+        let mode_class = crate::mode_vocabulary::classify(
+            mode_id.as_deref(),
+            &self.config.agents.read_only_modes,
+        );
+        let mode_class = format!("{} ({})", mode_class.class.label(), mode_class.source.label());
         let approval =
             self.agents.approval_modes.get(&thread.session_id).copied().unwrap_or_default().label();
         let context_bytes =
@@ -110,12 +114,13 @@ impl App {
         let effort = current_effort(&snapshot.config_options, agent_config.as_ref())
             .unwrap_or_else(|| String::from("—"));
         let summary = format!(
-            "session:{} name:{} agent:{} connection:{} mode:{} model:{} effort:{} approval:{} context:{}/{} bytes mcp:{} configured provider-commands:{}",
+            "session:{} name:{} agent:{} connection:{} mode:{} mode-class:{} model:{} effort:{} approval:{} context:{}/{} bytes mcp:{} configured provider-commands:{}",
             thread.session_id,
             name,
             thread.agent_id,
             thread_state_label(thread.state),
             mode,
+            mode_class,
             model,
             effort,
             approval,

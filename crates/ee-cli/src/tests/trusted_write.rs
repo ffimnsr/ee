@@ -47,6 +47,25 @@ pub(crate) fn write_mode_agent_script() -> FakeAgentScript {
         .delay(25)
 }
 
+/// Fake agent that advertises only a custom `review` mode, which has no
+/// built-in read-only contract until `agents.read_only_modes` classifies it.
+fn custom_mode_agent_script() -> FakeAgentScript {
+    FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+        .wait_for("session/new")
+        .respond(json!({
+            "sessionId": "s1",
+            "modes": {
+                "currentModeId": "review",
+                "availableModes": [{ "id": "review", "name": "Review" }],
+            },
+        }))
+        .wait_for("session/set_mode")
+        .respond(json!({}))
+        .delay(25)
+}
+
 fn write_frame(path: &Path, content: &str) -> Value {
     json!({
         "method": "write_text_file",
@@ -145,6 +164,30 @@ fn read_only_mode_stays_explicit_even_when_workspace_trusted() {
 
     wait_until(&mut app, "read-only mode write queued", |app| !app.agents.approvals.is_empty());
     assert!(!target.exists(), "ask/plan modes never auto-apply trusted writes");
+}
+
+#[test]
+fn unclassified_custom_mode_fails_closed_for_trusted_writes() {
+    let (mut app, temp, _fake) = mcp_app(custom_mode_agent_script(), false, true);
+    open_pane_and_wait_ready(&mut app);
+    let state_dir = temp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    app.agents.test_trust_store_base = Some(state_dir.clone());
+    WorkspaceTrustStore::at(&state_dir, temp.path())
+        .unwrap()
+        .set_decision(WorkspaceTrustDecision::Trusted)
+        .unwrap();
+
+    let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+    let _cwd_restore = CurrentDirGuard::capture();
+    std::env::set_current_dir(temp.path()).unwrap();
+
+    let target = temp.path().join("custom-mode.rs");
+    let mut stream = connect_proxy(&app);
+    proxy_send(&mut stream, 1, write_frame(&target, "fn custom() {}"));
+
+    wait_until(&mut app, "custom mode write queued", |app| !app.agents.approvals.is_empty());
+    assert!(!target.exists(), "an unclassified advertised mode never auto-applies trusted writes");
 }
 
 #[test]

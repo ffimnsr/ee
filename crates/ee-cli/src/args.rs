@@ -563,23 +563,9 @@ pub(crate) enum TerminalTrustCommands {
 #[derive(Debug, Subcommand)]
 pub(crate) enum WorkspaceTrustCommands {
     /// Trust the current workspace and allow its secret references
-    Grant {
-        /// Also grant prompt-free native terminal execution for this workspace
-        #[arg(long)]
-        execute: bool,
-        /// Grant unrestricted native terminal execution: any command text,
-        /// including pipes, redirects, and globs. Requires the workspace to be
-        /// trusted; commands still respect read-only agent modes, explicit
-        /// denies, mandatory confirms, safeguards, and the terminal sandbox
-        #[arg(long)]
-        unrestricted: bool,
-    },
+    Grant,
     /// Record the current workspace as untrusted and block its secret references
-    Revoke {
-        /// Revoke only terminal execution, keeping the workspace trust decision
-        #[arg(long)]
-        execute: bool,
-    },
+    Revoke,
     /// Print the recorded workspace trust decision
     Status,
 }

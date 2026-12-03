@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::App;
 use super::agent_bridge::ActionLogEntry;
+use crate::effective_authority;
 use crate::policy::evaluator::PolicyInput;
 use crate::policy::manager::{
     RuleMutation, inspect_rule, mutate_rule, summarize_rules, test_policy,
@@ -50,6 +51,15 @@ impl App {
             self.permissions_notice("trust store unavailable; effective policy fails closed");
             return;
         };
+        let config_dir =
+            self.agents.test_config_home.clone().or_else(crate::config::xi_core_config_dir);
+        if let Err(error) = crate::acp_permissions::import_legacy_agent_permissions(
+            &store,
+            config_dir.as_deref(),
+            self.trust_clock.now(),
+        ) {
+            eprintln!("ee: warning: legacy saved ACP permissions not imported: {error}");
+        }
         let managed = match store.load_for_management_at(self.trust_clock.now()) {
             Ok(document) => document,
             Err(error) => {
@@ -63,12 +73,14 @@ impl App {
             .iter()
             .filter(|rule| managed.state(rule.id()).is_none_or(|state| state.enabled))
             .count();
+        let effective_document = store.effective_at(self.trust_clock.now());
         let mcp_grants = self
             .mcp_trust_store()
             .and_then(|store| store.load().ok())
             .map_or(0, |trust| trust.grants().len());
-        self.permissions_notice(&format!(
-            "permissions workspace:{} persistent-rules:{}/{} tool-defaults:{} category-defaults:{} global-default:{:?} mcp-servers:{} session-scope:memory-only external-reads:{} store:{}\n{}",
+        let authority = self.collect_effective_authority(&store, &effective_document);
+        let mut text = format!(
+            "permissions workspace:{} persistent-rules:{}/{} tool-defaults:{} category-defaults:{} global-default:{:?} stored-mcp-servers:{} session-scope:memory-only external-reads:{} store:{}\neffective: decision={} terminal-simple={} terminal-unrestricted={} builtin-mcp={} mcp-grants={} of {} mcp-drift={}\n",
             managed.document.workspace.as_string(),
             enabled,
             managed.document.rules.len(),
@@ -78,10 +90,114 @@ impl App {
             mcp_grants,
             self.agents.external_read_roots.len(),
             store.path().display(),
-            self.agents
-                .alignment_stats
-                .summary_line(self.config.agents.approval.alignment),
-        ));
+            authority.decision,
+            if authority.terminal { "granted" } else { "not granted" },
+            if authority.terminal_unrestricted { "granted" } else { "not granted" },
+            builtin_mcp_label(&authority),
+            authority.mcp_grants.len(),
+            authority.mcp_total,
+            authority.mcp_grants.iter().filter(|grant| grant.stale).count(),
+        );
+        effective_authority::render_acp_authority(&mut text, &authority);
+        effective_authority::render_mode_authority(&mut text, &authority);
+        let approvals = if authority.session_approvals.is_empty() {
+            "default".to_string()
+        } else {
+            authority.session_approvals.join(", ")
+        };
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            text,
+            "host tool approvals: session={} (session-only, not persisted); approval alignment={}",
+            approvals, authority.alignment
+        );
+        effective_authority::render_classifier_authority(&mut text, &authority);
+        let _ = writeln!(text, "remote permission mode: {}", authority.remote_permission_mode);
+        let _ = writeln!(
+            text,
+            "sandbox: backend={} ({}); terminal {}; process {}",
+            authority.sandbox_backend,
+            if authority.sandbox_available { "available" } else { "unavailable" },
+            authority.terminal_sandbox,
+            authority.process_sandbox
+        );
+        self.permissions_notice(&text);
+    }
+
+    /// Builds the shared effective-authority report from the pane's live
+    /// state. The collector is the same one `ee do trust` uses.
+    fn collect_effective_authority(
+        &self,
+        store: &crate::policy::TrustStore,
+        document: &crate::policy::TrustStoreDocument,
+    ) -> crate::effective_authority::EffectiveAuthority {
+        let decision_store = self.workspace_terminal_trust_store();
+        let decision = decision_store.as_ref().and_then(|store| store.decision().ok().flatten());
+        let terminal = decision_store
+            .as_ref()
+            .and_then(|store| store.terminal_execution().ok())
+            .unwrap_or(false);
+        let terminal_unrestricted = decision_store
+            .as_ref()
+            .and_then(|store| store.terminal_execution_unrestricted().ok())
+            .unwrap_or(false);
+        let mcp_trust = self
+            .mcp_trust_store()
+            .and_then(|store| store.load().ok())
+            .unwrap_or_else(crate::policy::McpServerTrust::empty);
+        let legacy_acp_disabled = store
+            .load_for_management_at(self.trust_clock.now())
+            .map(|managed| {
+                managed
+                    .document
+                    .rules
+                    .iter()
+                    .filter(|rule| {
+                        matches!(rule.untemplated(), crate::policy::TrustRule::AcpPermission(rule) if rule.legacy)
+                            && managed.state(rule.id()).is_some_and(|state| !state.enabled)
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        let mut session_approvals = self
+            .agents
+            .approval_modes
+            .values()
+            .map(|mode| mode.label().to_string())
+            .collect::<Vec<_>>();
+        session_approvals.sort();
+        session_approvals.dedup();
+        let active_modes = self
+            .agents
+            .threads
+            .iter()
+            .filter_map(|thread| {
+                thread
+                    .host
+                    .snapshot()
+                    .current_mode
+                    .map(|mode| (thread.session_id.clone(), mode.0.to_string()))
+            })
+            .collect();
+        let probe = ee_sandbox::cached_probe();
+        crate::effective_authority::collect(crate::effective_authority::AuthorityInputs {
+            workspace: self.current_workspace_root().display().to_string(),
+            identity: self.primary_workspace_identity(),
+            decision,
+            terminal,
+            terminal_unrestricted,
+            effective_rules: &document.rules,
+            stored_mcp_grants: mcp_trust.grants(),
+            settings: &self.config.agents,
+            mcp_servers: &self.config.mcp.servers,
+            legacy_acp_disabled,
+            sandbox_backend: probe.summary(),
+            sandbox_available: probe.available,
+            session_approvals,
+            active_modes,
+            process_classifier: effective_authority::process_classifier(),
+            store_path: store.path().to_path_buf(),
+        })
     }
 
     fn permissions_list(&mut self) {
@@ -213,6 +329,7 @@ impl App {
         match mutate_rule(&store, rule_id, mutation, self.trust_clock.now()) {
             Ok(managed) => {
                 self.agents.trust_policy.replace(Some(store.effective_at(self.trust_clock.now())));
+                self.reload_host_permission_rules();
                 self.agents.action_log.push(ActionLogEntry::TrustRuleMutation {
                     rule_id: Some(rule_id.to_string()),
                     action: action.to_string(),
@@ -252,6 +369,7 @@ impl App {
         match store.reset_at(self.trust_clock.now()) {
             Ok(_) => {
                 self.agents.trust_policy.replace(Some(store.effective_at(self.trust_clock.now())));
+                self.reload_host_permission_rules();
                 if let Some(mcp_store) = self.mcp_trust_store()
                     && let Err(error) = mcp_store.clear()
                 {
@@ -374,6 +492,17 @@ impl App {
             thread.push_system(text.to_string());
         }
         self.backend.status_message = Some(text.lines().next().unwrap_or(text).to_string());
+    }
+}
+
+fn builtin_mcp_label(authority: &effective_authority::EffectiveAuthority) -> &'static str {
+    if !authority.mcp_builtin_effective {
+        return "inactive";
+    }
+    if authority.mcp_grants.iter().any(|grant| grant.origin == "builtin (auto-followed)") {
+        "auto-followed"
+    } else {
+        "stored"
     }
 }
 

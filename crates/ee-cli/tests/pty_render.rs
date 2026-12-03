@@ -250,6 +250,10 @@ fn hello_path() -> PathBuf {
 fn isolated_workspace(home: &Path, source: &Path, name: &str) -> PathBuf {
     let workspace = home.join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace dir");
+    // Editor render tests are not agent tests; opting out keeps the first-open
+    // workspace trust prompt from covering the render they assert on.
+    std::fs::write(workspace.join(".ee.toml"), "[agents]\nenabled = false\n")
+        .expect("write workspace config");
     let target = workspace.join(name);
     std::fs::copy(source, &target).expect("copy fixture");
     target
@@ -487,7 +491,8 @@ fn setup_with_config(
     let temp = tempfile::tempdir().expect("temp dir");
     let config_dir = temp.path().join("config/ee");
     std::fs::create_dir_all(&config_dir).expect("config dir");
-    std::fs::write(config_dir.join("config.toml"), config).expect("write config");
+    std::fs::write(config_dir.join("config.toml"), format!("{config}[agents]\nenabled = false\n"))
+        .expect("write config");
     let file = temp.path().join("fixture.txt");
     std::fs::write(&file, format!("{}\n", fixture.join("\n"))).expect("write fixture");
 

@@ -83,13 +83,15 @@ pub(crate) use command::{
 pub(crate) use evaluator::{
     EvaluationResult, PolicyInput, PrecedenceTraceStep, TraceStatus, evaluate, evaluate_with_trace,
 };
+pub(crate) use manager::RuleMutation;
 #[allow(unused_imports)]
 pub(crate) use mcp::{McpInvocation, generate_mcp_rule_id};
 #[allow(unused_imports)]
 pub(crate) use mcp_server_trust::{
     McpGrantOrigin, McpGrantSpec, McpServerGrant, McpServerToolGrant, McpServerTrust,
-    McpServerTrustCandidate, generate_mcp_server_grant_id, pinned_execution_tools,
-    pinned_server_tools, pinned_unrestricted_execution_tools,
+    McpServerTrustCandidate, builtin_auto_follow_grants, generate_mcp_server_grant_id,
+    merge_builtin_auto_follow, pinned_execution_tools, pinned_server_tools,
+    pinned_unrestricted_execution_tools,
 };
 #[allow(unused_imports)]
 pub(crate) use paths::is_protected_relative_path;
@@ -103,11 +105,12 @@ pub(crate) use profiles::{
 };
 #[allow(unused_imports)]
 pub(crate) use rules::{
-    CommandRule, FilesystemRule, HostMatchMode, MAX_WRITE_FILE_BYTES, MAX_WRITE_FILES,
-    MAX_WRITE_TOTAL_BYTES, MatchMode, McpDenyRule, McpReadProfileRule, McpReadRule, McpRule,
-    NetworkRule, PathPrefix, ProfileRule, ReadPathRule, ToolRule, ToolRuleIdentity, TrustRule,
-    WriteOperationKind, WriteRule, generate_filesystem_rule_id, generate_network_rule_id,
-    generate_tool_rule_id, generate_write_rule_id,
+    ACP_PERMISSION_IDENTITY_VERSION, AcpPermissionRule, CommandRule, FilesystemRule, HostMatchMode,
+    MAX_WRITE_FILE_BYTES, MAX_WRITE_FILES, MAX_WRITE_TOTAL_BYTES, MatchMode, McpDenyRule,
+    McpReadProfileRule, McpReadRule, McpRule, NetworkRule, PathPrefix, ProfileRule, ReadPathRule,
+    ToolRule, ToolRuleIdentity, TrustRule, WriteOperationKind, WriteRule,
+    generate_filesystem_rule_id, generate_network_rule_id, generate_tool_rule_id,
+    generate_write_rule_id,
 };
 #[allow(unused_imports)]
 pub(crate) use safeguards::{
