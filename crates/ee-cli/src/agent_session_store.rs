@@ -196,6 +196,38 @@ impl WorkspaceSessionArchive {
         Ok(Some(items))
     }
 
+    /// Lists readable session metadata for this workspace identity. Used to
+    /// recover sessions whose registry record was lost: the journal is
+    /// canonical, so a readable `meta.json` is enough to offer the session
+    /// again. Corrupt, symlinked, and foreign-identity entries are skipped.
+    pub(crate) fn list_sessions(&self) -> Vec<SessionArchiveMeta> {
+        let directory = workspace_dir(&self.root, self.workspace_identity);
+        let Ok(entries) = fs::read_dir(&directory) else {
+            return Vec::new();
+        };
+        let identity = self.workspace_identity.as_string();
+        let mut metas = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !matches!(is_real_dir(&path), Ok(true)) {
+                continue;
+            }
+            let Ok(Some(meta)) = read_meta(&path) else {
+                continue;
+            };
+            if meta.workspace_identity != identity || meta.session_id.is_empty() {
+                continue;
+            }
+            metas.push(meta);
+        }
+        metas.sort_by(|left, right| {
+            left.updated_at
+                .cmp(&right.updated_at)
+                .then_with(|| left.session_id.cmp(&right.session_id))
+        });
+        metas
+    }
+
     /// Seeds the fingerprint baseline after a transcript was loaded from
     /// somewhere else (legacy JSON fallback or a fresh restore).
     pub(crate) fn note_loaded(

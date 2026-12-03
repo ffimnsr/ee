@@ -9,7 +9,9 @@ use super::super::*;
 
 use super::app_events::session_update_replays_transcript;
 use super::format::external_critic_cost_micros;
-use super::state::{PendingSession, SessionLifecycleKey, SessionLifecycleResult};
+use super::state::{
+    PendingSession, PersistedAgentSession, SessionLifecycleKey, SessionLifecycleResult,
+};
 use super::thread_ui::ThreadUiState;
 impl App {
     /// Polls every pending lifecycle reply without serializing unrelated sessions.
@@ -148,6 +150,7 @@ impl App {
     fn record_session_lifecycle_failure(&mut self, key: &SessionLifecycleKey, message: String) {
         if let Some(session_id) = &key.session_id {
             self.agents.pending_replay.remove(session_id);
+            self.preserve_failed_session(session_id);
             if let Some(restore) = self.agents.workspace_restore.as_mut() {
                 restore.in_flight.remove(session_id);
                 restore.failed = true;
@@ -159,6 +162,41 @@ impl App {
         };
         self.agents.error = Some(attributed.clone());
         self.backend.status_message = Some(attributed);
+    }
+
+    /// Keeps a session whose reconnect failed reachable from the archive list
+    /// instead of dropping it from the next registry write. The journal is
+    /// canonical, so the record is rebuilt from either the registry or the
+    /// journal metadata; `/archive restore` retries the provider reconnect.
+    fn preserve_failed_session(&mut self, session_id: &str) {
+        // A still-open thread keeps its provider record; only an unregistered
+        // session (failed restore) needs an archive entry.
+        if self.agents.threads.iter().any(|thread| thread.session_id == session_id)
+            || self.agents.archived_persisted.iter().any(|record| record.session_id == session_id)
+        {
+            return;
+        }
+        if let Some(record) = self.load_persisted_agent_workspace().and_then(|workspace| {
+            workspace.sessions.into_iter().find(|record| record.session_id == session_id)
+        }) {
+            self.agents.archived_persisted.push(record);
+            return;
+        }
+        let Some(archive) = self.workspace_session_archive() else {
+            return;
+        };
+        let Some(meta) =
+            archive.list_sessions().into_iter().find(|meta| meta.session_id == session_id)
+        else {
+            return;
+        };
+        self.agents.archived_persisted.push(PersistedAgentSession {
+            agent_id: meta.agent_id,
+            session_id: meta.session_id,
+            last_prompt: None,
+            session_name: meta.session_name,
+            transcript: Vec::new(),
+        });
     }
 
     /// Polls all pending cancellation replies without letting one session

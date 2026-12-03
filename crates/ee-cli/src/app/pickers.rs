@@ -225,6 +225,15 @@ impl App {
                 self.focus_thread(index);
             }
             #[cfg(feature = "agents")]
+            crate::picker::PickerKind::AgentArchive => {
+                let Some(index) = item.choice_index else { return };
+                if index & crate::picker::AGENT_ARCHIVE_CHOICE_TAG == 0 {
+                    self.focus_thread(index);
+                } else {
+                    self.restore_archived_at(index & !crate::picker::AGENT_ARCHIVE_CHOICE_TAG);
+                }
+            }
+            #[cfg(feature = "agents")]
             crate::picker::PickerKind::AgentServers => {
                 let Some(index) = item.choice_index else { return };
                 let Some(agent_id) = self.config.agents.servers.keys().nth(index).cloned() else {

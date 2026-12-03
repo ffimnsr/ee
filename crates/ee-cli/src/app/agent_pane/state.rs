@@ -145,7 +145,7 @@ pub(crate) struct PersistedAgentSession {
     pub(super) agent_id: String,
     /// Session id as returned by `session/new` (stable across restarts for
     /// durable recovery checkpoints).
-    pub(super) session_id: String,
+    pub(crate) session_id: String,
     /// The last submitted prompt text, kept while a turn is recoverable so
     /// the resend path works after a restart.
     pub(super) last_prompt: Option<String>,
@@ -235,6 +235,10 @@ pub(crate) struct AgentPaneState {
     /// Durable archived-session metadata loaded from the workspace registry.
     /// The full transcript is read from the journal on restore.
     pub(crate) archived_persisted: Vec<PersistedAgentSession>,
+    /// True once this run loaded (or established) workspace session state.
+    /// An editor-only run that never opens the agents pane must not persist an
+    /// empty snapshot over existing registry metadata.
+    pub(crate) workspace_persisted_loaded: bool,
     /// Lazily opened workspace journal. Disabled in tests unless a test state
     /// base is set, so tests never touch the developer's real data directory.
     pub(crate) session_archive:
@@ -370,6 +374,7 @@ impl Default for AgentPaneState {
             threads: Vec::new(),
             archived_threads: Vec::new(),
             archived_persisted: Vec::new(),
+            workspace_persisted_loaded: false,
             session_archive: std::cell::OnceCell::new(),
             active_thread: None,
             next_thread_index: 0,

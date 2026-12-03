@@ -193,7 +193,7 @@ fn phase_two_session_lifecycle_commands_keep_local_and_provider_state_distinct()
         response_group: None,
         at: SystemTime::now(),
     });
-    type_text(&mut app, "/archive");
+    type_text(&mut app, "/archive save");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(app.agents.threads.len(), 1);
     assert_eq!(app.agents.archived_threads.len(), 1);

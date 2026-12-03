@@ -516,10 +516,15 @@ data directory (`$XDG_DATA_HOME/ee/agent-sessions`, or the platform equivalent):
 - The journal is append-only and rotates by bytes (`transcript.jsonl` plus
   `segment-*.jsonl`). Rotation never trims or deletes transcript items; old
   segments stay until an explicit prune.
-- Archiving a session keeps its full transcript. `/archive list` shows archived
-  sessions after a restart, and `/archive restore <N>` reconnects the session and
-  restores the stored transcript while ignoring the bounded provider load replay
-  until the next user turn.
+- Bare `/archive` opens a modal list of every open and archived session;
+  choosing an open session focuses it and choosing an archived one restores it.
+  `/archive save` archives the current session; `/archive list` prints the
+  archived list after a restart, and `/archive restore <N>` reconnects the
+  session and restores the stored transcript while ignoring the bounded provider
+  load replay until the next user turn.
+- If a registry record is lost or a reconnect fails, ee recovers the session from
+  journal metadata and keeps it in `/archive list`; `/archive export <N>` writes
+  a redacted Markdown copy straight from the journal without reconnecting.
 - The provider durable session log is on by default under
   `agent-sessions/session-log`. Set `EE_SESSION_LOG_DISABLE=1` or
   `EE_SESSION_LOG_DURABLE=false` to opt out; `EE_SESSION_LOG_DIR` overrides the

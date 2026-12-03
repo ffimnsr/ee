@@ -15,15 +15,21 @@ impl App {
     /// Starts restoring every persisted workspace thread. Returns `true` when
     /// at least one session was queued instead of creating a fresh session.
     pub(super) fn start_workspace_restore(&mut self) -> bool {
+        self.agents.workspace_persisted_loaded = true;
         let Some(workspace) = self.load_persisted_agent_workspace() else {
+            // Even with no registry document (missing, corrupt, or written by
+            // an older build), the journal remains canonical and recoverable.
+            self.recover_journal_sessions(&[]);
             return false;
         };
         if workspace.sessions.is_empty() {
             self.agents.archived_persisted = workspace.archived_sessions.clone();
+            self.recover_journal_sessions(&[]);
             self.migrate_archived_transcripts();
             return false;
         }
         self.agents.archived_persisted = workspace.archived_sessions.clone();
+        self.recover_journal_sessions(&workspace.sessions);
         self.migrate_archived_transcripts();
         let order = workspace
             .sessions
@@ -40,6 +46,42 @@ impl App {
         });
         self.start_next_workspace_restore();
         true
+    }
+
+    /// Surfaces sessions whose journal still exists but whose registry record
+    /// was lost (older ee builds, a failed reconnect, or a clobbered registry).
+    /// They enter the archive list and stay recoverable; a successful restore
+    /// promotes them back to an open thread.
+    fn recover_journal_sessions(&mut self, known_sessions: &[PersistedAgentSession]) {
+        let Some(archive) = self.workspace_session_archive() else {
+            return;
+        };
+        let mut known = known_sessions
+            .iter()
+            .map(|record| record.session_id.clone())
+            .chain(self.agents.threads.iter().map(|thread| thread.session_id.clone()))
+            .chain(self.agents.archived_persisted.iter().map(|record| record.session_id.clone()))
+            .collect::<BTreeSet<_>>();
+        let recovered = archive
+            .list_sessions()
+            .into_iter()
+            .filter(|meta| known.insert(meta.session_id.clone()))
+            .map(|meta| PersistedAgentSession {
+                agent_id: meta.agent_id,
+                session_id: meta.session_id,
+                last_prompt: None,
+                session_name: meta.session_name,
+                transcript: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        if recovered.is_empty() {
+            return;
+        }
+        let count = recovered.len();
+        self.agents.archived_persisted.extend(recovered);
+        self.backend.status_message = Some(format!(
+            "recovered {count} session(s) from the local transcript journal; /archive list shows them"
+        ));
     }
 
     /// Fills bounded restoration slots. Per-connection drivers retain ACP
@@ -202,10 +244,19 @@ impl App {
     /// entries under the platform state directory).
     fn agents_session_record_path(&self) -> Option<std::path::PathBuf> {
         #[cfg(test)]
-        if let Some(base) = self.agents.test_session_state_base.as_deref() {
-            return Some(base.join("agent-sessions.json"));
+        {
+            // Test builds are isolated: without an injected base, never fall
+            // through to the developer's real registry. Falling through let
+            // App tests running in the repository clobber real session history.
+            self.agents
+                .test_session_state_base
+                .as_deref()
+                .map(|base| base.join("agent-sessions.json"))
         }
-        crate::logs::state_dir().map(|dir| dir.join("agent-sessions.json"))
+        #[cfg(not(test))]
+        {
+            crate::logs::state_dir().map(|dir| dir.join("agent-sessions.json"))
+        }
     }
 
     /// Loads persisted ordered threads for the primary workspace. Legacy
@@ -220,8 +271,9 @@ impl App {
             .map(PersistedAgentWorkspaceDocument::into_workspace)
     }
 
-    /// Writes one complete workspace thread registry atomically at the
-    /// document level, preserving records for every other workspace.
+    /// Writes one complete workspace thread registry, preserving records for
+    /// every other workspace. The file is owner-only: it can carry the
+    /// transcript fallback when the journal write failed.
     fn save_persisted_agent_workspace(&self, workspace: Option<&PersistedAgentWorkspace>) {
         let Some(path) = self.agents_session_record_path() else {
             return;
@@ -242,11 +294,14 @@ impl App {
                 documents.remove(&key);
             }
         }
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string(&documents) {
-            let _ = std::fs::write(path, json);
+        let Ok(json) = serde_json::to_string(&documents) else {
+            return;
+        };
+        if let Err(error) = write_private_registry(&path, json.as_bytes()) {
+            // A failed registry write must not be silent: the journal remains
+            // canonical, but losing the metadata weakens restart recovery until
+            // the next successful write.
+            eprintln!("ee: agent session registry write failed for {}: {error}", path.display());
         }
     }
 
@@ -254,6 +309,11 @@ impl App {
     /// and per-thread recoverable prompts. Archived threads are stored as
     /// metadata here; their transcript bodies live in the rotating journal.
     pub(super) fn persist_agent_workspace(&self) {
+        // Never write an empty snapshot from a run that did not load or create
+        // any session state (for example an editor-only run that exits).
+        if !self.agents.workspace_persisted_loaded {
+            return;
+        }
         // Keep queued restore records intact until every ACP load completes.
         // Otherwise registering the first restored thread would erase peers
         // that have not yet been attempted.
@@ -350,5 +410,96 @@ impl App {
         roots.sort();
         roots.dedup();
         roots
+    }
+}
+
+/// Writes the session registry with owner-only permissions on Unix. The
+/// parent state directory is already private; this keeps the file private if
+/// it is ever copied or the directory mode is loosened.
+fn write_private_registry(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let Some(parent) = path.parent() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "session registry path has no parent",
+        ));
+    };
+    std::fs::create_dir_all(parent)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("agent-sessions");
+        let temporary = parent.join(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        let result = (|| -> std::io::Result<()> {
+            let mut file = options.open(&temporary)?;
+            file.write_all(contents)?;
+            file.sync_all()?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            std::fs::rename(&temporary, path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result?;
+        // Best-effort directory sync so the rename survives power loss.
+        if let Ok(directory) = std::fs::File::open(parent) {
+            let _ = directory.sync_all();
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, contents)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn registry_write_is_atomic_private_and_leaves_no_temp_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("state");
+        let path = directory.join("agent-sessions.json");
+
+        super::write_private_registry(&path, b"first").unwrap();
+        super::write_private_registry(&path, b"second").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        let mut names = std::fs::read_dir(&directory)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["agent-sessions.json"], "no temporary files remain");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "registry must stay owner-only");
+        }
+    }
+
+    #[test]
+    fn test_builds_without_a_state_base_never_resolve_the_real_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+        let _cwd_restore = crate::tests::helpers::CurrentDirGuard::capture();
+        std::env::set_current_dir(temp.path()).unwrap();
+        let app = crate::app::App::from_path(None).unwrap();
+        assert!(
+            app.agents_session_record_path().is_none(),
+            "tests must not fall through to the developer's real agent-sessions.json"
+        );
     }
 }

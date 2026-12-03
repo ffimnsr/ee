@@ -8,7 +8,10 @@ use std::time::SystemTime;
 use ee_agent_host::AgentThread;
 
 use super::super::*;
-use crate::app::agent_export::{format_agent_transcript_markdown, write_agent_transcript_export};
+use crate::app::agent_export::{
+    format_agent_transcript_markdown, format_archived_transcript_markdown,
+    write_agent_transcript_export,
+};
 
 use super::constants::{AGENT_DISPLAY_NAME, AGENT_PROMPT_HISTORY_MAX};
 use super::format::{
@@ -143,12 +146,28 @@ impl App {
 
     fn agent_export_dir(&self) -> io::Result<PathBuf> {
         #[cfg(test)]
-        if let Some(base) = &self.agents.test_export_base {
-            return Ok(base.join("agent-exports"));
+        {
+            // Tests without an explicit export base must fail closed instead of
+            // writing exports into the developer's real state directory.
+            let Some(base) = &self.agents.test_export_base else {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "test transcript exports require test_export_base",
+                ));
+            };
+            Ok(base.join("agent-exports"))
         }
-        crate::logs::state_dir().map(|state_dir| state_dir.join("agent-exports")).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "platform state directory is unavailable")
-        })
+        #[cfg(not(test))]
+        {
+            crate::logs::state_dir().map(|state_dir| state_dir.join("agent-exports")).ok_or_else(
+                || {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "platform state directory is unavailable",
+                    )
+                },
+            )
+        }
     }
 
     /// Private per-session evidence audit log directory. Kept separate from
@@ -539,6 +558,12 @@ impl App {
             self.backend.status_message = Some(String::from("archived session not found"));
             return;
         };
+        self.restore_archived_at(index);
+    }
+
+    /// Restores one archived session by zero-based position across the
+    /// in-memory archived threads, then the persisted/recovered records.
+    pub(crate) fn restore_archived_at(&mut self, index: usize) {
         if index < self.agents.archived_threads.len() {
             let thread = self.agents.archived_threads.remove(index);
             let label = thread.display_name.clone();
@@ -577,15 +602,96 @@ impl App {
             Some(format!("reconnecting archived session: {label}; transcript restores on load"));
     }
 
+    /// Exports an archived session straight from the durable journal. Works
+    /// without a provider reconnect, so a session whose provider history is
+    /// gone is still readable.
+    fn agents_export_archived_session(&mut self, raw_index: &str) {
+        let Ok(index) = raw_index.parse::<usize>() else {
+            self.backend.status_message =
+                Some(String::from("usage: /archive export <positive number>"));
+            return;
+        };
+        let Some(index) = index.checked_sub(1) else {
+            self.backend.status_message = Some(String::from("archived session not found"));
+            return;
+        };
+        let secrets = self.agents_secret_values();
+        let exported_at = SystemTime::now();
+        let export = if index < self.agents.archived_threads.len() {
+            let thread = &self.agents.archived_threads[index];
+            Some((
+                thread.session_id.clone(),
+                format_agent_transcript_markdown(thread, exported_at, &secrets),
+            ))
+        } else {
+            let persisted_index = index - self.agents.archived_threads.len();
+            let visible = self
+                .agents
+                .archived_persisted
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| {
+                    !self
+                        .agents
+                        .archived_threads
+                        .iter()
+                        .any(|thread| thread.session_id == record.session_id)
+                })
+                .map(|(position, _)| position)
+                .collect::<Vec<_>>();
+            visible.get(persisted_index).copied().and_then(|position| {
+                let record = &self.agents.archived_persisted[position];
+                let transcript = self
+                    .workspace_session_archive()
+                    .and_then(|archive| archive.load_transcript(&record.session_id).ok().flatten())
+                    .unwrap_or_else(|| record.transcript.clone());
+                if transcript.is_empty() {
+                    return None;
+                }
+                Some((
+                    record.session_id.clone(),
+                    format_archived_transcript_markdown(
+                        &record.session_id,
+                        &record.agent_id,
+                        record.session_name.as_deref(),
+                        &transcript,
+                        exported_at,
+                        &secrets,
+                    ),
+                ))
+            })
+        };
+        let Some((session_id, markdown)) = export else {
+            self.backend.status_message =
+                Some(String::from("archived session transcript not found"));
+            return;
+        };
+        let result = self.agent_export_dir().and_then(|directory| {
+            write_agent_transcript_export(&directory, &session_id, &markdown)
+        });
+        match result {
+            Ok(path) => {
+                self.backend.status_message =
+                    Some(format!("archived transcript exported: {}", path.display()));
+            }
+            Err(error) => {
+                self.backend.status_message =
+                    Some(format!("archived transcript export failed: {error}"));
+            }
+        }
+    }
+
     pub(super) fn agents_archive_command(&mut self, args: &str) {
         let mut parts = args.split_whitespace();
         match (parts.next(), parts.next(), parts.next()) {
-            (None, _, _) => self.agents_archive_current_session(),
+            (None, _, _) => self.open_agent_archive_picker(),
+            (Some("save"), None, _) => self.agents_archive_current_session(),
             (Some("list"), None, _) => self.agents_list_archived_sessions(),
             (Some("restore"), Some(index), None) => self.agents_restore_archived_session(index),
+            (Some("export"), Some(index), None) => self.agents_export_archived_session(index),
             _ => {
                 self.backend.status_message =
-                    Some(String::from("usage: /archive [list|restore <N>]"))
+                    Some(String::from("usage: /archive [save|list|restore <N>|export <N>]"))
             }
         }
     }
@@ -672,6 +778,7 @@ impl App {
     }
     /// Registers a fresh session thread from a new-session reply.
     pub(super) fn register_session_thread(&mut self, agent_id: &str, thread: AgentThread) {
+        self.agents.workspace_persisted_loaded = true;
         let session_id = thread.session_id().0.to_string();
         let snapshot = thread.snapshot();
         // Phase 6b user-visible diagnostics: how the ee proxy was exposed.

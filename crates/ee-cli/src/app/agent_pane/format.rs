@@ -480,7 +480,10 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/rename <name>", "set persisted local session name"),
     ("/new, /new_thread", "start a fresh provider session"),
     ("/clear", "clear visible local scrollback; provider context stays"),
-    ("/archive", "hide idle local session; use /archive list|restore <N>"),
+    (
+        "/archive",
+        "browse sessions; /archive save archives current; restore <N>|export <N> by number",
+    ),
     ("/delete", "confirm local transcript deletion; provider session stays"),
     (
         "/fork [agent_id] [N]",

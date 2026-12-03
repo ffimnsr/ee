@@ -4,6 +4,7 @@
 
 ### Features
 
+- make `/archive` a session picker listing every open and archived session: choosing an open row focuses it, choosing an archived row restores it, and `/archive save` archives the current session; `/archive list`, `/archive restore <N>`, and `/archive export <N>` remain for direct access
 - move agent trust to the top-level `ee do trust` command tree (`workspace`, `terminal`, `mcp`, and bare/`status` unified status), remove the `ee do agent trust` subtree, and keep `ee do agent setup` as a printed alias of `ee do config setup agent`; `serve` and `serve-mcp` share one control-plane help template that states the editor/MCP-driver difference, and the agent sessions help now states prune-only
 - document the five agent-mode permission axes plus the in-editor `/approval` switch in one vocabulary table (`wiki/agent-trust.md`), state that the approval classifier is a shortcut inside a mode rather than a mode, and surface the mapping in `--permission-mode` help, `/mode` and `/approval` help, config schema descriptions, and the OpenCode/OpenRouter setup manifests
 - add `ee do trust` (also `ee do trust status`): one status command across every host-local trust store — workspace decision, terminal execution grants, safe-read profiles (auto-followed or explicit), built-in and external MCP grants with a stale-config flag, sandbox backend and policy, approval classifier, and configured read-only modes — each line ending with the exact command that changes it; reintroduces the top-level entry point (the earlier temporary alias removal kept `ee do trust workspace|mcp` as detailed views, which stay)
@@ -42,6 +43,8 @@
 
 ### Fixes
 
+- recover agent sessions whose registry record was lost: the transcript journal repopulates `/archive list`, failed restores stay archived instead of being dropped by the next registry write, `/archive export <N>` writes a redacted Markdown copy without reconnecting, the registry stays owner-only, and test builds without an injected state base no longer overwrite the real `agent-sessions.json`
+- keep the agent session registry intact when ee exits without opening the agents pane, write it through an owner-only atomic rename, and log registry write failures instead of losing them silently
 - keep search-match highlighting aligned on lines the whitespace pass rewrote: matches are now located in the source line and painted through the display-column annotation overlay, instead of assuming the rendered spans are byte-identical to the line after tab expansion and visible-whitespace marker substitution
 - expand tabs with the configured `tab_width` everywhere instead of a hardcoded 4: cursor placement, mouse hit-testing, horizontal scroll slicing, annotation and swift-motion overlays, and the `goto_column`/`goto_first_nonwhitespace`/swift-jump gestures all agree with the rendered tab stops again, and `goto_column` carries the resolved `tab_width` to the backend so it maps display columns back to bytes with tab stops instead of treating tabs as zero-width
 - make the color-column and visual-selection overlays measure display width instead of character counts, so wide glyphs are painted whole and the highlight does not drift on CJK lines

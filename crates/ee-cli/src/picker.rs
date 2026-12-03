@@ -34,12 +34,20 @@ pub(crate) enum PickerKind {
     #[cfg(feature = "agents")]
     AgentThreads,
     #[cfg(feature = "agents")]
+    AgentArchive,
+    #[cfg(feature = "agents")]
     AgentServers,
     #[cfg(feature = "agents")]
     AgentModels,
     #[cfg(feature = "agents")]
     AgentMentions,
 }
+
+/// Marks an agent-archive choice as an archived entry. Open-session choices
+/// stay below this bit, so a background thread registration cannot shift an
+/// archived row onto an open one.
+#[cfg(feature = "agents")]
+pub(crate) const AGENT_ARCHIVE_CHOICE_TAG: usize = 1 << (usize::BITS - 1);
 
 /// A single entry in a picker list.
 #[derive(Debug, Clone)]
@@ -298,6 +306,20 @@ impl PickerState {
         Self {
             kind: PickerKind::AgentThreads,
             title: String::from("Agent Sessions"),
+            query: String::new(),
+            cwd: PathBuf::from("."),
+            items,
+            filtered,
+            selected: 0,
+        }
+    }
+
+    #[cfg(feature = "agents")]
+    pub(crate) fn new_agent_archive(items: Vec<PickerItem>) -> Self {
+        let filtered = (0..items.len()).collect();
+        Self {
+            kind: PickerKind::AgentArchive,
+            title: String::from("Sessions"),
             query: String::new(),
             cwd: PathBuf::from("."),
             items,

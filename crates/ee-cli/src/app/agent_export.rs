@@ -94,17 +94,66 @@ pub(super) fn format_agent_transcript_markdown(
     exported_at: SystemTime,
     secrets: &[String],
 ) -> String {
-    let snapshot = thread.host.snapshot();
-    let mut items: Vec<&TranscriptItem> = thread.transcript.iter().collect();
+    format_transcript_markdown(
+        TranscriptExportMeta {
+            session_id: &thread.session_id,
+            agent_id: &thread.agent_id,
+            session_name: thread.session_name.as_deref(),
+            session_title: thread.session_title.as_deref(),
+        },
+        &thread.transcript,
+        Some(&thread.host.snapshot()),
+        exported_at,
+        secrets,
+    )
+}
+
+/// Renders a transcript read straight from the durable journal, without a live
+/// provider connection or host snapshot. Tool payload sections are omitted
+/// because the journal retains display fields only; the transcript itself is
+/// complete.
+pub(super) fn format_archived_transcript_markdown(
+    session_id: &str,
+    agent_id: &str,
+    session_name: Option<&str>,
+    transcript: &[TranscriptItem],
+    exported_at: SystemTime,
+    secrets: &[String],
+) -> String {
+    format_transcript_markdown(
+        TranscriptExportMeta { session_id, agent_id, session_name, session_title: None },
+        transcript,
+        None,
+        exported_at,
+        secrets,
+    )
+}
+
+struct TranscriptExportMeta<'a> {
+    session_id: &'a str,
+    agent_id: &'a str,
+    session_name: Option<&'a str>,
+    session_title: Option<&'a str>,
+}
+
+fn format_transcript_markdown(
+    meta: TranscriptExportMeta<'_>,
+    transcript: &[TranscriptItem],
+    snapshot: Option<&ee_agent_host::SessionState>,
+    exported_at: SystemTime,
+    secrets: &[String],
+) -> String {
+    let TranscriptExportMeta { session_id, agent_id, session_name, session_title } = meta;
+    let mut items: Vec<&TranscriptItem> = transcript.iter().collect();
     items.sort_by_key(|item| transcript_item_time(item));
 
     let mut output = String::from("# Agent session transcript\n\n");
-    output.push_str(&format!("- Session: `{}`\n", thread.session_id));
-    output.push_str(&format!("- Agent: `{}`\n", thread.agent_id));
-    if let Some(name) = &thread.session_name {
+    output.push_str(&format!("- Session: `{session_id}`\n"));
+    output.push_str(&format!("- Agent: `{agent_id}`\n"));
+    if let Some(name) = session_name {
         output.push_str(&format!("- Name: {}\n", redacted_export_text(name, secrets)));
     }
-    if let Some(title) = &thread.session_title {
+    if let Some(title) = session_title {
         output.push_str(&format!("- Title: {}\n", redacted_export_text(title, secrets)));
     }
     output.push_str(&format!("- Exported: {}\n\n", format_export_time(exported_at)));
@@ -124,7 +173,7 @@ pub(super) fn format_agent_transcript_markdown(
                 output.push_str("\n\n");
             }
             TranscriptItem::ToolCall { id, title, status, detail, .. } => {
-                let tool = snapshot.tool_calls.get(id);
+                let tool = snapshot.and_then(|snapshot| snapshot.tool_calls.get(id));
                 let is_fetch = matches!(tool, Some(tool) if tool.kind == ToolKind::Fetch);
                 if is_fetch {
                     output.push_str(&format!(

@@ -77,6 +77,8 @@ pub(super) fn picker_kind_badge(kind: PickerKind) -> &'static str {
         #[cfg(feature = "agents")]
         PickerKind::AgentThreads => " AGENTS ",
         #[cfg(feature = "agents")]
+        PickerKind::AgentArchive => " SESSIONS ",
+        #[cfg(feature = "agents")]
         PickerKind::AgentServers => " NEW AGENT ",
         #[cfg(feature = "agents")]
         PickerKind::AgentModels => " MODEL ",

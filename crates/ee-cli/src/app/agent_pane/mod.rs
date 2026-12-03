@@ -47,6 +47,7 @@ mod app_prompt;
 mod app_replies;
 mod app_sessions;
 mod app_workflow;
+mod archive_picker;
 mod constants;
 mod elicitation;
 mod format;
