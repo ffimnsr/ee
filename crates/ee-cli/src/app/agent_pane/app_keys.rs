@@ -76,6 +76,17 @@ impl App {
                 if resolved { "sent" } else { "stale" }
             ));
         }
+        // A persistent ACP decision changed the unified trust document; rebuild
+        // the injected preflight snapshot so the next request sees it.
+        if resolved
+            && matches!(
+                option.kind,
+                ee_agent_protocol::PermissionOptionKind::AllowAlways
+                    | ee_agent_protocol::PermissionOptionKind::RejectAlways
+            )
+        {
+            self.reload_host_permission_rules();
+        }
         self.refresh_thread_runtime_state(&prompt.session_id);
     }
 

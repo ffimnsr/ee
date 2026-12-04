@@ -222,6 +222,10 @@ pub(crate) struct AcpPermissionRule {
     /// Imported from the legacy global file and never active until the user
     /// re-approves it in this workspace.
     pub(crate) legacy: bool,
+    /// In-memory `[agents.permissions]` entries use wildcard action/resource
+    /// patterns and `class:<label>` aliases. Persisted saved permits are exact
+    /// and must never be treated as patterns.
+    pub(crate) pattern: bool,
 }
 
 /// Current ACP permission target-normalization version.
@@ -341,6 +345,7 @@ impl TrustRule {
                     && a.action == b.action
                     && a.resource == b.resource
                     && a.identity_version == b.identity_version
+                    && a.pattern == b.pattern
             }
             (Self::Network(a), Self::Network(b)) => {
                 a.effect == b.effect

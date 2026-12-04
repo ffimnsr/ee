@@ -299,6 +299,12 @@ impl ClientBridge {
 }
 
 impl ClientBridge {
+    /// The session this prompt's requests belong to.
+    #[must_use]
+    pub fn session_id(&self) -> &SessionId {
+        &self.session_id
+    }
+
     /// Sends one JSON-RPC request and awaits its response, bounded by the
     /// configured `request_timeout`.
     ///

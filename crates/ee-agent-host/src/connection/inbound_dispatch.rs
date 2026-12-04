@@ -1,6 +1,7 @@
 use super::*;
 
 use super::driver::stop_reason_to_v1;
+use crate::permission::selected_option_kind;
 
 pub(super) fn handle_session_notification(
     notification: SessionNotification,
@@ -46,12 +47,22 @@ pub(super) fn handle_permission_request(
 ) -> Result<(), RpcError> {
     let session_id = request.session_id.clone();
     // Declarative allow/deny rules settle the request before any client
-    // round-trip; only an `ask` verdict reaches the UI.
-    if let Some(outcome) = inner.broker.preflight(&request.tool_call, &request.options) {
+    // round-trip; only an `ask` verdict reaches the UI. A read-only session
+    // mode blocks automatic write/execution approval but never overrides an
+    // explicit deny.
+    let side_effects_allowed = inner.session_permits_side_effects(&session_id);
+    if let Some(outcome) = inner.broker.preflight_with_context(
+        Some(&session_id),
+        &request.tool_call,
+        &request.options,
+        side_effects_allowed,
+    ) {
+        let option_kind = selected_option_kind(&outcome, &request.options);
         let _ = inner.events.send(AgentEvent::PermissionAutoResolved {
             session_id: session_id.clone(),
             tool_call: request.tool_call.clone(),
             outcome: outcome.clone(),
+            option_kind,
         });
         let _ = responder.respond(RequestPermissionResponse::new(outcome));
         return Ok(());
@@ -120,11 +131,18 @@ pub(super) fn handle_permission_request_v2(
         .iter()
         .filter_map(|option| serde_json::from_value(serde_json::to_value(option).ok()?).ok())
         .collect();
-    if let Some(outcome) = inner.broker.preflight(&tool_call, &options) {
+    if let Some(outcome) = inner.broker.preflight_with_context(
+        Some(&session_id),
+        &tool_call,
+        &options,
+        inner.session_permits_side_effects(&session_id),
+    ) {
+        let option_kind = selected_option_kind(&outcome, &options);
         let _ = inner.events.send(AgentEvent::PermissionAutoResolved {
             session_id: session_id.clone(),
             tool_call: tool_call.clone(),
             outcome: outcome.clone(),
+            option_kind,
         });
         let v2_outcome: v2::RequestPermissionOutcome =
             serde_json::from_value(serde_json::to_value(outcome).expect("outcome"))

@@ -228,6 +228,13 @@ pub(crate) struct DelegationRequest {
     /// Whether an `explorer`/`planner` child inherits a compacted parent
     /// context snapshot instead of the raw parent transcript.
     pub fork_context: bool,
+    /// Parent session id. Child bridge requests carry this id so session
+    /// grants, `/approval`, and the active mode stay scoped to the parent
+    /// thread instead of a process-global `subagent` pseudo-session.
+    pub parent_session_id: String,
+    /// Parent tool policy to intersect with the child policy. `None` keeps
+    /// the role policy unchanged (tests and legacy callers).
+    pub parent_policy: Option<crate::policy::ToolPolicy>,
 }
 
 /// Full delegation request, built by the manager after the child task node
@@ -257,6 +264,12 @@ pub struct SubagentRequest {
     /// fallback), recorded before the child task node was created.
     #[serde(default)]
     pub model_id: Option<String>,
+    /// Parent session id carried into every child bridge request.
+    #[serde(default)]
+    pub parent_session_id: String,
+    /// Parent policy snapshot the child policy intersects.
+    #[serde(default)]
+    pub parent_policy: Option<crate::policy::ToolPolicy>,
 }
 
 impl SubagentRequest {
@@ -494,6 +507,8 @@ async fn cancelled(mut cancel: watch::Receiver<bool>) {
 }
 pub(crate) struct DelegateTool {
     manager: Arc<SubagentManager>,
+    /// Live parent session policy; every child policy intersects it.
+    parent_policy: Arc<RwLock<PolicyEngine>>,
 }
 
 /// Parsed and validated `delegate_task` arguments.
@@ -508,8 +523,11 @@ struct DelegateArguments {
 
 impl DelegateTool {
     /// Creates the tool backed by the given manager.
-    pub(crate) fn new(manager: Arc<SubagentManager>) -> Self {
-        Self { manager }
+    pub(crate) fn new(
+        manager: Arc<SubagentManager>,
+        parent_policy: Arc<RwLock<PolicyEngine>>,
+    ) -> Self {
+        Self { manager, parent_policy }
     }
 
     /// Parses and validates delegation arguments.
@@ -773,6 +791,7 @@ impl ServerTool for DelegateTool {
         context: ToolCallContext,
     ) -> ToolFuture<ToolResult> {
         let manager = self.manager.clone();
+        let parent_policy = self.parent_policy.clone();
         Box::pin(async move {
             let arguments = match Self::role_from_arguments(
                 &arguments,
@@ -792,6 +811,10 @@ impl ServerTool for DelegateTool {
                 model_id: context.model_id.clone(),
                 resume_child_id,
                 fork_context,
+                parent_session_id: client.session_id().0.to_string(),
+                parent_policy: Some(
+                    parent_policy.read().expect("policy poisoned").policy().clone(),
+                ),
             };
             if background {
                 let jobs = manager.background_jobs.clone();

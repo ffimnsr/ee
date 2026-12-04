@@ -98,6 +98,9 @@ fn approval_modes_auto_approve_validated_native_writes() {
             .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
             .expect("trusted");
         app.agents.approval_modes.insert(String::from("s1"), mode);
+        // The fixture agent advertises the read-only `ask` mode; opt every
+        // mode into trusted side effects for this approval-mode test.
+        app.config.agents.read_only_modes.clear();
 
         open_pane_and_wait_ready(&mut app);
         wait_until(&mut app, "write answered and persisted", |_| {

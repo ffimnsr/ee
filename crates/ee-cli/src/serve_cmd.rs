@@ -96,6 +96,37 @@ pub(crate) fn run(serve: ServeOptions) -> io::Result<()> {
 /// # Errors
 ///
 /// Returns an I/O error for invalid roots, missing agents, or a broken config.
+/// Builds the same unified ACP permission policy the editor uses, from the
+/// headless settings and canonical roots. Returns `None` when the workspace
+/// identity or trust store is unavailable (the host then keeps its declarative
+/// ruleset and fails closed for unresolved requests).
+fn build_serve_acp_decider(
+    settings: &crate::config::EditorSettings,
+    roots: &[PathBuf],
+    trusted: bool,
+) -> Option<Arc<dyn ee_agent_host::AcpPermissionDecider>> {
+    let primary_root = std::fs::canonicalize(roots.first()?).ok()?;
+    let store = crate::policy::TrustStore::default_for(&primary_root).ok()?;
+    let document = store.effective_at(std::time::SystemTime::now());
+    let mut protected_paths = vec![store.path().to_path_buf()];
+    if let Ok(vault) = crate::secrets::default_vault_path() {
+        protected_paths.push(vault);
+    }
+    let inputs = crate::app::AcpPolicyInputs {
+        workspace: crate::policy::WorkspaceIdentity::from_canonical_root_bytes(
+            primary_root.as_os_str().as_encoded_bytes(),
+        ),
+        primary_root: primary_root.clone(),
+        workspace_roots: roots.to_vec(),
+        protected_paths,
+        home: dirs::home_dir(),
+        trusted,
+        document,
+        configured: settings.agents.permissions.clone().unwrap_or(serde_json::Value::Null),
+    };
+    Some(Arc::new(inputs.build()))
+}
+
 pub(crate) fn build_host_inputs(
     allow_roots: Vec<PathBuf>,
     permission_mode: Option<String>,
@@ -123,6 +154,7 @@ pub(crate) fn build_host_inputs(
     let workspace_policy = crate::workspace_trust::workspace_secret_policy(&roots[0]);
     let workspace_trusted =
         workspace_policy == crate::secrets::resolve::WorkspaceRefPolicy::Resolve;
+    let acp_permission_decider = build_serve_acp_decider(&settings, &roots, workspace_trusted);
     let workspace_memory = settings.agents.workspace_memory.to_host_config(roots.clone());
     let store = match crate::secrets::SecretStore::default() {
         Ok(store) => Some(store),
@@ -139,6 +171,12 @@ pub(crate) fn build_host_inputs(
         workspace_policy,
         crate::agent_launch::agent_sandbox_template(&roots[0], &settings.agents.sandbox).as_ref(),
     );
+    let mut launches = launches;
+    crate::agent_launch::apply_approval_classifier_settings(
+        &mut launches,
+        &settings.agents.servers,
+        &settings.agents.approval,
+    );
     for (id, message) in &launches.failures {
         eprintln!("ee: warning: agent `{id}` launch aborted: {message}");
     }
@@ -152,6 +190,8 @@ pub(crate) fn build_host_inputs(
     let config = RemoteHostConfig {
         agents: launches.agents,
         permission_rules,
+        acp_permission_decider,
+        read_only_modes: settings.agents.read_only_modes.clone(),
         permission_mode: mode,
         allowed_roots: roots,
         workspace_memory,

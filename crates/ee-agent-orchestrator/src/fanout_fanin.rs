@@ -114,6 +114,8 @@ impl FanOutFanInCoordinator {
                     scope: scope.clone(),
                     write_scope: Vec::new(),
                     model_id: None,
+                    parent_session_id: String::new(),
+                    parent_policy: None,
                 }
             })
             .collect()

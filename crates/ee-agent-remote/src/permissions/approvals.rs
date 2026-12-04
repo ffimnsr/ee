@@ -18,7 +18,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ee_agent_host::{AgentThread, PermissionRequestId, PermissionRequestInfo};
+use ee_agent_host::{
+    AgentThread, PermissionEffect, PermissionRequestId, PermissionRequestInfo, PermissionRules,
+    PermissionTarget,
+};
 use ee_agent_protocol::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, SelectedPermissionOutcome,
     ToolCallUpdate, ToolCallUpdateFields, ToolKind,
@@ -79,6 +82,7 @@ struct ApprovalsInner {
     mode: RemotePermissionMode,
     timeout: Duration,
     audit: AuditLog,
+    rules: Arc<PermissionRules>,
     bus: EventBus,
     redactor: Redactor,
     state: Mutex<ApprovalState>,
@@ -122,11 +126,32 @@ impl RemoteApprovals {
         bus: EventBus,
         redactor: Redactor,
     ) -> Self {
+        Self::with_redactor_and_rules(
+            mode,
+            timeout,
+            audit,
+            bus,
+            redactor,
+            Arc::new(PermissionRules::default()),
+        )
+    }
+
+    /// Creates a registry with the declarative rules used by `rules` mode.
+    #[must_use]
+    pub fn with_redactor_and_rules(
+        mode: RemotePermissionMode,
+        timeout: Duration,
+        audit: AuditLog,
+        bus: EventBus,
+        redactor: Redactor,
+        rules: Arc<PermissionRules>,
+    ) -> Self {
         Self {
             inner: Arc::new(ApprovalsInner {
                 mode,
                 timeout: timeout.max(Duration::from_millis(1)),
                 audit,
+                rules,
                 bus,
                 redactor,
                 state: Mutex::new(ApprovalState::default()),
@@ -160,6 +185,28 @@ impl RemoteApprovals {
                 None,
                 &summary,
                 "mode=deny",
+            );
+            return;
+        }
+        if self.inner.mode == RemotePermissionMode::Rules {
+            // No remote client is asked in rules mode. Evaluate the declarative
+            // rules once more and fail fast when they do not allow: waiting for
+            // an unanswerable 300 s timeout is not a decision.
+            let target = PermissionTarget::from_tool_call(&info.tool_call);
+            let allow = self.inner.rules.decide(&target) == PermissionEffect::Allow;
+            let outcome = if allow {
+                outcome_for(&info.options, PermissionDecision::Allow, None)
+            } else {
+                outcome_for(&info.options, PermissionDecision::Deny, None)
+            };
+            let _ = thread.respond_permission(info.request_id, outcome);
+            self.inner.record_decision(
+                info.session_id.0.as_ref(),
+                "rules",
+                if allow { "allow" } else { "deny" },
+                None,
+                &summary,
+                if allow { "rules allow" } else { "rules did not allow; failing closed" },
             );
             return;
         }
@@ -405,6 +452,21 @@ impl RemoteApprovals {
         let summary = bounded_summary(&self.inner.redactor.text(&request.summary));
         let tool_call = synthetic_tool_call(&request, &summary);
         let options = synthetic_options();
+        if self.inner.mode == RemotePermissionMode::Rules {
+            // `rules` mode never registers an unanswerable entry: evaluate the
+            // declarative rules and fail fast either way.
+            let target = PermissionTarget::from_tool_call(&tool_call);
+            let allow = self.inner.rules.decide(&target) == PermissionEffect::Allow;
+            self.inner.record_decision(
+                request.session_id.0.as_ref(),
+                "rules",
+                if allow { "allow" } else { "deny" },
+                None,
+                &summary,
+                if allow { "rules allow" } else { "rules did not allow; failing closed" },
+            );
+            return if allow { GateDecision::Allow } else { GateDecision::Deny };
+        }
         let (sender, receiver) = oneshot::channel();
         let (id, deadline) = self.inner.insert(
             request.session_id.0.to_string(),
@@ -730,6 +792,53 @@ mod tests {
         let redacted = redact_tool_call(tool_call, &redactor);
         let text = serde_json::to_string(&redacted.fields.raw_input).expect("serialize");
         assert!(!text.contains("env-secret-value"), "leaked configured secret: {text}");
+    }
+
+    #[tokio::test]
+    async fn rules_mode_consults_rules_and_fails_fast() {
+        use ee_agent_host::PermissionRuleset;
+
+        let bus = EventBus::new(8, 8);
+        let ruleset =
+            PermissionRuleset::from_value(&serde_json::json!("allow")).expect("allow-all ruleset");
+        let approvals = RemoteApprovals::with_redactor_and_rules(
+            RemotePermissionMode::Rules,
+            Duration::from_secs(300),
+            AuditLog::disabled(),
+            bus.clone(),
+            Redactor::default(),
+            Arc::new(PermissionRules::new(ruleset)),
+        );
+        let decision = approvals
+            .authorize(GateRequest {
+                session_id: ee_agent_protocol::SessionId::new("s-1"),
+                summary: String::from("write /tmp/x"),
+                kind: GateKind::WriteFile { path: std::path::PathBuf::from("/tmp/x"), bytes: 4 },
+            })
+            .await;
+        assert_eq!(decision, GateDecision::Allow, "rules mode must honor an allow rule");
+        assert!(approvals.pending().is_empty());
+
+        let deny = RemoteApprovals::with_redactor_and_rules(
+            RemotePermissionMode::Rules,
+            Duration::from_secs(300),
+            AuditLog::disabled(),
+            bus,
+            Redactor::default(),
+            Arc::new(PermissionRules::default()),
+        );
+        let decision = deny
+            .authorize(GateRequest {
+                session_id: ee_agent_protocol::SessionId::new("s-2"),
+                summary: String::from("write /tmp/y"),
+                kind: GateKind::WriteFile { path: std::path::PathBuf::from("/tmp/y"), bytes: 4 },
+            })
+            .await;
+        assert_eq!(
+            decision,
+            GateDecision::Deny,
+            "an unresolved rules-mode gate fails fast instead of waiting for a client"
+        );
     }
 
     #[tokio::test]

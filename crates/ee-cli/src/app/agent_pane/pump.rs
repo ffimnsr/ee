@@ -16,6 +16,29 @@ impl App {
             self.agents.trust_active_buffer.set(Some(active_buffer));
             self.refresh_workspace_trust_context_if_changed();
         }
+        // ACP preflight decisions must be recorded before a causally later
+        // bridge request is evaluated, or a configured/saved allow prompts
+        // twice. `PermissionAutoResolved` has no UI state, so it is safe to
+        // apply before client requests; every other event keeps the existing
+        // ordering below (requests, session reply, then events).
+        let mut events = {
+            let Some(host) = &mut self.agents.host else {
+                return;
+            };
+            let mut events = Vec::new();
+            while let Ok(event) = host.events.try_recv() {
+                events.push(event);
+            }
+            events
+        };
+        events.retain(|event| {
+            if matches!(event, ee_agent_host::AgentEvent::PermissionAutoResolved { .. }) {
+                self.handle_agent_event(event.clone());
+                false
+            } else {
+                true
+            }
+        });
         // Client requests can causally precede host events (for example URL
         // elicitation creation before elicitation completion). Present queued
         // requests first so completion events always find their UI state.
@@ -28,16 +51,6 @@ impl App {
         // events first loses state keyed by the missing thread.
         self.pump_session_reply();
 
-        let events = {
-            let Some(host) = &mut self.agents.host else {
-                return;
-            };
-            let mut events = Vec::new();
-            while let Ok(event) = host.events.try_recv() {
-                events.push(event);
-            }
-            events
-        };
         for event in events {
             self.handle_agent_event(event);
         }

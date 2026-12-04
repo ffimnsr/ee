@@ -246,6 +246,7 @@ async fn spawn_manager_host_with_memory_at(
             agent_id.to_string(),
             factory as Arc<dyn FakeTransportFactory>,
         )]),
+        ..AgentManagerConfig::default()
     };
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let manager = AgentManager::with_options(

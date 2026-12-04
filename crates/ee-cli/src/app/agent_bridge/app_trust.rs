@@ -8,14 +8,13 @@ use ee_agent_protocol::{CreateTerminalRequest, ReadTextFileRequest};
 use super::super::*;
 
 use crate::policy::{
-    BrowserActionClass, CATASTROPHIC_DELETE_RULE_ID, CommandInvocation, DecisionReason,
-    FilesystemOperationKind, NetworkMethodClass, NetworkScheme, OperationIdentity, PolicyInput,
-    SafeguardCategory, SafeguardMatch, TERMINAL_READONLY_PROFILE, TransportKind, TrustCategory,
-    TrustDecision, TrustEffect, TrustOperation, TrustOutcome, TrustRule, TrustStore,
-    WorkspaceIdentity, evaluate, inspect_path_escape, inspect_protected_state_path,
-    inspect_special_file, inspect_terminal_command, is_protected_relative_path,
-    is_safe_read_profile, match_profile_candidates, parse_terminal_command, resolve_command_cwd,
-    split_terminal_policy_command, validate_command_tokens,
+    BrowserActionClass, CommandInvocation, DecisionReason, FilesystemOperationKind,
+    NetworkMethodClass, NetworkScheme, OperationIdentity, PolicyInput, SafeguardMatch,
+    TERMINAL_READONLY_PROFILE, TransportKind, TrustCategory, TrustDecision, TrustEffect,
+    TrustOperation, TrustOutcome, TrustRule, TrustStore, WorkspaceIdentity, evaluate,
+    is_protected_relative_path, is_safe_read_profile, match_profile_candidates,
+    parse_terminal_command, resolve_command_cwd, split_terminal_policy_command,
+    validate_command_tokens,
 };
 
 use super::app_search::paths_equivalent;
@@ -23,17 +22,6 @@ use super::approval::{ApprovalKind, ToolApprovalMode, WebApprovalCall, WriteExpe
 use super::prompt::{ApprovalPrompt, TrustGrantStatus};
 use super::read::{READ_FINGERPRINT, READ_SESSION};
 use super::write::ActionLogEntry;
-
-/// Decision for one ACP v2 agent-owned command permission request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum V2CommandPermission {
-    /// Workspace-trusted safe-read/persistent allow: answer `allow_once`.
-    Allow,
-    /// Safeguard or persistent/session deny: answer a reject option.
-    Deny,
-    /// Anything ambiguous: keep the explicit UI prompt.
-    Ask,
-}
 
 /// Injected built-in authority flags for one policy evaluation.
 #[derive(Debug, Clone, Copy, Default)]
@@ -66,119 +54,23 @@ impl App {
         let Some(server) = self.config.agents.servers.get(agent_id) else {
             return false;
         };
-        let name = std::path::Path::new(server.command.trim())
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        matches!(name, "ee-agent-opencode" | "ee-agent-openrouter")
+        // Capability comes from the server's resolved environment: only a
+        // server that declares `EE_APPROVAL_CLASSIFIER` (the built-in
+        // orchestrator manifests do) is trusted to classify its own calls. A
+        // generic ACP agent therefore cannot self-approve through `_meta`.
+        let Some(declared) = server.env.get(crate::effective_authority::APPROVAL_CLASSIFIER_ENV)
+        else {
+            return false;
+        };
+        let mode = self
+            .config
+            .agents
+            .approval
+            .classifier
+            .unwrap_or_else(|| crate::config::ClassifierMode::parse(&declared.raw));
+        mode == crate::config::ClassifierMode::Auto
     }
 
-    /// Outcome of classifying one ACP v2 agent-owned command permission.
-    /// The same workspace terminal grant that covers native `terminal/create`
-    /// and the built-in `ee_terminal_create` tool also covers validated ACP v2
-    /// command subjects; the real session id and advertised mode gate it.
-    pub(crate) fn v2_command_permission(
-        &self,
-        session_id: &str,
-        command: &str,
-        cwd: &Path,
-    ) -> V2CommandPermission {
-        let primary = self.current_workspace_root();
-        let primary = std::fs::canonicalize(&primary).unwrap_or(primary);
-        let roots = self.canonical_workspace_roots();
-        let Ok(canonical_cwd) = resolve_command_cwd(cwd, &roots) else {
-            return V2CommandPermission::Ask;
-        };
-        if !canonical_cwd.starts_with(&primary) {
-            return V2CommandPermission::Ask;
-        }
-        let Ok((executable, argv)) = parse_terminal_command(command, &[]) else {
-            return V2CommandPermission::Ask;
-        };
-        // Safeguards stay hard denials: an agent-owned command cannot be
-        // executed by the host, so the best available response is an explicit
-        // deny and never an auto-allow.
-        if inspect_terminal_command(
-            &executable,
-            &argv,
-            &canonical_cwd,
-            &roots,
-            dirs::home_dir().as_deref(),
-            &self.protected_state_paths(),
-        )
-        .is_some()
-        {
-            return V2CommandPermission::Deny;
-        }
-        let request =
-            CreateTerminalRequest::new(ee_agent_protocol::SessionId::new(session_id), executable)
-                .args(argv)
-                .cwd(Some(canonical_cwd));
-        let terminal_authority = self.workspace_trusted()
-            && self.workspace_terminal_execution_granted()
-            && self.trusted_mode_allows(session_id);
-        let unrestricted = terminal_authority && self.workspace_terminal_unrestricted_granted();
-        // Persistent/session deny and mandatory-confirm rules match the
-        // command identity, while the built-in safe-read allow matches the
-        // profile identity. Evaluate both so a command deny always wins.
-        let command_operation = TrustOperation {
-            workspace: self.primary_workspace_identity(),
-            agent: None,
-            transport: TransportKind::Acp,
-            category: TrustCategory::Execute,
-            identity: OperationIdentity::Command {
-                executable: request.command.clone(),
-                argv: request.args.clone(),
-            },
-        };
-        let command_decision = self.evaluate_operation_with_safeguard(
-            &command_operation,
-            session_id,
-            "v2-permission",
-            None,
-            TrustEvaluationFlags {
-                workspace_execute: terminal_authority,
-                workspace_execute_unrestricted: unrestricted,
-                ..TrustEvaluationFlags::default()
-            },
-        );
-        match command_decision.outcome {
-            TrustOutcome::Allow => return V2CommandPermission::Allow,
-            TrustOutcome::Deny => return V2CommandPermission::Deny,
-            TrustOutcome::Confirm
-                if command_decision.reason == DecisionReason::MandatoryConfirm =>
-            {
-                return V2CommandPermission::Ask;
-            }
-            TrustOutcome::Confirm => {}
-        }
-        let Some(profile) = self.profile_id_for_request(&request) else {
-            return V2CommandPermission::Ask;
-        };
-        let operation = TrustOperation {
-            workspace: self.primary_workspace_identity(),
-            agent: None,
-            transport: TransportKind::Acp,
-            category: TrustCategory::Execute,
-            identity: OperationIdentity::Profile { profile: profile.to_string() },
-        };
-        let decision = self.evaluate_operation_with_safeguard(
-            &operation,
-            session_id,
-            "v2-permission",
-            None,
-            TrustEvaluationFlags {
-                workspace_execute: terminal_authority,
-                workspace_execute_unrestricted: unrestricted,
-                ..TrustEvaluationFlags::default()
-            },
-        );
-        match decision.outcome {
-            TrustOutcome::Allow => V2CommandPermission::Allow,
-            TrustOutcome::Deny => V2CommandPermission::Deny,
-            TrustOutcome::Confirm => V2CommandPermission::Ask,
-        }
-    }
     /// Whether a pending bridge operation is eligible for the active local
     /// approval mode. Invalid or unnormalizable operations always stay on the
     /// explicit approval path.
@@ -191,6 +83,12 @@ impl App {
         // Workspace trust is the outer gate: autopilot/bypass never turn an
         // undecided or untrusted workspace into a prompt-free side effect.
         if !self.workspace_trusted() {
+            return false;
+        }
+        // Read-only and unclassified agent modes stay explicit even when a
+        // session approval mode is autopilot/bypass. The mode gate is the same
+        // one the trusted-write and terminal grants use.
+        if !self.trusted_mode_allows(&prompt.session_id) {
             return false;
         }
         if matches!(prompt.kind, ApprovalKind::WorkspaceMemoryApproval { .. }) {
@@ -366,60 +264,7 @@ impl App {
         }
     }
 
-    /// Runs application-owned safeguards against raw typed request fields before
-    /// configurable policy. Returned metadata is redacted and versioned.
-    pub(super) fn built_in_safeguard_for_prompt(
-        &self,
-        prompt: &ApprovalPrompt,
-    ) -> Option<SafeguardMatch> {
-        match &prompt.kind {
-            ApprovalKind::TerminalCreate { request } => {
-                let cwd = request.cwd.as_deref().unwrap_or(&self.working_dir);
-                inspect_terminal_command(
-                    &request.command,
-                    &request.args,
-                    cwd,
-                    &self.canonical_workspace_roots(),
-                    dirs::home_dir().as_deref(),
-                    &self.protected_state_paths(),
-                )
-            }
-            ApprovalKind::Write { path, .. } => self.inspect_mutation_path(path),
-            ApprovalKind::WriteBatch { writes, .. } => {
-                writes.iter().find_map(|write| self.inspect_mutation_path(&write.path))
-            }
-            ApprovalKind::Filesystem { operation } => {
-                use crate::app::agent_filesystem::FilesystemOperation;
-                let roots = self.canonical_workspace_roots();
-                let paths: Vec<&Path> = match operation {
-                    FilesystemOperation::CreateDirectory { path }
-                    | FilesystemOperation::DeletePath { path } => vec![path],
-                    FilesystemOperation::CopyPath { source, destination }
-                    | FilesystemOperation::MovePath { source, destination } => {
-                        vec![source, destination]
-                    }
-                };
-                if matches!(operation, FilesystemOperation::DeletePath { .. })
-                    && paths.iter().any(|path| {
-                        std::fs::canonicalize(path)
-                            .ok()
-                            .is_some_and(|candidate| roots.contains(&candidate))
-                    })
-                {
-                    return Some(SafeguardMatch::new(
-                        CATASTROPHIC_DELETE_RULE_ID,
-                        SafeguardCategory::CatastrophicDeletion,
-                    ));
-                }
-                paths.into_iter().find_map(|path| self.inspect_mutation_path(path))
-            }
-            ApprovalKind::WorkspaceMemoryApproval { .. }
-            | ApprovalKind::Network { .. }
-            | ApprovalKind::ExternalRead { .. } => None,
-        }
-    }
-
-    fn protected_state_paths(&self) -> Vec<PathBuf> {
+    pub(crate) fn protected_state_paths(&self) -> Vec<PathBuf> {
         let mut protected = Vec::new();
         if let Some(store) = self.rules_trust_store() {
             protected.push(store.path().to_path_buf());
@@ -428,12 +273,6 @@ impl App {
             protected.push(vault);
         }
         protected
-    }
-
-    fn inspect_mutation_path(&self, path: &Path) -> Option<SafeguardMatch> {
-        inspect_protected_state_path(path, &self.protected_state_paths())
-            .or_else(|| inspect_special_file(path))
-            .or_else(|| inspect_path_escape(path, &self.canonical_workspace_roots()))
     }
 
     fn command_identity_for_policy_request(

@@ -197,12 +197,13 @@ impl RemoteHost {
             redactor.clone(),
         );
         let audit = AuditLog::new(config.audit_path.clone(), config.audit_max_bytes);
-        let approvals = Arc::new(RemoteApprovals::with_redactor(
+        let approvals = Arc::new(RemoteApprovals::with_redactor_and_rules(
             config.permission_mode,
             config.approval_timeout,
             audit,
             bus.clone(),
             redactor.clone(),
+            config.permission_rules.clone(),
         ));
         (redactor, bus, approvals)
     }
@@ -549,7 +550,7 @@ impl RemoteHost {
             AgentEvent::PermissionResolved { request_id, outcome, .. } => {
                 self.inner.approvals.settle_acp(request_id, &outcome);
             }
-            AgentEvent::PermissionAutoResolved { session_id, tool_call, outcome } => {
+            AgentEvent::PermissionAutoResolved { session_id, tool_call, outcome, .. } => {
                 self.inner.approvals.record_auto(&session_id.0, &tool_call, &outcome);
             }
             // Queueing diagnostics, evidence, stderr, plugin status, and

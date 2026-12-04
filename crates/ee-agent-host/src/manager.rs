@@ -68,6 +68,13 @@ pub struct AgentManagerConfig {
     /// Declarative permission rules honored before any ACP
     /// `session/request_permission` round-trip. Empty rules ask every time.
     pub permission_rules: Arc<PermissionRules>,
+    /// Optional unified ACP permission policy. When set, it replaces the
+    /// declarative wildcard preflight with the same evaluator the host bridge
+    /// uses, including built-in safeguards and workspace gates.
+    pub acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
+    /// Agent modes that never receive implicit write/execution auto-approval.
+    /// The host preflight consults this for the active session mode.
+    pub read_only_modes: std::collections::BTreeSet<String>,
     /// Test-only: agent id → fake transport factory.  When present for an
     /// agent, the manager connects over the fake transport instead of
     /// spawning a subprocess.
@@ -83,6 +90,8 @@ impl Default for AgentManagerConfig {
             ee_proxy_enabled: true,
             workspace_memory: WorkspaceMemoryHostConfig::default(),
             permission_rules: Arc::new(PermissionRules::default()),
+            acp_permission_decider: None,
+            read_only_modes: crate::connection::default_read_only_modes(),
             #[cfg(feature = "test-utils")]
             fake_transports: BTreeMap::new(),
         }
@@ -106,6 +115,7 @@ pub struct AgentManager {
     options: AgentConnectionOptions,
     workspace_memory: Arc<WorkspaceMemoryHost>,
     permission_rules: Arc<Mutex<Arc<PermissionRules>>>,
+    acp_permission_decider: Arc<Mutex<Option<Arc<dyn crate::permission::AcpPermissionDecider>>>>,
     connections: Arc<Mutex<BTreeMap<String, AgentConnection>>>,
 }
 
@@ -152,6 +162,7 @@ impl AgentManager {
     ) -> Self {
         Self {
             permission_rules: Arc::new(Mutex::new(config.permission_rules.clone())),
+            acp_permission_decider: Arc::new(Mutex::new(config.acp_permission_decider.clone())),
             config: Arc::new(config),
             handler,
             events,
@@ -171,8 +182,23 @@ impl AgentManager {
         }
     }
 
+    /// Replaces the unified ACP permission policy on every live connection.
+    pub fn set_acp_permission_decider(
+        &self,
+        decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
+    ) {
+        *self.acp_permission_decider.lock().expect("permission decider poisoned") = decider.clone();
+        for connection in self.connections.lock().expect("connections poisoned").values() {
+            connection.set_acp_permission_decider(decider.clone());
+        }
+    }
+
     fn permission_rules(&self) -> Arc<PermissionRules> {
         self.permission_rules.lock().expect("permission rules poisoned").clone()
+    }
+
+    fn acp_permission_decider(&self) -> Option<Arc<dyn crate::permission::AcpPermissionDecider>> {
+        self.acp_permission_decider.lock().expect("permission decider poisoned").clone()
     }
 
     /// Sanitized workspace-memory status. Never exposes database path or raw storage errors.
@@ -422,12 +448,13 @@ impl AgentManager {
         #[cfg(feature = "test-utils")]
         if let Some(factory) = self.config.fake_transports.get(agent_id) {
             let connection = AgentConnection::connect_with_transport_and_workspace_memory(
-                agent_id.to_string(),
-                self.handler.clone(),
-                self.events.clone(),
-                options,
-                self.workspace_memory.clone(),
-                self.permission_rules(),
+                ee_agent_host_bootstrap(
+                    self,
+                    agent_id,
+                    options,
+                    self.permission_rules(),
+                    self.acp_permission_decider(),
+                ),
                 factory.build(),
             )?;
             self.connections
@@ -437,13 +464,14 @@ impl AgentManager {
             return Ok(connection);
         }
         let connection = AgentConnection::connect_with_workspace_memory_and_rules(
-            agent_id.to_string(),
             config,
-            self.handler.clone(),
-            self.events.clone(),
-            options,
-            self.workspace_memory.clone(),
-            self.permission_rules(),
+            ee_agent_host_bootstrap(
+                self,
+                agent_id,
+                options,
+                self.permission_rules(),
+                self.acp_permission_decider(),
+            ),
         )
         .await?;
         self.connections
@@ -611,6 +639,8 @@ impl AgentManager {
             ee_proxy_enabled: self.config.ee_proxy_enabled,
             workspace_memory: self.config.workspace_memory.clone(),
             permission_rules: self.permission_rules(),
+            acp_permission_decider: self.acp_permission_decider(),
+            read_only_modes: self.config.read_only_modes.clone(),
             #[cfg(feature = "test-utils")]
             fake_transports: self
                 .config
@@ -739,228 +769,27 @@ fn workspace_context_fact(fact: WorkspaceFact) -> Option<WorkspaceContextFact> {
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::inbound::DenyAllHandler;
-    use crate::process::AgentProcessConfig;
-    use ee_agent_orchestrator::{
-        ContextPackConfig, POTENTIALLY_STALE_WORKSPACE_MEMORY_WARNING,
-        WorkspaceRecallFreshnessPolicy,
-    };
-    use ee_mcp::WorkspaceFactProvenance;
-
-    fn recalled_fact(key: &str) -> WorkspaceFact {
-        WorkspaceFact {
-            id: 1,
-            namespace: "default".to_string(),
-            key: key.to_string(),
-            value: "tree-sitter stays backend-owned".to_string(),
-            kind: "architecture".to_string(),
-            authority: "host_verified".to_string(),
-            freshness: "current".to_string(),
-            state: "active".to_string(),
-            provenance: WorkspaceFactProvenance {
-                source_kind: "validation".to_string(),
-                source_id: format!("source:{key}"),
-                revision: None,
-                fingerprint: None,
-                verified_at: None,
-            },
-            selection_reason: Some("exact_key".to_string()),
-            created_at: "2026-01-01T00:00:00Z".to_string(),
-            updated_at: "2026-01-01T00:00:00Z".to_string(),
-            expires_at: None,
-            content_hash: "hash".to_string(),
-            schema_version: 1,
-        }
-    }
-
-    fn manager() -> AgentManager {
-        let mut config = AgentManagerConfig::default();
-        config.agents.insert("primary".into(), AgentProcessConfig::new("echo"));
-        config.agents.insert("secondary".into(), AgentProcessConfig::new("cat"));
-        let (events, _rx) = mpsc::unbounded_channel();
-        AgentManager::new(config, Arc::new(DenyAllHandler), events)
-    }
-
-    #[test]
-    fn per_agent_protocol_override_defaults_to_the_caller_version() {
-        let mut config = AgentManagerConfig::default();
-        config.agents.insert("primary".into(), AgentProcessConfig::new("echo"));
-        config.agents.insert("secondary".into(), AgentProcessConfig::new("cat"));
-        config.protocols.insert("primary".into(), ee_agent_protocol::ProtocolVersion::V2);
-        let (events, _rx) = mpsc::unbounded_channel();
-        let manager = AgentManager::new(config, Arc::new(DenyAllHandler), events);
-
-        assert_eq!(
-            manager.protocol_version_for("primary", ee_agent_protocol::ProtocolVersion::V1),
-            ee_agent_protocol::ProtocolVersion::V2
-        );
-        assert_eq!(
-            manager.protocol_version_for("secondary", ee_agent_protocol::ProtocolVersion::V1),
-            ee_agent_protocol::ProtocolVersion::V1
-        );
-        assert_eq!(
-            manager.protocol_version_for("unknown", ee_agent_protocol::ProtocolVersion::V1),
-            ee_agent_protocol::ProtocolVersion::V1
-        );
-    }
-
-    #[test]
-    fn plugin_status_is_forwarded_to_the_frontend() {
-        let mut config = AgentManagerConfig::default();
-        config.agents.insert("primary".into(), AgentProcessConfig::new("echo"));
-        let (events, mut rx) = mpsc::unbounded_channel();
-        let manager = AgentManager::new(config, Arc::new(DenyAllHandler), events);
-        manager.publish_plugin_status(
-            "primary",
-            ee_agent_orchestrator::plugin_runtime::AgentHealthReport {
-                generation: 3,
-                plugins: Vec::new(),
-                diagnostics: 0,
-            },
-        );
-        match rx.try_recv().expect("event forwarded") {
-            AgentEvent::PluginStatusChanged { agent_id, report } => {
-                assert_eq!(agent_id, "primary");
-                assert_eq!(report.generation, 3);
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn bounded_recall_calls_every_query_and_projects_deduplicated_facts() {
-        let context = WorkspaceRecallContext {
-            current_request: "parser ownership".to_string(),
-            active_files: vec!["src/parser.rs".to_string()],
-            resolved_symbols: vec!["parse_file".to_string()],
-            focus_keys: vec!["architecture:parser".to_string()],
-            ..WorkspaceRecallContext::default()
-        };
-        let mut called = Vec::new();
-
-        let pack = build_context_pack_with_workspace_recaller(
-            ContextPackBuilder::new(ContextPackConfig::default()),
-            &context,
-            |query, limit| {
-                called.push((query.to_string(), limit));
-                Ok::<_, ()>(WorkspaceFactsResult {
-                    facts: vec![recalled_fact("architecture:parser")],
-                    total: 1,
-                    omitted: 0,
-                    truncated: false,
-                })
-            },
-        );
-
-        assert_eq!(
-            called.iter().map(|(query, _)| query.as_str()).collect::<Vec<_>>(),
-            vec![
-                "parser ownership",
-                "parser",
-                "ownership",
-                "src/parser.rs",
-                "parse_file",
-                "architecture:parser",
-            ]
-        );
-        assert!(called.iter().all(|(_, limit)| {
-            *limit == ee_agent_orchestrator::DEFAULT_MAX_WORKSPACE_MEMORY_FACTS
-        }));
-        assert_eq!(pack.workspace_memory.len(), 1);
-        assert_eq!(pack.workspace_memory[0].key, "architecture:parser");
-    }
-
-    #[test]
-    fn bounded_recall_failure_or_malformed_fact_fails_closed() {
-        let context = WorkspaceRecallContext {
-            current_request: "parser".to_string(),
-            ..WorkspaceRecallContext::default()
-        };
-        let failed = build_context_pack_with_workspace_recaller(
-            ContextPackBuilder::new(ContextPackConfig::default()),
-            &context,
-            |_, _| Err::<WorkspaceFactsResult, _>("unavailable"),
-        );
-        let malformed = build_context_pack_with_workspace_recaller(
-            ContextPackBuilder::new(ContextPackConfig::default()),
-            &context,
-            |_, _| {
-                let mut fact = recalled_fact("architecture:parser");
-                fact.authority = "unknown".to_string();
-                Ok::<_, ()>(WorkspaceFactsResult {
-                    facts: vec![fact],
-                    total: 1,
-                    omitted: 0,
-                    truncated: false,
-                })
-            },
-        );
-
-        assert!(failed.workspace_memory.is_empty());
-        assert!(malformed.workspace_memory.is_empty());
-    }
-
-    #[test]
-    fn bounded_recall_includes_stale_only_under_explicit_policy() {
-        let context = WorkspaceRecallContext {
-            current_request: "parser".to_string(),
-            freshness_policy: WorkspaceRecallFreshnessPolicy::IncludePotentiallyStaleWithWarning,
-            ..WorkspaceRecallContext::default()
-        };
-        let pack = build_context_pack_with_workspace_recaller(
-            ContextPackBuilder::new(ContextPackConfig::default()),
-            &context,
-            |_, _| {
-                let mut fact = recalled_fact("architecture:parser");
-                fact.freshness = "revision_bound".to_string();
-                fact.state = "stale".to_string();
-                Ok::<_, ()>(WorkspaceFactsResult {
-                    facts: vec![fact],
-                    total: 1,
-                    omitted: 0,
-                    truncated: false,
-                })
-            },
-        );
-
-        assert_eq!(pack.workspace_memory.len(), 1);
-        assert_eq!(
-            pack.workspace_memory_warnings,
-            vec![POTENTIALLY_STALE_WORKSPACE_MEMORY_WARNING.to_string()]
-        );
-    }
-
-    #[tokio::test]
-    async fn manager_starts_with_no_connections() {
-        let manager = manager();
-        assert_eq!(manager.live_connection_count(), 0);
-        assert_eq!(manager.agent_ids(), vec!["primary".to_string(), "secondary".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn resolve_default_agent_uses_explicit_or_singleton() {
-        let manager = manager();
-        assert_eq!(manager.resolve_default_agent(Some("secondary")), Some("secondary".into()));
-        assert_eq!(manager.resolve_default_agent(Some("missing")), None);
-        assert_eq!(manager.resolve_default_agent(None), None); // ambiguous
-
-        let mut single = AgentManagerConfig::default();
-        single.agents.insert("only".into(), AgentProcessConfig::new("echo"));
-        let (events, _rx) = mpsc::unbounded_channel();
-        let single_manager = AgentManager::new(single, Arc::new(DenyAllHandler), events);
-        assert_eq!(single_manager.resolve_default_agent(None), Some("only".into()));
-    }
-
-    #[tokio::test]
-    async fn unknown_agent_fails_typed() {
-        let manager = manager();
-        let error = manager
-            .new_session("nope", vec![PathBuf::from("/tmp")], Vec::new(), None)
-            .await
-            .unwrap_err();
-        assert!(matches!(error, AgentError::UnknownAgent(_)));
+/// Builds the shared connection bootstrap for the subprocess and fake
+/// transport constructors.
+fn ee_agent_host_bootstrap(
+    manager: &AgentManager,
+    agent_id: &str,
+    options: AgentConnectionOptions,
+    permission_rules: Arc<PermissionRules>,
+    acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
+) -> crate::connection::ConnectionBootstrap {
+    crate::connection::ConnectionBootstrap {
+        agent_id: agent_id.to_string(),
+        handler: manager.handler.clone(),
+        events: manager.events.clone(),
+        options,
+        workspace_memory: manager.workspace_memory.clone(),
+        permission_rules,
+        acp_permission_decider,
+        read_only_modes: manager.config.read_only_modes.clone(),
     }
 }
+
+#[cfg(test)]
+#[path = "manager_tests.rs"]
+mod tests;

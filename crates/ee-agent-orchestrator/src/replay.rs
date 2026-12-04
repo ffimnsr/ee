@@ -397,12 +397,12 @@ pub fn delegate_then_answer_replay() -> ReplayScript {
                 model_id: Some("default".into()),
             },
             OrchestratorEvent::TurnStarted {
-                session_id: "subagent".into(),
+                session_id: "test-session".into(),
                 task_id: "task-2".into(),
             },
             budget_event(1, 1, 0, 0, 0),
             OrchestratorEvent::StepStarted {
-                session_id: "subagent".into(),
+                session_id: "test-session".into(),
                 task_id: "task-2".into(),
                 iteration: 1,
                 advertised_tool_count: 1,

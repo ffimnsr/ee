@@ -16,6 +16,7 @@ pub(crate) const PROTECTED_STATE_RULE_ID: &str = "builtin.v1.protected-state-mut
 pub(crate) const SPECIAL_FILE_RULE_ID: &str = "builtin.v1.special-file-mutation";
 pub(crate) const PATH_ESCAPE_RULE_ID: &str = "builtin.v1.canonical-path-escape";
 pub(crate) const SHELL_PARSE_RULE_ID: &str = "builtin.v1.guarded-shell-parse-failure";
+pub(crate) const ARGUMENT_SUMMARY_RULE_ID: &str = "builtin.v1.argument-summary";
 
 const MAX_SCRIPT_BYTES: usize = 16 * 1024;
 const MAX_COMPONENTS: usize = 128;
@@ -29,6 +30,7 @@ pub(crate) enum SafeguardCategory {
     SpecialFileMutation,
     CanonicalPathEscape,
     GuardedShellParseFailure,
+    ArgumentSummary,
 }
 
 impl SafeguardCategory {
@@ -39,6 +41,7 @@ impl SafeguardCategory {
             Self::SpecialFileMutation => "special_file_mutation",
             Self::CanonicalPathEscape => "canonical_path_escape",
             Self::GuardedShellParseFailure => "guarded_shell_parse_failure",
+            Self::ArgumentSummary => "argument_summary",
         }
     }
 }

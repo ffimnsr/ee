@@ -24,7 +24,6 @@ path = "src/main.rs"
 default = ["agents", "runtime-packs"]
 agents = [
     "dep:bzip2",
-    "dep:ee-agent-protocol",
     "dep:ee-agent-remote",
     "dep:flate2",
     "dep:ee-agent-host",
@@ -56,7 +55,7 @@ crossterm.workspace = true
 dirs.workspace = true
 ee-agent-host = { workspace = true, optional = true }
 ee-agent-harnessing = { path = "../ee-agent-harnessing", optional = true }
-ee-agent-protocol = { workspace = true, optional = true }
+ee-agent-protocol.workspace = true
 ee-agent-remote = { workspace = true, optional = true }
 ee-mcp = { workspace = true, optional = true }
 ee-plugin-api.workspace = true

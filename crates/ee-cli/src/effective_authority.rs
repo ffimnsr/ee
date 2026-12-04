@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+pub(crate) use crate::config::ClassifierMode;
 use crate::config::{AgentsSettings, McpServerSettings};
 use crate::policy::{McpServerGrant, TrustRule, WorkspaceIdentity};
 use crate::workspace_trust::WorkspaceTrustDecision;
@@ -19,26 +20,8 @@ use crate::workspace_trust::WorkspaceTrustDecision;
 /// server environment.
 pub(crate) const APPROVAL_CLASSIFIER_ENV: &str = "EE_APPROVAL_CLASSIFIER";
 
-/// Normalized classifier state for one agent server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClassifierMode {
-    Off,
-    Auto,
-}
-
-impl ClassifierMode {
-    /// Parses the only two enabled values; everything else stays `off`.
-    pub(crate) fn parse(raw: &str) -> Self {
-        if raw.trim().eq_ignore_ascii_case("auto") { Self::Auto } else { Self::Off }
-    }
-
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Auto => "auto",
-        }
-    }
-}
+/// Environment variable that selects the classifier model slot.
+pub(crate) const APPROVAL_CLASSIFIER_MODEL_ENV: &str = "EE_APPROVAL_CLASSIFIER_MODEL";
 
 /// Reads the process-level classifier setting once for callers that need the
 /// fallback. Secret values are never read.
@@ -275,7 +258,11 @@ pub(crate) fn collect(inputs: AuthorityInputs<'_>) -> EffectiveAuthority {
         acp_saved: saved_acp(inputs.effective_rules),
         legacy_acp_disabled: inputs.legacy_acp_disabled,
         alignment: inputs.settings.approval.alignment.label().to_string(),
-        classifiers: classifier_authority(&inputs.settings.servers, inputs.process_classifier),
+        classifiers: classifier_authority(
+            &inputs.settings.servers,
+            inputs.process_classifier,
+            &inputs.settings.approval,
+        ),
         mode_authority: mode_authority(inputs.settings, inputs.active_modes),
         remote_permission_mode: inputs
             .settings
@@ -376,6 +363,7 @@ fn redacted_resource(resource: &str) -> String {
 fn classifier_authority(
     servers: &BTreeMap<String, crate::config::AgentServerSettings>,
     process: ClassifierMode,
+    approval: &crate::config::AgentApprovalSettings,
 ) -> Vec<ClassifierAuthority> {
     if servers.is_empty() {
         return vec![ClassifierAuthority {
@@ -394,6 +382,13 @@ fn classifier_authority(
                     source: "process env",
                 };
             };
+            if let Some(mode) = approval.classifier {
+                return ClassifierAuthority {
+                    agent: id.clone(),
+                    mode: mode.label(),
+                    source: "typed agents.approval",
+                };
+            }
             if crate::secrets::is_secret_reference_text(&value.raw) {
                 return ClassifierAuthority {
                     agent: id.clone(),

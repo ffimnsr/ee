@@ -478,7 +478,8 @@ async fn background_delegate_returns_immediately_and_reports_completion() {
     let parent = harness.tasks.lock().expect("tasks").create_root("parent", "parent");
     let (sink, client, _rx) = plumbing();
     drop(sink);
-    let tool = DelegateTool::new(harness.manager.clone());
+    let tool =
+        DelegateTool::new(harness.manager.clone(), Arc::new(RwLock::new(PolicyEngine::default())));
     let context = ToolCallContext {
         task: parent,
         transcript: Vec::new(),

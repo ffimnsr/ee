@@ -86,11 +86,11 @@ impl WorkspaceAcpPermissionStore {
             .collect())
     }
 
-    /// Persists one saved `AllowAlways` choice. Requires a trusted workspace;
+    /// Persists one saved ACP decision. Requires a trusted workspace;
     /// re-enables a disabled matching row instead of duplicating it.
     pub(crate) fn remember_rule(&self, rule: &PermissionRule) -> Result<(), String> {
-        if rule.effect != PermissionEffect::Allow {
-            return Err("saved ACP permissions are allow-only".to_string());
+        if !matches!(rule.effect, PermissionEffect::Allow | PermissionEffect::Deny) {
+            return Err("saved ACP permissions are allow or deny only".to_string());
         }
         if !self.workspace_trusted() {
             return Err("workspace trust is not recorded; run `ee do trust workspace grant` first"
@@ -99,12 +99,17 @@ impl WorkspaceAcpPermissionStore {
         validate_target("action", &rule.action, 160)?;
         validate_target("resource", &rule.resource, 4096)?;
         let now = SystemTime::now();
+        let saved_effect = match rule.effect {
+            PermissionEffect::Allow => TrustEffect::Allow,
+            PermissionEffect::Deny => TrustEffect::Deny,
+            PermissionEffect::Ask => return Ok(()),
+        };
         let managed = self.trust.load_for_management_at(now).map_err(|error| error.to_string())?;
         let existing = managed.document.rules.iter().find(|existing| {
             let TrustRule::AcpPermission(existing) = existing.untemplated() else {
                 return false;
             };
-            existing.effect == TrustEffect::Allow
+            existing.effect == saved_effect
                 && existing.action == rule.action
                 && existing.resource == rule.resource
                 && existing.scope.agent == rule.agent
@@ -120,7 +125,11 @@ impl WorkspaceAcpPermissionStore {
         }
         let saved = TrustRule::AcpPermission(AcpPermissionRule {
             id: generate_rule_id(),
-            effect: TrustEffect::Allow,
+            effect: match rule.effect {
+                PermissionEffect::Allow => TrustEffect::Allow,
+                PermissionEffect::Deny => TrustEffect::Deny,
+                PermissionEffect::Ask => return Ok(()),
+            },
             scope: TrustRuleScope {
                 workspace: *self.trust.workspace(),
                 agent: rule.agent.clone(),
@@ -131,6 +140,7 @@ impl WorkspaceAcpPermissionStore {
             resource: rule.resource.clone(),
             identity_version: ACP_PERMISSION_IDENTITY_VERSION,
             legacy: false,
+            pattern: false,
         });
         self.trust.add_rule(saved).map_err(|error| error.to_string())?;
         Ok(())
@@ -191,6 +201,7 @@ pub(crate) fn import_legacy_agent_permissions(
             resource: rule.resource.clone(),
             identity_version: ACP_PERMISSION_IDENTITY_VERSION,
             legacy: true,
+            pattern: false,
         });
         let managed = trust.load_for_management_at(now).map_err(|error| error.to_string())?;
         if managed.document.rules.iter().any(|existing| existing.same_matcher(&candidate)) {
@@ -281,6 +292,26 @@ mod tests {
         store.remember_rule(&rule).unwrap();
         store.trust_store().reset_at(SystemTime::now()).unwrap();
         assert!(store.load_rules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn saved_reject_always_round_trips_as_a_deny_rule() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let store = trusted_store(&temp, &root);
+        let rule = PermissionRule::new("bash", "rm -rf build", PermissionEffect::Deny)
+            .with_agent("opencode");
+
+        store.remember_rule(&rule).expect("persist reject-always");
+        let loaded = store.load_rules().expect("load saved deny");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].effect, PermissionEffect::Deny);
+        let rules = PermissionRuleset::new(loaded);
+        assert_eq!(
+            rules.evaluate_for(Some("opencode"), &target("bash", "rm -rf build")),
+            PermissionEffect::Deny
+        );
     }
 
     #[test]

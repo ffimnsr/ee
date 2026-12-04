@@ -579,7 +579,10 @@ async fn rules_mode_hides_pending_and_expires_to_deny() {
     assert_eq!(response["result"]["outcome"]["optionId"], "reject_once");
 
     let audit = std::fs::read_to_string(dir.path().join("audit/decisions.jsonl")).expect("audit");
-    assert!(audit.contains("\"actor\":\"timeout\""));
+    assert!(
+        audit.contains("\"actor\":\"rules\""),
+        "rules mode fails fast instead of waiting for an unanswerable timeout: {audit}"
+    );
     assert!(audit.contains("\"mode\":\"rules\""));
 
     harness.host.shutdown().await;

@@ -71,7 +71,9 @@ pub use inbound::{
 pub use manager::FakeTransportFactory;
 pub use manager::{AgentManager, AgentManagerConfig, build_context_pack_with_workspace_recaller};
 pub use mcp_over_acp::{EeProxyMode, EeProxyToolProfile, MCP_OVER_ACP_MAX_FRAME_BYTES};
-pub use permission::PermissionBroker;
+pub use permission::{
+    AcpPermissionContext, AcpPermissionDecider, AcpPermissionDecision, PermissionBroker,
+};
 pub use permission_rules::{
     PermissionEffect, PermissionRule, PermissionRuleError, PermissionRules, PermissionRuleset,
     PermissionSideEffect, PermissionTarget, SAVED_PERMISSIONS_FILE, SavedPermissionStore,

@@ -330,7 +330,15 @@ fn classifier_meta_auto_approves_only_for_builtin_orchestrator_agents() {
             label: None,
             command: String::from("/opt/ee/ee-agent-opencode"),
             args: Vec::new(),
-            env: Default::default(),
+            env: [(
+                String::from("EE_APPROVAL_CLASSIFIER"),
+                crate::config::ConfigSecretValue {
+                    layer: crate::config::ConfigLayerKind::UserXdg,
+                    raw: String::from("auto"),
+                },
+            )]
+            .into_iter()
+            .collect(),
             cwd: None,
             protocol: crate::config::AgentProtocol::V1,
         },

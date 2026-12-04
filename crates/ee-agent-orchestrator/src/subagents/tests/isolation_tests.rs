@@ -37,6 +37,8 @@ fn delegation(root: &std::path::Path, isolation_role: bool) -> DelegationRequest
         model_id: None,
         resume_child_id: None,
         fork_context: false,
+        parent_session_id: String::new(),
+        parent_policy: None,
     }
 }
 

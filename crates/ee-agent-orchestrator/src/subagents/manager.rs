@@ -248,6 +248,8 @@ impl SubagentManager {
             scope: child_scope,
             write_scope: Vec::new(),
             model_id: model.id.clone(),
+            parent_session_id: request.parent_session_id,
+            parent_policy: request.parent_policy,
         };
         let deadline = registration.deadline;
         let targeted_cancel = registration.cancel;
@@ -550,40 +552,49 @@ impl SubagentManager {
             child_config.max_parallel_tools = child_config.max_parallel_tools.min(2);
         }
         let child_budget = Arc::new(Mutex::new(BudgetTracker::new(&child_config)));
-        let child_policy = ToolPolicy {
-            allow_read: request.role.allowed_tool_classes.contains(&SideEffectClass::Read),
-            allow_write: request.role.allowed_tool_classes.contains(&SideEffectClass::Write),
-            allow_execute: request.role.allowed_tool_classes.contains(&SideEffectClass::Execute),
-            allow_delegate: request.role.allowed_tool_classes.contains(&SideEffectClass::Delegate),
-            allow_host_approved_side_effects: !is_rubber_duck,
-            max_delegate_depth: if is_rubber_duck {
-                RUBBER_DUCK_MAX_RECURSION_DEPTH
-            } else {
-                self.config.max_subagent_depth
+        let child_policy = intersection_with_parent(
+            ToolPolicy {
+                allow_read: request.role.allowed_tool_classes.contains(&SideEffectClass::Read),
+                allow_write: request.role.allowed_tool_classes.contains(&SideEffectClass::Write),
+                allow_execute: request
+                    .role
+                    .allowed_tool_classes
+                    .contains(&SideEffectClass::Execute),
+                allow_delegate: request
+                    .role
+                    .allowed_tool_classes
+                    .contains(&SideEffectClass::Delegate),
+                allow_host_approved_side_effects: !is_rubber_duck,
+                max_delegate_depth: if is_rubber_duck {
+                    RUBBER_DUCK_MAX_RECURSION_DEPTH
+                } else {
+                    self.config.max_subagent_depth
+                },
+                max_parallel_delegates: if is_rubber_duck {
+                    0
+                } else {
+                    self.config.max_parallel_subagents
+                },
+                // Destructive subclasses default to denied for children; scope
+                // narrows from the parent's active scope. An isolated child sees
+                // only its worktree root with the parent's glob narrowing.
+                allowed_side_effect_subclasses: Default::default(),
+                owned_terminal_ids: Default::default(),
+                scope: match (&request.scope, &worktree) {
+                    (_, Some(worktree)) => Some(WorkspaceScope::new(
+                        vec![worktree.path().to_path_buf()],
+                        request
+                            .scope
+                            .as_ref()
+                            .map(|scope| scope.allowed_globs.clone())
+                            .unwrap_or_default(),
+                    )),
+                    (scope, None) => scope.clone(),
+                },
+                permission_rules: request.role.permission_rules.clone(),
             },
-            max_parallel_delegates: if is_rubber_duck {
-                0
-            } else {
-                self.config.max_parallel_subagents
-            },
-            // Destructive subclasses default to denied for children; scope
-            // narrows from the parent's active scope. An isolated child sees
-            // only its worktree root with the parent's glob narrowing.
-            allowed_side_effect_subclasses: Default::default(),
-            owned_terminal_ids: Default::default(),
-            scope: match (&request.scope, &worktree) {
-                (_, Some(worktree)) => Some(WorkspaceScope::new(
-                    vec![worktree.path().to_path_buf()],
-                    request
-                        .scope
-                        .as_ref()
-                        .map(|scope| scope.allowed_globs.clone())
-                        .unwrap_or_default(),
-                )),
-                (scope, None) => scope.clone(),
-            },
-            permission_rules: request.role.permission_rules.clone(),
-        };
+            request.parent_policy.as_ref(),
+        );
         // Discovery and dispatch use same exact immutable critic tool set.
         let visible_tool_names = is_rubber_duck.then(|| {
             self.tools
@@ -650,11 +661,16 @@ impl SubagentManager {
         // Subagents stream no updates to the client; their output is the
         // bounded summary carried back in the delegate tool result.
         let (sink_tx, _sink_rx) = mpsc::unbounded_channel();
-        let sink = UpdateSink::new(SessionId::new(SUBAGENT_SESSION), sink_tx);
+        let subagent_session = if request.parent_session_id.trim().is_empty() {
+            SUBAGENT_SESSION.to_string()
+        } else {
+            request.parent_session_id.clone()
+        };
+        let sink = UpdateSink::new(SessionId::new(subagent_session.clone()), sink_tx);
         let outcome = engine
             .run_transcript(
                 &mut transcript,
-                SUBAGENT_SESSION.to_string(),
+                subagent_session,
                 sink,
                 client,
                 cancel,
@@ -865,5 +881,96 @@ impl SubagentManager {
             }
         }
         depth
+    }
+}
+
+/// Narrows a child policy so it can never exceed the parent session policy.
+///
+/// Class gates, destructive subclasses, terminal ownership, and delegation
+/// limits intersect. Parent permission rules travel as deny/ask only: an
+/// `allow` in the parent must not expand the child role's own rules.
+fn intersection_with_parent(mut child: ToolPolicy, parent: Option<&ToolPolicy>) -> ToolPolicy {
+    let Some(parent) = parent else {
+        return child;
+    };
+    child.allow_read &= parent.allow_read;
+    child.allow_write &= parent.allow_write;
+    child.allow_execute &= parent.allow_execute;
+    child.allow_delegate &= parent.allow_delegate;
+    child.allow_host_approved_side_effects &= parent.allow_host_approved_side_effects;
+    child.max_delegate_depth = child.max_delegate_depth.min(parent.max_delegate_depth);
+    child.max_parallel_delegates = child.max_parallel_delegates.min(parent.max_parallel_delegates);
+    child
+        .allowed_side_effect_subclasses
+        .retain(|subclass| parent.allowed_side_effect_subclasses.contains(subclass));
+    child.owned_terminal_ids.retain(|terminal| parent.owned_terminal_ids.contains(terminal));
+    if child.scope.is_none() {
+        child.scope = parent.scope.clone();
+    }
+    let mut rules =
+        child.permission_rules.as_ref().map(|rules| rules.rules().to_vec()).unwrap_or_default();
+    if let Some(parent_rules) = &parent.permission_rules {
+        for rule in parent_rules.rules() {
+            if rule.effect != crate::permission_rules::PermissionEffect::Allow
+                && !rules.contains(rule)
+            {
+                rules.push(rule.clone());
+            }
+        }
+    }
+    child.permission_rules =
+        (!rules.is_empty()).then(|| crate::permission_rules::PermissionRuleset::new(rules));
+    child
+}
+
+#[cfg(test)]
+mod intersection_tests {
+    use super::*;
+
+    #[test]
+    fn child_policy_intersects_parent_gates_and_deny_rules() {
+        use crate::permission_rules::{PermissionEffect, PermissionRule, PermissionRuleset};
+
+        let parent = ToolPolicy {
+            allow_execute: false,
+            max_delegate_depth: 0,
+            permission_rules: Some(PermissionRuleset::new(vec![
+                PermissionRule::new("bash", "*", PermissionEffect::Deny),
+                PermissionRule::new("read_file", "*", PermissionEffect::Allow),
+            ])),
+            ..ToolPolicy::default()
+        };
+        let child = ToolPolicy {
+            allow_read: true,
+            allow_write: true,
+            allow_execute: true,
+            allow_delegate: true,
+            permission_rules: Some(PermissionRuleset::new(vec![PermissionRule::new(
+                "write_file",
+                "*",
+                PermissionEffect::Allow,
+            )])),
+            ..ToolPolicy::default()
+        };
+        let merged = intersection_with_parent(child, Some(&parent));
+        assert!(!merged.allow_execute, "parent execute denial intersects");
+        assert_eq!(merged.max_delegate_depth, 0);
+        let rules = merged.permission_rules.expect("merged rules");
+        assert_eq!(
+            rules.evaluate_for(
+                None,
+                &crate::permission_rules::PermissionTarget {
+                    action: "bash".into(),
+                    resource: "*".into(),
+                    side_effect: crate::permission_rules::PermissionSideEffect::Execute,
+                }
+            ),
+            PermissionEffect::Deny,
+            "parent deny travels to the child"
+        );
+        assert!(
+            rules.rules().iter().all(|rule| rule.action != "read_file"),
+            "parent allow must not expand child authority"
+        );
     }
 }

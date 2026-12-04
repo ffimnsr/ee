@@ -8,6 +8,21 @@ struct ConnectionStores {
     process: Option<AgentProcess>,
     workspace_memory: Arc<WorkspaceMemoryHost>,
     permission_rules: Arc<PermissionRules>,
+    acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
+    read_only_modes: std::collections::BTreeSet<String>,
+}
+
+/// Caller-supplied connection bootstrap shared by the subprocess and fake
+/// transport constructors.
+pub(crate) struct ConnectionBootstrap {
+    pub(crate) agent_id: String,
+    pub(crate) handler: Arc<dyn ClientRequestHandler>,
+    pub(crate) events: mpsc::UnboundedSender<AgentEvent>,
+    pub(crate) options: AgentConnectionOptions,
+    pub(crate) workspace_memory: Arc<WorkspaceMemoryHost>,
+    pub(crate) permission_rules: Arc<PermissionRules>,
+    pub(crate) acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
+    pub(crate) read_only_modes: std::collections::BTreeSet<String>,
 }
 
 impl AgentConnection {
@@ -45,6 +60,8 @@ impl AgentConnection {
                 process: Some(process),
                 workspace_memory: WorkspaceMemoryHost::disabled(),
                 permission_rules: Arc::new(PermissionRules::default()),
+                acp_permission_decider: None,
+                read_only_modes: default_read_only_modes(),
             },
             handler,
             events,
@@ -54,14 +71,19 @@ impl AgentConnection {
     }
 
     pub(crate) async fn connect_with_workspace_memory_and_rules(
-        agent_id: String,
         config: AgentProcessConfig,
-        handler: Arc<dyn ClientRequestHandler>,
-        events: mpsc::UnboundedSender<AgentEvent>,
-        options: AgentConnectionOptions,
-        workspace_memory: Arc<WorkspaceMemoryHost>,
-        permission_rules: Arc<PermissionRules>,
+        bootstrap: ConnectionBootstrap,
     ) -> Result<Self, AgentError> {
+        let ConnectionBootstrap {
+            agent_id,
+            handler,
+            events,
+            options,
+            workspace_memory,
+            permission_rules,
+            acp_permission_decider,
+            read_only_modes,
+        } = bootstrap;
         let mut process = AgentProcess::spawn(&config).await?;
         let stderr = process.take_stderr();
         let stderr_state = process.stderr_state();
@@ -72,7 +94,13 @@ impl AgentConnection {
         );
         Self::start_connection(
             agent_id,
-            ConnectionStores { process: Some(process), workspace_memory, permission_rules },
+            ConnectionStores {
+                process: Some(process),
+                workspace_memory,
+                permission_rules,
+                acp_permission_decider,
+                read_only_modes,
+            },
             handler,
             events,
             options,
@@ -83,7 +111,6 @@ impl AgentConnection {
     /// Connects over an injected transport instead of a subprocess (fake
     /// agent harness; test-utils only).
     #[cfg(feature = "test-utils")]
-    #[allow(clippy::too_many_arguments)]
     pub fn connect_with_transport(
         agent_id: String,
         handler: Arc<dyn ClientRequestHandler>,
@@ -97,6 +124,8 @@ impl AgentConnection {
                 process: None,
                 workspace_memory: WorkspaceMemoryHost::disabled(),
                 permission_rules: Arc::new(PermissionRules::default()),
+                acp_permission_decider: None,
+                read_only_modes: default_read_only_modes(),
             },
             handler,
             events,
@@ -107,17 +136,28 @@ impl AgentConnection {
 
     #[cfg(feature = "test-utils")]
     pub(crate) fn connect_with_transport_and_workspace_memory(
-        agent_id: String,
-        handler: Arc<dyn ClientRequestHandler>,
-        events: mpsc::UnboundedSender<AgentEvent>,
-        options: AgentConnectionOptions,
-        workspace_memory: Arc<WorkspaceMemoryHost>,
-        permission_rules: Arc<PermissionRules>,
+        bootstrap: ConnectionBootstrap,
         transport: impl ee_agent_protocol::ConnectTo<ClientRole> + 'static,
     ) -> Result<Self, AgentError> {
+        let ConnectionBootstrap {
+            agent_id,
+            handler,
+            events,
+            options,
+            workspace_memory,
+            permission_rules,
+            acp_permission_decider,
+            read_only_modes,
+        } = bootstrap;
         Self::start_connection(
             agent_id,
-            ConnectionStores { process: None, workspace_memory, permission_rules },
+            ConnectionStores {
+                process: None,
+                workspace_memory,
+                permission_rules,
+                acp_permission_decider,
+                read_only_modes,
+            },
             handler,
             events,
             options,
@@ -134,7 +174,13 @@ impl AgentConnection {
         options: AgentConnectionOptions,
         transport: impl ee_agent_protocol::ConnectTo<ClientRole> + 'static,
     ) -> Result<Self, AgentError> {
-        let ConnectionStores { process, workspace_memory, permission_rules } = stores;
+        let ConnectionStores {
+            process,
+            workspace_memory,
+            permission_rules,
+            acp_permission_decider,
+            read_only_modes,
+        } = stores;
         let (commands_tx, commands_rx) = mpsc::unbounded_channel();
         let (state_tx, _state_rx) = watch::channel(AgentConnectionState::Starting);
         let (terminate_tx, terminate_rx) = watch::channel(false);
@@ -142,6 +188,7 @@ impl AgentConnection {
         let handler_capabilities = handler.capabilities();
         let broker =
             PermissionBroker::with_rules_for_agent(permission_rules, Some(agent_id.clone()));
+        broker.set_decider(acp_permission_decider);
         let process = Arc::new(Mutex::new(process));
         let threads = Arc::new(Mutex::new(HashMap::new()));
         let mcp = McpOverAcpRegistry::new(
@@ -166,6 +213,7 @@ impl AgentConnection {
             process,
             threads,
             mcp,
+            read_only_modes,
             active_url_elicitations: Mutex::new(HashMap::new()),
             completed_url_elicitations: Mutex::new(HashSet::new()),
             pending_client_requests: Mutex::new(HashMap::new()),

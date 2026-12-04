@@ -42,6 +42,8 @@ fn researcher_request(
         model_id: None,
         resume_child_id,
         fork_context,
+        parent_session_id: String::new(),
+        parent_policy: None,
     }
 }
 

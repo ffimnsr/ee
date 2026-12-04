@@ -121,6 +121,7 @@ fn manager(root: &ScriptedFake, critic: &ScriptedFake) -> (AgentManager, Arc<Rec
         workspace_memory: Default::default(),
         permission_rules: Arc::new(ee_agent_host::PermissionRules::default()),
         fake_transports: BTreeMap::new(),
+        ..AgentManagerConfig::default()
     };
     config.fake_transports.insert("root".into(), Arc::new(root.clone()));
     config.fake_transports.insert("critic".into(), Arc::new(critic.clone()));

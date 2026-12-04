@@ -152,7 +152,7 @@ async fn fixture_delegate_then_answer_produces_stable_event_sequence() {
             },
             // The child runs its own loop over the shared script.
             OrchestratorEvent::TurnStarted {
-                session_id: "subagent".into(),
+                session_id: "test-session".into(),
                 task_id: "task-2".into(),
             },
             budget_event(1, 1, 0, 0, 0),

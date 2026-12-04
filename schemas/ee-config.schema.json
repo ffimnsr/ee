@@ -927,6 +927,20 @@
             "string",
             "null"
           ]
+        },
+        "classifier": {
+          "description": "Optional approval-classifier override: `\"off\"` or `\"auto\"`. Only\nagent servers that expose the classifier capability honor it; a\nrepository layer may only set `off`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "classifier_model": {
+          "description": "Optional classifier model slot (`default`, `rubber_duck`, or a\nregistered model id). Host-global config only.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

@@ -31,6 +31,59 @@ impl AgentOperationKey {
                     &digest[..12]
                 )
             }
+            Self::WriteBatch { writes } => {
+                let bytes: usize = writes.iter().map(|(_, content)| content.len()).sum();
+                let digest = sha256_hex(
+                    writes
+                        .iter()
+                        .flat_map(|(path, content)| {
+                            let mut bytes = path.display().to_string().into_bytes();
+                            bytes.extend_from_slice(content.as_bytes());
+                            bytes
+                        })
+                        .collect::<Vec<_>>()
+                        .as_slice(),
+                );
+                format!(
+                    "write batch {} file(s) · {} bytes · sha256:{}",
+                    writes.len(),
+                    bytes,
+                    &digest[..12]
+                )
+            }
+            Self::Filesystem { operation, source, destination } => {
+                let mut summary = format!("filesystem {}", display_token(operation));
+                if let Some(source) = source {
+                    summary.push(' ');
+                    summary.push_str(&display_token(&source.display().to_string()));
+                }
+                if let Some(destination) = destination {
+                    summary.push_str(" -> ");
+                    summary.push_str(&display_token(&destination.display().to_string()));
+                }
+                summary
+            }
+            Self::Patch { path, edits } => {
+                let digest = sha256_hex(
+                    edits
+                        .iter()
+                        .flat_map(|(old, new)| {
+                            let mut bytes = old.as_bytes().to_vec();
+                            bytes.push(0);
+                            bytes.extend_from_slice(new.as_bytes());
+                            bytes.push(0);
+                            bytes
+                        })
+                        .collect::<Vec<_>>()
+                        .as_slice(),
+                );
+                format!(
+                    "patch {} · {} edit(s) · sha256:{}",
+                    display_token(&path.display().to_string()),
+                    edits.len(),
+                    &digest[..12]
+                )
+            }
             Self::Terminal { executable, argv } => {
                 let mut summary = String::from("terminal ");
                 summary.push_str(&display_token(executable));
@@ -78,9 +131,12 @@ impl AgentPermissionPreview {
     pub(crate) fn transcript_text(&self) -> String {
         match self {
             Self::Verified(summary) => format!("ee verified: {summary}"),
-            Self::Heuristic { class } => format!(
+            Self::Heuristic { class: Some(class) } => format!(
                 "ee check: unverifiable payload · heuristic alignment covers the next matching {}",
-                class.map_or("write or terminal operation", AgentGrantClass::label)
+                class.label()
+            ),
+            Self::Heuristic { class: None } => String::from(
+                "ee check: unverifiable payload · no tool class, so heuristic alignment cannot cover it",
             ),
             Self::Unverifiable => {
                 String::from("ee check: unverifiable payload · bridge approval will still prompt")

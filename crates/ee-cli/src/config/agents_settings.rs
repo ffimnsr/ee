@@ -304,10 +304,39 @@ fn parse_terminal_limits(limits: &TerminalSandboxLimitsToml) -> ee_sandbox::Proc
     }
 }
 
+/// Approval-classifier mode selector (`off` or `auto`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ClassifierMode {
+    #[default]
+    Off,
+    Auto,
+}
+
+impl ClassifierMode {
+    /// Parses the only two enabled values; everything else stays `off`.
+    pub(crate) fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("auto") { Self::Auto } else { Self::Off }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 /// Resolved `[agents.approval]` policy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct AgentApprovalSettings {
     pub alignment: AgentAlignmentMode,
+    /// Typed approval-classifier mode. `None` keeps whatever the agent server
+    /// environment declares; `Some` overrides it for servers that expose the
+    /// classifier capability.
+    pub classifier: Option<ClassifierMode>,
+    /// Typed classifier model slot (`default`, `rubber_duck`, or a registered
+    /// model id). `None` keeps the server environment value.
+    pub classifier_model: Option<String>,
 }
 
 /// Merges one `[agents.approval]` patch.  `heuristic` alignment is
@@ -333,6 +362,30 @@ pub(super) fn merge_agent_approval(
                 "ee: warning: invalid agents.approval.alignment: {error}; keeping {}",
                 settings.alignment.label()
             ),
+        }
+    }
+    if let Some(value) = patch.classifier.as_deref() {
+        let mode = ClassifierMode::parse(value);
+        // A checked-in repository layer may disable the classifier but can
+        // never enable an approval shortcut.
+        if kind.is_host_global() || mode == ClassifierMode::Off {
+            settings.classifier = Some(mode);
+        } else {
+            eprintln!(
+                "ee: warning: {kind} agents.approval.classifier may only disable the classifier; ignoring layer",
+                kind = kind.label()
+            );
+        }
+    }
+    if let Some(value) = patch.classifier_model.as_deref() {
+        if kind.is_host_global() {
+            let value = value.trim();
+            settings.classifier_model = (!value.is_empty()).then(|| value.to_string());
+        } else {
+            eprintln!(
+                "ee: warning: {kind} agents.approval.classifier_model requires host-global config; ignoring layer",
+                kind = kind.label()
+            );
         }
     }
 }
@@ -607,6 +660,8 @@ pub(super) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
         read_only_modes: Some(agents.read_only_modes.iter().cloned().collect()),
         approval: Some(AgentApprovalToml {
             alignment: Some(agents.approval.alignment.label().to_string()),
+            classifier: agents.approval.classifier.map(|mode| mode.label().to_string()),
+            classifier_model: agents.approval.classifier_model.clone(),
         }),
         permissions: agents.permissions.clone(),
         remote_permission_mode: agents.remote_permission_mode.clone(),

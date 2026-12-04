@@ -96,6 +96,10 @@ pub struct RemoteHostConfig {
     pub workspace_memory: WorkspaceMemoryHostConfig,
     /// Declarative permission rules evaluated before any approval round-trip.
     pub permission_rules: Arc<PermissionRules>,
+    /// Optional unified ACP permission policy shared with the editor path.
+    pub acp_permission_decider: Option<Arc<dyn ee_agent_host::AcpPermissionDecider>>,
+    /// Agent modes that never receive implicit write/execution approval.
+    pub read_only_modes: std::collections::BTreeSet<String>,
     /// Remote approval posture.
     pub permission_mode: RemotePermissionMode,
     /// Roots the headless handler may touch without further grants.
@@ -135,6 +139,8 @@ impl Default for RemoteHostConfig {
             ee_proxy_enabled: true,
             workspace_memory: WorkspaceMemoryHostConfig::default(),
             permission_rules: Arc::new(PermissionRules::new(PermissionRuleset::empty())),
+            acp_permission_decider: None,
+            read_only_modes: ["ask", "plan"].into_iter().map(str::to_string).collect(),
             permission_mode: RemotePermissionMode::Ask,
             allowed_roots: Vec::new(),
             secret_values: Vec::new(),
@@ -213,6 +219,8 @@ impl RemoteHostConfig {
             ee_proxy_enabled: self.ee_proxy_enabled,
             workspace_memory: self.workspace_memory.clone(),
             permission_rules,
+            acp_permission_decider: self.acp_permission_decider.clone(),
+            read_only_modes: self.read_only_modes.clone(),
             fake_transports: self.fake_transports.clone(),
         };
         #[cfg(not(feature = "test-utils"))]
@@ -221,6 +229,8 @@ impl RemoteHostConfig {
             ee_proxy_enabled: self.ee_proxy_enabled,
             workspace_memory: self.workspace_memory.clone(),
             permission_rules,
+            acp_permission_decider: self.acp_permission_decider.clone(),
+            read_only_modes: self.read_only_modes.clone(),
             ..AgentManagerConfig::default()
         };
         manager

@@ -41,6 +41,7 @@
 #[cfg(test)]
 pub(super) mod test_hooks;
 
+pub(crate) mod acp_policy;
 mod agent_permissions;
 mod agent_preview;
 mod app_approval;
@@ -48,11 +49,13 @@ mod app_auto_follow;
 mod app_decision;
 mod app_proxy;
 mod app_proxy_ops;
+mod app_safeguard;
 mod app_search;
 mod app_terminal_trust;
 mod app_test_hooks;
 mod app_trust;
 mod app_trust_doc;
+mod app_v2_command;
 mod app_validation;
 mod app_web;
 mod app_write;
@@ -85,7 +88,7 @@ pub(crate) use agent_permissions::{
 };
 #[allow(unused_imports)]
 pub(crate) use agent_preview::AgentPermissionPreview;
-pub(crate) use app_trust::V2CommandPermission;
+pub(crate) use app_v2_command::V2CommandPermission;
 #[allow(unused_imports)]
 pub(crate) use approval::{
     ALWAYS_ALLOW_LABEL, ApprovalChoice, ApprovalPolicy, PreparedWrite, ToolApprovalMode,

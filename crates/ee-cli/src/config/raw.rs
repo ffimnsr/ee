@@ -142,6 +142,13 @@ pub(crate) struct AgentApprovalToml {
     /// Bridge-approval alignment policy: `"exact"` (default),
     /// `"heuristic"`, or `"off"`.
     pub alignment: Option<String>,
+    /// Optional approval-classifier override: `"off"` or `"auto"`. Only
+    /// agent servers that expose the classifier capability honor it; a
+    /// repository layer may only set `off`.
+    pub classifier: Option<String>,
+    /// Optional classifier model slot (`default`, `rubber_duck`, or a
+    /// registered model id). Host-global config only.
+    pub classifier_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]

@@ -88,7 +88,10 @@ impl McpServerToolGrant {
                     "mcp server grants can cover execute only for ee_terminal_create".to_string()
                 );
             }
-            TrustCategory::Network | TrustCategory::Unknown | TrustCategory::Any => {
+            TrustCategory::Network
+            | TrustCategory::Unknown
+            | TrustCategory::Any
+            | TrustCategory::AcpPermission => {
                 return Err(format!(
                     "mcp server grants cannot cover {} tools",
                     self.category.as_str()
@@ -109,7 +112,7 @@ impl McpServerToolGrant {
             | TrustCategory::Delete
             | TrustCategory::Execute
             | TrustCategory::Any => {}
-            TrustCategory::Network | TrustCategory::Unknown => {
+            TrustCategory::Network | TrustCategory::Unknown | TrustCategory::AcpPermission => {
                 return Err(format!(
                     "external mcp grants cannot cover {} tools",
                     self.category.as_str()

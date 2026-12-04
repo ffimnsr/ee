@@ -134,6 +134,9 @@ fn allow_always_is_hidden_until_workspace_is_trusted() {
 fn saved_acp_rule_answers_once_then_revoke_restores_the_prompt() {
     let (mut app, temp, fake) = fake_agents_app(two_always_script());
     pin_workspace(&mut app, &temp);
+    // The fake agent advertises the read-only `ask` mode. This test exercises
+    // saved-rule persistence, so opt every mode into trusted side effects.
+    app.config.agents.read_only_modes.clear();
     app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
     let state = temp.path().join(".ee-test-state");
     app.agents.test_trust_store_base = Some(state.clone());
@@ -214,6 +217,7 @@ fn permissions_list_and_revoke_cover_saved_acp_rules() {
             resource: "cargo test".to_string(),
             identity_version: crate::policy::ACP_PERMISSION_IDENTITY_VERSION,
             legacy: false,
+            pattern: false,
         }))
         .expect("saved ACP rule");
 

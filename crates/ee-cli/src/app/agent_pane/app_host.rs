@@ -107,7 +107,29 @@ impl App {
     pub(crate) fn reload_host_permission_rules(&self) {
         if let Some(host) = &self.agents.host {
             host.manager.set_permission_rules(self.build_host_permission_rules());
+            host.manager.set_acp_permission_decider(self.build_acp_permission_decider());
         }
+    }
+
+    /// Snapshot of the unified ACP permission policy. The host broker consults
+    /// it before any ACP prompt so the preflight and bridge paths share one
+    /// evaluator, safeguard order, precedence, and scope.
+    fn build_acp_permission_decider(&self) -> Option<Arc<dyn ee_agent_host::AcpPermissionDecider>> {
+        let store = self.rules_trust_store()?;
+        let document = store.effective_at(self.trust_clock.now());
+        let primary_root = self.current_workspace_root();
+        let primary_root = std::fs::canonicalize(&primary_root).unwrap_or(primary_root);
+        let inputs = crate::app::agent_bridge::acp_policy::AcpPolicyInputs {
+            workspace: self.primary_workspace_identity(),
+            primary_root,
+            workspace_roots: self.canonical_workspace_roots(),
+            protected_paths: self.protected_state_paths(),
+            home: dirs::home_dir(),
+            trusted: self.workspace_trusted(),
+            document,
+            configured: self.config.agents.permissions.clone().unwrap_or(serde_json::Value::Null),
+        };
+        Some(Arc::new(inputs.build()))
     }
     /// Phase 7 shutdown orchestration, called before the app exits:
     /// cancels running turns, resolves pending approvals/elicitations as
@@ -274,6 +296,8 @@ impl App {
         let servers = self.config.agents.servers.clone();
         let mut config = AgentManagerConfig {
             permission_rules: self.build_host_permission_rules(),
+            acp_permission_decider: self.build_acp_permission_decider(),
+            read_only_modes: self.config.agents.read_only_modes.clone(),
             ..AgentManagerConfig::default()
         };
         // Host-local workspace trust: workspace-layer `secret://` references
@@ -287,14 +311,20 @@ impl App {
         let workspace_trusted = self.workspace_trusted();
         let launches = {
             let store = self.agents.secret_store();
-            crate::agent_launch::resolve_agent_launches(
+            let mut launches = crate::agent_launch::resolve_agent_launches(
                 &servers,
                 &self.config.agents.workspace_servers,
                 workspace_trusted,
                 store,
                 workspace_ref_policy,
                 agent_sandbox.as_ref(),
-            )
+            );
+            crate::agent_launch::apply_approval_classifier_settings(
+                &mut launches,
+                &servers,
+                &self.config.agents.approval,
+            );
+            launches
         };
         for (id, message) in launches.failures {
             eprintln!("ee: warning: agent `{id}` launch aborted: {message}");

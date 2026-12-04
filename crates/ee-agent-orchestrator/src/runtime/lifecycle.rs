@@ -175,10 +175,11 @@ impl OrchestratorRuntime {
             )
             .with_user_agents(user_agents.clone()),
         );
+        let policy = Arc::new(RwLock::new(policy));
         tools
             .lock()
             .expect("tool registry poisoned")
-            .register(Arc::new(DelegateTool::new(manager.clone())))
+            .register(Arc::new(DelegateTool::new(manager.clone(), policy.clone())))
             .expect("registers delegate_task");
         let rubber_duck = Arc::new(
             RubberDuckRunner::with_config(
@@ -206,7 +207,7 @@ impl OrchestratorRuntime {
             todo_plan,
             memory,
             budget,
-            policy: Arc::new(RwLock::new(policy)),
+            policy,
             checkpoints,
             events,
             model_router,
@@ -467,6 +468,8 @@ impl OrchestratorRuntime {
         client: ClientBridge,
         cancel: watch::Receiver<bool>,
     ) -> Result<SubagentResult, OrchestratorError> {
+        let session_id = client.session_id().clone();
+        let parent_policy = self.policy.read().expect("policy poisoned").policy().clone();
         let parent = {
             let mut tasks = self.tasks.lock().expect("task graph poisoned");
             tasks.create_root("user command", &truncate(&prompt, 200))
@@ -483,6 +486,8 @@ impl OrchestratorRuntime {
             model_id,
             resume_child_id: None,
             fork_context: false,
+            parent_session_id: session_id.0.to_string(),
+            parent_policy: Some(parent_policy),
         };
         let result = self.subagents.spawn(request, client, cancel, self.events.clone()).await;
         let status = if result.is_ok() { TaskStatus::Completed } else { TaskStatus::Failed };

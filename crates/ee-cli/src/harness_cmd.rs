@@ -222,10 +222,12 @@ fn start_host(
 ) -> io::Result<(RemoteHost, Arc<ee_agent_remote::HeadlessHandler>, String)> {
     // Isolation boundary: every rollout/improver session runs under the run
     // root, and the candidate `.agents` tree is mounted in its own copied
-    // workspace there. The user's workspace contributes trust/secret policy
-    // only; child sessions are never granted it as an allowed root.
+    // workspace there. The run root comes first so the saved-permission store
+    // and workspace trust lookups bind there, never to the user's real
+    // workspace; the user's workspace is only another allowed root until the
+    // filter below drops it.
     let (mut config, options) = crate::serve_cmd::build_host_inputs(
-        vec![workspace.to_path_buf(), run_root.to_path_buf()],
+        vec![run_root.to_path_buf(), workspace.to_path_buf()],
         Some(RemotePermissionMode::Ask.as_str().to_string()),
         Some(run_root.join("agent-audit.log")),
         Some(run_root.join("agent-sessions")),
@@ -684,7 +686,10 @@ fn spawn_collector(
                     // `respond_acp` instead of passing the raw id.
                     if let Err(error) = host.approvals().respond_acp(
                         request.request_id,
-                        PermissionDecision::AllowAlways,
+                        // One-time allow: the harness run root has its own
+                        // trust document, and an always-allow would still be
+                        // persistent authority for later runs.
+                        PermissionDecision::Allow,
                         None,
                         "harness",
                     ) {

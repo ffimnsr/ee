@@ -222,17 +222,29 @@ impl PermissionRuleset {
     /// every confirm, confirm wins over every allow, regardless of order.
     #[must_use]
     pub fn evaluate_for(&self, agent: Option<&str>, target: &PermissionTarget) -> PermissionEffect {
+        self.evaluate_for_explicit(agent, target).unwrap_or(PermissionEffect::Ask)
+    }
+
+    /// Like [`Self::evaluate_for`], but `None` means no rule matched (as
+    /// opposed to an explicit `ask` rule). Used by policy gates that must keep
+    /// their own default for unmatched tools.
+    #[must_use]
+    pub fn evaluate_for_explicit(
+        &self,
+        agent: Option<&str>,
+        target: &PermissionTarget,
+    ) -> Option<PermissionEffect> {
         let matching = |effect: PermissionEffect| {
             self.rules.iter().any(|rule| rule.effect == effect && rule.matches_for(agent, target))
         };
         if matching(PermissionEffect::Deny) {
-            PermissionEffect::Deny
+            Some(PermissionEffect::Deny)
         } else if matching(PermissionEffect::Ask) {
-            PermissionEffect::Ask
+            Some(PermissionEffect::Ask)
         } else if matching(PermissionEffect::Allow) {
-            PermissionEffect::Allow
+            Some(PermissionEffect::Allow)
         } else {
-            PermissionEffect::Ask
+            None
         }
     }
 
@@ -502,26 +514,21 @@ impl PermissionRules {
     /// denied identity.
     #[must_use]
     pub fn decide_for(&self, agent: Option<&str>, target: &PermissionTarget) -> PermissionEffect {
-        let matching = |effect: PermissionEffect| {
-            self.configured
-                .rules()
-                .iter()
-                .any(|rule| rule.effect == effect && rule.matches_for(agent, target))
-        };
-        if matching(PermissionEffect::Deny) {
-            return PermissionEffect::Deny;
+        self.decide_for_explicit(agent, target).unwrap_or(PermissionEffect::Ask)
+    }
+
+    /// Like [`Self::decide_for`], but `None` means no configured or saved rule
+    /// matched.
+    #[must_use]
+    pub fn decide_for_explicit(
+        &self,
+        agent: Option<&str>,
+        target: &PermissionTarget,
+    ) -> Option<PermissionEffect> {
+        if let Some(effect) = self.configured.evaluate_for_explicit(agent, target) {
+            return Some(effect);
         }
-        if matching(PermissionEffect::Ask) {
-            return PermissionEffect::Ask;
-        }
-        if matching(PermissionEffect::Allow) {
-            return PermissionEffect::Allow;
-        }
-        if self.saved.evaluate_for(agent, target) == PermissionEffect::Allow {
-            PermissionEffect::Allow
-        } else {
-            PermissionEffect::Ask
-        }
+        self.saved.evaluate_for_explicit(agent, target)
     }
 
     /// Remembers an `allow_always` decision as a saved allow rule for every
@@ -549,6 +556,30 @@ impl PermissionRules {
         if let Err(error) = self.persist(&rule) {
             self.saved.rules.pop();
             tracing::warn!(%error, "saved permission was not persisted and is not active");
+        }
+    }
+
+    /// Remembers a `reject_always` decision as a saved deny rule scoped to
+    /// `agent` (or every agent when `None`). The save is best-effort: a failed
+    /// persistence leaves no deny in memory, so the request prompts again
+    /// instead of silently widening authority.
+    pub fn remember_deny_for(&mut self, agent: Option<&str>, target: &PermissionTarget) {
+        let rule = PermissionRule {
+            action: target.action.clone(),
+            resource: target.resource.clone(),
+            effect: PermissionEffect::Deny,
+            agent: agent.map(str::to_string),
+        };
+        self.saved.rules.retain(|existing| {
+            !(existing.action == rule.action
+                && existing.resource == rule.resource
+                && existing.effect == PermissionEffect::Deny
+                && existing.agent == rule.agent)
+        });
+        self.saved.rules.push(rule.clone());
+        if let Err(error) = self.persist(&rule) {
+            self.saved.rules.pop();
+            tracing::warn!(%error, "saved permission deny was not persisted and is not active");
         }
     }
 

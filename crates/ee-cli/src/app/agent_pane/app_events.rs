@@ -420,8 +420,16 @@ impl App {
                     }
                 }
             }
-            // Rules already settled the request; no UI prompt exists to clear.
-            AgentEvent::PermissionAutoResolved { .. } => {}
+            // Rules already settled the request; mirror the decision into the
+            // alignment ledger so the matching bridge operation does not
+            // prompt a second time.
+            AgentEvent::PermissionAutoResolved { session_id, tool_call, option_kind, .. } => {
+                self.record_auto_resolved_permission(
+                    session_id.0.as_ref(),
+                    &tool_call,
+                    option_kind,
+                );
+            }
         }
     }
 

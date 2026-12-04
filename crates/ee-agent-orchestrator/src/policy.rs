@@ -245,6 +245,7 @@ impl PolicyEngine {
         {
             return PolicyDecision::denied("tool is outside exact role allowlist");
         }
+        let mut overlay_allow = false;
         if let Some(rules) = &self.policy.permission_rules {
             // Coarse pass: only `*`-resource rules can be decided without the
             // call arguments. Resource-specific denies are enforced again in
@@ -254,11 +255,23 @@ impl PolicyEngine {
                 resource: "*".to_string(),
                 side_effect: PermissionSideEffect::from_side_effect_class(tool.side_effect_class),
             };
-            if rules.evaluate(&target) == PermissionEffect::Deny {
-                return PolicyDecision::denied(format!(
-                    "agent permission rules deny tool {}",
-                    tool.name
-                ));
+            match rules.evaluate_for_explicit(None, &target) {
+                Some(PermissionEffect::Deny) => {
+                    return PolicyDecision::denied(format!(
+                        "agent permission rules deny tool {}",
+                        tool.name
+                    ));
+                }
+                Some(PermissionEffect::Ask) if !self.host_can_prompt(tool) => {
+                    return PolicyDecision::denied(format!(
+                        "agent permission rules require approval for tool {} but no host prompt path is available",
+                        tool.name
+                    ));
+                }
+                // Allow selects the class into the agent's tool set; the
+                // destructive-subclass and scope gates below still apply.
+                Some(PermissionEffect::Allow) => overlay_allow = true,
+                _ => {}
             }
         }
         // A verified external pin bypasses only the class/subclass gate for
@@ -286,16 +299,24 @@ impl PolicyEngine {
             return PolicyDecision::allowed();
         }
 
-        let decision = match tool.side_effect_class {
-            SideEffectClass::Read => self
-                .allow_or(self.policy.allow_read, "read tools require explicit policy allowance"),
-            SideEffectClass::Write => self
-                .allow_or(self.policy.allow_write, "write tools require explicit policy allowance"),
-            SideEffectClass::Execute => self.allow_or(
-                self.policy.allow_execute,
-                "execute tools require explicit policy allowance",
-            ),
-            SideEffectClass::Delegate => self.check_delegate(context),
+        let decision = if overlay_allow {
+            PolicyDecision::allowed()
+        } else {
+            match tool.side_effect_class {
+                SideEffectClass::Read => self.allow_or(
+                    self.policy.allow_read,
+                    "read tools require explicit policy allowance",
+                ),
+                SideEffectClass::Write => self.allow_or(
+                    self.policy.allow_write,
+                    "write tools require explicit policy allowance",
+                ),
+                SideEffectClass::Execute => self.allow_or(
+                    self.policy.allow_execute,
+                    "execute tools require explicit policy allowance",
+                ),
+                SideEffectClass::Delegate => self.check_delegate(context),
+            }
         };
         if !decision.allow {
             return decision;
@@ -339,11 +360,22 @@ impl PolicyEngine {
                 PermissionSideEffect::from_side_effect_class(tool.side_effect_class),
                 arguments,
             );
-            if rules.evaluate(&target) == PermissionEffect::Deny {
-                return PolicyDecision::denied(format!(
-                    "agent permission rules deny {} for resource {}",
-                    tool.name, target.resource
-                ));
+            match rules.evaluate_for_explicit(None, &target) {
+                Some(PermissionEffect::Deny) => {
+                    return PolicyDecision::denied(format!(
+                        "agent permission rules deny {} for resource {}",
+                        tool.name, target.resource
+                    ));
+                }
+                Some(PermissionEffect::Ask) if !self.host_can_prompt(tool) => {
+                    return PolicyDecision::denied(format!(
+                        "agent permission rules require approval for {} resource {} but no host prompt path is available",
+                        tool.name, target.resource
+                    ));
+                }
+                // A matching allow or host-promptable ask falls through to the
+                // destructive-subclass and workspace-scope safety gates.
+                _ => {}
             }
         }
         if tool.side_effect_subclass == Some(SideEffectSubclass::TerminalKill) {
@@ -394,6 +426,16 @@ impl PolicyEngine {
 
     fn allow_or(&self, allowed: bool, denied_reason: &'static str) -> PolicyDecision {
         if allowed { PolicyDecision::allowed() } else { PolicyDecision::denied(denied_reason) }
+    }
+
+    /// Whether a tool has a host prompt path the orchestrator may fall back to
+    /// for an explicit `ask` rule. Internal (non-host-approved) tools cannot
+    /// prompt, so `ask` fails closed there.
+    fn host_can_prompt(&self, tool: &ToolDefinition) -> bool {
+        self.policy.allow_host_approved_side_effects
+            && tool.host_approval
+            && tool.side_effect_class != SideEffectClass::Delegate
+            && tool.side_effect_subclass != Some(SideEffectSubclass::ExternalNetwork)
     }
 }
 
@@ -620,6 +662,45 @@ mod tests {
                 .allow,
             "executes must never leave the workspace scope"
         );
+    }
+
+    #[test]
+    fn permission_rules_honor_deny_ask_and_allow() {
+        use crate::permission_rules::{PermissionEffect, PermissionRule, PermissionRuleset};
+        let ruleset = PermissionRuleset::new(vec![
+            PermissionRule::new("write_file", "*", PermissionEffect::Ask),
+            PermissionRule::new("execute_file", "*", PermissionEffect::Deny),
+            PermissionRule::new("read_file", "*", PermissionEffect::Allow),
+        ]);
+        let engine = PolicyEngine::new(ToolPolicy {
+            allow_read: false,
+            permission_rules: Some(ruleset),
+            ..ToolPolicy::default()
+        });
+        let context = PolicyContext::default();
+
+        // `deny` rejects a dispatchable class outright.
+        let execute = ToolDefinition::new("execute_file", "runs")
+            .side_effect_class(SideEffectClass::Execute)
+            .host_approval();
+        assert!(!engine.check(&execute, context).allow);
+
+        // `ask` on a host-approved tool falls through to the host prompt.
+        let write = ToolDefinition::new("write_file", "writes")
+            .side_effect_class(SideEffectClass::Write)
+            .host_approval();
+        assert!(engine.check(&write, context).allow);
+        let internal_write =
+            ToolDefinition::new("write_file", "writes").side_effect_class(SideEffectClass::Write);
+        assert!(
+            !engine.check(&internal_write, context).allow,
+            "ask fails closed without a host prompt path"
+        );
+
+        // `allow` permits even when the class default is denied.
+        let read =
+            ToolDefinition::new("read_file", "reads").side_effect_class(SideEffectClass::Read);
+        assert!(engine.check(&read, context).allow);
     }
 
     #[test]

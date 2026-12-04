@@ -527,9 +527,19 @@ impl EditorSettings {
         if let Some(permissions) = &patch.permissions {
             // Host-global config owns the full ruleset. Repository layers may
             // only add deny rules: allowing or asking from a checked-in file
-            // would let the repository widen external-agent authority.
-            if kind.is_host_global() || permissions_are_deny_only(permissions) {
+            // would let the repository widen external-agent authority. Deny
+            // rules merge on top of host-global rules instead of replacing
+            // them, so a repo can never silently drop a host deny or allow.
+            if kind.is_host_global() {
                 self.agents.permissions = Some(permissions.clone());
+            } else if permissions_are_deny_only(permissions) {
+                match merge_permission_layers(self.agents.permissions.as_ref(), permissions) {
+                    Ok(merged) => self.agents.permissions = Some(merged),
+                    Err(error) => eprintln!(
+                        "ee: warning: {kind} agents.permissions could not be merged: {error}; keeping host-global rules",
+                        kind = kind.label()
+                    ),
+                }
             } else {
                 eprintln!(
                     "ee: warning: {kind} agents.permissions may only deny; ignoring layer",
@@ -676,6 +686,74 @@ impl EditorSettings {
             }
         }
     }
+}
+
+/// Merges a deny-only repository permission layer onto the accumulated
+/// host-global ruleset. Every accepted shape is normalized to the explicit
+/// `[{ action, resource, effect }]` array form so host allows/asks survive and
+/// the new deny rules still win at evaluation time.
+fn merge_permission_layers(existing: Option<&Value>, deny_only: &Value) -> Result<Value, String> {
+    let mut entries = Vec::new();
+    if let Some(existing) = existing {
+        normalize_permission_value(existing, &mut entries)?;
+    }
+    normalize_permission_value(deny_only, &mut entries)?;
+    Ok(Value::Array(entries))
+}
+
+fn normalize_permission_value(value: &Value, entries: &mut Vec<Value>) -> Result<(), String> {
+    match value {
+        Value::String(effect) => {
+            entries.push(permission_entry("*", "*", effect));
+            Ok(())
+        }
+        Value::Object(map) => {
+            for (action, entry) in map {
+                match entry {
+                    Value::String(effect) => entries.push(permission_entry(action, "*", effect)),
+                    Value::Object(resources) => {
+                        for (resource, effect) in resources {
+                            let effect = effect.as_str().ok_or_else(|| {
+                                format!(
+                                    "permission rule {action:?}.{resource:?} must be a string effect"
+                                )
+                            })?;
+                            entries.push(permission_entry(action, resource, effect));
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "permission rule {action:?} must be an effect string or a resource table"
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let object = item
+                    .as_object()
+                    .ok_or_else(|| format!("permission rule {index} must be a table"))?;
+                let action = object
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("permission rule {index} needs an action"))?;
+                let resource = object.get("resource").and_then(Value::as_str).unwrap_or("*");
+                let effect = object
+                    .get("effect")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("permission rule {index} needs an effect"))?;
+                entries.push(permission_entry(action, resource, effect));
+            }
+            Ok(())
+        }
+        _ => Err(String::from("permission rules must be an effect string, table, or array")),
+    }
+}
+
+fn permission_entry(action: &str, resource: &str, effect: &str) -> Value {
+    serde_json::json!({ "action": action, "resource": resource, "effect": effect })
 }
 
 /// Whether a raw `[agents.permissions]` value contains only deny effects.

@@ -596,6 +596,7 @@ mod tests {
                 resource: "cargo test".to_string(),
                 identity_version: ACP_PERMISSION_IDENTITY_VERSION,
                 legacy: false,
+                pattern: false,
             }))
             .expect("saved ACP rule");
 

@@ -20,6 +20,42 @@ use tokio::sync::oneshot;
 use crate::events::{PermissionCommand, PermissionRequestId, PermissionRequestInfo};
 use crate::permission_rules::{PermissionEffect, PermissionRules, PermissionTarget};
 
+/// Verdict of an injected ACP permission policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpPermissionDecision {
+    /// Auto-answer with an allow option.
+    Allow,
+    /// Auto-answer with a reject option (cancelled when none exists).
+    Deny,
+    /// Keep the explicit approval path.
+    Ask,
+}
+
+/// One ACP permission request presented to an injected policy.
+#[derive(Debug, Clone, Copy)]
+pub struct AcpPermissionContext<'a> {
+    /// Session the request belongs to; `None` only in rule-engine tests.
+    pub session_id: Option<&'a SessionId>,
+    /// Agent id owning the connection.
+    pub agent: Option<&'a str>,
+    /// Raw ACP tool call carrying the proposed operation.
+    pub tool_call: &'a ToolCallUpdate,
+    /// Whether the session's active mode permits implicit side effects. A
+    /// policy must not auto-allow writes or execution when this is false.
+    pub side_effects_allowed: bool,
+}
+
+/// Injected ACP permission policy.
+///
+/// The editor implements this on top of the unified trust evaluator so the
+/// ACP preflight and the host bridge cannot disagree about safeguards, rule
+/// precedence, or workspace and agent scope. Implementations never perform
+/// side effects and never mutate approval state.
+pub trait AcpPermissionDecider: Send + Sync + std::fmt::Debug {
+    /// Evaluates one permission request without prompting the user.
+    fn decide(&self, context: &AcpPermissionContext<'_>) -> AcpPermissionDecision;
+}
+
 /// Outcome channel for one pending permission request.
 pub(crate) type PermissionResponse = oneshot::Sender<RequestPermissionOutcome>;
 
@@ -45,6 +81,7 @@ struct BrokerState {
 pub struct PermissionBroker {
     state: Arc<Mutex<BrokerState>>,
     rules: Arc<Mutex<Arc<PermissionRules>>>,
+    decider: Arc<Mutex<Option<Arc<dyn AcpPermissionDecider>>>>,
     agent: Option<String>,
 }
 
@@ -66,7 +103,18 @@ impl PermissionBroker {
     /// are keyed per agent and only that agent's saved rules apply.
     #[must_use]
     pub fn with_rules_for_agent(rules: Arc<PermissionRules>, agent: Option<String>) -> Self {
-        Self { state: Arc::default(), rules: Arc::new(Mutex::new(rules)), agent }
+        Self {
+            state: Arc::default(),
+            rules: Arc::new(Mutex::new(rules)),
+            decider: Arc::default(),
+            agent,
+        }
+    }
+
+    /// Replaces the injected unified ACP policy. `None` restores the
+    /// declarative wildcard ruleset.
+    pub fn set_decider(&self, decider: Option<Arc<dyn AcpPermissionDecider>>) {
+        *self.decider.lock().expect("permission decider poisoned") = decider;
     }
 
     /// Replaces the active ruleset. Safe to call while requests are pending;
@@ -89,22 +137,38 @@ impl PermissionBroker {
         tool_call: &ToolCallUpdate,
         options: &[PermissionOption],
     ) -> Option<RequestPermissionOutcome> {
+        self.preflight_with_context(None, tool_call, options, true)
+    }
+
+    /// Evaluates the injected unified policy (or the declarative ruleset) for
+    /// one session. `side_effects_allowed = false` keeps writes and execution
+    /// on the explicit approval path even when a rule would allow them; an
+    /// explicit deny still wins.
+    pub fn preflight_with_context(
+        &self,
+        session_id: Option<&SessionId>,
+        tool_call: &ToolCallUpdate,
+        options: &[PermissionOption],
+        side_effects_allowed: bool,
+    ) -> Option<RequestPermissionOutcome> {
         let target = PermissionTarget::from_tool_call(tool_call);
-        let rules = self.rules.lock().expect("permission rules poisoned").clone();
-        match rules.decide_for(self.agent.as_deref(), &target) {
-            PermissionEffect::Allow => select_option(
-                options,
-                &[PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways],
-            ),
-            // A deny with no reject option still fails closed as cancelled;
-            // never fabricate an option id the agent did not offer.
-            PermissionEffect::Deny => select_option(
-                options,
-                &[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways],
-            )
-            .or(Some(RequestPermissionOutcome::Cancelled)),
-            PermissionEffect::Ask => None,
+        let decider = self.decider.lock().expect("permission decider poisoned").clone();
+        if let Some(decider) = decider {
+            let decision = decider.decide(&AcpPermissionContext {
+                session_id,
+                agent: self.agent.as_deref(),
+                tool_call,
+                side_effects_allowed,
+            });
+            return decision_outcome(decision, &target, options, side_effects_allowed);
         }
+        let rules = self.rules.lock().expect("permission rules poisoned").clone();
+        let decision = match rules.decide_for(self.agent.as_deref(), &target) {
+            PermissionEffect::Allow => AcpPermissionDecision::Allow,
+            PermissionEffect::Deny => AcpPermissionDecision::Deny,
+            PermissionEffect::Ask => AcpPermissionDecision::Ask,
+        };
+        decision_outcome(decision, &target, options, side_effects_allowed)
     }
 
     /// Registers a pending permission request and returns its id, a
@@ -170,6 +234,12 @@ impl PermissionBroker {
         {
             let mut rules = self.rules.lock().expect("permission rules poisoned");
             Arc::make_mut(&mut *rules).remember_allow_for(self.agent.as_deref(), &pending.target);
+        }
+        if selected_option_kind(&outcome, &pending.options)
+            == Some(PermissionOptionKind::RejectAlways)
+        {
+            let mut rules = self.rules.lock().expect("permission rules poisoned");
+            Arc::make_mut(&mut *rules).remember_deny_for(self.agent.as_deref(), &pending.target);
         }
         pending.respond.send(outcome).is_ok()
     }
@@ -241,7 +311,40 @@ fn select_option(
     })
 }
 
-fn selected_option_kind(
+fn decision_outcome(
+    decision: AcpPermissionDecision,
+    target: &PermissionTarget,
+    options: &[PermissionOption],
+    side_effects_allowed: bool,
+) -> Option<RequestPermissionOutcome> {
+    match decision {
+        // A read-only (or unclassified) session never auto-approves a write or
+        // execution request; explicit denies still settle below.
+        AcpPermissionDecision::Allow
+            if !side_effects_allowed
+                && !matches!(
+                    target.side_effect,
+                    crate::permission_rules::PermissionSideEffect::Read
+                ) =>
+        {
+            None
+        }
+        AcpPermissionDecision::Allow => select_option(
+            options,
+            &[PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways],
+        ),
+        // A deny with no reject option still fails closed as cancelled;
+        // never fabricate an option id the agent did not offer.
+        AcpPermissionDecision::Deny => select_option(
+            options,
+            &[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways],
+        )
+        .or(Some(RequestPermissionOutcome::Cancelled)),
+        AcpPermissionDecision::Ask => None,
+    }
+}
+
+pub(crate) fn selected_option_kind(
     outcome: &RequestPermissionOutcome,
     options: &[PermissionOption],
 ) -> Option<PermissionOptionKind> {
@@ -266,6 +369,33 @@ mod tests {
 
     fn option() -> PermissionOption {
         PermissionOption::new("allow_once", "Allow once", PermissionOptionKind::AllowOnce)
+    }
+
+    #[test]
+    fn read_only_mode_keeps_auto_allowed_side_effects_on_the_prompt_path() {
+        let rules = PermissionRuleset::new(vec![PermissionRule::new(
+            "*",
+            "*",
+            crate::permission_rules::PermissionEffect::Allow,
+        )]);
+        let broker = PermissionBroker::with_rules(Arc::new(PermissionRules::new(rules)));
+        let tool_call: ToolCallUpdate = serde_json::from_value(serde_json::json!({
+            "toolCallId": "call_1",
+            "title": "Run",
+            "name": "bash",
+            "kind": "execute",
+            "rawInput": { "command": "cargo test" }
+        }))
+        .expect("tool call");
+        let session = SessionId::new("s1");
+        assert!(
+            broker.preflight_with_context(Some(&session), &tool_call, &[option()], false).is_none(),
+            "a read-only mode must not auto-approve execution"
+        );
+        assert!(
+            broker.preflight_with_context(Some(&session), &tool_call, &[option()], true).is_some(),
+            "a writable mode keeps the allow rule effective"
+        );
     }
 
     #[test]

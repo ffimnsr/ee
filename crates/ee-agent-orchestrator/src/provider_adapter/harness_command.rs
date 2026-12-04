@@ -84,6 +84,14 @@ pub(super) async fn handle_harness_command(
                 "`/harness` needs a completed task in this session; run the task first",
             ))
         })?;
+    // `/harness` spawns an `ee` child process, so it is an execute side
+    // effect. Route it through the same session policy before any process is
+    // created; a read-only session never shells out.
+    if !ctx.runtime.policy().policy().allow_execute {
+        return Err(ProviderError::InvalidRequest(String::from(
+            "`/harness` requires execute tools; the active session policy denies them",
+        )));
+    }
     let domain = super::reflect_command::resolve_domain(None, ctx.workspace)?;
     let executable = resolve_ee_executable().map_err(ProviderError::BackendFailure)?;
     let argv = child_args(&executable, &args, ctx.workspace, &task, &domain);

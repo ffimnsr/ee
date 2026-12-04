@@ -186,6 +186,10 @@ pub enum AgentEvent {
         session_id: SessionId,
         tool_call: ToolCallUpdate,
         outcome: RequestPermissionOutcome,
+        /// Option kind the policy selected, when it selected one. Used by the
+        /// editor to reuse the automatic decision for the matching bridge
+        /// operation instead of prompting again.
+        option_kind: Option<ee_agent_protocol::PermissionOptionKind>,
     },
     /// A permission decision was recorded (from the user or cancellation).
     PermissionResolved {

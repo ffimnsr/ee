@@ -185,10 +185,42 @@ fn repository_permissions_cannot_grant_allow() {
         "repository allow/ask rules are ignored"
     );
 
-    // Deny-only repository rules are accepted.
+    // Deny-only repository rules merge on top of the host-global ruleset
+    // instead of wiping it; deny wins at evaluation time.
     let deny: EeToml = toml::from_str("[agents.permissions]\nbash = \"deny\"\n").unwrap();
     settings.merge_toml(&deny, ConfigLayerKind::Ancestor);
-    assert_eq!(settings.agents.permissions, Some(serde_json::json!({ "bash": "deny" })));
+    assert_eq!(
+        settings.agents.permissions,
+        Some(serde_json::json!([
+            { "action": "bash", "resource": "*", "effect": "allow" },
+            { "action": "bash", "resource": "*", "effect": "deny" }
+        ])),
+        "repository deny rules are appended to host-global rules"
+    );
+}
+
+#[test]
+fn typed_approval_classifier_is_host_global_and_repository_can_only_disable() {
+    let raw: EeToml = toml::from_str(
+        "[agents.approval]\nclassifier = \"auto\"\nclassifier_model = \"rubber_duck\"\n",
+    )
+    .unwrap();
+    let mut settings = EditorSettings::default();
+    settings.merge_toml(&raw, ConfigLayerKind::UserXdg);
+    assert_eq!(settings.agents.approval.classifier, Some(crate::config::ClassifierMode::Auto));
+    assert_eq!(settings.agents.approval.classifier_model.as_deref(), Some("rubber_duck"));
+
+    let repo: EeToml = toml::from_str("[agents.approval]\nclassifier = \"auto\"\n").unwrap();
+    settings.merge_toml(&repo, ConfigLayerKind::Ancestor);
+    assert_eq!(
+        settings.agents.approval.classifier,
+        Some(crate::config::ClassifierMode::Auto),
+        "a repository layer cannot enable or re-enable the classifier"
+    );
+
+    let disable: EeToml = toml::from_str("[agents.approval]\nclassifier = \"off\"\n").unwrap();
+    settings.merge_toml(&disable, ConfigLayerKind::Ancestor);
+    assert_eq!(settings.agents.approval.classifier, Some(crate::config::ClassifierMode::Off));
 }
 
 #[test]

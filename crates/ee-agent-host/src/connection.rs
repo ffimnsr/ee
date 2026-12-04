@@ -20,7 +20,7 @@
 //! request correlation, and response routing; this module only adapts it to
 //! a tokio subprocess and the host lifecycle.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -175,11 +175,21 @@ pub(crate) enum ConnectionCommand {
     Close,
 }
 
+/// Default read-only mode ids (`agents.read_only_modes` defaults).
+pub(crate) fn default_read_only_modes() -> BTreeSet<String> {
+    [ee_agent_protocol::ASK_MODE_ID, ee_agent_protocol::PLAN_MODE_ID]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
 pub(crate) struct AgentConnectionInner {
     pub agent_id: String,
     pub state: watch::Sender<AgentConnectionState>,
     pub commands: mpsc::UnboundedSender<ConnectionCommand>,
     pub broker: PermissionBroker,
+    /// Read-only agent mode ids used by the ACP preflight side-effect gate.
+    pub read_only_modes: BTreeSet<String>,
     pub events: mpsc::UnboundedSender<AgentEvent>,
     pub handler: Arc<dyn ClientRequestHandler>,
     pub handler_capabilities: HandlerCapabilities,
@@ -218,6 +228,24 @@ impl AgentConnectionInner {
             AgentConnectionState::Ready { agent_capabilities, .. }
                 if agent_capabilities.mcp_capabilities.acp
         )
+    }
+
+    /// Whether the active mode of `session_id` permits implicit side effects.
+    /// A missing session or mode follows the shared vocabulary's
+    /// `NotAdvertised` rule (the agent backend already decides), but a
+    /// read-only or unclassified advertised id blocks auto-approval.
+    pub(crate) fn session_permits_side_effects(&self, session_id: &SessionId) -> bool {
+        let mode = self
+            .threads
+            .lock()
+            .expect("threads poisoned")
+            .get(session_id)
+            .and_then(|thread| {
+                thread.state.lock().expect("session state poisoned").current_mode.clone()
+            })
+            .map(|mode| mode.0.to_string());
+        ee_agent_protocol::classify_mode(mode.as_deref(), &self.read_only_modes)
+            .permits_trusted_side_effects()
     }
 
     /// Notifies all session threads and the broker that the connection is
@@ -328,6 +356,7 @@ impl std::fmt::Debug for AgentConnection {
 }
 
 mod connect;
+pub(crate) use connect::ConnectionBootstrap;
 mod driver;
 mod inbound_dispatch;
 mod introspect;

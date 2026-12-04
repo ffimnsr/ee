@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use ee_agent_host::AgentProcessConfig;
 use ee_sandbox::{NetworkAccess, SandboxSpec};
 
-use crate::config::{AgentProcessSandboxSettings, AgentServerSettings};
+use crate::config::{AgentApprovalSettings, AgentProcessSandboxSettings, AgentServerSettings};
 use crate::secrets::SecretStore;
 use crate::secrets::resolve::{WorkspaceRefPolicy, agent_env_has_references, resolve_agent_env};
 
@@ -133,6 +133,40 @@ pub(crate) fn resolve_agent_launches(
     resolved
 }
 
+/// Applies typed `[agents.approval]` classifier settings to resolved launches.
+///
+/// Only servers that already declare the classifier environment knob (the
+/// built-in orchestrator manifests do) are touched; ee never arms a
+/// third-party agent it was not explicitly configured for. The typed value
+/// overrides the raw config env so one host-global setting drives every
+/// capable server.
+pub(crate) fn apply_approval_classifier_settings(
+    resolved: &mut ResolvedAgentLaunches,
+    servers: &BTreeMap<String, AgentServerSettings>,
+    approval: &AgentApprovalSettings,
+) {
+    for (id, process) in &mut resolved.agents {
+        let Some(server) = servers.get(id) else {
+            continue;
+        };
+        if !server.env.contains_key(crate::effective_authority::APPROVAL_CLASSIFIER_ENV) {
+            continue;
+        }
+        if let Some(mode) = approval.classifier {
+            process.env.insert(
+                crate::effective_authority::APPROVAL_CLASSIFIER_ENV.to_string(),
+                mode.label().to_string(),
+            );
+        }
+        if let Some(model) = &approval.classifier_model {
+            process.env.insert(
+                crate::effective_authority::APPROVAL_CLASSIFIER_MODEL_ENV.to_string(),
+                model.clone(),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::config::ConfigLayerKind;
@@ -149,6 +183,49 @@ mod tests {
             cwd: None,
             protocol: crate::config::AgentProtocol::V1,
         }
+    }
+
+    #[test]
+    fn typed_classifier_overrides_declared_server_env_only() {
+        let mut declared = BTreeMap::new();
+        declared.insert(
+            "EE_APPROVAL_CLASSIFIER".to_string(),
+            ConfigSecretValue { layer: ConfigLayerKind::UserXdg, raw: String::from("off") },
+        );
+        let servers = BTreeMap::from([
+            (String::from("capable"), server(declared)),
+            (String::from("plain"), server(BTreeMap::new())),
+        ]);
+        let mut resolved = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            true,
+            None,
+            WorkspaceRefPolicy::Deny,
+            None,
+        );
+        let approval = crate::config::AgentApprovalSettings {
+            classifier: Some(crate::config::ClassifierMode::Auto),
+            classifier_model: Some(String::from("rubber_duck")),
+            ..crate::config::AgentApprovalSettings::default()
+        };
+        apply_approval_classifier_settings(&mut resolved, &servers, &approval);
+
+        let capable = resolved.agents.get("capable").expect("capable launch");
+        assert_eq!(
+            capable.env.get("EE_APPROVAL_CLASSIFIER"),
+            Some(&String::from("auto")),
+            "typed mode overrides the declared env"
+        );
+        assert_eq!(
+            capable.env.get("EE_APPROVAL_CLASSIFIER_MODEL"),
+            Some(&String::from("rubber_duck"))
+        );
+        let plain = resolved.agents.get("plain").expect("plain launch");
+        assert!(
+            !plain.env.contains_key("EE_APPROVAL_CLASSIFIER"),
+            "ee never arms a server that did not declare the capability"
+        );
     }
 
     #[test]

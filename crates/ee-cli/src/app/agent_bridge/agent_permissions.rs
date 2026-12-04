@@ -17,18 +17,20 @@
 //! ee-validated operation record no grant; `*_once` grants are single-use and
 //! expire; `*_always` grants last for the session; grants never cross
 //! sessions, and mandatory-confirm rules, safeguards, deny rules, unknown
-//! operations, write batches, shell command text, and non-matching requests
-//! always keep the explicit prompt.
+//! operations, mismatched batches, shell command text, and non-matching
+//! requests always keep the explicit prompt.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use ee_agent_protocol::{PermissionOptionKind, ToolCallUpdate, ToolKind};
+use ee_agent_protocol::{
+    CreateTerminalRequest, PermissionOptionKind, SessionId, ToolCallUpdate, ToolKind,
+};
 
 use super::super::*;
 
 use crate::config::AgentAlignmentMode;
-use crate::policy::{DecisionReason, TrustDecision, TrustOperation, validate_command_tokens};
+use crate::policy::{DecisionReason, TrustDecision, TrustOperation};
 
 use super::approval::{ApprovalChoice, ApprovalKind};
 use super::prompt::ApprovalPrompt;
@@ -45,13 +47,20 @@ const MAX_GRANTS: usize = 64;
 /// ee-validated identity of one agent-proposed operation.
 ///
 /// Matching is exact on both sides: full content for writes (a different
-/// payload at the same path never aligns) and structured argv for terminals.
+/// payload at the same path never aligns), structured argv for terminals, and
+/// the ordered edit list for patches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AgentOperationKey {
     /// Full-file write: canonical in-workspace path plus exact content.
     Write { path: PathBuf, content: String },
+    /// Multi-file write: canonical paths plus exact content per file.
+    WriteBatch { writes: Vec<(PathBuf, String)> },
     /// Structured terminal invocation: executable plus argv tokens.
     Terminal { executable: String, argv: Vec<String> },
+    /// Structured filesystem mutation: canonical paths and operation name.
+    Filesystem { operation: String, source: Option<PathBuf>, destination: Option<PathBuf> },
+    /// Literal patch: canonical path plus the ordered edit list.
+    Patch { path: PathBuf, edits: Vec<(String, String)> },
 }
 
 /// One alignment decision recorded from the agent's own permission prompt.
@@ -85,14 +94,18 @@ impl AgentOperationKey {
     #[must_use]
     pub(crate) fn class(&self) -> AgentGrantClass {
         match self {
-            Self::Write { .. } => AgentGrantClass::Write,
+            Self::Write { .. }
+            | Self::WriteBatch { .. }
+            | Self::Filesystem { .. }
+            | Self::Patch { .. } => AgentGrantClass::Write,
             Self::Terminal { .. } => AgentGrantClass::Terminal,
         }
     }
 }
 
 /// Coarse class of an agent-proposed operation from the ACP tool kind.
-/// `None` means the class is unknown; a heuristic grant then covers any class.
+/// `None` means the class is unknown; such payloads only produce a
+/// counting-only candidate, never a session-wide grant.
 #[must_use]
 fn class_from_tool_kind(kind: Option<ToolKind>) -> Option<AgentGrantClass> {
     match kind? {
@@ -106,7 +119,7 @@ fn class_from_tool_kind(kind: Option<ToolKind>) -> Option<AgentGrantClass> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum GrantKey {
     Exact(AgentOperationKey),
-    /// `None` matches any class (the payload gave no tool kind).
+    /// `None` is a counting-only candidate (the payload gave no tool kind).
     Heuristic {
         class: Option<AgentGrantClass>,
     },
@@ -202,6 +215,11 @@ impl AgentPermissionLedger {
         candidate: bool,
         now: SystemTime,
     ) {
+        // A class-less decision has no ee-validated operation class. It may
+        // only be counted; it must never become a session-wide wildcard grant.
+        if class.is_none() && !candidate {
+            return;
+        }
         self.prune(now);
         let key = GrantKey::Heuristic { class };
         self.grants.retain(|grant| {
@@ -248,8 +266,8 @@ impl AgentPermissionLedger {
     }
 
     /// Matches one heuristic grant (or candidate) by class: a class-less
-    /// grant covers any operation.  Candidates and single-use grants are
-    /// consumed on first match; session grants stay.
+    /// entry is a counting-only candidate.  Candidates and single-use grants
+    /// are consumed on first match; session grants stay.
     pub(crate) fn take_matching_heuristic(
         &mut self,
         session_id: &str,
@@ -330,6 +348,8 @@ impl AgentPermissionLedger {
 /// Whether one heuristic key covers the requested operation class.
 fn heuristic_grant_covers(key: &GrantKey, class: AgentGrantClass) -> bool {
     match key {
+        // Real grants are always class-scoped; a class-less entry is a
+        // counting-only candidate and matches solely for dry-run counts.
         GrantKey::Heuristic { class: granted } => granted.is_none_or(|granted| granted == class),
         GrantKey::Exact(_) => false,
     }
@@ -343,47 +363,121 @@ pub(super) enum AgentPermissionAlignment {
     Deny,
 }
 
-/// Strict tokenizer for agent-proposed command text.
+/// Terminal request from an agent permission payload (`rawInput`).
 ///
-/// Only plain argv text may align: shell syntax, quoting, or control
-/// characters mean the executed command can differ from the payload text, so
-/// no grant is recorded and the bridge keeps its own prompt.
-fn tokenize_command_text(text: &str) -> Option<Vec<String>> {
-    let tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
-    if tokens.is_empty() {
-        return None;
-    }
-    if tokens.iter().any(|token| {
-        token.chars().any(|c| c.is_control() || c == '\u{0}' || ";&|()<>$`'\"\\".contains(c))
-    }) {
-        return None;
-    }
-    Some(tokens)
-}
-
-/// Terminal operation key from an agent permission payload (`rawInput`).
-///
-/// Accepts a plain command string or an argv array; both are validated with
-/// the same rules used for real terminal requests.
-fn terminal_key_from_raw_input(raw_input: &serde_json::Value) -> Option<AgentOperationKey> {
+/// Accepts a plain command string or an argv array; both are then validated
+/// with `terminal_trust_invocation`, the same helper the bridge prompt uses,
+/// so `cd <workspace-dir> && <simple command>` and other safe compound shapes
+/// produce one shared identity.
+fn terminal_request_from_raw_input(raw_input: &serde_json::Value) -> Option<CreateTerminalRequest> {
     let command = raw_input.get("command")?;
-    let tokens = match command {
-        serde_json::Value::String(text) => tokenize_command_text(text)?,
+    let cwd = raw_input.get("cwd").and_then(serde_json::Value::as_str).map(PathBuf::from);
+    let request = match command {
+        serde_json::Value::String(text) => {
+            CreateTerminalRequest::new(SessionId::new("permission"), text.clone())
+        }
         serde_json::Value::Array(items) => {
-            let tokens: Vec<String> = items
+            let mut tokens = items
                 .iter()
                 .map(|item| item.as_str().map(str::to_string))
-                .collect::<Option<_>>()?;
+                .collect::<Option<Vec<_>>>()?;
             if tokens.is_empty() {
                 return None;
             }
-            tokens
+            let executable = tokens.remove(0);
+            CreateTerminalRequest::new(SessionId::new("permission"), executable).args(tokens)
         }
         _ => return None,
     };
-    let (executable, argv) = tokens.split_first()?;
-    validate_command_tokens(executable, argv).ok()?;
-    Some(AgentOperationKey::Terminal { executable: executable.clone(), argv: argv.to_vec() })
+    Some(match cwd {
+        Some(cwd) => request.cwd(Some(cwd)),
+        None => request,
+    })
+}
+
+/// Keys recorded for an applied patch permission. Both forms are safe: the
+/// later `fs/write_text_file` bridge request carries the derived final
+/// content (`Write`), while an `ee_apply_patch` bridge request carries the
+/// same ordered edits (`Patch`). Recording both prevents a second prompt on
+/// either route.
+fn patch_permission_keys(
+    path: PathBuf,
+    final_content: Option<String>,
+    edits: Vec<(String, String)>,
+) -> Vec<AgentOperationKey> {
+    let mut keys = Vec::with_capacity(2);
+    if let Some(content) = final_content {
+        keys.push(AgentOperationKey::Write { path: path.clone(), content });
+    }
+    keys.push(AgentOperationKey::Patch { path, edits });
+    keys
+}
+
+/// Literal patch identity from an agent payload: canonical path plus ordered
+/// `old`/`new` text edits.
+fn patch_edits_from_raw_input(
+    raw_input: &serde_json::Value,
+) -> Option<(PathBuf, Vec<(String, String)>)> {
+    let path = ["file_path", "filePath", "path"]
+        .iter()
+        .find_map(|key| raw_input.get(*key).and_then(|value| value.as_str()))
+        .map(PathBuf::from)?;
+    let edits = raw_input.get("edits")?;
+    let items = edits.as_array()?;
+    let mut parsed = Vec::with_capacity(items.len());
+    for item in items {
+        let old = ["old_text", "oldText", "old_string", "oldString"]
+            .iter()
+            .find_map(|key| item.get(*key).and_then(|value| value.as_str()))?;
+        let new = ["new_text", "newText", "new_string", "newString"]
+            .iter()
+            .find_map(|key| item.get(*key).and_then(|value| value.as_str()))?;
+        parsed.push((old.to_string(), new.to_string()));
+    }
+    Some((path, parsed))
+}
+
+fn filesystem_parts_from_raw_input(
+    raw_input: &serde_json::Value,
+) -> Option<(String, Option<PathBuf>, Option<PathBuf>)> {
+    let operation = raw_input.get("operation")?.as_str()?.to_string();
+    let operation = normalize_filesystem_operation(&operation);
+    let source = ["source_path", "source", "path"]
+        .iter()
+        .find_map(|key| raw_input.get(*key).and_then(|value| value.as_str()))
+        .map(PathBuf::from);
+    let destination = ["destination_path", "destination"]
+        .iter()
+        .find_map(|key| raw_input.get(*key).and_then(|value| value.as_str()))
+        .map(PathBuf::from);
+    Some((operation, source, destination))
+}
+
+/// Maps provider spellings onto the ee filesystem tool names used by bridge
+/// prompts, so one permission decision aligns with the later operation.
+fn normalize_filesystem_operation(operation: &str) -> String {
+    match operation.trim().to_ascii_lowercase().as_str() {
+        "move" | "rename" | "moved" | "ee_move_path" => "ee_move_path".to_string(),
+        "copy" | "copied" | "ee_copy_path" => "ee_copy_path".to_string(),
+        "delete" | "remove" | "deleted" | "ee_delete_path" => "ee_delete_path".to_string(),
+        "create" | "create_directory" | "mkdir" | "ee_create_directory" => {
+            "ee_create_directory".to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
+fn batch_writes_from_raw_input(raw_input: &serde_json::Value) -> Option<Vec<(PathBuf, String)>> {
+    let files = raw_input.get("files")?.as_array()?;
+    let mut writes = Vec::with_capacity(files.len());
+    for file in files {
+        let path = ["file_path", "filePath", "path"]
+            .iter()
+            .find_map(|key| file.get(*key).and_then(|value| value.as_str()))?;
+        let content = file.get("content")?.as_str()?.to_string();
+        writes.push((PathBuf::from(path), content));
+    }
+    Some(writes)
 }
 
 /// Write payload from an agent permission payload: a path plus the full
@@ -447,7 +541,38 @@ impl App {
     ) -> Option<AgentOperationKey> {
         let fields = &tool_call.fields;
         if let Some(raw_input) = fields.raw_input.as_ref() {
-            if let Some(key) = terminal_key_from_raw_input(raw_input) {
+            if let Some(request) = terminal_request_from_raw_input(raw_input)
+                && let Some(invocation) = self.terminal_trust_invocation(&request)
+            {
+                return Some(AgentOperationKey::Terminal {
+                    executable: invocation.executable,
+                    argv: invocation.argv,
+                });
+            }
+            if let Some((path, edits)) = patch_edits_from_raw_input(raw_input)
+                && let Some(path) = self.agent_operation_write_path(&path)
+            {
+                // Patch alignment: derive the final content the bridge write
+                // will carry by applying the ordered literal edits to the
+                // current file. If any edit no longer applies, keep the raw
+                // patch identity (the bridge then prompts again).
+                let final_content = std::fs::read_to_string(&path).ok().and_then(|mut content| {
+                    for (old, new) in &edits {
+                        let position = content.find(old)?;
+                        content.replace_range(position..position + old.len(), new);
+                    }
+                    Some(content)
+                });
+                return patch_permission_keys(path, final_content, edits).into_iter().next();
+            }
+            if let Some(filesystem) = filesystem_parts_from_raw_input(raw_input)
+                && let Some(key) = self.filesystem_operation_key(filesystem)
+            {
+                return Some(key);
+            }
+            if let Some(writes) = batch_writes_from_raw_input(raw_input)
+                && let Some(key) = self.write_batch_operation_key(writes)
+            {
                 return Some(key);
             }
             if let Some((path, content)) = write_payload_from_raw_input(raw_input)
@@ -465,6 +590,31 @@ impl App {
         Some(AgentOperationKey::Write { path, content: content.to_string() })
     }
 
+    fn filesystem_operation_key(
+        &self,
+        (operation, source, destination): (String, Option<PathBuf>, Option<PathBuf>),
+    ) -> Option<AgentOperationKey> {
+        let source = source.and_then(|path| self.agent_operation_write_path(&path));
+        let destination = destination.and_then(|path| self.agent_operation_write_path(&path));
+        if source.is_none() && destination.is_none() {
+            return None;
+        }
+        Some(AgentOperationKey::Filesystem { operation, source, destination })
+    }
+
+    fn write_batch_operation_key(
+        &self,
+        writes: Vec<(PathBuf, String)>,
+    ) -> Option<AgentOperationKey> {
+        let writes = writes
+            .into_iter()
+            .map(|(path, content)| {
+                self.agent_operation_write_path(&path).map(|path| (path, content))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(AgentOperationKey::WriteBatch { writes })
+    }
+
     /// Coarse class of the operation the agent asked permission for (from the
     /// structured tool kind); used only by heuristic alignment.
     pub(crate) fn agent_operation_class_for_tool_call(
@@ -480,10 +630,42 @@ impl App {
         match &prompt.kind {
             ApprovalKind::Write { path, content, .. } => {
                 let path = self.agent_operation_write_path(path)?;
+                if let Some(edits) = prompt.patch_edits.clone() {
+                    return Some(AgentOperationKey::Patch { path, edits });
+                }
                 Some(AgentOperationKey::Write { path, content: content.clone() })
             }
+            ApprovalKind::WriteBatch { writes, .. } => {
+                let writes = writes
+                    .iter()
+                    .map(|write| {
+                        self.agent_operation_write_path(&write.path)
+                            .map(|path| (path, write.content.clone()))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(AgentOperationKey::WriteBatch { writes })
+            }
+            ApprovalKind::Filesystem { operation } => {
+                use crate::app::agent_filesystem::FilesystemOperation;
+                let (source, destination) = match operation {
+                    FilesystemOperation::CreateDirectory { path }
+                    | FilesystemOperation::DeletePath { path } => (Some(path.clone()), None),
+                    FilesystemOperation::CopyPath { source, destination }
+                    | FilesystemOperation::MovePath { source, destination } => {
+                        (Some(source.clone()), Some(destination.clone()))
+                    }
+                };
+                let source = source.and_then(|path| self.agent_operation_write_path(&path));
+                let destination =
+                    destination.and_then(|path| self.agent_operation_write_path(&path));
+                Some(AgentOperationKey::Filesystem {
+                    operation: operation.tool_name().to_string(),
+                    source,
+                    destination,
+                })
+            }
             ApprovalKind::TerminalCreate { request } => {
-                let invocation = self.command_invocation_for_request(request).ok()?;
+                let invocation = self.terminal_trust_invocation(request)?;
                 Some(AgentOperationKey::Terminal {
                     executable: invocation.executable,
                     argv: invocation.argv,
@@ -583,6 +765,64 @@ impl App {
         AgentPermissionAlignment::None
     }
 
+    /// Records an ACP preflight decision that settled without a UI prompt.
+    /// Saved/configured `AllowAlways` and `RejectAlways` decisions then cover
+    /// the matching bridge operation instead of prompting a second time.
+    pub(crate) fn record_auto_resolved_permission(
+        &mut self,
+        session_id: &str,
+        tool_call: &ToolCallUpdate,
+        option_kind: Option<PermissionOptionKind>,
+    ) {
+        let mode = self.config.agents.approval.alignment;
+        if mode == AgentAlignmentMode::Off {
+            return;
+        }
+        let Some(option_kind) = option_kind else {
+            return;
+        };
+        let now = self.trust_clock.now();
+        if let Some(key) = self.agent_operation_key_for_tool_call(tool_call) {
+            self.agents.agent_permissions.record_agent_option(
+                session_id,
+                key.clone(),
+                option_kind,
+                now,
+            );
+            // A patch permission covers both the bridge patch route (ordered
+            // edits) and the ACP fs-write route (final content).
+            if matches!(key, AgentOperationKey::Write { .. })
+                && let Some(raw_input) = tool_call.fields.raw_input.as_ref()
+                && let Some((path, edits)) = patch_edits_from_raw_input(raw_input)
+                && let Some(path) = self.agent_operation_write_path(&path)
+            {
+                for key in patch_permission_keys(path, None, edits) {
+                    self.agents.agent_permissions.record_agent_option(
+                        session_id,
+                        key,
+                        option_kind,
+                        now,
+                    );
+                }
+            }
+            return;
+        }
+        let Some((decision, once)) = grant_for_option_kind(option_kind) else {
+            return;
+        };
+        // No ee-validated identity: `heuristic` records a class-scoped grant
+        // only; a payload with no known class records a counting-only
+        // candidate and never a session-wide wildcard.
+        let class = self.agent_operation_class_for_tool_call(tool_call);
+        let candidate = mode == AgentAlignmentMode::Exact;
+        self.agents
+            .agent_permissions
+            .record_heuristic_decision(session_id, class, decision, once, candidate, now);
+        if candidate {
+            self.agents.alignment_stats.heuristic_candidates += 1;
+        }
+    }
+
     /// Dispatches an aligned allow with its own audit reason and transcript
     /// notice so the automatic decision stays visible.
     pub(super) fn resolve_agent_permission_allow(
@@ -618,359 +858,5 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn base_now() -> SystemTime {
-        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
-    }
-
-    fn write_key(path: &str, content: &str) -> AgentOperationKey {
-        AgentOperationKey::Write { path: PathBuf::from(path), content: content.to_string() }
-    }
-
-    fn terminal_key(executable: &str, args: &[&str]) -> AgentOperationKey {
-        AgentOperationKey::Terminal {
-            executable: executable.to_string(),
-            argv: args.iter().map(|arg| (*arg).to_string()).collect(),
-        }
-    }
-
-    #[test]
-    fn allow_once_is_single_use_and_session_scoped() {
-        let mut ledger = AgentPermissionLedger::default();
-        let now = base_now();
-        ledger.record_agent_option(
-            "s1",
-            write_key("/w/a.txt", "a"),
-            PermissionOptionKind::AllowOnce,
-            now,
-        );
-
-        assert!(ledger.take_matching(
-            "s1",
-            &write_key("/w/a.txt", "a"),
-            AgentGrantDecision::Allow,
-            now
-        ));
-        assert!(!ledger.take_matching(
-            "s1",
-            &write_key("/w/a.txt", "a"),
-            AgentGrantDecision::Allow,
-            now
-        ));
-        // A grant recorded for one session never leaks into another.
-        ledger.record_agent_option(
-            "s1",
-            terminal_key("echo", &["hi"]),
-            PermissionOptionKind::AllowOnce,
-            now,
-        );
-        assert!(!ledger.take_matching(
-            "s2",
-            &terminal_key("echo", &["hi"]),
-            AgentGrantDecision::Allow,
-            now
-        ));
-    }
-
-    #[test]
-    fn allow_always_lasts_for_the_session_and_clears_on_invalidate() {
-        let mut ledger = AgentPermissionLedger::default();
-        let now = base_now();
-        ledger.record_agent_option(
-            "s1",
-            terminal_key("cargo", &["test"]),
-            PermissionOptionKind::AllowAlways,
-            now,
-        );
-
-        for _ in 0..3 {
-            assert!(ledger.take_matching(
-                "s1",
-                &terminal_key("cargo", &["test"]),
-                AgentGrantDecision::Allow,
-                now
-            ));
-        }
-        ledger.invalidate_session("s1");
-        assert_eq!(ledger.len(), 0);
-        assert!(!ledger.take_matching(
-            "s1",
-            &terminal_key("cargo", &["test"]),
-            AgentGrantDecision::Allow,
-            now
-        ));
-    }
-
-    #[test]
-    fn once_grants_expire_after_the_ttl() {
-        let mut ledger = AgentPermissionLedger::default();
-        let now = base_now();
-        ledger.record_agent_option(
-            "s1",
-            write_key("/w/a.txt", "a"),
-            PermissionOptionKind::AllowOnce,
-            now,
-        );
-
-        let later = now + ONCE_GRANT_TTL + Duration::from_secs(1);
-        assert!(!ledger.take_matching(
-            "s1",
-            &write_key("/w/a.txt", "a"),
-            AgentGrantDecision::Allow,
-            later
-        ));
-        assert_eq!(ledger.len(), 0);
-    }
-
-    #[test]
-    fn writes_require_exact_content_and_terminals_exact_argv() {
-        let mut ledger = AgentPermissionLedger::default();
-        let now = base_now();
-        ledger.record_agent_option(
-            "s1",
-            write_key("/w/a.txt", "approved"),
-            PermissionOptionKind::AllowOnce,
-            now,
-        );
-        assert!(!ledger.take_matching(
-            "s1",
-            &write_key("/w/a.txt", "different"),
-            AgentGrantDecision::Allow,
-            now
-        ));
-        assert!(ledger.take_matching(
-            "s1",
-            &write_key("/w/a.txt", "approved"),
-            AgentGrantDecision::Allow,
-            now
-        ));
-
-        ledger.record_agent_option(
-            "s1",
-            terminal_key("echo", &["hi"]),
-            PermissionOptionKind::AllowOnce,
-            now,
-        );
-        assert!(!ledger.take_matching(
-            "s1",
-            &terminal_key("echo", &["hi", "there"]),
-            AgentGrantDecision::Allow,
-            now
-        ));
-    }
-
-    #[test]
-    fn deny_wins_over_allow_for_the_same_key() {
-        let mut ledger = AgentPermissionLedger::default();
-        let now = base_now();
-        ledger.record_agent_option(
-            "s1",
-            write_key("/w/a.txt", "a"),
-            PermissionOptionKind::AllowOnce,
-            now,
-        );
-        ledger.record_agent_option(
-            "s1",
-            write_key("/w/a.txt", "a"),
-            PermissionOptionKind::RejectOnce,
-            now,
-        );
-
-        // Callers evaluate deny first; the allow grant survives untouched.
-        assert!(ledger.take_matching(
-            "s1",
-            &write_key("/w/a.txt", "a"),
-            AgentGrantDecision::Deny,
-            now
-        ));
-        assert!(ledger.take_matching(
-            "s1",
-            &write_key("/w/a.txt", "a"),
-            AgentGrantDecision::Allow,
-            now
-        ));
-    }
-
-    #[test]
-    fn identical_grants_replace_instead_of_stacking() {
-        let mut ledger = AgentPermissionLedger::default();
-        let now = base_now();
-        ledger.record_agent_option(
-            "s1",
-            write_key("/w/a.txt", "a"),
-            PermissionOptionKind::AllowOnce,
-            now,
-        );
-        ledger.record_agent_option(
-            "s1",
-            write_key("/w/a.txt", "a"),
-            PermissionOptionKind::AllowOnce,
-            now,
-        );
-        assert_eq!(ledger.len(), 1);
-    }
-
-    #[test]
-    fn command_tokenizer_rejects_shell_text_and_wrappers() {
-        assert_eq!(
-            tokenize_command_text("cargo test"),
-            Some(vec![String::from("cargo"), String::from("test")])
-        );
-        // Quoting, metacharacters, and control characters cannot align.
-        assert!(tokenize_command_text("sh -c 'rm -rf /'").is_none());
-        assert!(tokenize_command_text("echo hi | tee out").is_none());
-        assert!(tokenize_command_text("echo $(whoami)").is_none());
-        assert!(tokenize_command_text("echo \"quoted\"").is_none());
-        assert!(tokenize_command_text("   ").is_none());
-
-        // Shell wrappers and empty argv arrays never produce a key.
-        assert!(
-            terminal_key_from_raw_input(&serde_json::json!({ "command": "bash -c x" })).is_none()
-        );
-        assert!(terminal_key_from_raw_input(&serde_json::json!({ "command": [] })).is_none());
-        assert!(
-            terminal_key_from_raw_input(&serde_json::json!({ "command": "echo hi" })).is_some()
-        );
-        assert!(
-            terminal_key_from_raw_input(&serde_json::json!({ "command": ["echo", "hi"] }))
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn write_payload_requires_path_and_content() {
-        assert!(
-            write_payload_from_raw_input(
-                &serde_json::json!({ "file_path": "/w/a", "content": "x" })
-            )
-            .is_some()
-        );
-        assert!(
-            write_payload_from_raw_input(&serde_json::json!({ "file_path": "/w/a" })).is_none()
-        );
-        assert!(write_payload_from_raw_input(&serde_json::json!({ "content": "x" })).is_none());
-        assert!(
-            write_payload_from_raw_input(&serde_json::json!({ "path": "/w/a", "content": "x" }))
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn heuristic_grants_match_by_class_or_any_class() {
-        let mut ledger = AgentPermissionLedger::default();
-        let now = base_now();
-        ledger.record_heuristic_decision(
-            "s1",
-            Some(AgentGrantClass::Terminal),
-            AgentGrantDecision::Allow,
-            true,
-            false,
-            now,
-        );
-        // Wrong class never matches; the right class consumes the grant.
-        assert_eq!(
-            ledger.take_matching_heuristic(
-                "s1",
-                AgentGrantClass::Write,
-                AgentGrantDecision::Allow,
-                now
-            ),
-            HeuristicMatch::None
-        );
-        assert_eq!(
-            ledger.take_matching_heuristic(
-                "s1",
-                AgentGrantClass::Terminal,
-                AgentGrantDecision::Allow,
-                now
-            ),
-            HeuristicMatch::Grant
-        );
-        // A class-less grant covers any class.
-        ledger.record_heuristic_decision("s1", None, AgentGrantDecision::Allow, true, false, now);
-        assert_eq!(
-            ledger.take_matching_heuristic(
-                "s1",
-                AgentGrantClass::Write,
-                AgentGrantDecision::Allow,
-                now
-            ),
-            HeuristicMatch::Grant
-        );
-    }
-
-    #[test]
-    fn heuristic_session_grant_survives_reuse_and_dies_with_the_session() {
-        let mut ledger = AgentPermissionLedger::default();
-        let now = base_now();
-        ledger.record_heuristic_decision(
-            "s1",
-            Some(AgentGrantClass::Write),
-            AgentGrantDecision::Allow,
-            false,
-            false,
-            now,
-        );
-        for _ in 0..3 {
-            assert_eq!(
-                ledger.take_matching_heuristic(
-                    "s1",
-                    AgentGrantClass::Write,
-                    AgentGrantDecision::Allow,
-                    now
-                ),
-                HeuristicMatch::Grant
-            );
-        }
-        ledger.invalidate_session("s1");
-        assert_eq!(ledger.len(), 0);
-    }
-
-    #[test]
-    fn candidates_are_counted_but_never_resolve_or_consume_grants() {
-        let mut ledger = AgentPermissionLedger::default();
-        let now = base_now();
-        ledger.record_heuristic_decision("s1", None, AgentGrantDecision::Allow, true, true, now);
-        assert!(ledger.observe_candidate(
-            "s1",
-            AgentGrantClass::Write,
-            AgentGrantDecision::Allow,
-            now
-        ));
-        // Consumed on first observation; a second probe finds nothing.
-        assert!(!ledger.observe_candidate(
-            "s1",
-            AgentGrantClass::Write,
-            AgentGrantDecision::Allow,
-            now
-        ));
-        // Real grants are invisible to the counting probe.
-        ledger.record_heuristic_decision("s1", None, AgentGrantDecision::Allow, true, false, now);
-        assert!(!ledger.observe_candidate(
-            "s1",
-            AgentGrantClass::Write,
-            AgentGrantDecision::Allow,
-            now
-        ));
-        assert_eq!(
-            ledger.take_matching_heuristic(
-                "s1",
-                AgentGrantClass::Write,
-                AgentGrantDecision::Allow,
-                now
-            ),
-            HeuristicMatch::Grant
-        );
-    }
-
-    #[test]
-    fn class_from_tool_kind_maps_only_structured_kinds() {
-        assert_eq!(class_from_tool_kind(Some(ToolKind::Execute)), Some(AgentGrantClass::Terminal));
-        assert_eq!(class_from_tool_kind(Some(ToolKind::Edit)), Some(AgentGrantClass::Write));
-        assert_eq!(class_from_tool_kind(Some(ToolKind::Delete)), Some(AgentGrantClass::Write));
-        assert_eq!(class_from_tool_kind(Some(ToolKind::Read)), None);
-        assert_eq!(class_from_tool_kind(None), None);
-    }
-}
+#[path = "agent_permissions_tests.rs"]
+mod tests;

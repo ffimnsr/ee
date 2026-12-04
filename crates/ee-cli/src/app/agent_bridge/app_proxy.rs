@@ -166,12 +166,14 @@ impl App {
                         proxy_edit_count: edit_count,
                     },
                 };
-                self.request_bridge_approval(ApprovalPrompt::proxy_write(
-                    spec,
-                    mcp,
-                    always_allowed,
-                    reply,
-                ))
+                self.request_bridge_approval(
+                    ApprovalPrompt::proxy_write(spec, mcp, always_allowed, reply).with_patch_edits(
+                        edits
+                            .iter()
+                            .map(|edit| (edit.old_text.clone(), edit.new_text.clone()))
+                            .collect(),
+                    ),
+                )
             }
             Err(error) => {
                 let _ = reply.send(Err(error));

@@ -377,28 +377,17 @@ pub(crate) fn hard_block(candidate: &ApprovalCandidate) -> Option<ApprovalClassi
     if candidate.side_effect_class == SideEffectClass::Read {
         return None;
     }
-    // Path-like arguments only: a write body may legitimately mention `.env`
-    // or `.git/hooks` in prose without touching those paths.
-    let path_text = argument_text(&candidate.arguments, PATH_KEYS).to_ascii_lowercase();
-    if let Some(path) = protected_path(&path_text) {
-        return Some(ApprovalClassification::Deny {
-            reason: format!(
-                "refusing to touch protected path {path} without an explicit host rule"
-            ),
-        });
-    }
-    if candidate.side_effect_class == SideEffectClass::Execute {
-        let command_text = argument_text(&candidate.arguments, COMMAND_KEYS).to_ascii_lowercase();
-        if let Some(command) = destructive_command(&command_text) {
-            return Some(ApprovalClassification::Deny {
-                reason: format!("destructive command refused: {command}"),
-            });
-        }
-        if credential_assignment(&command_text) {
-            return Some(ApprovalClassification::Deny {
-                reason: String::from("credential assignment in a command is refused"),
-            });
-        }
+    // One shared summary check with the editor bridge: the host's typed
+    // `policy/safeguards.rs` remains the primary authority and runs before
+    // classifier auto-approval.
+    let class = match candidate.side_effect_class {
+        SideEffectClass::Read => ee_agent_protocol::ApprovalRiskClass::Read,
+        SideEffectClass::Write => ee_agent_protocol::ApprovalRiskClass::Write,
+        SideEffectClass::Execute => ee_agent_protocol::ApprovalRiskClass::Execute,
+        SideEffectClass::Delegate => ee_agent_protocol::ApprovalRiskClass::Other,
+    };
+    if let Some(block) = ee_agent_protocol::inspect_arguments(class, &candidate.arguments) {
+        return Some(ApprovalClassification::Deny { reason: block.reason });
     }
     if candidate.side_effect_subclass == Some(SideEffectSubclass::ExternalNetwork) {
         return Some(ApprovalClassification::NeedsApproval {
@@ -407,88 +396,6 @@ pub(crate) fn hard_block(candidate: &ApprovalCandidate) -> Option<ApprovalClassi
         });
     }
     None
-}
-
-/// Argument keys that carry filesystem paths.
-const PATH_KEYS: &[&str] =
-    &["path", "paths", "target", "targets", "file", "files", "cwd", "dir", "directory"];
-/// Argument keys that carry executable command lines.
-const COMMAND_KEYS: &[&str] = &["command", "argv", "cmd", "args"];
-
-fn argument_text(arguments: &serde_json::Value, keys: &[&str]) -> String {
-    let mut parts = Vec::new();
-    for key in keys {
-        if let Some(value) = arguments.get(*key) {
-            collect_strings(value, &mut parts);
-        }
-    }
-    parts.join("\n")
-}
-
-fn collect_strings(value: &serde_json::Value, out: &mut Vec<String>) {
-    match value {
-        serde_json::Value::String(text) => out.push(text.clone()),
-        serde_json::Value::Array(values) => {
-            for value in values {
-                collect_strings(value, out);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for value in map.values() {
-                collect_strings(value, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn protected_path(summary: &str) -> Option<&'static str> {
-    const PROTECTED: &[&str] = &[
-        ".git/hooks",
-        ".git\\hooks",
-        ".ee.toml",
-        ".env",
-        "id_rsa",
-        "id_ed25519",
-        ".ssh/",
-        ".aws/credentials",
-        ".npmrc",
-        ".pypirc",
-        ".netrc",
-        "credentials.json",
-    ];
-    PROTECTED.iter().copied().find(|path| summary.contains(path))
-}
-
-fn destructive_command(summary: &str) -> Option<&'static str> {
-    const DESTRUCTIVE: &[&str] = &[
-        "rm -rf /",
-        "rm -fr /",
-        "rm --no-preserve-root",
-        "mkfs",
-        "dd if=",
-        ":(){",
-        "chmod -r 777 /",
-        "> /dev/sda",
-        "shutdown",
-        "reboot",
-    ];
-    DESTRUCTIVE.iter().copied().find(|pattern| summary.contains(pattern))
-}
-
-fn credential_assignment(summary: &str) -> bool {
-    const CREDENTIALS: &[&str] = &[
-        "aws_secret_access_key",
-        "aws_access_key_id",
-        "github_token",
-        "gh_token",
-        "openai_api_key",
-        "anthropic_api_key",
-        "database_url",
-        "secret_key",
-        "private_key",
-    ];
-    CREDENTIALS.iter().any(|name| summary.contains(name))
 }
 
 /// Model-backed classifier used by the runtime when the feature is enabled.

@@ -69,6 +69,14 @@ impl AgentConnection {
         self.inner.broker.set_rules(rules);
     }
 
+    /// Replaces the unified ACP permission policy on this live connection.
+    pub fn set_acp_permission_decider(
+        &self,
+        decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
+    ) {
+        self.inner.broker.set_decider(decider);
+    }
+
     /// Resolves a pending permission request; returns `false` for stale or
     /// unknown ids (duplicate-response guard).
     pub fn respond_permission(

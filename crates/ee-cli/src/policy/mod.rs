@@ -114,9 +114,9 @@ pub(crate) use rules::{
 };
 #[allow(unused_imports)]
 pub(crate) use safeguards::{
-    CATASTROPHIC_DELETE_RULE_ID, SAFEGUARD_REGISTRY_VERSION, SafeguardCategory, SafeguardMatch,
-    inspect_path_escape, inspect_protected_state_path, inspect_special_file,
-    inspect_terminal_command,
+    ARGUMENT_SUMMARY_RULE_ID, CATASTROPHIC_DELETE_RULE_ID, PROTECTED_STATE_RULE_ID,
+    SAFEGUARD_REGISTRY_VERSION, SafeguardCategory, SafeguardMatch, inspect_path_escape,
+    inspect_protected_state_path, inspect_special_file, inspect_terminal_command,
 };
 #[allow(unused_imports)]
 pub(crate) use session::{SessionChoice, SessionPolicy};
@@ -188,6 +188,8 @@ pub(crate) enum TrustCategory {
     Delete,
     Execute,
     Network,
+    /// Agent-owned ACP permission request (tool-call approval).
+    AcpPermission,
     Unknown,
     /// Whole-server trust pin: covers write/create/modify/delete in Write
     /// mode only. External MCP grants are the only producer.
@@ -204,6 +206,7 @@ impl TrustCategory {
             TrustCategory::Delete => "delete",
             TrustCategory::Execute => "execute",
             TrustCategory::Network => "network",
+            TrustCategory::AcpPermission => "acp_permission",
             TrustCategory::Unknown => "unknown",
             TrustCategory::Any => "any",
         }
@@ -321,6 +324,13 @@ pub(crate) enum OperationIdentity {
     NativeTool {
         tool: String,
     },
+    /// Agent-owned ACP permission request identity: the normalized tool
+    /// action, most specific resource, and coarse side-effect class label.
+    AcpPermission {
+        action: String,
+        resource: String,
+        class: String,
+    },
     Unknown,
 }
 
@@ -419,6 +429,7 @@ impl TrustOperation {
             OperationIdentity::Filesystem { .. } => "filesystem".to_string(),
             OperationIdentity::Network { .. } => "network".to_string(),
             OperationIdentity::NativeTool { tool } => tool.clone(),
+            OperationIdentity::AcpPermission { .. } => "acp-permission".to_string(),
             OperationIdentity::Unknown => "unknown".to_string(),
         }
     }

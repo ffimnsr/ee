@@ -32,8 +32,10 @@
 //! [`agent-client-protocol`]: https://docs.rs/agent-client-protocol
 
 pub mod approval_meta;
+pub mod approval_safety;
 pub mod capabilities;
 pub mod mcp_over_acp;
+pub mod mode;
 pub mod ordering;
 pub mod prompt_delivery;
 pub mod recovery;
@@ -45,6 +47,8 @@ pub mod validate;
 pub mod version;
 
 // Convenience re-exports of the boundary helpers at the crate root.
+pub use approval_meta::*;
+pub use approval_safety::{ApprovalRiskClass, HardBlock, HardBlockCategory, inspect_arguments};
 pub use capabilities::*;
 pub use ordering::*;
 pub use prompt_delivery::PromptDelivery;
@@ -61,6 +65,10 @@ pub use version::*;
 // [`McpServer`](mcp_over_acp::McpServer) re-export shares the `McpServer`
 // name with the schema enum re-exported below, so it is never glob-imported.
 pub use mcp_over_acp::{EE_PROXY_SERVER_NAME, ee_proxy_acp_entry};
+pub use mode::{
+    ASK_MODE_ID, BUILTIN_MODE_IDS, ModeClassification, ModeClassificationSource, ModeReadOnlyClass,
+    PLAN_MODE_ID, WRITE_MODE_ID, classify as classify_mode,
+};
 
 // ── Re-exports from the official SDK ──────────────────────────────────────────
 

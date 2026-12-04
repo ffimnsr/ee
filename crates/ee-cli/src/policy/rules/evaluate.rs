@@ -202,10 +202,32 @@ impl TrustRule {
                 };
                 rule.profile == *profile
             }
-            // ACP permission rules are evaluated by the ACP permission broker,
-            // not by the ee-owned host bridge. They are stored here so one
-            // document lists, revokes, resets, and gates them.
-            TrustRule::AcpPermission(_) => false,
+            // ACP permission rules match agent-owned permission requests on
+            // the normalized action/resource identity. Saved permits are
+            // exact (an agent-supplied `*` must not become a wildcard grant);
+            // in-memory `[agents.permissions]` entries are explicit patterns.
+            TrustRule::AcpPermission(rule) => {
+                if operation.category != TrustCategory::AcpPermission
+                    || rule.identity_version != ACP_PERMISSION_IDENTITY_VERSION
+                {
+                    return false;
+                }
+                let OperationIdentity::AcpPermission { action, resource, class } =
+                    &operation.identity
+                else {
+                    return false;
+                };
+                if rule.pattern {
+                    let action_match = wildcard_match(&rule.action, action)
+                        || rule.action.eq_ignore_ascii_case(class)
+                        || rule.action.eq_ignore_ascii_case(&format!("class:{class}"));
+                    let resource_match = wildcard_match(&rule.resource, resource)
+                        || rule.resource.eq_ignore_ascii_case(&format!("class:{class}"));
+                    action_match && resource_match
+                } else {
+                    rule.action == *action && rule.resource == *resource
+                }
+            }
             TrustRule::Write(rule) => {
                 let OperationIdentity::Write {
                     relative_path,
@@ -383,4 +405,38 @@ pub(crate) fn host_matches(expected: &str, mode: HostMatchMode, host: &str) -> b
                     && host.as_bytes().get(host.len() - expected.len() - 1) == Some(&b'.'))
         }
     }
+}
+
+/// Wildcard matcher supporting `*` (any sequence) and exact text.
+///
+/// Only in-memory `[agents.permissions]` pattern rules use this; persisted
+/// ACP permits compare exactly.
+pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut resume) = (None, 0usize);
+    while ti < text.len() {
+        if pi < pattern.len() && pattern[pi] == text[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < pattern.len() && pattern[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            resume = ti;
+        } else if let Some(index) = star {
+            pi = index + 1;
+            resume += 1;
+            ti = resume;
+        } else {
+            return false;
+        }
+    }
+    while pi < pattern.len() && pattern[pi] == '*' {
+        pi += 1;
+    }
+    pi == pattern.len()
 }

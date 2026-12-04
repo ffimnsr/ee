@@ -8,7 +8,8 @@ use tempfile::TempDir;
 
 use crate::app::{ActionLogEntry, App, ApprovalChoice};
 use crate::policy::{
-    CATASTROPHIC_DELETE_RULE_ID, DecisionReason, SafeguardCategory, TrustCategory, TrustStore,
+    ARGUMENT_SUMMARY_RULE_ID, CATASTROPHIC_DELETE_RULE_ID, DecisionReason, SafeguardCategory,
+    TrustCategory, TrustStore,
 };
 use crate::tests::agent_bridge::{agents_app_in, base_script};
 
@@ -93,6 +94,20 @@ fn builtin_tool_safeguards_deny_workspace_root_and_guarded_parse_ambiguity() {
         assert!(matches!(result, Err(AgentError::NonOverridableDenied { .. })));
     }
     assert_eq!(app.agents.terminals.tracked_count(), 0);
+}
+
+#[test]
+fn credential_assignment_commands_are_non_overridable_denied() {
+    let (mut app, temp, _state_dir) = app_with_store();
+    let mut reply = queue_terminal(&mut app, temp.path(), "export GITHUB_TOKEN=abc");
+
+    assert!(app.agents.approvals.is_empty());
+    assert_eq!(app.agents.terminals.tracked_count(), 0);
+    assert_safeguard_denied(
+        &mut reply,
+        ARGUMENT_SUMMARY_RULE_ID,
+        SafeguardCategory::ArgumentSummary,
+    );
 }
 
 #[test]

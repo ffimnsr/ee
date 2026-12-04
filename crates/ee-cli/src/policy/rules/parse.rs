@@ -197,8 +197,8 @@ impl AcpPermissionRule {
         raw: RawAcpPermissionRule,
         workspace: WorkspaceIdentity,
     ) -> Result<Self, String> {
-        if raw.effect != TrustEffect::Allow {
-            return Err("saved ACP permissions are allow-only".to_string());
+        if !matches!(raw.effect, TrustEffect::Allow | TrustEffect::Deny) {
+            return Err("saved ACP permissions are allow or deny only".to_string());
         }
         if raw.identity_version != ACP_PERMISSION_IDENTITY_VERSION {
             return Err(format!(
@@ -227,6 +227,7 @@ impl AcpPermissionRule {
             resource,
             identity_version: raw.identity_version,
             legacy: raw.legacy,
+            pattern: false,
         })
     }
 }

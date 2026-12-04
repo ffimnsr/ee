@@ -61,6 +61,10 @@ pub(crate) struct ApprovalPrompt {
     pub(super) classifier_auto: bool,
     /// Auto-dispatched terminals run inside the OS sandbox when available.
     pub(super) auto_sandboxed: bool,
+    /// Literal patch edits behind an `ee_apply_patch` write prompt. Kept
+    /// separate from the prepared content so agent-permission alignment can
+    /// match the agent's original ordered edit list.
+    pub(super) patch_edits: Option<Vec<(String, String)>>,
     pub(crate) reply: oneshot::Sender<ClientRequestResult>,
 }
 
@@ -152,6 +156,7 @@ impl ApprovalPrompt {
             diff_preview: None,
             diff_expanded: false,
             auto_sandboxed: false,
+            patch_edits: None,
             reply,
         }
     }
@@ -193,6 +198,7 @@ impl ApprovalPrompt {
             diff_preview: None,
             diff_expanded: false,
             auto_sandboxed: false,
+            patch_edits: None,
             reply,
         }
     }
@@ -257,6 +263,7 @@ impl ApprovalPrompt {
             diff_preview: None,
             diff_expanded: false,
             auto_sandboxed: false,
+            patch_edits: None,
             reply,
         }
     }
@@ -292,6 +299,7 @@ impl ApprovalPrompt {
             diff_preview: None,
             diff_expanded: false,
             auto_sandboxed: false,
+            patch_edits: None,
             reply,
         }
     }
@@ -354,6 +362,7 @@ impl ApprovalPrompt {
             diff_preview: None,
             diff_expanded: false,
             auto_sandboxed: false,
+            patch_edits: None,
             reply,
         }
     }
@@ -396,6 +405,7 @@ impl ApprovalPrompt {
             diff_preview: None,
             diff_expanded: false,
             auto_sandboxed: false,
+            patch_edits: None,
             reply,
         }
     }
@@ -446,6 +456,7 @@ impl ApprovalPrompt {
             diff_preview: None,
             diff_expanded: false,
             auto_sandboxed: false,
+            patch_edits: None,
             reply,
         }
     }
@@ -481,6 +492,12 @@ impl ApprovalPrompt {
     /// Marks a prompt as eligible for classifier auto-approval.
     pub(super) fn with_classifier_auto(mut self, auto: bool) -> Self {
         self.classifier_auto = auto;
+        self
+    }
+
+    /// Carries the original ordered patch edits for alignment matching.
+    pub(super) fn with_patch_edits(mut self, edits: Vec<(String, String)>) -> Self {
+        self.patch_edits = Some(edits);
         self
     }
 }

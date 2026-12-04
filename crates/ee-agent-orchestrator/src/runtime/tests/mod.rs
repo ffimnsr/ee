@@ -86,7 +86,7 @@ fn step_event(iteration: usize, advertised_tool_count: usize) -> OrchestratorEve
 
 fn subagent_step_event(iteration: usize, advertised_tool_count: usize) -> OrchestratorEvent {
     OrchestratorEvent::StepStarted {
-        session_id: "subagent".into(),
+        session_id: "test-session".into(),
         task_id: "task-2".into(),
         iteration,
         advertised_tool_count,

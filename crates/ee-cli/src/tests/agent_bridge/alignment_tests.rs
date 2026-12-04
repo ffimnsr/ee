@@ -98,6 +98,35 @@ fn agent_permission_allow_resolves_matching_write_without_second_prompt() {
 }
 
 #[test]
+fn auto_resolved_acp_allow_prevents_the_bridge_double_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("auto-aligned.txt");
+    let path = file.to_string_lossy().to_string();
+    let script = base_script()
+        .emit(permission_request(100, "s1", write_permission_tool_call(&path, "auto\n")))
+        .wait_for_response(100)
+        .emit(write_text_file(103, "s1", &path, "auto\n"));
+    let (mut app, fake) = agents_app_in(&temp, script);
+    // Configured allow resolves the ACP prompt before the UI; the resulting
+    // decision must cover the bridge write instead of prompting again.
+    app.config.agents.permissions = Some(serde_json::json!({ "*": "allow" }));
+    app.config.agents.read_only_modes.clear();
+    open_pane_and_wait_ready(&mut app);
+
+    wait_until(&mut app, "auto-resolved bridge write", |_| {
+        fake.agent().response_with_id(103).is_some()
+    });
+    let response = fake.agent().response_with_id(103).expect("write answered");
+    assert!(response.get("result").is_some(), "write must succeed: {response}");
+    assert!(
+        app.agents.approvals.is_empty(),
+        "a preflight ACP allow must not prompt the bridge again: {:#?}",
+        app.agents.approvals
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "auto\n");
+}
+
+#[test]
 fn agent_permission_allow_requires_exact_content() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("mismatch.txt");
@@ -366,6 +395,32 @@ fn agent_permission_allow_resolves_matching_terminal_without_second_prompt() {
 }
 
 #[test]
+fn agent_permission_aligns_a_cd_prefixed_simple_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().join("sub");
+    std::fs::create_dir_all(&directory).unwrap();
+    let command = format!("cd {} && echo aligned", directory.display());
+    let script = base_script()
+        .emit(permission_request(100, "s1", terminal_permission_tool_call(&command)))
+        .wait_for_response(100)
+        .emit(terminal_create(102, "s1", &command, json!([]), json!({})));
+    let (mut app, fake) = agents_app_in(&temp, script);
+    app.config.agents.read_only_modes.clear();
+    open_pane_and_wait_ready(&mut app);
+
+    wait_until(&mut app, "agent permission prompt", |app| app.agents.permission().is_some());
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE); // Allow once
+
+    wait_until(&mut app, "cd-prefixed terminal answered", |_| {
+        fake.agent().response_with_id(102).is_some()
+    });
+    assert!(
+        app.agents.approvals.is_empty(),
+        "cd-prefixed commands must reuse the agent permission decision"
+    );
+}
+
+#[test]
 fn agent_permission_terminal_requires_exact_argv() {
     let script = base_script()
         .emit(permission_request(100, "s1", terminal_permission_tool_call("echo approved")))
@@ -557,7 +612,7 @@ fn heuristic_mode_covers_next_opaque_operation_and_says_so() {
     let file = temp.path().join("heuristic.txt");
     let path = file.to_string_lossy().to_string();
     let script = base_script()
-        .emit(permission_request(100, "s1", opaque_permission_tool_call(None)))
+        .emit(permission_request(100, "s1", opaque_permission_tool_call(Some("edit"))))
         .wait_for_response(100)
         .emit(write_text_file(103, "s1", &path, "heuristic\n"));
     let (mut app, fake) = agents_app_in(&temp, script);
@@ -584,6 +639,33 @@ fn heuristic_mode_covers_next_opaque_operation_and_says_so() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "heuristic\n");
     assert_eq!(app.agents.alignment_stats.heuristic_resolved, 1);
     assert_eq!(app.agents.alignment_stats.exact_resolved, 0);
+}
+
+#[test]
+fn heuristic_mode_never_turns_a_classless_payload_into_a_wildcard() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("classless.txt");
+    let path = file.to_string_lossy().to_string();
+    let script = base_script()
+        .emit(permission_request(100, "s1", opaque_permission_tool_call(None)))
+        .wait_for_response(100)
+        .emit(write_text_file(103, "s1", &path, "classless\n"));
+    let (mut app, fake) = agents_app_in(&temp, script);
+    set_alignment(&mut app, crate::config::AgentAlignmentMode::Heuristic);
+    open_pane_and_wait_ready(&mut app);
+
+    wait_until(&mut app, "agent permission prompt", |app| app.agents.permission().is_some());
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE); // Allow once
+
+    wait_until(&mut app, "class-less write still prompts", |app| {
+        app.agents.approvals.front().is_some()
+    });
+    assert!(
+        fake.agent().response_with_id(103).is_none(),
+        "a class-less decision must not become a session-wide wildcard"
+    );
+    assert_eq!(app.agents.alignment_stats.heuristic_resolved, 0);
+    assert!(!file.exists());
 }
 
 #[test]
@@ -617,7 +699,7 @@ fn heuristic_mode_propagates_opaque_rejection() {
     let file = temp.path().join("denied-opaque.txt");
     let path = file.to_string_lossy().to_string();
     let script = base_script()
-        .emit(permission_request(100, "s1", opaque_permission_tool_call(None)))
+        .emit(permission_request(100, "s1", opaque_permission_tool_call(Some("edit"))))
         .wait_for_response(100)
         .emit(write_text_file(103, "s1", &path, "nope\n"));
     let (mut app, fake) = agents_app_in(&temp, script);
