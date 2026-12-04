@@ -631,6 +631,22 @@ and disappear with the decision. Explicit rules, safeguards, protected paths,
 and mandatory confirms still win, and agents should still prefer
 `ee_list_directory`, `ee_read_text_file`, and `ee_search_*` when available.
 
+One canonical root backs every lookup: the nearest git root, otherwise the
+canonical directory. The TUI, CLI, `serve`, rules, MCP, ACP, plugin, and
+grammar paths all use it, so `ee` launched from a repository subdirectory
+shares the same `$state/ee/trust/<hex>.toml` document. The document is
+read-modify-written behind an advisory lock plus atomic rename, and no longer
+stores `workspace_enabled`; the `[decision]` section is the one gate.
+
+Repo-defined `[agents.servers]`, `[mcp.servers]`, `[agents.references]`,
+workspace secret references, and `.ee/plugins` stay blocked until the
+workspace is trusted. Startup prompts only when those inputs exist; a plain
+`ee <file>` loads without a decision prompt. In the agent pane,
+`/trust [status|grant|revoke|terminal [status|grant|revoke]]` applies live,
+and a mid-session repository switch re-evaluates trust with a one-time banner.
+Both revoke paths are symmetric: decision → untrusted, terminal authority,
+persistent rules, MCP grants, and session trust choices all clear.
+
 The full layered trust model — which grant lives in which host-local store,
 what always wins over a grant, and the sandbox defaults — is documented once
 in [`wiki/agent-trust.md`](wiki/agent-trust.md); `ee do trust` prints the
@@ -668,11 +684,11 @@ unsandboxed; do not combine the two unless you accept arbitrary command
 execution with your account.
 
 Neither grant is a sandbox by itself: accepted commands run with your user
-account. It does not cover MCP `ee_terminal_create` (use
-`ee do trust mcp grant --server ee --execute` for validated argv or
-`--unrestricted` for arbitrary text) or ACP v2 agent-owned command permissions.
-Exact eligibility rules and the full command-shape conditions are documented
-in [`wiki/agent-trust.md`](wiki/agent-trust.md).
+account. The same workspace authority covers native ACP v1 terminal requests,
+the built-in `ee_terminal_create` MCP tool, and ACP v2 agent-owned command
+permissions; external MCP servers never inherit it. Exact eligibility rules
+and the full command-shape conditions are documented in
+[`wiki/agent-trust.md`](wiki/agent-trust.md).
 
 Built-in orchestrator agents (`ee-agent-opencode` and
 `ee-agent-openrouter`) can also use the opt-in approval classifier
@@ -702,8 +718,7 @@ granted paths and a per-command temp directory, keeps workspace `.git`
 read-only, masks host `/run` and IPC sockets, and denies network unless
 `network = "allow"`. Missing, setuid, or unusable `bwrap` and missing
 `sandbox-exec` fall back to the approval prompt, or deny with
-`on_unavailable = "deny"`; there is no silent unsandboxed run. `ee do agent
-trust workspace status` and `ee do doctor` report backend capability and
+`on_unavailable = "deny"`; there is no silent unsandboxed run. `ee do trust workspace status` and `ee do doctor` report backend capability and
 effective policy.
 
 For ACP v2, enable `[agents.sandbox] mode = "workspace-write"` to confine
@@ -724,22 +739,21 @@ One explicit trust decision can cover the pinned tool surface of the built-in `e
 ```sh
 ee do trust mcp grant --server ee
 ee do trust mcp grant --server ee --transport stdio
-ee do trust mcp grant --server ee --execute
-ee do trust mcp grant --server ee --unrestricted
 ee do trust mcp status
 ee do trust mcp revoke --server ee
-ee do trust mcp revoke --server ee --execute
 ```
 
 `--server` is required for both grant and revoke: the command never infers a
 server or trusts every configured MCP server. `--transport all` (the
 default) means both stdio and ACP for the built-in `ee` server; external
-servers infer their transport from config, and an explicit `--transport acp`
-or `--execute` is rejected for them. For the built-in server the grant covers
-every pinned read tool plus every workspace write tool in the stable `ee`
-manifest on the selected transport, subject to workspace write safety maxima
-and built-in safeguards. The built-in tool inventory is documented in
-[`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
+servers infer their transport from config, and `--execute-tool` is rejected
+for the built-in server. For the built-in server the grant covers every
+pinned read tool plus every workspace write tool in the stable `ee` manifest
+on the selected transport, subject to workspace write safety maxima and
+built-in safeguards. Terminal authority is separate: the workspace terminal
+grant is the only terminal authority, so the built-in `ee_terminal_create`
+tool never adds MCP pins and external servers can never consume it. The
+built-in tool inventory is documented in [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 External servers are discovered before granting so pins use the exact advertised names and schemas:
 
@@ -763,18 +777,17 @@ ee do trust mcp grant --server atlas \
 # Execute needs an explicit per-tool opt-in unless --all-tools is used
 ee do trust mcp grant --server atlas --execute-tool run_command
 
+```sh
 # Status and revoke variants
 ee do trust mcp status --server atlas
 ee do trust mcp revoke --server atlas
-ee do trust mcp revoke --server atlas --execute
 ```
 
-Terminal execution is an opt-in on top of the pinned server grant:
-`--execute` adds `ee_terminal_create` for validated argv commands only, and
-`--unrestricted` additionally accepts arbitrary `ee_terminal_create`
-command text (it implies `--execute`). Remove just the execute pin with
-`ee do trust mcp revoke --server ee --execute`; a full revoke drops
-the whole grant.
+Execute tiers are granted with `--execute-tool <name>` on an external server
+grant; revoking the server grant removes every pinned tool including execute
+pins. Terminal execution is not an MCP server grant: the workspace terminal
+authority (`ee do trust terminal grant`) covers the built-in
+`ee_terminal_create` tool and external MCP servers can never inherit it.
 
 Tier semantics, drift invalidation, the store layout, and the full threat
 model (trust is a pinned authority grant, not a sandbox; workspace trust is

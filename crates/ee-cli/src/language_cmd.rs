@@ -59,7 +59,10 @@ pub(crate) fn query_kind_label(kind: RuntimeQueryKind) -> &'static str {
 }
 
 pub(crate) fn cmd_language_list(anchor_path: Option<&Path>) {
-    if let Err(error) = config::configure_runtime_loader_for_file(anchor_path, true) {
+    if let Err(error) = config::configure_runtime_loader_for_file(
+        anchor_path,
+        crate::workspace_trust::runtime_workspace_trusted(anchor_path),
+    ) {
         eprintln!("language config failed: {error}");
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }

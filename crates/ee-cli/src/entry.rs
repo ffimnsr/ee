@@ -468,6 +468,23 @@ pub fn run_cli() -> io::Result<()> {
         }
         Err(err) => eprintln!("ee: warning: {err}"),
     }
+    // The prompt may have just recorded a decision, and the editor core was
+    // built before it ran. Push the effective decision so workspace plugins
+    // and runtime grammar overrides apply in this session, not only after the
+    // first agent-pane pump.
+    #[cfg(feature = "agents")]
+    {
+        let trusted = app.workspace_trusted();
+        if let Err(error) = app.backend.set_workspace_trust(trusted) {
+            eprintln!("ee: warning: workspace trust update failed: {error}");
+        }
+        if let Err(error) = crate::config::configure_runtime_loader_for_file(
+            app.backend.active().path.as_deref(),
+            trusted,
+        ) {
+            eprintln!("ee: warning: runtime grammar trust update failed: {error}");
+        }
+    }
 
     run(&mut app, shutdown)
 }
@@ -488,8 +505,6 @@ fn run_mcp_trust(command: McpTrustCommands) -> io::Result<()> {
         McpTrustCommands::Grant {
             server,
             transport,
-            execute,
-            unrestricted,
             all_tools,
             read,
             create,
@@ -499,8 +514,6 @@ fn run_mcp_trust(command: McpTrustCommands) -> io::Result<()> {
         } => crate::mcp_trust::cmd_mcp_trust_grant(&crate::mcp_trust::GrantOptions {
             server: &server,
             transport,
-            execute,
-            unrestricted,
             all_tools,
             read: &read,
             create: &create,
@@ -508,8 +521,8 @@ fn run_mcp_trust(command: McpTrustCommands) -> io::Result<()> {
             delete: &delete,
             execute_tool: &execute_tool,
         }),
-        McpTrustCommands::Revoke { server, transport, execute } => {
-            crate::mcp_trust::cmd_mcp_trust_revoke(&server, transport, execute)
+        McpTrustCommands::Revoke { server, transport } => {
+            crate::mcp_trust::cmd_mcp_trust_revoke(&server, transport)
         }
         McpTrustCommands::Status { server } => {
             crate::mcp_trust::cmd_mcp_trust_status(server.as_deref())

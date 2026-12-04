@@ -77,7 +77,23 @@ pub(crate) fn configured_discovery() -> DiscoveryOptions {
     }
     let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     discovery.push_root(RootKind::Workspace, workspace.join(".ee").join("plugins"));
-    discovery.trust_workspace(false)
+    discovery.trust_workspace(crate::workspace_trust::workspace_path_is_trusted(&workspace))
+}
+
+/// Number of workspace plugin manifests under `<root>/.ee/plugins`. Used by
+/// status surfaces to explain what workspace trust blocks or activates.
+pub(crate) fn workspace_plugin_manifest_count(root: &Path) -> usize {
+    let plugin_root = root.join(".ee").join("plugins");
+    if plugin_root.join("manifest.toml").is_file() {
+        return 1;
+    }
+    let Ok(entries) = std::fs::read_dir(&plugin_root) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("manifest.toml").is_file())
+        .count()
 }
 
 fn diagnostics_manager(discovery: DiscoveryOptions) -> PluginManager {

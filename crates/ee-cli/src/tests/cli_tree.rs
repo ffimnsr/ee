@@ -278,23 +278,42 @@ fn cli_utility_commands_live_under_do() {
         .is_err()
     );
 
-    let cli = crate::Cli::try_parse_from([
-        "ee",
-        "do",
-        "trust",
-        "mcp",
-        "grant",
-        "--server",
-        "ee",
-        "--unrestricted",
-    ])
-    .unwrap();
+    assert!(
+        crate::Cli::try_parse_from([
+            "ee",
+            "do",
+            "trust",
+            "mcp",
+            "grant",
+            "--server",
+            "ee",
+            "--unrestricted"
+        ])
+        .is_err(),
+        "terminal execution is not an MCP grant flag"
+    );
+    assert!(
+        crate::Cli::try_parse_from([
+            "ee",
+            "do",
+            "trust",
+            "mcp",
+            "grant",
+            "--server",
+            "ee",
+            "--execute"
+        ])
+        .is_err(),
+        "terminal execution is not an MCP grant flag"
+    );
+    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "mcp", "grant", "--server", "ee"])
+        .unwrap();
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
                 command: Some(crate::args::TrustCommands::Mcp {
-                    command: crate::McpTrustCommands::Grant { unrestricted: true, .. }
+                    command: crate::McpTrustCommands::Grant { .. }
                 })
             }
         })
@@ -451,6 +470,18 @@ fn cli_utility_commands_live_under_do() {
         })
     ));
 
+    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "terminal", "status"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Trust {
+                command: Some(crate::args::TrustCommands::Terminal {
+                    command: crate::args::TerminalTrustCommands::Status
+                })
+            }
+        })
+    ));
+
     let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "status"]).unwrap();
     assert!(matches!(
         cli.command,
@@ -524,27 +555,32 @@ fn cli_utility_commands_live_under_do() {
         })
     ));
 
-    let cli = crate::Cli::try_parse_from([
-        "ee",
-        "do",
-        "trust",
-        "mcp",
-        "revoke",
-        "--server",
-        "ee",
-        "--execute",
-    ])
-    .unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "mcp", "revoke", "--server", "ee"])
+        .unwrap();
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
                 command: Some(crate::args::TrustCommands::Mcp {
-                    command: crate::McpTrustCommands::Revoke { execute: true, .. }
+                    command: crate::McpTrustCommands::Revoke { .. }
                 })
             }
         })
     ));
+    assert!(
+        crate::Cli::try_parse_from([
+            "ee",
+            "do",
+            "trust",
+            "mcp",
+            "revoke",
+            "--server",
+            "ee",
+            "--execute"
+        ])
+        .is_err(),
+        "terminal execution is not an MCP revoke flag"
+    );
     assert!(
         crate::Cli::try_parse_from(["ee", "do", "trust", "status"]).is_ok(),
         "top-level do trust is the unified status entry"

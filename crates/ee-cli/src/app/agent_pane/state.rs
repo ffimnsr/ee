@@ -335,6 +335,14 @@ pub(crate) struct AgentPaneState {
     /// Effective host-local policy snapshot. Disk changes activate only through
     /// initial load or explicit reload/persistence paths.
     pub(crate) trust_policy: std::cell::RefCell<Option<crate::policy::TrustStoreDocument>>,
+    /// Fingerprint of the unified document when `trust_policy` was loaded, so
+    /// external CLI edits are noticed on the next evaluation.
+    pub(crate) trust_generation:
+        std::cell::RefCell<Option<crate::policy::store_layout::TrustDocumentGeneration>>,
+    /// Canonical root the trust caches currently describe, and the buffer id
+    /// that last triggered a check. Used to re-evaluate trust on repo switch.
+    pub(crate) trust_workspace_root: std::cell::RefCell<Option<PathBuf>>,
+    pub(crate) trust_active_buffer: std::cell::Cell<Option<u32>>,
     /// Effective pinned MCP server grants for the primary workspace. Only
     /// populated while the workspace trust decision is `trusted`; disk changes
     /// activate through initial load, reload, or explicit grant persistence.
@@ -428,6 +436,9 @@ impl Default for AgentPaneState {
             approval_modes: BTreeMap::new(),
             usage_ledger: crate::policy::UsageLedger::default(),
             trust_policy: std::cell::RefCell::new(None),
+            trust_generation: std::cell::RefCell::new(None),
+            trust_workspace_root: std::cell::RefCell::new(None),
+            trust_active_buffer: std::cell::Cell::new(None),
             mcp_server_trust: std::cell::RefCell::new(None),
             mcp: crate::app::agents_mcp::McpPaneState::default(),
             secret_store: None,

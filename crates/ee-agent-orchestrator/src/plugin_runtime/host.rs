@@ -18,7 +18,7 @@ use ee_plugin_api::ids::PluginId;
 use ee_plugin_api::service::ServiceRegistry;
 use ee_plugin_api::wire::ServiceRequestParams;
 use ee_plugin_runtime::diagnostics::Diagnostic;
-use ee_plugin_runtime::discovery::DiscoveryOptions;
+use ee_plugin_runtime::discovery::{DiscoveryOptions, RootKind};
 use ee_plugin_runtime::host_impl::{MemoryCommandRegistry, MemoryContributionSink};
 use ee_plugin_runtime::manager::{ManagerStatus, PluginManager, PluginManagerConfig, PluginStatus};
 use serde::{Deserialize, Serialize};
@@ -156,6 +156,16 @@ impl AgentPluginHostConfig {
         if let Ok(paths) = std::env::var("EE_AGENT_PLUGIN_PATH") {
             discovery.push_env_paths(&paths);
         }
+        // Workspace agent plugins stay blocked unless the launching host
+        // recorded a trusted decision and forwarded it explicitly.
+        let workspace_plugin_root = workspace.join(".ee-agent-plugins");
+        if workspace_plugin_root.is_dir() {
+            discovery.push_root(RootKind::Workspace, workspace_plugin_root);
+        }
+        let workspace_trusted = std::env::var("EE_WORKSPACE_TRUSTED")
+            .map(|value| matches!(value.trim(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        discovery = discovery.trust_workspace(workspace_trusted);
         Self {
             manager: PluginManagerConfig::new(
                 HostKind::Agent,

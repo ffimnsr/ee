@@ -443,7 +443,6 @@ pub trait SavedPermissionStore: Send + Sync + std::fmt::Debug {
 
 #[derive(Debug, Clone)]
 enum SavedPersistence {
-    File(PathBuf),
     Store(std::sync::Arc<dyn SavedPermissionStore>),
 }
 
@@ -462,25 +461,11 @@ impl PermissionRules {
         Self { configured, saved: PermissionRuleset::empty(), persistence: None }
     }
 
-    /// Loads saved approvals from `path`, then attaches file persistence so
-    /// future `allow_always` decisions are written back. A malformed file is
-    /// treated as empty (fail closed: nothing is auto-allowed) and logged.
-    #[must_use]
-    pub fn with_persistence(mut self, path: impl Into<PathBuf>) -> Self {
-        let path = path.into();
-        match load_saved_permissions(&path) {
-            Ok(saved) => self.saved = saved,
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "ignoring malformed saved permissions");
-            }
-        }
-        self.persistence = Some(SavedPersistence::File(path));
-        self
-    }
-
     /// Loads saved approvals from an injected store and sends future
     /// `allow_always` rules back to it. The store owns workspace and trust
-    /// scope; a load error leaves saved authority empty.
+    /// scope; a load error leaves saved authority empty. This is the only
+    /// production persistence path; no permit is ever written to a bare JSON
+    /// file outside the unified workspace trust document.
     #[must_use]
     pub fn with_store(mut self, store: std::sync::Arc<dyn SavedPermissionStore>) -> Self {
         match store.load() {
@@ -570,19 +555,6 @@ impl PermissionRules {
     fn persist(&self, rule: &PermissionRule) -> Result<(), String> {
         let Some(persistence) = self.persistence.as_ref() else { return Ok(()) };
         match persistence {
-            SavedPersistence::File(path) => {
-                let saved = SavedPermissions { rules: self.saved.rules.clone() };
-                serde_json::to_string_pretty(&saved).map_err(|error| error.to_string()).and_then(
-                    |text| {
-                        if let Some(parent) =
-                            path.parent().filter(|parent| !parent.as_os_str().is_empty())
-                        {
-                            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                        }
-                        fs::write(path, text).map_err(|error| error.to_string())
-                    },
-                )
-            }
             SavedPersistence::Store(store) => {
                 store.remember(rule).map_err(|error| error.to_string())
             }
@@ -801,28 +773,6 @@ mod tests {
         assert_eq!(target.action, "execute");
         assert_eq!(target.resource, "cargo test");
         assert_eq!(target.side_effect, PermissionSideEffect::Execute);
-    }
-
-    #[test]
-    fn saved_rules_are_persisted_and_reloaded() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("agent-permissions.json");
-        let mut rules = PermissionRules::new(PermissionRuleset::empty()).with_persistence(&path);
-        let allowed = target("bash", "cargo test", PermissionSideEffect::Execute);
-        rules.remember_allow(&allowed);
-        assert!(path.exists(), "saved approval written");
-
-        let reloaded = PermissionRules::new(PermissionRuleset::empty()).with_persistence(&path);
-        assert_eq!(reloaded.decide(&allowed), PermissionEffect::Allow);
-    }
-
-    #[test]
-    fn malformed_saved_file_fails_closed() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("agent-permissions.json");
-        fs::write(&path, "not json").expect("write");
-        let rules = PermissionRules::new(PermissionRuleset::empty()).with_persistence(&path);
-        assert!(rules.saved().is_empty());
     }
 
     #[test]

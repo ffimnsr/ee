@@ -117,7 +117,11 @@ fn open_once(path: &Path) -> (OpenStageTimings, FixtureStats) {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
     // Startup traffic (plugin/config notifications) is not part of the open.
     peer.take_notifications();

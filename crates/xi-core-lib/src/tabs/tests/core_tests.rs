@@ -17,7 +17,11 @@ fn large_file_line_ending_detection_is_deferred_after_open() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
     let mut tmp = tempfile::NamedTempFile::new().unwrap();
     for _ in 0..10_000 {
@@ -48,7 +52,11 @@ fn normalize_line_endings_edit_updates_buffer_config() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     let mut tmp = tempfile::NamedTempFile::new().unwrap();
@@ -84,7 +92,11 @@ fn save_notification_reports_clear_vlf_status() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     core.inner().file_manager.set_open_policy(OpenPolicy::new(OpenThresholds {
@@ -136,7 +148,11 @@ fn save_notification_saves_editable_vlf_buffer() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     core.inner().file_manager.set_open_policy(OpenPolicy::new(OpenThresholds {
@@ -217,7 +233,11 @@ fn edit_notification_vlf_replace_range_updates_search_and_viewport() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     core.inner().file_manager.set_open_policy(OpenPolicy::new(OpenThresholds {
@@ -328,7 +348,11 @@ fn plugin_status_effects_forward_plugin_ui_updates() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     let item = StatusItem {

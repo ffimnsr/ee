@@ -363,6 +363,12 @@ fn live_openrouter_app_in(
     let mut app = App::from_path(None).unwrap();
     drop(_cwd_restore);
     drop(_cwd_lock);
+    app.agents.test_trust_store_base = Some(workspace.join(".ee-test-state"));
+    // The fixture server is test plumbing, not repo-supplied authority. The
+    // live OpenRouter tests assert the explicit approval path, so leave the
+    // workspace decision unrecorded.
+    app.config.agents.workspace_servers.clear();
+    app.config.mcp.workspace_servers.clear();
     app.agents.test_fake_transports.insert(String::from("fake"), Arc::new(factory));
     (app, home)
 }
@@ -377,6 +383,10 @@ fn fake_agents_app_in(workspace: &std::path::Path, script: FakeAgentScript) -> (
     let mut app = App::from_path(None).unwrap();
     drop(_cwd_restore);
     drop(_cwd_lock);
+    crate::tests::helpers::trust_test_workspace(&mut app, workspace);
+    // Fixture-only server: see `live_openrouter_app_in`.
+    app.config.agents.workspace_servers.clear();
+    app.config.mcp.workspace_servers.clear();
     let fake = ScriptedFake::new(script);
     app.agents.test_fake_transports.insert(String::from("fake"), Arc::new(fake.clone()));
     (app, fake)
@@ -399,6 +409,9 @@ fn two_fake_agents_app() -> (App, tempfile::TempDir, ScriptedFake, ScriptedFake)
     let mut app = App::from_path(None).unwrap();
     drop(_cwd_restore);
     drop(_cwd_lock);
+    crate::tests::helpers::trust_test_workspace(&mut app, temp.path());
+    app.config.agents.workspace_servers.clear();
+    app.config.mcp.workspace_servers.clear();
 
     let alpha = ScriptedFake::new(
         FakeAgentScript::new()
@@ -676,6 +689,7 @@ mod render_tests;
 mod slash_tests;
 mod thread_tests;
 mod transcript_tests;
+mod trust_command_tests;
 
 fn two_session_script() -> FakeAgentScript {
     FakeAgentScript::new()

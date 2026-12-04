@@ -46,7 +46,7 @@ pub(super) fn ensure_workspace_trust_with(
     interactive: bool,
     confirm_answer: &mut dyn FnMut(&str) -> Result<bool, String>,
 ) -> Result<StartupTrust, String> {
-    if !config.agents.enabled {
+    if !workspace_requires_trust(config, workspace_root) {
         return Ok(StartupTrust::NoAction);
     }
     match store.decision().map_err(|error| error.to_string())? {
@@ -87,6 +87,21 @@ pub(super) fn ensure_workspace_trust_with(
             Ok(StartupTrust::NoAction)
         }
     }
+}
+
+/// Whether this launch has a repository-layer feature that the workspace
+/// trust decision gates: workspace-owned agent servers or references,
+/// workspace MCP servers, workspace `secret://` references, or workspace
+/// plugins. A plain `ee <file>` with no such input never blocks on a prompt.
+pub(crate) fn workspace_requires_trust(config: &EditorSettings, workspace_root: &Path) -> bool {
+    if !config.agents.enabled {
+        return false;
+    }
+    !crate::secrets::resolve::workspace_secret_references(config).is_empty()
+        || !config.agents.workspace_servers.is_empty()
+        || !config.agents.workspace_references.is_empty()
+        || !config.mcp.workspace_servers.is_empty()
+        || crate::plugins_cmd::workspace_plugin_manifest_count(workspace_root) > 0
 }
 
 /// Bounded prompt text for the startup decision. Shows reference names only;
@@ -141,8 +156,7 @@ fn confirm(prompt: &str) -> Result<bool, String> {
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
 pub(crate) fn workspace_root_for_cli() -> io::Result<PathBuf> {
-    let cwd = std::env::current_dir()?;
-    Ok(crate::config::find_git_root(&cwd).unwrap_or(cwd))
+    crate::workspace_root::resolve_existing_workspace_root(&std::env::current_dir()?)
 }
 
 pub(crate) fn cmd_trust_grant() -> io::Result<()> {
@@ -168,8 +182,24 @@ pub(crate) fn cmd_trust_revoke() -> io::Result<()> {
     let workspace = workspace_root_for_cli()?;
     let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
     store.set_decision(WorkspaceTrustDecision::Untrusted).map_err(io::Error::other)?;
+    let rules = crate::policy::TrustStore::default_for(&workspace).map_err(io::Error::other)?;
+    let rules_cleared = rules
+        .load_for_management_at(std::time::SystemTime::now())
+        .map(|managed| managed.document.rules.len())
+        .unwrap_or(0);
+    rules.reset_at(std::time::SystemTime::now()).map_err(io::Error::other)?;
+    let mcp = crate::mcp_trust::McpTrustStore::default_for(&workspace).map_err(io::Error::other)?;
+    let mcp_cleared = mcp.load().map(|trust| trust.grants().len()).unwrap_or(0);
+    mcp.clear().map_err(io::Error::other)?;
     println!("workspace trust revoked for {}", workspace.display());
-    println!("terminal execution: not granted (cleared with the decision)");
+    println!(
+        "cleared: decision -> untrusted, terminal execution, {rules_cleared} persistent rule(s), \
+         {mcp_cleared} MCP server grant(s)"
+    );
+    println!(
+        "workspace secrets, plugins, grammar overrides, and repo-defined servers stay blocked \
+         until `ee do trust workspace grant`"
+    );
     println!("host-local decision file: {}", store.path().display());
     Ok(())
 }
@@ -205,9 +235,61 @@ pub(crate) fn run_terminal_trust(command: TerminalTrustCommands) -> io::Result<(
                 println!("no terminal execution grant recorded for {}", workspace.display());
             }
         }
+        TerminalTrustCommands::Status => return cmd_terminal_trust_status(&workspace),
     }
     println!("workspace trust decision unchanged");
     println!("host-local decision file: {}", store.path().display());
+    Ok(())
+}
+
+/// `ee do trust terminal status`: the one terminal authority across native
+/// ACP v1, the built-in `ee_terminal_create` tool, and ACP v2 command
+/// subjects, plus the sandbox requirement that gates prompt-free dispatch.
+pub(crate) fn cmd_terminal_trust_status(workspace: &Path) -> io::Result<()> {
+    let store = WorkspaceTrustStore::default_for(workspace).map_err(io::Error::other)?;
+    let decision = store.decision().map_err(io::Error::other)?;
+    let terminal = store.terminal_execution().unwrap_or(false);
+    let unrestricted = store.terminal_execution_unrestricted().unwrap_or(false);
+    let effective = decision == Some(WorkspaceTrustDecision::Trusted) && terminal;
+    let settings = crate::config::load_config(None);
+    let sandbox = &settings.agents.terminal_sandbox;
+    let probe = ee_sandbox::cached_probe();
+    println!("workspace: {}", workspace.display());
+    println!(
+        "workspace trust: {}",
+        match decision {
+            Some(WorkspaceTrustDecision::Trusted) => "trusted",
+            Some(WorkspaceTrustDecision::Untrusted) => "untrusted",
+            None => "undecided",
+        }
+    );
+    println!(
+        "terminal authority: {} (grants: native ACP v1 terminal/create, built-in ee_terminal_create, \
+         ACP v2 command subjects)",
+        if effective {
+            if unrestricted {
+                "granted (unrestricted command text)"
+            } else {
+                "granted (validated simple commands)"
+            }
+        } else {
+            "not granted"
+        }
+    );
+    println!(
+        "sandbox: backend={} ({}); mode={} on_unavailable={}",
+        probe.summary(),
+        if probe.available { "available" } else { "unavailable" },
+        sandbox.mode.label(),
+        sandbox.on_unavailable.label()
+    );
+    if !effective {
+        if decision != Some(WorkspaceTrustDecision::Trusted) {
+            println!("grant the workspace first: `ee do trust workspace grant`");
+        } else {
+            println!("grant terminal execution: `ee do trust terminal grant`");
+        }
+    }
     Ok(())
 }
 
@@ -262,4 +344,53 @@ pub(crate) fn cmd_trust_status() -> io::Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agents_enabled() -> crate::config::EditorSettings {
+        let mut config = crate::config::EditorSettings::default();
+        config.agents.enabled = true;
+        config
+    }
+
+    #[test]
+    fn plain_workspace_without_repo_inputs_skips_the_startup_prompt() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = agents_enabled();
+        assert!(!workspace_requires_trust(&config, temp.path()));
+    }
+
+    #[test]
+    fn repo_defined_servers_references_and_plugins_require_trust() {
+        let temp = tempfile::tempdir().unwrap();
+
+        let mut servers = agents_enabled();
+        servers.agents.workspace_servers.insert(String::from("fake"));
+        assert!(workspace_requires_trust(&servers, temp.path()));
+
+        let mut mcp_servers = agents_enabled();
+        mcp_servers.mcp.workspace_servers.insert(String::from("tools"));
+        assert!(workspace_requires_trust(&mcp_servers, temp.path()));
+
+        let mut references = agents_enabled();
+        references.agents.workspace_references.insert(String::from("docs"));
+        assert!(workspace_requires_trust(&references, temp.path()));
+
+        let plugin = temp.path().join(".ee/plugins/example");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("manifest.toml"), "name = \"example\"\n").unwrap();
+        assert!(workspace_requires_trust(&agents_enabled(), temp.path()));
+    }
+
+    #[test]
+    fn disabled_agents_never_require_trust() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = agents_enabled();
+        config.agents.enabled = false;
+        config.agents.workspace_servers.insert(String::from("fake"));
+        assert!(!workspace_requires_trust(&config, temp.path()));
+    }
 }

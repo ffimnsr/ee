@@ -11,6 +11,11 @@ impl App {
     /// Drains bridge requests, host events, and asynchronous replies.
     /// Called from the main loop on every tick; safe to call from tests.
     pub(crate) fn pump_agents(&mut self) {
+        let active_buffer = self.backend.active().id;
+        if self.agents.trust_active_buffer.get() != Some(active_buffer) {
+            self.agents.trust_active_buffer.set(Some(active_buffer));
+            self.refresh_workspace_trust_context_if_changed();
+        }
         // Client requests can causally precede host events (for example URL
         // elicitation creation before elicitation completion). Present queued
         // requests first so completion events always find their UI state.

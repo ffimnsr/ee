@@ -459,19 +459,8 @@ pub(crate) enum McpTrustCommands {
         /// ee server. External servers infer their transport from config.
         #[arg(long, value_enum, default_value = "all")]
         transport: McpTrustTransport,
-        /// Also grant terminal execution (`ee_terminal_create`) for the
-        /// built-in ee server. Rejected for external servers; use
-        /// --execute-tool or --all-tools there.
-        #[arg(long)]
-        execute: bool,
-        /// Built-in ee server only: also grant unrestricted terminal
-        /// execution (`ee_terminal_create` accepts arbitrary command text).
-        /// Rejected for external servers; use --all-tools there
-        #[arg(long)]
-        unrestricted: bool,
         /// External server only: pin every tool the server advertises now as
         /// `any` (Write mode); --read refines exact tools for Ask/Plan.
-        /// Future tools never inherit trust
         #[arg(
             long = "all-tools",
             conflicts_with_all = ["create", "write", "delete", "execute_tool"]
@@ -501,9 +490,6 @@ pub(crate) enum McpTrustCommands {
         /// Transport to revoke; defaults to both stdio and ACP for this server
         #[arg(long, value_enum, default_value = "all")]
         transport: McpTrustTransport,
-        /// Revoke only the terminal-execution opt-in, keeping the other tools
-        #[arg(long)]
-        execute: bool,
     },
     /// Print recorded MCP server trust grants
     Status {
@@ -558,8 +544,11 @@ pub(crate) enum TerminalTrustCommands {
         #[arg(long)]
         unrestricted: bool,
     },
-    /// Remove either terminal execution opt-in, keeping the trust decision
+    /// Revoke the workspace terminal execution grant
     Revoke,
+    /// Show the one terminal authority shared by ACP v1, the built-in
+    /// terminal tool, and ACP v2 commands
+    Status,
 }
 
 /// Workspace trust decision for the current directory.

@@ -120,6 +120,9 @@ enabled = false
     let mut app = App::from_path(None).unwrap();
     drop(_cwd_restore);
     drop(_cwd_lock);
+    // Fixture servers are test plumbing, not repo-supplied authority.
+    app.config.agents.workspace_servers.clear();
+    app.config.mcp.workspace_servers.clear();
 
     let alpha = ScriptedFake::new(
         FakeAgentScript::new()

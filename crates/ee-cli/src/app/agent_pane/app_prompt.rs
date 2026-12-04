@@ -270,6 +270,10 @@ impl App {
                 self.agents_permissions_command(args);
                 true
             }
+            "trust" => {
+                self.agents_trust_command(args);
+                true
+            }
             "approval" => {
                 match args {
                     "" => match self.active_tool_approval_mode() {

@@ -74,14 +74,22 @@ impl App {
     }
 
     /// Outcome of classifying one ACP v2 agent-owned command permission.
-    pub(crate) fn v2_command_permission(&self, command: &str, cwd: &Path) -> V2CommandPermission {
-        let primary =
-            std::fs::canonicalize(&self.working_dir).unwrap_or_else(|_| self.working_dir.clone());
+    /// The same workspace terminal grant that covers native `terminal/create`
+    /// and the built-in `ee_terminal_create` tool also covers validated ACP v2
+    /// command subjects; the real session id and advertised mode gate it.
+    pub(crate) fn v2_command_permission(
+        &self,
+        session_id: &str,
+        command: &str,
+        cwd: &Path,
+    ) -> V2CommandPermission {
+        let primary = self.current_workspace_root();
+        let primary = std::fs::canonicalize(&primary).unwrap_or(primary);
         let roots = self.canonical_workspace_roots();
         let Ok(canonical_cwd) = resolve_command_cwd(cwd, &roots) else {
             return V2CommandPermission::Ask;
         };
-        if canonical_cwd != primary {
+        if !canonical_cwd.starts_with(&primary) {
             return V2CommandPermission::Ask;
         }
         let Ok((executable, argv)) = parse_terminal_command(command, &[]) else {
@@ -102,15 +110,14 @@ impl App {
         {
             return V2CommandPermission::Deny;
         }
-        let request = CreateTerminalRequest::new(
-            ee_agent_protocol::SessionId::new("v2-permission"),
-            executable,
-        )
-        .args(argv)
-        .cwd(Some(canonical_cwd));
-        let Some(profile) = self.profile_id_for_request(&request) else {
-            return V2CommandPermission::Ask;
-        };
+        let request =
+            CreateTerminalRequest::new(ee_agent_protocol::SessionId::new(session_id), executable)
+                .args(argv)
+                .cwd(Some(canonical_cwd));
+        let terminal_authority = self.workspace_trusted()
+            && self.workspace_terminal_execution_granted()
+            && self.trusted_mode_allows(session_id);
+        let unrestricted = terminal_authority && self.workspace_terminal_unrestricted_granted();
         // Persistent/session deny and mandatory-confirm rules match the
         // command identity, while the built-in safe-read allow matches the
         // profile identity. Evaluate both so a command deny always wins.
@@ -126,20 +133,28 @@ impl App {
         };
         let command_decision = self.evaluate_operation_with_safeguard(
             &command_operation,
-            "v2-permission",
+            session_id,
             "v2-permission",
             None,
-            TrustEvaluationFlags::default(),
+            TrustEvaluationFlags {
+                workspace_execute: terminal_authority,
+                workspace_execute_unrestricted: unrestricted,
+                ..TrustEvaluationFlags::default()
+            },
         );
         match command_decision.outcome {
+            TrustOutcome::Allow => return V2CommandPermission::Allow,
             TrustOutcome::Deny => return V2CommandPermission::Deny,
             TrustOutcome::Confirm
                 if command_decision.reason == DecisionReason::MandatoryConfirm =>
             {
                 return V2CommandPermission::Ask;
             }
-            _ => {}
+            TrustOutcome::Confirm => {}
         }
+        let Some(profile) = self.profile_id_for_request(&request) else {
+            return V2CommandPermission::Ask;
+        };
         let operation = TrustOperation {
             workspace: self.primary_workspace_identity(),
             agent: None,
@@ -149,10 +164,14 @@ impl App {
         };
         let decision = self.evaluate_operation_with_safeguard(
             &operation,
-            "v2-permission",
+            session_id,
             "v2-permission",
             None,
-            TrustEvaluationFlags::default(),
+            TrustEvaluationFlags {
+                workspace_execute: terminal_authority,
+                workspace_execute_unrestricted: unrestricted,
+                ..TrustEvaluationFlags::default()
+            },
         );
         match decision.outcome {
             TrustOutcome::Allow => V2CommandPermission::Allow,
@@ -480,10 +499,13 @@ impl App {
         &self,
         request: &CreateTerminalRequest,
     ) -> Result<CommandInvocation, String> {
-        let primary =
+        let primary = self
+            .primary_workspace_root()
+            .ok_or_else(|| String::from("primary workspace root is unavailable"))?;
+        let default_cwd =
             std::fs::canonicalize(&self.working_dir).unwrap_or_else(|_| self.working_dir.clone());
         let (executable, argv) = parse_terminal_command(&request.command, &request.args)?;
-        let raw_cwd = request.cwd.as_deref().unwrap_or(&primary);
+        let raw_cwd = request.cwd.as_deref().unwrap_or(&default_cwd);
         let canonical_cwd = resolve_command_cwd(raw_cwd, &self.canonical_workspace_roots())?;
         Ok(CommandInvocation {
             workspace: WorkspaceIdentity::from_canonical_root_bytes(
@@ -501,21 +523,23 @@ impl App {
     /// `rules_trust_store` to stay distinct from
     /// `workspace_trust::WorkspaceTrustStore`, the `[decision]` view.
     pub(crate) fn rules_trust_store(&self) -> Option<TrustStore> {
+        let root = self.current_workspace_root();
         #[cfg(test)]
         if let Some(base) = self.agents.test_trust_store_base.as_deref() {
-            return TrustStore::at(base, &self.working_dir).ok();
+            return TrustStore::at(base, &root).ok();
         }
-        TrustStore::default_for(&self.working_dir).ok()
+        TrustStore::default_for(&root).ok()
     }
 
     /// Host-local MCP server trust store for the primary workspace. Tests use
     /// the same isolated base as the rule trust store.
     pub(crate) fn mcp_trust_store(&self) -> Option<crate::mcp_trust::McpTrustStore> {
+        let root = self.current_workspace_root();
         #[cfg(test)]
         if let Some(base) = self.agents.test_trust_store_base.as_deref() {
-            return crate::mcp_trust::McpTrustStore::at(base, &self.working_dir).ok();
+            return crate::mcp_trust::McpTrustStore::at(base, &root).ok();
         }
-        crate::mcp_trust::McpTrustStore::default_for(&self.working_dir).ok()
+        crate::mcp_trust::McpTrustStore::default_for(&root).ok()
     }
 
     /// Effective pinned MCP server grants. A missing or malformed store, or an
@@ -575,8 +599,8 @@ impl App {
     /// Canonical workspace identity for the primary (working-directory)
     /// root.
     pub(crate) fn primary_workspace_identity(&self) -> WorkspaceIdentity {
-        let root =
-            std::fs::canonicalize(&self.working_dir).unwrap_or_else(|_| self.working_dir.clone());
+        let root = self.current_workspace_root();
+        let root = std::fs::canonicalize(&root).unwrap_or(root);
         WorkspaceIdentity::from_canonical_root_bytes(root.as_os_str().as_encoded_bytes())
     }
 
@@ -727,9 +751,10 @@ impl App {
         &self,
         request: &CreateTerminalRequest,
     ) -> Option<&'static str> {
-        let primary =
+        let primary = self.primary_workspace_root()?;
+        let default_cwd =
             std::fs::canonicalize(&self.working_dir).unwrap_or_else(|_| self.working_dir.clone());
-        let raw_cwd = request.cwd.as_deref().unwrap_or(&primary);
+        let raw_cwd = request.cwd.as_deref().unwrap_or(&default_cwd);
         let canonical_cwd = resolve_command_cwd(raw_cwd, &self.canonical_workspace_roots()).ok()?;
         if canonical_cwd != primary {
             return None;

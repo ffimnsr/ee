@@ -37,7 +37,7 @@ fn select_option(app: &mut App, index: usize) {
 }
 
 #[test]
-fn terminal_execution_opt_in_is_separate_and_persists() {
+fn builtin_terminal_authority_comes_from_workspace_grant() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
     let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
@@ -46,6 +46,8 @@ fn terminal_execution_opt_in_is_separate_and_persists() {
     let state_dir = temp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     app.agents.test_trust_store_base = Some(state_dir.clone());
+    app.agents.test_sandbox_available = Some(true);
+    app.config.agents.read_only_modes.clear();
     WorkspaceTrustStore::at(&state_dir, temp.path())
         .unwrap()
         .set_decision(WorkspaceTrustDecision::Trusted)
@@ -54,30 +56,48 @@ fn terminal_execution_opt_in_is_separate_and_persists() {
     let mut stream = connect_proxy(&app);
     proxy_send(&mut stream, 1, terminal_frame("git", json!(["stash"])));
     wait_until(&mut app, "terminal approval queued", |app| !app.agents.approvals.is_empty());
-    let execution_index = {
+    let workspace_index = {
         let options = &app.agents.approvals.front().unwrap().options;
         assert!(
-            options.iter().all(|(_, choice)| *choice != ApprovalChoice::AllowServer),
-            "general server trust must never cover terminal execution"
+            options.iter().all(|(_, choice)| !matches!(
+                choice,
+                ApprovalChoice::AllowServer | ApprovalChoice::AllowServerExecution
+            )),
+            "MCP server grants never cover terminal execution"
         );
         options
             .iter()
-            .position(|(_, choice)| *choice == ApprovalChoice::AllowServerExecution)
-            .expect("execution opt-in offered for validated commands")
+            .position(|(_, choice)| *choice == ApprovalChoice::AllowWorkspaceTerminal)
+            .unwrap_or_else(|| {
+                panic!(
+                    "one workspace terminal grant is offered: {:?}",
+                    options.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>()
+                )
+            })
     };
-    select_option(&mut app, execution_index);
+    select_option(&mut app, workspace_index);
 
-    wait_until(&mut app, "terminal spawned and execution grant persisted", |app| {
+    wait_until(&mut app, "terminal spawned and workspace grant persisted", |app| {
         app.agents.terminals.tracked_count() == 1
-            && McpTrustStore::at(&state_dir, temp.path())
+            && WorkspaceTrustStore::at(&state_dir, temp.path())
                 .ok()
-                .and_then(|store| store.load().ok())
-                .is_some_and(|trust| trust.grants().iter().any(|grant| grant.includes_execution()))
+                .and_then(|store| store.terminal_execution().ok())
+                .unwrap_or(false)
     });
     let _ = proxy_recv(&mut stream);
 
-    // From here the session runs write-mode: the execute pin dispatches only
-    // outside the read-only modes (default ask/plan).
+    // No MCP execute pin was written: terminal authority lives on the
+    // workspace trust document only.
+    assert!(
+        McpTrustStore::at(&state_dir, temp.path())
+            .ok()
+            .and_then(|store| store.load().ok())
+            .is_none_or(|trust| trust.grants().iter().all(|grant| !grant.includes_execution())),
+        "terminal execution is not an MCP grant"
+    );
+
+    // From here the session runs write-mode: the workspace grant dispatches
+    // only outside the read-only modes (default ask/plan).
     app.config.agents.read_only_modes.clear();
 
     // A different command and argument set dispatches without a prompt.
@@ -87,7 +107,7 @@ fn terminal_execution_opt_in_is_separate_and_persists() {
     });
     let _ = proxy_recv(&mut stream);
 
-    // Shell wrappers stay outside the execution opt-in even after the grant.
+    // Shell wrappers stay outside the simple workspace grant and prompt.
     proxy_send(&mut stream, 3, terminal_frame("sh", json!(["-c", "echo hi"])));
     wait_until(&mut app, "shell wrapper still prompts", |app| !app.agents.approvals.is_empty());
     let prompt = app.agents.approvals.front().unwrap();
@@ -104,7 +124,7 @@ fn terminal_execution_opt_in_is_separate_and_persists() {
 }
 
 #[test]
-fn unrestricted_mcp_execution_auto_runs_shell_command_text() {
+fn unrestricted_workspace_grant_auto_runs_shell_command_text() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
     let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
@@ -114,25 +134,9 @@ fn unrestricted_mcp_execution_auto_runs_shell_command_text() {
     fs::create_dir_all(&state_dir).unwrap();
     app.agents.test_trust_store_base = Some(state_dir.clone());
     app.config.agents.read_only_modes.clear();
-    WorkspaceTrustStore::at(&state_dir, temp.path())
-        .unwrap()
-        .set_decision(WorkspaceTrustDecision::Trusted)
-        .unwrap();
-
-    let store = McpTrustStore::at(&state_dir, temp.path()).unwrap();
-    let mut tools = crate::policy::pinned_server_tools(ee_mcp::ToolTransport::Stdio);
-    tools.extend(crate::policy::pinned_unrestricted_execution_tools(ee_mcp::ToolTransport::Stdio));
-    let grant = crate::policy::McpServerGrant::new(
-        String::from("mcp_server_yolo"),
-        *store.workspace(),
-        String::from("ee"),
-        String::from("stdio:ee --mcp-proxy"),
-        crate::policy::mcp_server_trust::granted_at_now(),
-        tools,
-    )
-    .unwrap();
-    store.add_grant(grant).unwrap();
-    app.reload_mcp_server_trust();
+    let decision = WorkspaceTrustStore::at(&state_dir, temp.path()).unwrap();
+    decision.set_decision(WorkspaceTrustDecision::Trusted).unwrap();
+    decision.grant_terminal_execution_unrestricted().unwrap();
 
     let mut stream = connect_proxy(&app);
     proxy_send(&mut stream, 1, terminal_frame("printf yolo > mcp-yolo-marker", json!([])));
@@ -145,7 +149,7 @@ fn unrestricted_mcp_execution_auto_runs_shell_command_text() {
 }
 
 #[test]
-fn mcp_server_grant_falls_back_to_prompt_when_sandbox_unavailable() {
+fn workspace_terminal_grant_falls_back_to_prompt_when_sandbox_unavailable() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
     let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
@@ -156,28 +160,9 @@ fn mcp_server_grant_falls_back_to_prompt_when_sandbox_unavailable() {
     app.agents.test_trust_store_base = Some(state_dir.clone());
     app.agents.test_sandbox_available = Some(false);
     app.config.agents.read_only_modes.clear();
-    WorkspaceTrustStore::at(&state_dir, temp.path())
-        .unwrap()
-        .set_decision(WorkspaceTrustDecision::Trusted)
-        .unwrap();
-
-    let store = McpTrustStore::at(&state_dir, temp.path()).unwrap();
-    let mut tools = crate::policy::pinned_server_tools(ee_mcp::ToolTransport::Stdio);
-    tools.extend(crate::policy::pinned_unrestricted_execution_tools(ee_mcp::ToolTransport::Stdio));
-    store
-        .add_grant(
-            crate::policy::McpServerGrant::new(
-                String::from("mcp_server_yolo"),
-                *store.workspace(),
-                String::from("ee"),
-                String::from("stdio:ee --mcp-proxy"),
-                crate::policy::mcp_server_trust::granted_at_now(),
-                tools,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    app.reload_mcp_server_trust();
+    let decision = WorkspaceTrustStore::at(&state_dir, temp.path()).unwrap();
+    decision.set_decision(WorkspaceTrustDecision::Trusted).unwrap();
+    decision.grant_terminal_execution_unrestricted().unwrap();
 
     let mut stream = connect_proxy(&app);
     proxy_send(
@@ -200,6 +185,8 @@ fn general_server_trust_does_not_auto_allow_terminal_execution() {
     let state_dir = temp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     app.agents.test_trust_store_base = Some(state_dir.clone());
+    app.agents.test_sandbox_available = Some(true);
+    app.config.agents.read_only_modes.clear();
     WorkspaceTrustStore::at(&state_dir, temp.path())
         .unwrap()
         .set_decision(WorkspaceTrustDecision::Trusted)
@@ -230,8 +217,8 @@ fn general_server_trust_does_not_auto_allow_terminal_execution() {
         "general server trust never applies to terminal execution"
     );
     assert!(
-        prompt.options.iter().any(|(_, choice)| *choice == ApprovalChoice::AllowServerExecution),
-        "terminal execution remains a separate explicit opt-in"
+        prompt.options.iter().any(|(_, choice)| *choice == ApprovalChoice::AllowWorkspaceTerminal),
+        "terminal execution is a separate workspace opt-in"
     );
     assert!(
         !McpTrustStore::at(&state_dir, temp.path())
@@ -241,7 +228,7 @@ fn general_server_trust_does_not_auto_allow_terminal_execution() {
             .grants()
             .iter()
             .any(|grant| grant.includes_execution()),
-        "general grant carries no execute pin"
+        "MCP grants carry no terminal execution authority"
     );
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     let _ = proxy_recv(&mut stream);

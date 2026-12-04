@@ -63,6 +63,27 @@ const DOCUMENT_KEYS: [&str; 18] = [
     "rule_states",
 ];
 
+/// Keys allowed inside the unified document's `[rules]` section: the legacy
+/// document shape without the synthetic schema version and workspace identity.
+const SECTION_KEYS: [&str; 16] = [
+    "policy",
+    "command_rules",
+    "mcp_rules",
+    "read_path_rules",
+    "mcp_read_rules",
+    "mcp_read_profile_rules",
+    "profile_rules",
+    "acp_permission_rules",
+    "write_rules",
+    "network_rules",
+    "filesystem_rules",
+    "tool_rules",
+    "tool_defaults",
+    "category_defaults",
+    "rule_templates",
+    "rule_states",
+];
+
 fn parse_toml(text: &str) -> Result<toml::Value, TrustStoreError> {
     toml::from_str(text).map_err(|error| {
         TrustStoreError::ParseFailure(format!("invalid trust store TOML: {error}"))
@@ -83,7 +104,7 @@ pub(crate) fn document_version(text: &str) -> Result<u64, TrustStoreError> {
 pub(crate) fn migrate_v1(
     text: &str,
     expected: WorkspaceIdentity,
-) -> Result<String, TrustStoreError> {
+) -> Result<ManagedTrustDocument, TrustStoreError> {
     let mut value = parse_toml(text)?;
     let table = value
         .as_table_mut()
@@ -131,6 +152,7 @@ pub(crate) fn migrate_v1(
             "version 1 [policy] must contain exactly workspace_enabled".into(),
         ));
     }
+    policy.clear();
     policy.insert("global_default".into(), toml::Value::String("confirm".into()));
     table.insert("schema_version".into(), toml::Value::Integer(TRUST_SCHEMA_VERSION as i64));
 
@@ -139,54 +161,14 @@ pub(crate) fn migrate_v1(
             "cannot serialize migrated trust store: {error}"
         ))
     })?;
-    let document = parse_document_unfiltered(&candidate, expected)?;
-    serialize_document(&document)
+    let document = parse_managed_document(&candidate, expected)?;
+    Ok(document)
 }
 
 pub(crate) fn parse_managed_document(
     text: &str,
     expected: WorkspaceIdentity,
 ) -> Result<ManagedTrustDocument, TrustStoreError> {
-    let document = parse_document_unfiltered(text, expected)?;
-    let value = parse_toml(text)?;
-    let table = value
-        .as_table()
-        .ok_or_else(|| TrustStoreError::ParseFailure("trust store must be a TOML table".into()))?;
-    let mut rule_states = Vec::new();
-    let mut state_ids = BTreeSet::new();
-    for entry in rule_entries(table, "rule_states")? {
-        let state: RuleState = entry.clone().try_into().map_err(|error| {
-            TrustStoreError::ValidationFailure(format!("invalid rule state: {error}"))
-        })?;
-        validate_rule_id(&state.rule_id).map_err(TrustStoreError::ValidationFailure)?;
-        if !state_ids.insert(state.rule_id.clone()) {
-            return Err(TrustStoreError::ValidationFailure("duplicate rule state id".into()));
-        }
-        if !document.rules.iter().any(|rule| rule.id() == state.rule_id) {
-            return Err(TrustStoreError::ValidationFailure(
-                "rule state references unknown rule id".into(),
-            ));
-        }
-        if state.created_at.is_empty()
-            || state.created_at.len() > 64
-            || state.source.is_empty()
-            || state.source.len() > 128
-            || state.created_at.chars().chain(state.source.chars()).any(char::is_control)
-        {
-            return Err(TrustStoreError::ValidationFailure(
-                "rule state metadata must be bounded and control-free".into(),
-            ));
-        }
-        rule_states.push(state);
-    }
-    rule_states.sort_by(|left, right| left.rule_id.cmp(&right.rule_id));
-    Ok(ManagedTrustDocument { document, rule_states })
-}
-
-fn parse_document_unfiltered(
-    text: &str,
-    expected: WorkspaceIdentity,
-) -> Result<TrustStoreDocument, TrustStoreError> {
     let value = parse_toml(text)?;
     let table = value
         .as_table()
@@ -202,7 +184,6 @@ fn parse_document_unfiltered(
     if version != TRUST_SCHEMA_VERSION {
         return Err(TrustStoreError::UnsupportedSchemaVersion(version));
     }
-
     let workspace_table = table
         .get("workspace")
         .and_then(toml::Value::as_table)
@@ -222,23 +203,49 @@ fn parse_document_unfiltered(
     if identity != expected {
         return Err(TrustStoreError::IdentityMismatch);
     }
+    parse_managed_table(table, expected, true)
+}
 
+/// Parses one unified-document `[rules]` section directly, without composing a
+/// synthetic legacy envelope. The section never carries its own schema version
+/// or workspace identity.
+pub(crate) fn parse_managed_section(
+    section: &toml::Value,
+    expected: WorkspaceIdentity,
+) -> Result<ManagedTrustDocument, TrustStoreError> {
+    let table = section.as_table().ok_or_else(|| {
+        TrustStoreError::ParseFailure("rules section must be a TOML table".into())
+    })?;
+    for key in table.keys() {
+        if !SECTION_KEYS.contains(&key.as_str()) {
+            return Err(TrustStoreError::ValidationFailure(format!(
+                "unknown rules-section field: {key}"
+            )));
+        }
+    }
+    parse_managed_table(table, expected, false)
+}
+
+fn parse_managed_table(
+    table: &toml::Table,
+    identity: WorkspaceIdentity,
+    allow_legacy_workspace_enabled: bool,
+) -> Result<ManagedTrustDocument, TrustStoreError> {
     let policy_table = table
         .get("policy")
         .and_then(toml::Value::as_table)
         .ok_or_else(|| TrustStoreError::ValidationFailure("missing [policy] table".into()))?;
-    if policy_table.len() != 2
-        || !policy_table.contains_key("workspace_enabled")
+    let mut allowed_policy = vec!["global_default"];
+    if allow_legacy_workspace_enabled {
+        allowed_policy.push("workspace_enabled");
+    }
+    if policy_table.keys().any(|key| !allowed_policy.contains(&key.as_str()))
         || !policy_table.contains_key("global_default")
     {
         return Err(TrustStoreError::ValidationFailure(
-            "[policy] must contain exactly workspace_enabled and global_default".into(),
+            "[policy] must contain exactly global_default".into(),
         ));
     }
-    let workspace_enabled =
-        policy_table.get("workspace_enabled").and_then(toml::Value::as_bool).ok_or_else(|| {
-            TrustStoreError::ValidationFailure("policy.workspace_enabled must be a boolean".into())
-        })?;
     let global_default: FallbackEffect = policy_table
         .get("global_default")
         .cloned()
@@ -358,13 +365,47 @@ fn parse_document_unfiltered(
     }
     category_defaults.sort_by_key(|rule| rule.category);
 
-    Ok(TrustStoreDocument {
-        workspace: expected,
-        workspace_enabled,
-        rules,
-        tool_defaults,
-        category_defaults,
-        global_default,
+    let mut rule_states = Vec::new();
+    let mut state_ids = BTreeSet::new();
+    for entry in rule_entries(table, "rule_states")? {
+        let state: RuleState = entry.clone().try_into().map_err(|error| {
+            TrustStoreError::ValidationFailure(format!("invalid rule state: {error}"))
+        })?;
+        validate_rule_id(&state.rule_id).map_err(TrustStoreError::ValidationFailure)?;
+        if !state_ids.insert(state.rule_id.clone()) {
+            return Err(TrustStoreError::ValidationFailure("duplicate rule state id".into()));
+        }
+        if !rules.iter().any(|rule| rule.id() == state.rule_id) {
+            return Err(TrustStoreError::ValidationFailure(
+                "rule state references unknown rule id".into(),
+            ));
+        }
+        if state.created_at.is_empty()
+            || state.created_at.len() > 64
+            || state.source.is_empty()
+            || state.source.len() > 128
+            || state.created_at.chars().chain(state.source.chars()).any(char::is_control)
+        {
+            return Err(TrustStoreError::ValidationFailure(
+                "rule state metadata must be bounded and control-free".into(),
+            ));
+        }
+        rule_states.push(state);
+    }
+    rule_states.sort_by(|left, right| left.rule_id.cmp(&right.rule_id));
+
+    Ok(ManagedTrustDocument {
+        document: TrustStoreDocument {
+            workspace: identity,
+            // The workspace gate is derived from the `[decision]` section at
+            // runtime; the rules section never persists it.
+            workspace_enabled: false,
+            rules,
+            tool_defaults,
+            category_defaults,
+            global_default,
+        },
+        rule_states,
     })
 }
 
@@ -443,8 +484,6 @@ fn rule_entries<'a>(
 
 #[derive(Serialize)]
 struct RawDocument {
-    schema_version: u64,
-    workspace: RawWorkspace,
     policy: RawPolicy,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     command_rules: Vec<RawCommandRule>,
@@ -479,30 +518,29 @@ struct RawDocument {
 }
 
 #[derive(Serialize)]
-struct RawWorkspace {
-    identity: String,
-}
-
-#[derive(Serialize)]
 struct RawPolicy {
-    workspace_enabled: bool,
     global_default: FallbackEffect,
 }
 
-pub(crate) fn serialize_document(document: &TrustStoreDocument) -> Result<String, TrustStoreError> {
-    serialize_document_with_states(document, Vec::new())
-}
-
-pub(crate) fn serialize_managed_document(
+/// Serializes the `[rules]` section value directly, with no synthetic schema
+/// version or workspace identity envelope.
+pub(crate) fn serialize_rules_section(
     managed: &ManagedTrustDocument,
-) -> Result<String, TrustStoreError> {
-    serialize_document_with_states(&managed.document, managed.rule_states.clone())
+) -> Result<toml::Value, TrustStoreError> {
+    serialize_rules_value(&managed.document, managed.rule_states.clone())
 }
 
-fn serialize_document_with_states(
+/// Serializes a managed trust document into the `[rules]` section value.
+pub(crate) fn serialize_rules_section_for(
+    document: &TrustStoreDocument,
+) -> Result<toml::Value, TrustStoreError> {
+    serialize_rules_value(document, Vec::new())
+}
+
+fn serialize_rules_value(
     document: &TrustStoreDocument,
     mut rule_states: Vec<RuleState>,
-) -> Result<String, TrustStoreError> {
+) -> Result<toml::Value, TrustStoreError> {
     let mut command_allow: Vec<RawCommandRule> = Vec::new();
     let mut mcp_allow: Vec<RawMcpRule> = Vec::new();
     let mut read_path_allow: Vec<RawReadPathRule> = Vec::new();
@@ -556,12 +594,7 @@ fn serialize_document_with_states(
     rule_templates.sort_by(|left, right| left.rule_id.cmp(&right.rule_id));
     rule_states.sort_by(|left, right| left.rule_id.cmp(&right.rule_id));
     let raw = RawDocument {
-        schema_version: TRUST_SCHEMA_VERSION,
-        workspace: RawWorkspace { identity: document.workspace.as_string() },
-        policy: RawPolicy {
-            workspace_enabled: document.workspace_enabled,
-            global_default: document.global_default,
-        },
+        policy: RawPolicy { global_default: document.global_default },
         command_rules: command_allow,
         mcp_rules: mcp_allow,
         read_path_rules: read_path_allow,
@@ -578,7 +611,7 @@ fn serialize_document_with_states(
         rule_templates,
         rule_states,
     };
-    toml::to_string(&raw).map_err(|error| {
+    toml::Value::try_from(&raw).map_err(|error| {
         TrustStoreError::ValidationFailure(format!("cannot serialize trust store: {error}"))
     })
 }
@@ -587,43 +620,4 @@ fn serialize_document_with_states(
 pub(crate) fn format_system_time(time: SystemTime) -> String {
     let datetime: chrono::DateTime<chrono::Utc> = time.into();
     datetime.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
-/// Wraps a rules-section value into a full synthetic document text the
-/// parsers accept: the section never stores its own schema version or
-/// workspace identity.
-pub(crate) fn compose_rules_text(
-    section: &toml::Value,
-    workspace: WorkspaceIdentity,
-) -> Result<String, TrustStoreError> {
-    let mut table = section
-        .as_table()
-        .cloned()
-        .ok_or_else(|| TrustStoreError::ParseFailure("rules section must be a table".into()))?;
-    table.insert("schema_version".into(), toml::Value::Integer(TRUST_SCHEMA_VERSION as i64));
-    table.insert(
-        "workspace".into(),
-        toml::Value::Table(
-            [("identity".to_string(), toml::Value::String(workspace.as_string()))]
-                .into_iter()
-                .collect(),
-        ),
-    );
-    toml::to_string(&toml::Value::Table(table)).map_err(|error| {
-        TrustStoreError::ParseFailure(format!("cannot compose rules document: {error}"))
-    })
-}
-
-/// Serializes a managed document and strips the synthetic schema and
-/// workspace keys, yielding the `[rules]` section value.
-pub(crate) fn rules_section_value(text: &str) -> Result<toml::Value, TrustStoreError> {
-    let mut value: toml::Value = toml::from_str(text).map_err(|error| {
-        TrustStoreError::ParseFailure(format!("cannot reparse rules document: {error}"))
-    })?;
-    let table = value
-        .as_table_mut()
-        .ok_or_else(|| TrustStoreError::ParseFailure("rules document must be a table".into()))?;
-    table.remove("schema_version");
-    table.remove("workspace");
-    Ok(value)
 }

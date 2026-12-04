@@ -428,6 +428,7 @@ pub(super) const LOCAL_AGENT_SLASH_COMMANDS: &[&str] = &[
     "mcp",
     "memory",
     "approval",
+    "trust",
     "permissions",
     "context",
     "mention",
@@ -520,6 +521,10 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     (
         "/permissions",
         "list|inspect|disable|enable|revoke|reload|reset|test|preview host bridge rules; ACP saved permits are separate; see wiki/agent-trust.md#permit-mechanisms-at-a-glance",
+    ),
+    (
+        "/trust",
+        "status|grant|revoke|terminal [status|grant|grant --unrestricted|revoke] workspace decision, secrets, plugins, grammars, repo-defined servers, and the one terminal authority",
     ),
     ("/context", "list|status|add|remove|clear session snapshots"),
     ("/mention <path>", "attach redacted file snapshot to next prompt only"),
@@ -899,6 +904,7 @@ mod tests {
                 "mcp",
                 "memory",
                 "approval",
+                "trust",
                 "permissions",
                 "context",
                 "mention",

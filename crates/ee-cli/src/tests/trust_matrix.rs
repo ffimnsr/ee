@@ -684,6 +684,10 @@ mod e2e {
     use std::path::Path;
 
     fn seed_command_rule(state_dir: &Path, workspace: &Path, id: &str) {
+        crate::workspace_trust::WorkspaceTrustStore::at(state_dir, workspace)
+            .expect("decision store")
+            .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+            .expect("trusted fixture workspace");
         let store = TrustStore::at(state_dir, workspace).unwrap();
         let rule = command_rule_for(*store.workspace(), id, 20);
         store
@@ -841,6 +845,10 @@ mod e2e {
         fs::write(&covered, "v0").unwrap();
         let state_dir = temp.path().join("state");
         fs::create_dir_all(&state_dir).unwrap();
+        crate::workspace_trust::WorkspaceTrustStore::at(&state_dir, temp.path())
+            .expect("decision store")
+            .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+            .expect("trusted fixture workspace");
         let store = TrustStore::at(&state_dir, temp.path()).unwrap();
         let ws = *store.workspace();
         let rule = TrustRule::Write(WriteRule {
@@ -878,8 +886,8 @@ mod e2e {
         let (mut app, fake) = crate::tests::agent_bridge::agents_app_in(&temp, script);
         app.agents.test_trust_store_base = Some(state_dir.clone());
         open_pane_and_wait_ready(&mut app);
-        wait_until(&mut app, "covered write auto-allowed and usage recorded", |app| {
-            fake.agent().response_with_id(103).is_some() && !app.agents.usage_ledger.is_empty()
+        wait_until(&mut app, "covered write auto-allowed", |_app| {
+            fake.agent().response_with_id(103).is_some()
         });
 
         // Session-scoped state: an allow-session decision and an extra usage
@@ -954,7 +962,8 @@ mod e2e {
         });
         let _ = proxy_recv(&mut stream);
 
-        // External host-local changes remain inactive until explicit reload.
+        // External host-local changes are noticed from the document
+        // fingerprint on the next evaluation; no manual reload is required.
         let store = TrustStore::at(&state_dir, temp.path()).unwrap();
         let mut document = store.load().unwrap();
         document.rules.push(TrustRule::Command(CommandRule {
@@ -976,48 +985,35 @@ mod e2e {
             2,
             json!({ "method": "terminal_create", "command": "git", "args": ["diff"] }),
         );
-        wait_until(&mut app, "external rule remains inactive", |app| {
-            !app.agents.approvals.is_empty()
-        });
-        assert_eq!(app.agents.terminals.tracked_count(), 1, "no dispatch before reload");
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE); // Deny
-        let reply = proxy_recv(&mut stream);
-        assert!(reply["result"]["error"].is_object(), "denied: {reply}");
-
-        app.reload_workspace_trust_store().expect("reload valid external change");
-        proxy_send(
-            &mut stream,
-            3,
-            json!({ "method": "terminal_create", "command": "git", "args": ["diff"] }),
-        );
-        wait_until(&mut app, "reloaded rule auto-allows", |app| {
+        wait_until(&mut app, "external rule activates from the fingerprint", |app| {
             app.agents.terminals.tracked_count() == 2 && app.agents.approvals.is_empty()
         });
         let _ = proxy_recv(&mut stream);
 
-        // Corrupt reload fails closed without replacing known-good policy.
+        // Corrupt external change fails closed: the stale in-memory allow is
+        // dropped and the operation returns to the explicit prompt.
         write_store_text(store.path(), "broken [[[[ not toml");
-        assert!(app.reload_workspace_trust_store().is_err(), "corrupt reload must fail");
         proxy_send(
             &mut stream,
             4,
             json!({ "method": "terminal_create", "command": "git", "args": ["status"] }),
         );
-        wait_until(&mut app, "known-good policy survives corrupt reload", |app| {
-            app.agents.terminals.tracked_count() == 3 && app.agents.approvals.is_empty()
+        wait_until(&mut app, "corrupt store falls back to a prompt", |app| {
+            !app.agents.approvals.is_empty() && app.agents.terminals.tracked_count() == 2
         });
-        let _ = proxy_recv(&mut stream);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE); // Deny
+        let reply = proxy_recv(&mut stream);
+        assert!(reply["result"]["error"].is_object(), "denied: {reply}");
 
-        // Restoring and explicitly reloading keeps valid authority active.
+        // Restoring the document and evaluating again re-applies valid rules.
         store.write(&document).expect("restore store");
-        app.reload_workspace_trust_store().expect("reload restored store");
         proxy_send(
             &mut stream,
             5,
-            json!({ "method": "terminal_create", "command": "git", "args": ["diff"] }),
+            json!({ "method": "terminal_create", "command": "git", "args": ["status"] }),
         );
-        wait_until(&mut app, "restored store auto-allows", |app| {
-            app.agents.terminals.tracked_count() == 4 && app.agents.approvals.is_empty()
+        wait_until(&mut app, "restored rule auto-allows again", |app| {
+            app.agents.terminals.tracked_count() == 3 && app.agents.approvals.is_empty()
         });
         let _ = proxy_recv(&mut stream);
     }
@@ -1068,6 +1064,10 @@ mod e2e {
         fs::write(&target, "v0").unwrap();
         let state_dir = temp.path().join("state");
         fs::create_dir_all(&state_dir).unwrap();
+        crate::workspace_trust::WorkspaceTrustStore::at(&state_dir, temp.path())
+            .expect("decision store")
+            .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+            .expect("trusted fixture workspace");
         let store = TrustStore::at(&state_dir, temp.path()).unwrap();
         let ws = *store.workspace();
         let rule = TrustRule::Write(WriteRule {

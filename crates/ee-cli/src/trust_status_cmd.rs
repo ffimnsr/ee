@@ -115,6 +115,13 @@ fn collect_at(input: StatusInputs<'_>) -> io::Result<EffectiveAuthority> {
         active_modes: Vec::new(),
         process_classifier: input.process_classifier,
         store_path: rules_store.path().to_path_buf(),
+        workspace_secret_refs: crate::secrets::resolve::workspace_secret_references(input.settings)
+            .len(),
+        workspace_plugins: crate::plugins_cmd::workspace_plugin_manifest_count(
+            input.workspace_root,
+        ),
+        workspace_grammar_overrides: crate::config::workspace_runtime_language_override_count(None),
+        additional_workspace_dirs: 0,
     }))
 }
 
@@ -141,6 +148,7 @@ fn render(overview: &EffectiveAuthority) -> String {
         }
     }
     effective_authority::render_acp_authority(&mut text, overview);
+    effective_authority::render_workspace_layers(&mut text, overview);
     let _ = writeln!(text, "approval alignment: {}", overview.alignment);
     effective_authority::render_classifier_authority(&mut text, overview);
     effective_authority::render_mode_authority(&mut text, overview);

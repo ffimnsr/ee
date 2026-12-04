@@ -363,7 +363,10 @@ pub(crate) fn cmd_runtime(
     explicit_language: Option<&str>,
     injection_language: Option<&str>,
 ) {
-    if let Err(error) = config::configure_runtime_loader_for_file(file_path, true) {
+    if let Err(error) = config::configure_runtime_loader_for_file(
+        file_path,
+        crate::workspace_trust::runtime_workspace_trusted(file_path),
+    ) {
         eprintln!("runtime config failed: {error}");
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }
@@ -395,7 +398,10 @@ pub(crate) fn cmd_runtime(
 }
 
 pub(crate) fn cmd_runtime_languages(file_path: Option<&Path>) {
-    if let Err(error) = config::configure_runtime_loader_for_file(file_path, true) {
+    if let Err(error) = config::configure_runtime_loader_for_file(
+        file_path,
+        crate::workspace_trust::runtime_workspace_trusted(file_path),
+    ) {
         eprintln!("runtime config failed: {error}");
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }
@@ -507,7 +513,10 @@ pub(crate) fn cmd_runtime_fetch(
     verbose: bool,
     trust_workspace: bool,
 ) {
-    if let Err(error) = config::configure_runtime_loader_for_file(None, trust_workspace) {
+    if let Err(error) = config::configure_runtime_loader_for_file(
+        None,
+        trust_workspace || crate::workspace_trust::runtime_workspace_trusted(None),
+    ) {
         eprintln!("runtime config failed: {error}");
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }
@@ -558,7 +567,10 @@ pub(crate) fn cmd_runtime_build(
     verbose: bool,
     trust_workspace: bool,
 ) {
-    if let Err(error) = config::configure_runtime_loader_for_file(None, trust_workspace) {
+    if let Err(error) = config::configure_runtime_loader_for_file(
+        None,
+        trust_workspace || crate::workspace_trust::runtime_workspace_trusted(None),
+    ) {
         eprintln!("runtime config failed: {error}");
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }

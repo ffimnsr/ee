@@ -353,8 +353,15 @@ pub(crate) struct AgentsSettings {
     /// auto-approval. The session mode still owns which tool classes exist.
     pub read_only_modes: BTreeSet<String>,
     pub servers: BTreeMap<String, AgentServerSettings>,
+    /// Server ids that any repository (ancestor) layer contributed to. These
+    /// never launch until the workspace trust decision is `trusted`, even
+    /// when a user layer supplied the executable.
+    pub(crate) workspace_servers: BTreeSet<String>,
     /// Named read-only reference sources. Never workspace or write roots.
     pub references: BTreeMap<String, AgentReferenceSettings>,
+    /// Reference names that any repository (ancestor) layer contributed to.
+    /// They are inert until the workspace is trusted.
+    pub(crate) workspace_references: BTreeSet<String>,
     /// Bridge-approval alignment with the agent's own permission prompt.
     pub approval: AgentApprovalSettings,
     /// Declarative permission rules for external agent permission requests.
@@ -388,7 +395,9 @@ impl Default for AgentsSettings {
                 .map(|mode| (*mode).to_string())
                 .collect(),
             servers: BTreeMap::new(),
+            workspace_servers: BTreeSet::new(),
             references: BTreeMap::new(),
+            workspace_references: BTreeSet::new(),
             approval: AgentApprovalSettings::default(),
             permissions: None,
             remote_permission_mode: None,

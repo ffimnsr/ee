@@ -152,6 +152,13 @@ pub(crate) fn init_config(scope: ConfigScope) -> Result<PathBuf, String> {
     init_config_with_env(scope, &ConfigEnvironment::from_process())
 }
 
+/// Count of repository-layer runtime grammar overrides for `file_path`.
+pub(crate) fn workspace_runtime_language_override_count(file_path: Option<&Path>) -> usize {
+    runtime_languages_with_env(file_path, &ConfigEnvironment::from_process())
+        .workspace_overrides
+        .len()
+}
+
 pub(crate) fn configure_runtime_loader_for_file(
     file_path: Option<&Path>,
     workspace_trusted: bool,

@@ -1,7 +1,9 @@
 //! `impl App`: effective trust-document lifecycle — load the host-local
 //! rule store, gate it on the workspace trust decision (including the
-//! auto-follow profile rules), cache, and reload it after mutations.
+//! auto-follow profile rules), cache, and reload it after mutations or when
+//! another process changes the unified document.
 
+use crate::policy::store_layout;
 use crate::policy::{TrustStoreDocument, TrustStoreError, WorkspaceIdentity};
 
 use super::super::*;
@@ -41,10 +43,11 @@ impl App {
         }
     }
 
-    pub(super) fn effective_trust_document(
+    pub(crate) fn effective_trust_document(
         &self,
         workspace: WorkspaceIdentity,
     ) -> TrustStoreDocument {
+        self.refresh_trust_if_changed();
         if self.agents.trust_policy.borrow().is_none() {
             let document = self
                 .rules_trust_store()
@@ -59,12 +62,88 @@ impl App {
             .unwrap_or_else(|| self.empty_trust_document(workspace))
     }
 
-    pub(crate) fn reload_workspace_trust_store(&self) -> Result<(), TrustStoreError> {
+    /// The single trust-state refresh path. Reloads the gated rules document,
+    /// drops the MCP grant snapshot, and rebuilds the host permission broker
+    /// so a grant or revoke applies to live connections immediately.
+    pub(crate) fn reload_all_trust_state(&self) -> Result<(), TrustStoreError> {
         let store = self.rules_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
         let document = self.gated_trust_document(store.load_at(self.trust_clock.now())?);
+        let generation = store_layout::document_generation(store.path())?;
         self.agents.trust_policy.replace(Some(document));
+        self.agents.trust_generation.replace(generation);
         self.reload_mcp_server_trust();
         self.reload_host_permission_rules();
         Ok(())
+    }
+
+    /// Reloads only when the unified document changed on disk since the last
+    /// load. Cheap `stat` check; keeps an editor session aligned with grants
+    /// made by a concurrent `ee do trust ...` command.
+    pub(crate) fn refresh_trust_if_changed(&self) {
+        let Some(store) = self.rules_trust_store() else {
+            return;
+        };
+        let Ok(generation) = store_layout::document_generation(store.path()) else {
+            return;
+        };
+        if *self.agents.trust_generation.borrow() == generation {
+            return;
+        }
+        if let Err(error) = self.reload_all_trust_state() {
+            eprintln!("ee: warning: trust store reload failed; failing closed: {error}");
+            self.agents.trust_policy.replace(Some(self.empty_trust_document(*store.workspace())));
+            self.agents.mcp_server_trust.replace(None);
+            self.agents.trust_generation.replace(generation);
+        }
+    }
+
+    pub(crate) fn reload_workspace_trust_store(&self) -> Result<(), TrustStoreError> {
+        self.reload_all_trust_state()
+    }
+
+    /// Re-evaluates every trust-backed cache when the active workspace (repo)
+    /// changed. Mid-session switches never block; an undecided workspace gets
+    /// a visible banner and `/trust grant` remains available.
+    pub(crate) fn refresh_workspace_trust_context_if_changed(&mut self) {
+        let root = self.current_workspace_root();
+        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        if self.agents.trust_workspace_root.borrow().as_ref() == Some(&root) {
+            return;
+        }
+        // The first evaluation establishes the session workspace; it is not a
+        // mid-session switch, so it must not replace the startup trust notice.
+        let initial = self.agents.trust_workspace_root.borrow().is_none();
+        self.agents.trust_workspace_root.replace(Some(root.clone()));
+        self.agents.trust_policy.replace(None);
+        self.agents.trust_generation.replace(None);
+        self.agents.mcp_server_trust.replace(None);
+        self.agents.launch_failures.clear();
+        let trusted = self.workspace_trusted();
+        if let Err(error) = self.backend.set_workspace_trust(trusted) {
+            eprintln!("ee: warning: workspace trust update failed: {error}");
+        }
+        if let Err(error) = crate::config::configure_runtime_loader_for_file(
+            self.backend.active().path.as_deref(),
+            trusted,
+        ) {
+            eprintln!("ee: warning: runtime grammar trust update failed: {error}");
+        }
+        if let Err(error) = self.reload_all_trust_state() {
+            eprintln!("ee: warning: trust state reload failed after workspace switch: {error}");
+        }
+        if initial {
+            return;
+        }
+        let notice = if trusted {
+            format!("workspace changed: trust loaded for {}", root.display())
+        } else {
+            format!(
+                "workspace changed: no trusted decision for {}; grants, secrets, plugins, and \
+                 repo-defined servers stay blocked. Run /trust grant",
+                root.display()
+            )
+        };
+        self.backend.status_message = Some(notice.clone());
+        self.agents.startup_trust_notice = Some(notice);
     }
 }

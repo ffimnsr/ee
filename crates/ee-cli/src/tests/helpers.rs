@@ -39,6 +39,20 @@ pub fn pin_workspace_root(app: &mut App, temp: &tempfile::TempDir) {
     app.backend.switch_to_id(id).unwrap();
 }
 
+/// Marks the test workspace trusted under an isolated state base and points
+/// the app at it. Tests that exercise untrusted behavior replace the base (or
+/// the decision) afterwards.
+pub fn trust_test_workspace(app: &mut App, workspace: &Path) -> PathBuf {
+    let base = workspace.join(".ee-test-trusted-state");
+    fs::create_dir_all(&base).unwrap();
+    crate::workspace_trust::WorkspaceTrustStore::at(&base, workspace)
+        .expect("test trust store")
+        .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+        .expect("trusted test workspace");
+    app.agents.test_trust_store_base = Some(base.clone());
+    base
+}
+
 pub fn perf_test_lock() -> &'static Mutex<()> {
     static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))

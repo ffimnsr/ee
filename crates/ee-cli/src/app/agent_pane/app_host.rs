@@ -77,7 +77,7 @@ pub(crate) fn import_legacy_acp_permissions(
 }
 impl App {
     fn acp_permission_store_for_host(&self) -> Option<Arc<WorkspaceAcpPermissionStore>> {
-        let workspace_root = self.working_dir.clone();
+        let workspace_root = self.current_workspace_root();
         #[cfg(test)]
         {
             acp_permission_store(&workspace_root, self.agents.test_trust_store_base.as_deref())
@@ -267,7 +267,7 @@ impl App {
     /// Secret references in agent env values are resolved here, immediately
     /// before `AgentProcessConfig` creation; a server whose references fail
     /// to resolve is skipped and never spawned.
-    pub(super) fn ensure_agents_host(&mut self) {
+    pub(crate) fn ensure_agents_host(&mut self) {
         if self.agents.host.is_some() {
             return;
         }
@@ -284,10 +284,13 @@ impl App {
             crate::agent_launch::agent_sandbox_template(&root, &self.config.agents.sandbox)
         });
         self.agents.launch_failures.clear();
+        let workspace_trusted = self.workspace_trusted();
         let launches = {
             let store = self.agents.secret_store();
             crate::agent_launch::resolve_agent_launches(
                 &servers,
+                &self.config.agents.workspace_servers,
+                workspace_trusted,
                 store,
                 workspace_ref_policy,
                 agent_sandbox.as_ref(),

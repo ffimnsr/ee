@@ -137,8 +137,8 @@ fn failed_write_preserves_prior_bytes_and_removes_temporary_file() {
     assert_eq!(fs::read(store.path()).unwrap(), prior, "failed write preserves prior store bytes");
     assert_eq!(
         dir_entries(trust_dir),
-        vec![store.path().to_path_buf()],
-        "no temp file left behind"
+        vec![store.path().to_path_buf(), store.path().with_extension("toml.lock")],
+        "only the document and its advisory lock file remain"
     );
 }
 
@@ -151,6 +151,40 @@ fn write_rejects_duplicate_or_empty_rule_ids() {
     document.rules.push(duplicate);
     assert!(matches!(store.write(&document), Err(TrustStoreError::ValidationFailure(_))));
     assert!(!store.path().exists());
+}
+
+#[test]
+fn subdir_repo_launch_shares_one_trust_document() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(root.join("sub")).unwrap();
+    let root = crate::workspace_root::resolve_existing_workspace_root(&root).unwrap();
+    let sub = crate::workspace_root::resolve_existing_workspace_root(&root.join("sub")).unwrap();
+    assert_eq!(root, sub, "the canonical resolver returns the git root for a subdirectory");
+
+    let base = temp.path().join("state");
+    let root_store = TrustStore::at(&base, &root).expect("root store");
+    let sub_store = TrustStore::at(&base, &sub).expect("subdir store");
+    assert_eq!(root_store.path(), sub_store.path());
+    root_store
+        .add_rule(command_rule(
+            spec("cmd_subdir"),
+            *root_store.workspace(),
+            "git",
+            MatchMode::ArgvExact,
+            &["status"],
+        ))
+        .unwrap();
+    assert_eq!(sub_store.load().unwrap().rules.len(), 1, "subdir launch reads the root store");
+
+    let trust_dir = root_store.path().parent().unwrap();
+    let documents = fs::read_dir(trust_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "toml"))
+        .count();
+    assert_eq!(documents, 1, "one canonical trust document, never one per launch directory");
 }
 
 #[test]

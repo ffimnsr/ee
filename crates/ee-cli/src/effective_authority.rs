@@ -116,6 +116,11 @@ pub(crate) struct AuthorityInputs<'a> {
     pub(crate) active_modes: Vec<(String, String)>,
     pub(crate) process_classifier: ClassifierMode,
     pub(crate) store_path: PathBuf,
+    /// Repository-layer inputs that require workspace trust.
+    pub(crate) workspace_secret_refs: usize,
+    pub(crate) workspace_plugins: usize,
+    pub(crate) workspace_grammar_overrides: usize,
+    pub(crate) additional_workspace_dirs: usize,
 }
 
 /// One configured or built-in agent mode and its read-only contract.
@@ -173,6 +178,11 @@ pub(crate) struct EffectiveAuthority {
     pub(crate) sandbox_available: bool,
     pub(crate) session_approvals: Vec<String>,
     pub(crate) store_path: PathBuf,
+    /// Repository-layer inputs that require workspace trust.
+    pub(crate) workspace_secret_refs: usize,
+    pub(crate) workspace_plugins: usize,
+    pub(crate) workspace_grammar_overrides: usize,
+    pub(crate) additional_workspace_dirs: usize,
 }
 
 /// Maximum rows any status surface prints.
@@ -285,6 +295,10 @@ pub(crate) fn collect(inputs: AuthorityInputs<'_>) -> EffectiveAuthority {
         sandbox_available: inputs.sandbox_available,
         session_approvals: inputs.session_approvals,
         store_path: inputs.store_path,
+        workspace_secret_refs: inputs.workspace_secret_refs,
+        workspace_plugins: inputs.workspace_plugins,
+        workspace_grammar_overrides: inputs.workspace_grammar_overrides,
+        additional_workspace_dirs: inputs.additional_workspace_dirs,
     }
 }
 
@@ -451,6 +465,26 @@ fn bounded(value: &str, max_chars: usize) -> String {
     output
 }
 
+/// Renders repository-layer inputs whose effectiveness depends on workspace
+/// trust, shared by `ee do trust` and `/permissions`.
+pub(crate) fn render_workspace_layers(text: &mut String, authority: &EffectiveAuthority) {
+    use std::fmt::Write as _;
+
+    let _ = writeln!(
+        text,
+        "workspace layers: secret-refs={} plugins={} grammar-overrides={} add-dirs={} ({})",
+        authority.workspace_secret_refs,
+        authority.workspace_plugins,
+        authority.workspace_grammar_overrides,
+        authority.additional_workspace_dirs,
+        if authority.trusted {
+            "active on the trusted workspace"
+        } else {
+            "inert until workspace trust is granted"
+        }
+    );
+}
+
 /// Renders the shared ACP permission lines used by both status surfaces.
 pub(crate) fn render_acp_authority(text: &mut String, authority: &EffectiveAuthority) {
     use std::fmt::Write as _;
@@ -566,5 +600,41 @@ mod tests {
         assert_eq!(ClassifierMode::parse(" AUTO "), ClassifierMode::Auto);
         assert_eq!(ClassifierMode::parse("on"), ClassifierMode::Off);
         assert_eq!(ClassifierMode::parse(""), ClassifierMode::Off);
+    }
+
+    #[test]
+    fn workspace_layers_are_reported_and_marked_inert_until_trusted() {
+        let settings = crate::config::AgentsSettings::default();
+        let servers = std::collections::BTreeMap::new();
+        let identity = WorkspaceIdentity::from_canonical_root_bytes(b"/work/repo");
+        let authority = collect(AuthorityInputs {
+            workspace: String::from("/work/repo"),
+            identity,
+            decision: None,
+            terminal: false,
+            terminal_unrestricted: false,
+            effective_rules: &[],
+            stored_mcp_grants: &[],
+            settings: &settings,
+            mcp_servers: &servers,
+            legacy_acp_disabled: 0,
+            sandbox_backend: String::from("test"),
+            sandbox_available: true,
+            session_approvals: Vec::new(),
+            active_modes: Vec::new(),
+            process_classifier: ClassifierMode::Off,
+            store_path: std::path::PathBuf::from("/state/trust/repo.toml"),
+            workspace_secret_refs: 2,
+            workspace_plugins: 1,
+            workspace_grammar_overrides: 3,
+            additional_workspace_dirs: 1,
+        });
+        let mut text = String::new();
+        render_workspace_layers(&mut text, &authority);
+        assert!(text.contains("secret-refs=2"), "{text}");
+        assert!(text.contains("plugins=1"), "{text}");
+        assert!(text.contains("grammar-overrides=3"), "{text}");
+        assert!(text.contains("add-dirs=1"), "{text}");
+        assert!(text.contains("inert until workspace trust is granted"), "{text}");
     }
 }

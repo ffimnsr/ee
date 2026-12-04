@@ -217,21 +217,17 @@ fn persistent_deny_persistence_failure_still_denies_and_reports_not_saved() {
 }
 
 #[test]
-fn persistent_deny_external_store_change_requires_explicit_reload() {
+fn persistent_deny_external_store_change_applies_automatically() {
     let (mut app, temp, state_dir) = app_with_store();
     app.reload_workspace_trust_store().expect("cache empty initial store");
     let rule =
         seed_command_deny(&state_dir, temp.path(), "cmd_external_persistent_deny", Some(AGENT));
 
-    let mut before_reload = queue_request(&mut app, temp.path());
-    assert_eq!(app.agents.approvals.len(), 1, "disk change must stay inactive");
-    app.confirm_bridge_approval_for_test(ApprovalChoice::DenyOnce);
-    assert_denied(&mut before_reload);
-
-    app.reload_workspace_trust_store().expect("explicit reload");
-    let mut after_reload = queue_request(&mut app, temp.path());
-    assert!(app.agents.approvals.is_empty(), "reloaded deny must resolve without UI");
-    let reason = assert_denied(&mut after_reload);
+    // Evaluation notices the concurrent write through the document fingerprint;
+    // an explicit reload is no longer required.
+    let mut after_write = queue_request(&mut app, temp.path());
+    assert!(app.agents.approvals.is_empty(), "disk change applies before the next prompt");
+    let reason = assert_denied(&mut after_write);
     assert!(reason.contains(rule.id()));
     assert_eq!(app.agents.terminals.tracked_count(), 0);
 }

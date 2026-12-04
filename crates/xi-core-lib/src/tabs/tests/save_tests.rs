@@ -8,7 +8,11 @@ fn edit_notification_vlf_replace_range_delete_and_insert_reuse_undo_group() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     core.inner().file_manager.set_open_policy(OpenPolicy::new(OpenThresholds {
@@ -93,7 +97,11 @@ fn vlf_save_does_not_mark_own_watcher_event_as_external_change() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     core.inner().file_manager.set_open_policy(OpenPolicy::new(OpenThresholds {
@@ -163,7 +171,11 @@ fn external_modification_after_vlf_save_is_still_detected() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     core.inner().file_manager.set_open_policy(OpenPolicy::new(OpenThresholds {
@@ -243,7 +255,11 @@ fn save_notification_save_as_keeps_vlf_mode_and_updates_buffer_path() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     core.inner().file_manager.set_open_policy(OpenPolicy::new(OpenThresholds {
@@ -322,7 +338,11 @@ fn save_notification_requires_explicit_vlf_save_as_policy() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     core.inner().file_manager.set_open_policy(OpenPolicy::new(OpenThresholds {
@@ -383,7 +403,11 @@ fn vlf_second_save_after_rebase_uses_new_base_file() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     core.inner().file_manager.set_open_policy(OpenPolicy::new(OpenThresholds {
@@ -474,7 +498,11 @@ fn save_notification_completes_async_and_appends_newline() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     let mut tmp = tempfile::NamedTempFile::new().unwrap();
@@ -524,7 +552,11 @@ fn finish_async_save_reports_cancelled_message() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     let path = PathBuf::from("/tmp/cancelled.txt");
@@ -566,7 +598,11 @@ fn finish_async_save_reports_failed_message() {
     let mut core = crate::XiCore::new();
     core.handle_notification(
         &ctx,
-        crate::rpc::CoreNotification::ClientStarted { config_dir: None, client_extras_dir: None },
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+        },
     );
 
     let path = PathBuf::from("/tmp/failed.txt");

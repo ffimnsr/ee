@@ -28,7 +28,8 @@ fn serialized_document_uses_canonical_schema_shape() {
     assert!(text.contains("schema_version = 1"), "unified schema version first");
     assert!(text.contains(&format!("identity = \"{}\"", store.workspace().as_string())));
     assert!(text.contains("[rules.policy]"));
-    assert!(text.contains("workspace_enabled = false"));
+    assert!(text.contains("global_default = \"confirm\""));
+    assert!(!text.contains("workspace_enabled"), "the workspace gate is derived from [decision]");
     for array in [
         "[[rules.command_rules]]",
         "[[rules.mcp_rules]]",
@@ -63,9 +64,10 @@ fn unsupported_schema_version_loads_no_effective_rules() {
     // A legacy flat rules document with an unsupported schema version at
     // the unified path: the migration path must surface the typed version
     // error and load nothing.
-    let text = crate::policy::store_format::serialize_document(&sample_document(&store))
-        .expect("serialize")
-        .replace("schema_version = 2", "schema_version = 99");
+    let text = format!(
+        "schema_version = 99\n\n[workspace]\nidentity = \"{}\"\n\n[policy]\nglobal_default = \"confirm\"\n",
+        store.workspace().as_string()
+    );
     write_store_text(store.path(), &text);
 
     match store.load() {

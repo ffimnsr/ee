@@ -538,6 +538,9 @@ impl EditorSettings {
             }
         }
         for (id, server) in &patch.servers {
+            if !kind.is_host_global() {
+                self.agents.workspace_servers.insert(id.clone());
+            }
             let existing = self.agents.servers.get(id);
             match merge_agent_server(id, server, existing, kind) {
                 Ok(resolved) => {
@@ -548,6 +551,9 @@ impl EditorSettings {
         }
         if let Some(references) = &patch.references {
             for (name, value) in references {
+                if !kind.is_host_global() {
+                    self.agents.workspace_references.insert(name.clone());
+                }
                 if !self.agents.references.contains_key(name)
                     && self.agents.references.len() >= MAX_AGENT_REFERENCES
                 {
@@ -617,6 +623,9 @@ impl EditorSettings {
             }
         }
         for (id, server) in &patch.servers {
+            if !kind.is_host_global() {
+                self.mcp.workspace_servers.insert(id.clone());
+            }
             if let Some(existing) = self.mcp.servers.get(id) {
                 let transport_matches = matches!(
                     (existing, server.transport),

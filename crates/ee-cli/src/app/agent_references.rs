@@ -6,7 +6,7 @@
 //! hangs. Reference roots are read-only: they are absent from every write root
 //! and every workspace-root list.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,12 +32,19 @@ const REFERENCE_PROMPT_MAX_BYTES: usize = 2_048;
 /// Resolution context shared by the `App` methods and tests.
 pub(super) struct ReferenceContext<'a> {
     pub(super) references: &'a BTreeMap<String, AgentReferenceSettings>,
+    /// Repository-defined names. Inert until `workspace_trusted` is true.
+    pub(super) workspace_references: &'a BTreeSet<String>,
+    pub(super) workspace_trusted: bool,
     pub(super) working_dir: &'a Path,
     pub(super) cache_base: Option<PathBuf>,
     pub(super) refresh_window: Duration,
 }
 
 impl ReferenceContext<'_> {
+    /// Whether one reference may be resolved in the current trust state.
+    fn enabled(&self, name: &str) -> bool {
+        self.workspace_trusted || !self.workspace_references.contains(name)
+    }
     /// Resolves a relative `<reference>/<path>` target. Absolute and
     /// non-reference paths return `None`.
     pub(super) fn resolve_path(&self, raw: &Path) -> Result<Option<PathBuf>, AgentError> {
@@ -51,6 +58,14 @@ impl ReferenceContext<'_> {
         let Some(source) = self.references.get(name) else {
             return Ok(None);
         };
+        if !self.enabled(name) {
+            return Err(AgentError::PermissionDenied {
+                reason: format!(
+                    "workspace reference `{name}` is blocked until this workspace is trusted; \
+                     run `ee do trust workspace grant`"
+                ),
+            });
+        }
         let relative_path = Path::new(relative);
         if relative.is_empty()
             || relative_path.is_absolute()
@@ -120,6 +135,9 @@ impl ReferenceContext<'_> {
         }
         let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.references.iter().any(|(name, source)| {
+            if !self.enabled(name) {
+                return false;
+            }
             let root = match source {
                 AgentReferenceSettings::Local(path) => {
                     let path =
@@ -136,12 +154,15 @@ impl ReferenceContext<'_> {
 
     /// Bounded prompt section listing the configured read-only references.
     pub(super) fn prompt_text(&self) -> Option<String> {
-        if self.references.is_empty() {
+        if self.references.is_empty() || !self.references.keys().any(|name| self.enabled(name)) {
             return None;
         }
         let mut text =
             String::from("Reference sources (read-only; read files with `<name>/relative/path`):");
         for (name, source) in self.references {
+            if !self.enabled(name) {
+                continue;
+            }
             let line = match source {
                 AgentReferenceSettings::Local(path) => format!("\n- {name}: {}", path.display()),
                 AgentReferenceSettings::Remote { repository, branch } => match branch {
@@ -229,6 +250,8 @@ impl App {
     fn reference_context(&self) -> Result<ReferenceContext<'_>, AgentError> {
         Ok(ReferenceContext {
             references: &self.config.agents.references,
+            workspace_references: &self.config.agents.workspace_references,
+            workspace_trusted: self.workspace_trusted(),
             working_dir: &self.working_dir,
             cache_base: self.reference_cache_base(),
             refresh_window: REFERENCE_REFRESH_WINDOW,
@@ -492,6 +515,8 @@ mod tests {
             references(&[("docs", AgentReferenceSettings::Local(reference.path().to_path_buf()))]);
         let context = ReferenceContext {
             references: &refs,
+            workspace_references: &BTreeSet::new(),
+            workspace_trusted: true,
             working_dir: workspace.path(),
             cache_base: None,
             refresh_window: REFERENCE_REFRESH_WINDOW,
@@ -549,6 +574,40 @@ mod tests {
     }
 
     #[test]
+    fn workspace_reference_is_blocked_until_trusted() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let reference = tempfile::tempdir().expect("reference");
+        std::fs::write(reference.path().join("README.md"), "pinned\n").expect("seed");
+        let refs =
+            references(&[("docs", AgentReferenceSettings::Local(reference.path().to_path_buf()))]);
+        let workspace_references = BTreeSet::from([String::from("docs")]);
+        let denied = ReferenceContext {
+            references: &refs,
+            workspace_references: &workspace_references,
+            workspace_trusted: false,
+            working_dir: workspace.path(),
+            cache_base: None,
+            refresh_window: REFERENCE_REFRESH_WINDOW,
+        };
+        let error = denied
+            .resolve_path(Path::new("docs/README.md"))
+            .expect_err("workspace reference requires trust");
+        assert!(error.to_string().contains("workspace grant"), "{error}");
+        assert!(!denied.contains(&reference.path().join("README.md")));
+        assert!(denied.prompt_text().is_none());
+
+        let allowed = ReferenceContext {
+            references: &refs,
+            workspace_references: &workspace_references,
+            workspace_trusted: true,
+            working_dir: workspace.path(),
+            cache_base: None,
+            refresh_window: REFERENCE_REFRESH_WINDOW,
+        };
+        assert!(allowed.resolve_path(Path::new("docs/README.md")).expect("resolves").is_some());
+    }
+
+    #[test]
     fn reference_prompt_block_is_bounded_and_lists_sources() {
         let workspace = tempfile::tempdir().expect("workspace");
         let refs = references(&[
@@ -563,6 +622,8 @@ mod tests {
         ]);
         let context = ReferenceContext {
             references: &refs,
+            workspace_references: &BTreeSet::new(),
+            workspace_trusted: true,
             working_dir: workspace.path(),
             cache_base: None,
             refresh_window: REFERENCE_REFRESH_WINDOW,

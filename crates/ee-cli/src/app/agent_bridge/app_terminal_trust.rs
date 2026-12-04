@@ -48,9 +48,11 @@ impl App {
         let ApprovalKind::TerminalCreate { request } = &prompt.kind else {
             return false;
         };
-        // MCP terminal tools have a separate pinned server grant. Never let
-        // one route's authority silently cover the other.
-        if prompt.mcp.is_some() {
+        // One terminal authority: native ACP v1 and the built-in
+        // `ee_terminal_create` tool share the workspace terminal grant.
+        // External MCP servers can never inherit it.
+        if prompt.mcp.as_ref().is_some_and(|invocation| !is_builtin_terminal_invocation(invocation))
+        {
             return false;
         }
         if !self.workspace_trusted() || !self.workspace_terminal_execution_granted() {
@@ -309,6 +311,15 @@ fn terminal_sandbox_dispatch_allowed(
     spec_ok: bool,
 ) -> bool {
     mode == crate::config::TerminalSandboxMode::Off || (backend_available && spec_ok)
+}
+
+/// Whether an MCP invocation is the application-owned terminal tool. Only
+/// this tool may consume the workspace terminal grant; every other MCP
+/// execute tool keeps its own pinned server grant.
+pub(super) fn is_builtin_terminal_invocation(invocation: &crate::policy::McpInvocation) -> bool {
+    invocation.server == "ee"
+        && invocation.tool == "ee_terminal_create"
+        && invocation.category == crate::policy::TrustCategory::Execute
 }
 
 fn terminal_env_allows_trust(request: &CreateTerminalRequest) -> bool {

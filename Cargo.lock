@@ -1639,6 +1639,7 @@ dependencies = [
  "ee-xi-lsp-lib",
  "ee-xi-rpc",
  "flate2",
+ "fs2",
  "futures",
  "git2",
  "globset",

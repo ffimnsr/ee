@@ -3,16 +3,9 @@ use super::*;
 
 impl App {
     pub(crate) fn current_workspace_root(&self) -> PathBuf {
-        self.backend
-            .active()
-            .path
-            .as_deref()
-            .and_then(|path| crate::config::find_git_root(path.parent().unwrap_or(path)))
-            .or_else(|| {
-                std::env::current_dir().ok().and_then(|cwd| crate::config::find_git_root(&cwd))
-            })
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."))
+        let start = self.backend.active().path.as_deref().unwrap_or(&self.working_dir);
+        crate::workspace_root::resolve_workspace_root(start)
+            .unwrap_or_else(|_| self.working_dir.clone())
     }
     pub(super) fn current_picker_root(&self) -> Option<PathBuf> {
         self.backend.active().path.as_ref().and_then(|path| path.parent().map(Path::to_path_buf))

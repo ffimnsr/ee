@@ -61,7 +61,7 @@ impl CoreState {
             discovery.push_root(kind, path);
         }
         discovery.push_root(RootKind::Workspace, workspace.join(".ee").join("plugins"));
-        discovery = discovery.trust_workspace(false);
+        discovery = discovery.trust_workspace(self.workspace_trusted);
 
         let mut env = std::collections::BTreeMap::new();
         if let Ok(paths) = std::env::var("EE_PLUGIN_PATH") {

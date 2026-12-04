@@ -15,7 +15,6 @@
 //! - Non-interactive startup never prompts and leaves the decision unrecorded.
 //! - User-layer references are unaffected; they are user-owned config.
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -177,8 +176,7 @@ impl WorkspaceTrustStore {
         let Some(section) = section else {
             return Ok(None);
         };
-        let text = compose_decision_text(&section, self.workspace)?;
-        parse_decision_document(text.as_bytes(), self.workspace).map(Some)
+        parse_decision_section(&section, self.workspace).map(Some)
     }
 
     /// Atomically records a decision, creating the owner-only directory on
@@ -256,64 +254,88 @@ impl WorkspaceTrustStore {
         decision: WorkspaceTrustDecision,
         terminal_execution: TerminalExecutionGrant,
     ) -> Result<(), TrustStoreError> {
-        let text = serialize_decision_document(
-            self.workspace,
-            decision,
-            terminal_execution,
-            SystemTime::now(),
-        )?;
-        parse_decision_document(text.as_bytes(), self.workspace)?;
+        let section = decision_section_value(decision, terminal_execution, SystemTime::now());
+        parse_decision_section(&section, self.workspace)?;
         store_layout::save_section(
             &self.path,
             &self.workspace,
             store_layout::Section::Decision,
-            decision_section_value(&text)?,
+            section,
         )
     }
 }
 
-/// Wraps a decision-section value into a full synthetic document the parser
-/// accepts; the section never stores its own schema version or identity.
-fn compose_decision_text(
-    section: &toml::Value,
-    workspace: WorkspaceIdentity,
-) -> Result<String, TrustStoreError> {
-    let mut document = toml::Value::Table(
+/// Builds the current-shape `[decision]` section value.
+fn decision_section_value(
+    decision: WorkspaceTrustDecision,
+    terminal_execution: TerminalExecutionGrant,
+    decided_at: SystemTime,
+) -> toml::Value {
+    let datetime: chrono::DateTime<chrono::Utc> = decided_at.into();
+    toml::Value::Table(
         [
+            ("decision".to_string(), toml::Value::String(decision.as_str().to_string())),
             (
-                "schema_version".to_string(),
-                toml::Value::Integer(WORKSPACE_TRUST_SCHEMA_VERSION as i64),
+                "decided_at".to_string(),
+                toml::Value::String(datetime.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             ),
             (
-                "workspace".to_string(),
-                toml::Value::Table(
-                    [("identity".to_string(), toml::Value::String(workspace.as_string()))]
-                        .into_iter()
-                        .collect(),
-                ),
+                "terminal_execution".to_string(),
+                toml::Value::String(terminal_execution.as_str().to_string()),
             ),
         ]
         .into_iter()
         .collect(),
-    );
-    let table = document.as_table_mut().expect("synthetic document is a table");
-    table.insert("trust".to_string(), section.clone());
-    toml::to_string(&document).map_err(|error| {
-        TrustStoreError::ParseFailure(format!("cannot compose decision document: {error}"))
-    })
+    )
 }
 
-/// Serializes a decision document and strips the synthetic keys, yielding
-/// the `[decision]` section value.
-fn decision_section_value(text: &str) -> Result<toml::Value, TrustStoreError> {
-    let value: toml::Value = toml::from_str(text).map_err(|error| {
-        TrustStoreError::ParseFailure(format!("cannot reparse decision document: {error}"))
-    })?;
-    value
+/// Parses the current-shape `[decision]` section directly, with no synthetic
+/// schema version, workspace identity, or `[trust]` wrapper.
+fn parse_decision_section(
+    section: &toml::Value,
+    expected: WorkspaceIdentity,
+) -> Result<WorkspaceTrustRecord, TrustStoreError> {
+    let _ = expected;
+    let table = section
         .as_table()
-        .and_then(|table| table.get("trust"))
-        .cloned()
-        .ok_or_else(|| TrustStoreError::ValidationFailure("missing [trust] table".into()))
+        .ok_or_else(|| TrustStoreError::ParseFailure("decision section must be a table".into()))?;
+    let expected_fields: &[&str] = &["decision", "decided_at", "terminal_execution"];
+    if table.len() != expected_fields.len()
+        || !expected_fields.iter().all(|field| table.contains_key(*field))
+    {
+        return Err(TrustStoreError::ValidationFailure(format!(
+            "[decision] must contain exactly {}",
+            expected_fields.join(", ")
+        )));
+    }
+    let decision_text = table.get("decision").and_then(toml::Value::as_str).ok_or_else(|| {
+        TrustStoreError::ValidationFailure("decision.decision must be a string".into())
+    })?;
+    let decision = WorkspaceTrustDecision::parse(decision_text).ok_or_else(|| {
+        TrustStoreError::ValidationFailure("decision.decision must be trusted or untrusted".into())
+    })?;
+    let decided_at = table.get("decided_at").and_then(toml::Value::as_str).ok_or_else(|| {
+        TrustStoreError::ValidationFailure("decision.decided_at must be a string".into())
+    })?;
+    if decided_at.is_empty() || decided_at.len() > 64 || decided_at.chars().any(char::is_control) {
+        return Err(TrustStoreError::ValidationFailure(
+            "decision.decided_at must be bounded and control-free".into(),
+        ));
+    }
+    let raw = table.get("terminal_execution").and_then(toml::Value::as_str).ok_or_else(|| {
+        TrustStoreError::ValidationFailure("decision.terminal_execution must be a string".into())
+    })?;
+    let terminal_execution = TerminalExecutionGrant::parse(raw).ok_or_else(|| {
+        TrustStoreError::ValidationFailure(
+            "decision.terminal_execution must be none, simple, or unrestricted".into(),
+        )
+    })?;
+    let terminal_execution = if decision == WorkspaceTrustDecision::Trusted {
+        terminal_execution
+    } else {
+        TerminalExecutionGrant::None
+    };
+    Ok(WorkspaceTrustRecord { decision, terminal_execution })
 }
 
 /// Migration helper: parses one legacy decision document and returns the
@@ -322,14 +344,8 @@ pub(crate) fn legacy_decision_section(
     bytes: &[u8],
     expected: WorkspaceIdentity,
 ) -> Result<toml::Value, TrustStoreError> {
-    let record = parse_decision_document(bytes, expected)?;
-    let text = serialize_decision_document(
-        expected,
-        record.decision,
-        record.terminal_execution,
-        SystemTime::now(),
-    )?;
-    decision_section_value(&text)
+    let record = parse_legacy_decision_document(bytes, expected)?;
+    Ok(decision_section_value(record.decision, record.terminal_execution, SystemTime::now()))
 }
 
 /// Workspace reference policy for one launch, fail closed: only an explicit
@@ -350,31 +366,35 @@ pub(crate) fn store_policy(store: &WorkspaceTrustStore) -> WorkspaceRefPolicy {
     }
 }
 
-// ── Paths and document I/O ───────────────────────────────────────────────────
-
-fn serialize_decision_document(
-    workspace: WorkspaceIdentity,
-    decision: WorkspaceTrustDecision,
-    terminal_execution: TerminalExecutionGrant,
-    decided_at: SystemTime,
-) -> Result<String, TrustStoreError> {
-    let datetime: chrono::DateTime<chrono::Utc> = decided_at.into();
-    let mut text = String::new();
-    let _ = writeln!(text, "schema_version = {WORKSPACE_TRUST_SCHEMA_VERSION}");
-    let _ = writeln!(text, "\n[workspace]");
-    let _ = writeln!(text, "identity = \"{}\"", workspace.as_string());
-    let _ = writeln!(text, "\n[trust]");
-    let _ = writeln!(text, "decision = \"{}\"", decision.as_str());
-    let _ = writeln!(
-        text,
-        "decided_at = \"{}\"",
-        datetime.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-    );
-    let _ = writeln!(text, "terminal_execution = \"{}\"", terminal_execution.as_str());
-    Ok(text)
+/// Whether the canonical workspace containing `path` carries an explicit
+/// `trusted` decision. Missing, malformed, or unsafe decisions fail closed.
+pub(crate) fn workspace_path_is_trusted(path: &Path) -> bool {
+    let Ok(root) = crate::workspace_root::resolve_workspace_root(path) else {
+        return false;
+    };
+    workspace_root_is_trusted(&root)
 }
 
-fn parse_decision_document(
+/// [`workspace_path_is_trusted`] for an already-resolved canonical root.
+pub(crate) fn workspace_root_is_trusted(root: &Path) -> bool {
+    WorkspaceTrustStore::default_for(root).ok().and_then(|store| store.decision().ok().flatten())
+        == Some(WorkspaceTrustDecision::Trusted)
+}
+
+/// [`workspace_path_is_trusted`] anchored on an optional file path, falling
+/// back to the process working directory. Used by runtime/plugin overrides
+/// that have no explicit workspace handle.
+pub(crate) fn runtime_workspace_trusted(path: Option<&Path>) -> bool {
+    let anchor = path
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    workspace_path_is_trusted(&anchor)
+}
+
+// ── Paths and document I/O ───────────────────────────────────────────────────
+
+fn parse_legacy_decision_document(
     bytes: &[u8],
     expected: WorkspaceIdentity,
 ) -> Result<WorkspaceTrustRecord, TrustStoreError> {
@@ -774,12 +794,30 @@ mod tests {
         assert!(!store.path().exists(), "no store access when agents are disabled");
     }
 
+    fn workspace_agent_config() -> EditorSettings {
+        use crate::config::{AgentProtocol, AgentServerSettings};
+        let mut config = EditorSettings::default();
+        config.agents.servers.insert(
+            String::from("alpha"),
+            AgentServerSettings {
+                label: None,
+                command: String::from("unused"),
+                args: Vec::new(),
+                env: Default::default(),
+                cwd: None,
+                protocol: AgentProtocol::V1,
+            },
+        );
+        config.agents.workspace_servers.insert(String::from("alpha"));
+        config
+    }
+
     #[test]
     fn startup_gate_asks_once_without_secret_references_and_remembers_decline() {
         let temp = tempfile::tempdir().unwrap();
         let root = workspace_root(temp.path(), "repo");
         let store = store_for(&temp.path().join("state"), &root);
-        let config = EditorSettings::default();
+        let config = workspace_agent_config();
         let mut prompts = 0;
 
         let outcome = cli::ensure_workspace_trust_with(&config, &root, &store, true, &mut |_| {
@@ -805,7 +843,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = workspace_root(temp.path(), "repo");
         let store = store_for(&temp.path().join("state"), &root);
-        let config = EditorSettings::default();
+        let config = workspace_agent_config();
 
         store.set_decision(WorkspaceTrustDecision::Trusted).unwrap();
         assert_eq!(
@@ -827,13 +865,31 @@ mod tests {
     }
 
     #[test]
+    fn startup_gate_is_silent_for_a_workspace_with_no_trusted_inputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = workspace_root(temp.path(), "repo");
+        let store = store_for(&temp.path().join("state"), &root);
+        let outcome = cli::ensure_workspace_trust_with(
+            &EditorSettings::default(),
+            &root,
+            &store,
+            true,
+            &mut |_| panic!("no prompt without agents, references, or plugins"),
+        )
+        .unwrap();
+        assert_eq!(outcome, StartupTrust::NoAction);
+        assert_eq!(store.decision().unwrap(), None);
+        assert!(!store.path().exists());
+    }
+
+    #[test]
     fn startup_gate_is_fail_closed_and_notice_only_non_interactively() {
         let temp = tempfile::tempdir().unwrap();
         let root = workspace_root(temp.path(), "repo");
         let store = store_for(&temp.path().join("state"), &root);
 
         let notice = cli::ensure_workspace_trust_with(
-            &EditorSettings::default(),
+            &workspace_agent_config(),
             &root,
             &store,
             false,

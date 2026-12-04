@@ -15,6 +15,9 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use fs2::FileExt as _;
 
 use super::store_format;
 use super::{TrustStoreError, WorkspaceIdentity};
@@ -126,6 +129,107 @@ pub(crate) fn unified_document_path(
     workspace: &WorkspaceIdentity,
 ) -> PathBuf {
     base_state_dir.join(TRUST_STATE_SUBDIR).join(format!("{}.toml", workspace.hex()))
+}
+
+/// Advisory lock file guarding one unified trust document. The lock is held
+/// only for read-modify-write and migration, never across process lifetime.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    PathBuf::from(lock)
+}
+
+/// A cheap change fingerprint for one unified document, used to notice edits
+/// made by a concurrent CLI while the editor holds cache state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrustDocumentGeneration {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+/// Current fingerprint for `path`; `None` when the document does not exist.
+pub(crate) fn document_generation(
+    path: &Path,
+) -> Result<Option<TrustDocumentGeneration>, TrustStoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(TrustStoreError::PermissionFailure(path.to_path_buf()));
+            }
+            Ok(Some(TrustDocumentGeneration { modified: meta.modified().ok(), len: meta.len() }))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(TrustStoreError::Io(error)),
+    }
+}
+
+/// Runs `operation` while holding the per-document advisory lock. The lock
+/// waits a bounded time, then fails closed instead of hanging the editor.
+fn with_document_lock<T>(
+    path: &Path,
+    operation: impl FnOnce() -> Result<T, TrustStoreError>,
+) -> Result<T, TrustStoreError> {
+    let dir = path.parent().ok_or_else(|| {
+        TrustStoreError::WriteFailure(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "store path has no parent directory",
+        ))
+    })?;
+    ensure_trust_dir(dir)?;
+    let lock = open_lock_file(&lock_path(path))?;
+    acquire_lock(&lock, path)?;
+    let result = operation();
+    let _ = fs2::FileExt::unlock(&lock);
+    result
+}
+
+#[cfg(unix)]
+fn open_lock_file(path: &Path) -> Result<fs::File, TrustStoreError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| {
+            if error.raw_os_error() == Some(libc::ELOOP) {
+                TrustStoreError::PermissionFailure(path.to_path_buf())
+            } else {
+                TrustStoreError::Io(error)
+            }
+        })?;
+    let meta = file.metadata().map_err(TrustStoreError::Io)?;
+    verify_store_metadata(path, &meta)?;
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_lock_file(_path: &Path) -> Result<fs::File, TrustStoreError> {
+    Err(TrustStoreError::PlatformAclUnsupported)
+}
+
+fn acquire_lock(file: &fs::File, path: &Path) -> Result<(), TrustStoreError> {
+    const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+    const RETRY_INTERVAL: Duration = Duration::from_millis(10);
+    let deadline = Instant::now() + LOCK_TIMEOUT;
+    loop {
+        match file.try_lock_exclusive() {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.raw_os_error() == Some(libc::EWOULDBLOCK) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(TrustStoreError::LockFailure(path.to_path_buf()));
+                }
+                std::thread::sleep(RETRY_INTERVAL);
+            }
+            Err(error) => return Err(TrustStoreError::Io(error)),
+        }
+    }
 }
 // ── Atomic persistence ───────────────────────────────────────────────────────
 
@@ -270,52 +374,61 @@ fn verify_identity(
 }
 
 /// Loads one section after ensuring the document is migrated; `None` means
-/// the document (or that section) does not exist yet.
+/// the document (or that section) does not exist yet. Migration and parse run
+/// under the document lock so two processes never race a legacy upgrade.
 pub(crate) fn load_section(
     path: &Path,
     workspace: &WorkspaceIdentity,
     section: Section,
 ) -> Result<Option<toml::Value>, TrustStoreError> {
-    migrate_if_needed(path, workspace)?;
-    let Some(value) = parse_unified(path, workspace)? else {
-        return Ok(None);
-    };
-    Ok(value.as_table().and_then(|table| table.get(section.key())).cloned())
+    with_document_lock(path, || {
+        migrate_if_needed(path, workspace)?;
+        let Some(value) = parse_unified(path, workspace)? else {
+            return Ok(None);
+        };
+        Ok(value.as_table().and_then(|table| table.get(section.key())).cloned())
+    })
 }
 
-/// Replaces one section, leaving the other sections untouched.
+/// Replaces one section, leaving the other sections untouched. The whole
+/// read-modify-write runs under the same document lock and uses an atomic
+/// rename, so concurrent editors and CLI commands cannot lose each other's
+/// grants or observe a partial document.
 pub(crate) fn save_section(
     path: &Path,
     workspace: &WorkspaceIdentity,
     section: Section,
     replacement: toml::Value,
 ) -> Result<(), TrustStoreError> {
-    let parsed = migrate_if_needed(path, workspace).and_then(|_| parse_unified(path, workspace));
-    let mut value = match parsed {
-        Ok(value) => value.unwrap_or_else(|| empty_document(workspace)),
-        // Another workspace's document or an unsafe path is never overwritten.
-        Err(
-            error @ (TrustStoreError::IdentityMismatch | TrustStoreError::PermissionFailure(_)),
-        ) => return Err(error),
-        Err(TrustStoreError::Io(error)) => return Err(TrustStoreError::Io(error)),
-        // Corrupt or unmigratable content is replaced by this section write,
-        // matching the previous whole-file write semantics.
-        Err(_) => empty_document(workspace),
-    };
-    let table = value
-        .as_table_mut()
-        .ok_or_else(|| TrustStoreError::ParseFailure("trust document must be a table".into()))?;
-    table.insert(section.key().to_string(), replacement);
-    atomic_write(
-        path,
-        toml::to_string(&value)
-            .map_err(|error| {
-                TrustStoreError::WriteFailure(io::Error::other(format!(
-                    "cannot serialize unified trust document: {error}"
-                )))
-            })?
-            .as_bytes(),
-    )
+    with_document_lock(path, || {
+        let parsed =
+            migrate_if_needed(path, workspace).and_then(|_| parse_unified(path, workspace));
+        let mut value = match parsed {
+            Ok(value) => value.unwrap_or_else(|| empty_document(workspace)),
+            // Another workspace's document or an unsafe path is never overwritten.
+            Err(
+                error @ (TrustStoreError::IdentityMismatch | TrustStoreError::PermissionFailure(_)),
+            ) => return Err(error),
+            Err(TrustStoreError::Io(error)) => return Err(TrustStoreError::Io(error)),
+            // Corrupt or unmigratable content is replaced by this section write,
+            // matching the previous whole-file write semantics.
+            Err(_) => empty_document(workspace),
+        };
+        let table = value.as_table_mut().ok_or_else(|| {
+            TrustStoreError::ParseFailure("trust document must be a table".into())
+        })?;
+        table.insert(section.key().to_string(), replacement);
+        atomic_write(
+            path,
+            toml::to_string(&value)
+                .map_err(|error| {
+                    TrustStoreError::WriteFailure(io::Error::other(format!(
+                        "cannot serialize unified trust document: {error}"
+                    )))
+                })?
+                .as_bytes(),
+        )
+    })
 }
 
 fn empty_document(workspace: &WorkspaceIdentity) -> toml::Value {
@@ -374,11 +487,12 @@ fn migrate_if_needed(path: &Path, workspace: &WorkspaceIdentity) -> Result<(), T
                 TrustStoreError::ParseFailure("trust store is not valid UTF-8".into())
             })?;
             let version = store_format::document_version(&text)?;
-            let upgraded =
-                if version == 1 { store_format::migrate_v1(&text, *workspace)? } else { text };
-            let managed = store_format::parse_managed_document(&upgraded, *workspace)?;
-            let current = store_format::serialize_managed_document(&managed)?;
-            table.insert("rules".into(), store_format::rules_section_value(&current)?);
+            let managed = if version == 1 {
+                store_format::migrate_v1(&text, *workspace)?
+            } else {
+                store_format::parse_managed_document(&text, *workspace)?
+            };
+            table.insert("rules".into(), store_format::serialize_rules_section(&managed)?);
         }
         Err(TrustStoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),

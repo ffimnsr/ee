@@ -7,7 +7,6 @@
 
 use std::fs;
 
-use crossterm::event::{KeyCode, KeyModifiers};
 use serde_json::json;
 
 use super::*;
@@ -47,6 +46,32 @@ fn native_app(temp: &tempfile::TempDir) -> App {
     open_pane_and_wait_ready(&mut app);
     pin_workspace_root(&mut app, temp);
     app
+}
+
+#[test]
+fn subdir_working_directory_keys_terminal_rules_to_the_git_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let subdir = temp.path().join("sub");
+    fs::create_dir_all(&subdir).unwrap();
+    let (mut app, _fake) = agents_app_in(&temp, base_script());
+    open_pane_and_wait_ready(&mut app);
+    pin_workspace_root(&mut app, &temp);
+
+    // Simulate launching `ee` from the repository subdirectory: the process
+    // cwd differs from the active buffer's git root.
+    app.working_dir = subdir.clone();
+    let request = ee_agent_protocol::CreateTerminalRequest::new(
+        ee_agent_protocol::SessionId::new("s1"),
+        "git",
+    )
+    .args(vec![String::from("status")]);
+    let invocation = app.terminal_trust_invocation(&request).expect("invocation");
+    assert_eq!(
+        invocation.workspace,
+        app.primary_workspace_identity(),
+        "persisted command rules must key by the canonical git root"
+    );
+    assert_eq!(invocation.canonical_cwd, std::fs::canonicalize(&subdir).unwrap());
 }
 
 fn custom_mode_app(temp: &tempfile::TempDir) -> App {
@@ -575,7 +600,7 @@ fn simple_shell_text_still_matches_safe_read() {
 }
 
 #[test]
-fn workspace_execution_grant_does_not_cross_into_mcp_terminal() {
+fn workspace_execution_grant_covers_builtin_mcp_terminal() {
     use crate::tests::agent_mcp::{
         connect_proxy, mcp_app, open_pane_and_wait_ready as open_mcp_pane, proxy_recv, proxy_send,
         wait_until as wait_mcp,
@@ -587,15 +612,18 @@ fn workspace_execution_grant_does_not_cross_into_mcp_terminal() {
     trust_workspace_yolo(&mut app, &temp);
     app.config.agents.read_only_modes.clear();
 
+    // One workspace terminal grant covers native ACP v1, the built-in
+    // `ee_terminal_create` tool, and ACP v2 command subjects.
     let mut stream = connect_proxy(&app);
     proxy_send(
         &mut stream,
         1,
         json!({ "method": "terminal_create", "command": "touch", "args": ["mcp-marker"] }),
     );
-    wait_mcp(&mut app, "MCP terminal still prompts", |app| !app.agents.approvals.is_empty());
-    assert_eq!(app.agents.terminals.tracked_count(), 0);
-    assert!(!temp.path().join("mcp-marker").exists());
-    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    wait_mcp(&mut app, "MCP terminal auto-runs under the workspace grant", |app| {
+        app.agents.terminals.tracked_count() == 1
+            && app.agents.approvals.is_empty()
+            && temp.path().join("mcp-marker").exists()
+    });
     let _ = proxy_recv(&mut stream);
 }

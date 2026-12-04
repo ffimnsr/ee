@@ -237,6 +237,15 @@ mod e2e {
     use serde_json::json;
 
     fn seed_profile_store(state_dir: &Path, workspace: &Path, enabled: bool, profile: &str) {
+        // The profile gate is the workspace trust decision, not the removed
+        // legacy `[policy] workspace_enabled` field. Seed the decision when the
+        // fixture expects the gate to be open.
+        if enabled {
+            crate::workspace_trust::WorkspaceTrustStore::at(state_dir, workspace)
+                .unwrap()
+                .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+                .unwrap();
+        }
         let store = TrustStore::at(state_dir, workspace).unwrap();
         let rule = TrustRule::Profile(crate::policy::ProfileRule {
             id: format!("profile_{profile}"),
@@ -330,11 +339,13 @@ mod e2e {
             );
         }
 
+        // Commands outside the curated profile. `cat` with a directory or a
+        // missing second operand matches the broader trusted-workspace
+        // `safe_read` allowlist, so the profile-specific negatives stay on
+        // arguments that `safe_read` also rejects.
         for (id, command, args) in [
             (4u64, "ls", json!(["-R"])),
-            (6, "cat", json!(["src/main.rs", "Cargo.toml"])),
             (7, "cat", json!([".env"])),
-            (8, "cat", json!(["src"])),
             (9, "cat", json!(["../outside"])),
             (10, "cat", json!(["/etc/passwd"])),
         ] {

@@ -84,13 +84,6 @@ impl App {
                         }
                     }
                 }
-                if self.server_trust_prompt_eligible(prompt)
-                    && let Some(invocation) = prompt.mcp.as_ref()
-                    && let Ok(candidate) =
-                        McpServerTrustCandidate::for_execution_invocation(invocation)
-                {
-                    prompt.mcp_server_candidate = Some(candidate);
-                }
             }
             ApprovalKind::Write { .. } | ApprovalKind::WriteBatch { .. }
                 if prompt.mcp.is_some() =>
@@ -267,7 +260,7 @@ impl App {
         let store = self.mcp_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
         let grant_id = candidate.grant.id.clone();
         store.add_grant(candidate.grant.clone())?;
-        self.reload_mcp_server_trust();
+        self.reload_all_trust_state()?;
         self.agents.action_log.push(ActionLogEntry::TrustRuleMutation {
             rule_id: Some(grant_id.clone()),
             action: "create".into(),

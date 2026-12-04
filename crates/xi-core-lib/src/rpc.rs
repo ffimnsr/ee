@@ -176,7 +176,15 @@ pub enum CoreNotification {
         /// Path to additional plugins, included by the client.
         #[serde(default)]
         client_extras_dir: Option<PathBuf>,
+        /// Whether the frontend recorded a trusted workspace decision for the
+        /// current workspace root. Workspace plugins stay blocked otherwise.
+        #[serde(default)]
+        workspace_trusted: bool,
     },
+    /// Updates the workspace trust decision after a `/trust` grant or revoke
+    /// without restarting the editor core. Rebuilds workspace plugin
+    /// discovery so `.ee/plugins` is (un)blocked immediately.
+    SetWorkspaceTrust { trusted: bool },
 }
 
 /// The requests which make up the base of the protocol.

@@ -22,6 +22,12 @@ impl BufferManager {
 
     /// Push the *runtime* editor settings (`:set` session overrides) to the
     /// backend as the general config scope, keeping per-file overrides.
+    /// Propagates a workspace trust change to the core plugin host without
+    /// restarting the editor.
+    pub(crate) fn set_workspace_trust(&self, trusted: bool) -> io::Result<()> {
+        send_rpc_notification(&self.tx, "set_workspace_trust", json!({ "trusted": trusted }))
+    }
+
     pub(crate) fn push_runtime_editor_config(
         &mut self,
         settings: &crate::config::EditorSettings,

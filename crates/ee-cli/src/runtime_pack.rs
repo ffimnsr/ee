@@ -104,8 +104,11 @@ pub(crate) fn install(
     force: bool,
     verbose: bool,
 ) -> Result<(), RuntimePackError> {
-    crate::config::configure_runtime_loader_for_file(None, false)
-        .map_err(|error| RuntimePackError::new(format!("runtime config failed: {error}")))?;
+    crate::config::configure_runtime_loader_for_file(
+        None,
+        crate::workspace_trust::runtime_workspace_trusted(None),
+    )
+    .map_err(|error| RuntimePackError::new(format!("runtime config failed: {error}")))?;
 
     let targets = resolve_install_targets(languages, all)?;
     let destination = grammar_destination()?;

@@ -414,8 +414,10 @@ pub(crate) struct App {
 
 impl App {
     pub(crate) fn from_path(path: Option<PathBuf>) -> io::Result<Self> {
-        if let Err(error) = crate::config::configure_runtime_loader_for_file(path.as_deref(), true)
-        {
+        if let Err(error) = crate::config::configure_runtime_loader_for_file(
+            path.as_deref(),
+            crate::workspace_trust::runtime_workspace_trusted(path.as_deref()),
+        ) {
             eprintln!("ee: warning: failed to configure runtime languages: {error}");
         }
         let (config, general_config, initial_overrides) =

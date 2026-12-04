@@ -398,7 +398,7 @@ mod gate {
         set_decision(&state_dir, temp.path(), WorkspaceTrustDecision::Trusted);
 
         assert_eq!(
-            app.v2_command_permission("mk lf", temp.path()),
+            app.v2_command_permission("test-session", "mk lf", temp.path()),
             V2CommandPermission::Allow,
             "trusted workspaces auto-allow the curated mk lf task"
         );
@@ -413,13 +413,13 @@ mod gate {
             "pwd; id",
         ] {
             assert_eq!(
-                app.v2_command_permission(command, temp.path()),
+                app.v2_command_permission("test-session", command, temp.path()),
                 V2CommandPermission::Ask,
                 "{command:?} must stay on the explicit prompt path"
             );
         }
         assert_eq!(
-            app.v2_command_permission("mk lf", Path::new("/")),
+            app.v2_command_permission("test-session", "mk lf", Path::new("/")),
             V2CommandPermission::Ask,
             "cwd outside the primary workspace must not auto-allow"
         );
@@ -434,7 +434,7 @@ mod gate {
         set_decision(&state_dir, temp.path(), WorkspaceTrustDecision::Untrusted);
 
         assert_eq!(
-            app.v2_command_permission("mk lf", temp.path()),
+            app.v2_command_permission("test-session", "mk lf", temp.path()),
             V2CommandPermission::Ask,
             "untrusted workspaces never auto-allow"
         );
@@ -449,7 +449,7 @@ mod gate {
         set_decision(&state_dir, temp.path(), WorkspaceTrustDecision::Trusted);
 
         assert_eq!(
-            app.v2_command_permission("tee /dev/null", temp.path()),
+            app.v2_command_permission("test-session", "tee /dev/null", temp.path()),
             V2CommandPermission::Deny,
             "special-file mutation hides behind a simple argv and must deny"
         );
@@ -472,7 +472,7 @@ mod gate {
             .expect("deny rule persisted");
         app.reload_workspace_trust_store().expect("reload deny rule");
         assert_eq!(
-            app.v2_command_permission("mk lf", temp.path()),
+            app.v2_command_permission("test-session", "mk lf", temp.path()),
             V2CommandPermission::Deny,
             "persistent deny outranks the built-in safe-read allow"
         );

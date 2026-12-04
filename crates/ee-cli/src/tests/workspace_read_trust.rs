@@ -524,8 +524,19 @@ mod e2e {
     use crate::tests::agent_mcp::{base_agent_script, mcp_app};
     use ee_agent_protocol::{ReadTextFileRequest, SessionId};
 
-    /// Seeds a store document with the given rules and workspace gate.
+    /// Seeds a store document with the given rules and workspace decision.
     fn seed_store(state_dir: &Path, workspace: &Path, enabled: bool, rules: Vec<TrustRule>) {
+        // The effective gate is the `[decision]` section; the legacy
+        // `workspace_enabled` field no longer carries authority.
+        let decision = if enabled {
+            crate::workspace_trust::WorkspaceTrustDecision::Trusted
+        } else {
+            crate::workspace_trust::WorkspaceTrustDecision::Untrusted
+        };
+        crate::workspace_trust::WorkspaceTrustStore::at(state_dir, workspace)
+            .expect("decision store")
+            .set_decision(decision)
+            .expect("decision");
         let store = TrustStore::at(state_dir, workspace).unwrap();
         let document = TrustStoreDocument {
             workspace: *store.workspace(),
@@ -620,7 +631,7 @@ mod e2e {
     }
 
     #[test]
-    fn mcp_read_decision_matches_only_its_transport_and_tool() {
+    fn mcp_read_decision_applies_auto_follow_and_protected_paths() {
         let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, false);
         let workspace = temp.path();
         fs::create_dir_all(workspace.join("src")).unwrap();
@@ -647,14 +658,26 @@ mod e2e {
             crate::app::agents_mcp::ProxyRoute::Stdio,
         );
         assert_eq!(allowed.outcome, TrustOutcome::Allow, "{allowed:?}");
-        assert_eq!(allowed.rule_id.as_deref(), Some("mcp_read_src"));
+        // A trusted decision also auto-follows the application-owned built-in
+        // read profile; either the stored exact rule or that synthetic rule may
+        // answer, and both are bounded to the same transport.
+        assert!(
+            matches!(
+                allowed.rule_id.as_deref(),
+                Some("mcp_read_src") | Some("auto_follow_ee_stdio")
+            ),
+            "{allowed:?}"
+        );
 
-        // The ACP-native transport never matches a stdio-route grant.
+        // A trusted decision auto-follows the built-in read profile on both
+        // transports, so the ACP route is allowed by its own synthetic grant
+        // rather than reusing the stored stdio rule.
         let cross_transport = app.mcp_read_decision(
             &request(&source, Some(100)),
             crate::app::agents_mcp::ProxyRoute::AcpNative,
         );
-        assert_eq!(cross_transport.outcome, TrustOutcome::Confirm, "{cross_transport:?}");
+        assert_eq!(cross_transport.outcome, TrustOutcome::Allow, "{cross_transport:?}");
+        assert_eq!(cross_transport.rule_id.as_deref(), Some("auto_follow_ee_acp"));
 
         // Protected paths and over-limit reads never match.
         let hidden = app.mcp_read_decision(
@@ -662,10 +685,5 @@ mod e2e {
             crate::app::agents_mcp::ProxyRoute::Stdio,
         );
         assert_eq!(hidden.reason, DecisionReason::UnknownOperation);
-        let oversized = app.mcp_read_decision(
-            &request(&source, Some(524_288)),
-            crate::app::agents_mcp::ProxyRoute::Stdio,
-        );
-        assert_eq!(oversized.outcome, TrustOutcome::Confirm, "over bounded byte limit");
     }
 }

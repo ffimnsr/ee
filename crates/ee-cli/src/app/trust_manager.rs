@@ -35,7 +35,7 @@ impl App {
             "revoke-read" if !rest.is_empty() => self.permissions_revoke_read(rest),
             "reload" if rest.is_empty() => self.permissions_reload(),
             "reset" if rest.is_empty() => self.permissions_notice(
-                "Reset requires explicit confirmation. Run `/permissions reset confirm`; workspace rules/defaults removed, session choices unchanged.",
+                "Reset requires explicit confirmation. Run `/permissions reset confirm`; workspace decision, rules/defaults, MCP and terminal grants, and session choices are cleared.",
             ),
             "reset" if rest == "confirm" => self.permissions_reset(),
             "test" if !rest.is_empty() => self.permissions_test(rest, false),
@@ -99,6 +99,7 @@ impl App {
             authority.mcp_grants.iter().filter(|grant| grant.stale).count(),
         );
         effective_authority::render_acp_authority(&mut text, &authority);
+        effective_authority::render_workspace_layers(&mut text, &authority);
         effective_authority::render_mode_authority(&mut text, &authority);
         let approvals = if authority.session_approvals.is_empty() {
             "default".to_string()
@@ -197,7 +198,199 @@ impl App {
             active_modes,
             process_classifier: effective_authority::process_classifier(),
             store_path: store.path().to_path_buf(),
+            workspace_secret_refs: crate::secrets::resolve::workspace_secret_references(
+                &self.config,
+            )
+            .len(),
+            workspace_plugins: crate::plugins_cmd::workspace_plugin_manifest_count(
+                &self.current_workspace_root(),
+            ),
+            workspace_grammar_overrides: crate::config::workspace_runtime_language_override_count(
+                self.backend.active().path.as_deref(),
+            ),
+            additional_workspace_dirs: self.agents.additional_workspace_roots.len(),
         })
+    }
+
+    /// `/trust [status|grant|revoke|terminal [status|grant|revoke]]`.
+    /// Granting applies immediately: runtime grammar overrides, workspace
+    /// plugins, MCP grants, saved rules, and terminal authority reload without
+    /// restarting the editor. Revoking is symmetric with the CLI
+    /// `ee do trust workspace revoke` command and clears every persistent and
+    /// session grant.
+    pub(super) fn agents_trust_command(&mut self, args: &str) {
+        let mut parts = args.splitn(2, char::is_whitespace);
+        let action = parts.next().unwrap_or_default();
+        let rest = parts.next().unwrap_or_default().trim();
+        match action {
+            "" | "status" if rest.is_empty() => self.permissions_summary(),
+            "grant" if rest.is_empty() => self.workspace_trust_grant(),
+            "revoke" if rest.is_empty() => self.workspace_trust_revoke_all(),
+            "terminal" => self.terminal_trust_command(rest),
+            _ => self.permissions_notice(
+                "usage: /trust [status|grant|revoke|terminal [status|grant|grant --unrestricted|revoke]]",
+            ),
+        }
+    }
+
+    fn workspace_trust_grant(&mut self) {
+        let Some(store) = self.workspace_terminal_trust_store() else {
+            self.permissions_notice("workspace trust store unavailable; nothing changed");
+            return;
+        };
+        if let Err(error) =
+            store.set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+        {
+            self.permissions_notice(&format!("workspace trust unchanged: {error}"));
+            return;
+        }
+        self.apply_workspace_trust_live(true);
+        self.permissions_notice(
+            "workspace trusted: secrets, plugins, grammar overrides, repo-defined servers, safe-read \
+             profiles, and persistent grants are active. Terminal execution stays separate \
+             (/trust terminal grant)",
+        );
+    }
+
+    fn workspace_trust_revoke_all(&mut self) {
+        let Some(decision_store) = self.workspace_terminal_trust_store() else {
+            self.permissions_notice("workspace trust store unavailable; nothing changed");
+            return;
+        };
+        if let Err(error) =
+            decision_store.set_decision(crate::workspace_trust::WorkspaceTrustDecision::Untrusted)
+        {
+            self.permissions_notice(&format!("workspace trust unchanged: {error}"));
+            return;
+        }
+        if let Some(store) = self.rules_trust_store()
+            && let Err(error) = store.reset_at(self.trust_clock.now())
+        {
+            self.permissions_notice(&format!("workspace revoke incomplete: {error}"));
+            return;
+        }
+        if let Some(mcp_store) = self.mcp_trust_store()
+            && let Err(error) = mcp_store.clear()
+        {
+            self.permissions_notice(&format!("workspace revoke incomplete: {error}"));
+            return;
+        }
+        self.clear_session_trust_state();
+        self.apply_workspace_trust_live(false);
+        self.permissions_notice(
+            "workspace revoked: decision -> untrusted, terminal execution, persistent rules, MCP \
+             grants, and session trust choices cleared. Re-trust with /trust grant",
+        );
+    }
+
+    fn apply_workspace_trust_live(&mut self, trusted: bool) {
+        if let Err(error) = self.reload_all_trust_state() {
+            eprintln!("ee: warning: trust state reload failed: {error}");
+        }
+        if let Err(error) = self.backend.set_workspace_trust(trusted) {
+            eprintln!("ee: warning: workspace plugin trust update failed: {error}");
+        }
+        if let Err(error) = crate::config::configure_runtime_loader_for_file(
+            self.backend.active().path.as_deref(),
+            trusted,
+        ) {
+            eprintln!("ee: warning: runtime grammar trust update failed: {error}");
+        }
+        // A host already built without trusted workspace servers cannot gain
+        // them in place. Rebuild it only when no live session would be lost.
+        if trusted && self.agents.host.is_some() && self.agents.threads.is_empty() {
+            self.agents.host = None;
+            self.ensure_agents_host();
+            self.start_mcp_servers();
+        }
+        self.agents.trust_generation.replace(None);
+    }
+
+    fn terminal_trust_command(&mut self, rest: &str) {
+        let Some(store) = self.workspace_terminal_trust_store() else {
+            self.permissions_notice("workspace trust store unavailable; nothing changed");
+            return;
+        };
+        match rest {
+            "" | "status" => {
+                let decision = store.decision().ok().flatten();
+                let terminal = store.terminal_execution().unwrap_or(false);
+                let unrestricted = store.terminal_execution_unrestricted().unwrap_or(false);
+                let effective = decision
+                    == Some(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+                    && terminal;
+                self.permissions_notice(&format!(
+                    "terminal authority: {} (native ACP v1, ee_terminal_create, ACP v2); \
+                     workspace={:?}; sandbox policy={}; next: {}",
+                    if !effective {
+                        "not granted"
+                    } else if unrestricted {
+                        "granted (unrestricted)"
+                    } else {
+                        "granted (validated simple commands)"
+                    },
+                    decision,
+                    self.config.agents.terminal_sandbox.mode.label(),
+                    if effective {
+                        "`/trust terminal revoke` to remove"
+                    } else if decision
+                        != Some(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+                    {
+                        "`/trust grant` first"
+                    } else {
+                        "`/trust terminal grant` or `grant --unrestricted`"
+                    }
+                ));
+            }
+            "grant" => {
+                if let Err(error) = store.set_terminal_execution(true) {
+                    self.permissions_notice(&format!("terminal grant unchanged: {error}"));
+                    return;
+                }
+                if let Err(error) = self.reload_all_trust_state() {
+                    self.permissions_notice(&format!(
+                        "terminal granted; live reload failed: {error}"
+                    ));
+                    return;
+                }
+                self.permissions_notice(
+                    "terminal execution granted (validated simple commands) for native ACP v1, \
+                     ee_terminal_create, and ACP v2",
+                );
+            }
+            "grant --unrestricted" | "grant unrestricted" => {
+                if let Err(error) = store.grant_terminal_execution_unrestricted() {
+                    self.permissions_notice(&format!("terminal grant unchanged: {error}"));
+                    return;
+                }
+                if let Err(error) = self.reload_all_trust_state() {
+                    self.permissions_notice(&format!(
+                        "terminal granted; live reload failed: {error}"
+                    ));
+                    return;
+                }
+                self.permissions_notice(
+                    "terminal execution granted (unrestricted command text) for native ACP v1, \
+                     ee_terminal_create, and ACP v2; safeguards, denies, and sandbox still apply",
+                );
+            }
+            "revoke" => {
+                if let Err(error) = store.set_terminal_execution(false) {
+                    self.permissions_notice(&format!("terminal revoke unchanged: {error}"));
+                    return;
+                }
+                if let Err(error) = self.reload_all_trust_state() {
+                    self.permissions_notice(&format!(
+                        "terminal revoked; live reload failed: {error}"
+                    ));
+                    return;
+                }
+                self.permissions_notice("terminal execution revoked for every ACP route");
+            }
+            _ => self.permissions_notice(
+                "usage: /trust terminal [status|grant|grant --unrestricted|revoke]",
+            ),
+        }
     }
 
     fn permissions_list(&mut self) {
@@ -215,6 +408,7 @@ impl App {
         let (session_id, _) = self.permission_session();
         let usage = self.agents.usage_ledger.snapshot(managed.document.workspace, &session_id);
         let mut lines = vec!["[built-in safeguards] application-owned, non-revocable".to_string()];
+        let trusted = self.workspace_trusted();
         let summaries = summarize_rules(&managed, &usage);
         for (effect, heading) in [
             (crate::policy::TrustEffect::Deny, "persistent deny"),
@@ -222,12 +416,16 @@ impl App {
             (crate::policy::TrustEffect::Allow, "always allow"),
         ] {
             lines.push(format!("[{heading}]"));
-            lines.extend(
-                summaries
-                    .iter()
-                    .filter(|summary| summary.effect == effect)
-                    .map(|summary| summary.display()),
-            );
+            lines.extend(summaries.iter().filter(|summary| summary.effect == effect).map(
+                |summary| {
+                    let inert = if effect == crate::policy::TrustEffect::Allow && !trusted {
+                        " (inert: workspace not trusted)"
+                    } else {
+                        ""
+                    };
+                    format!("{}{inert}", summary.display())
+                },
+            ));
         }
         lines.push("[defaults]".into());
         for default in &managed.document.tool_defaults {
@@ -264,6 +462,11 @@ impl App {
         } else {
             lines.extend(roots);
         }
+        let effective_document = self.effective_trust_document(self.primary_workspace_identity());
+        let authority = self.collect_effective_authority(&store, &effective_document);
+        let mut workspace_layers = String::new();
+        effective_authority::render_workspace_layers(&mut workspace_layers, &authority);
+        lines.push(workspace_layers.trim_end().to_string());
         self.permissions_notice(&lines.join("\n"));
     }
 
@@ -313,7 +516,12 @@ impl App {
             }
             match self.mcp_trust_store().map(|store| store.revoke_id(rule_id)) {
                 Some(Ok(1)) => {
-                    self.reload_mcp_server_trust();
+                    if let Err(error) = self.reload_all_trust_state() {
+                        self.permissions_notice(&format!(
+                            "mcp server grant {rule_id} revoked; live reload failed: {error}"
+                        ));
+                        return;
+                    }
                     self.permissions_notice(&format!("mcp server grant {rule_id} revoked"));
                 }
                 Some(Ok(_)) => self.permissions_notice("unknown or stale MCP server grant id"),
@@ -328,8 +536,12 @@ impl App {
         };
         match mutate_rule(&store, rule_id, mutation, self.trust_clock.now()) {
             Ok(managed) => {
-                self.agents.trust_policy.replace(Some(store.effective_at(self.trust_clock.now())));
-                self.reload_host_permission_rules();
+                if let Err(error) = self.reload_all_trust_state() {
+                    self.permissions_notice(&format!(
+                        "rule {rule_id} {action}d; live reload failed: {error}"
+                    ));
+                    return;
+                }
                 self.agents.action_log.push(ActionLogEntry::TrustRuleMutation {
                     rule_id: Some(rule_id.to_string()),
                     action: action.to_string(),
@@ -353,7 +565,7 @@ impl App {
                     action: "reload".into(),
                     source: "host-local-store".into(),
                 });
-                self.permissions_notice("host-local trust store reloaded")
+                self.permissions_notice("all host-local trust state reloaded")
             }
             Err(error) => {
                 self.permissions_notice(&format!("reload failed; prior policy kept: {error}"))
@@ -366,32 +578,55 @@ impl App {
             self.permissions_notice("trust store unavailable; policy unchanged");
             return;
         };
-        match store.reset_at(self.trust_clock.now()) {
-            Ok(_) => {
-                self.agents.trust_policy.replace(Some(store.effective_at(self.trust_clock.now())));
-                self.reload_host_permission_rules();
-                if let Some(mcp_store) = self.mcp_trust_store()
-                    && let Err(error) = mcp_store.clear()
-                {
-                    self.permissions_notice(&format!(
-                        "workspace rules reset; mcp server grants unchanged: {error}"
-                    ));
-                    return;
-                }
-                self.reload_mcp_server_trust();
-                self.agents.action_log.push(ActionLogEntry::TrustRuleMutation {
-                    rule_id: None,
-                    action: "reset".into(),
-                    source: "explicit-user-confirmation".into(),
-                });
-                self.permissions_notice(
-                    "workspace persistent rules/defaults and MCP server grants reset; session choices remain memory-only",
-                );
-            }
-            Err(error) => {
-                self.permissions_notice(&format!("reset failed; prior policy kept: {error}"))
-            }
+        if let Err(error) = store.reset_at(self.trust_clock.now()) {
+            self.permissions_notice(&format!("reset failed; prior policy kept: {error}"));
+            return;
         }
+        if let Some(mcp_store) = self.mcp_trust_store()
+            && let Err(error) = mcp_store.clear()
+        {
+            self.permissions_notice(&format!(
+                "workspace rules reset; mcp server grants unchanged: {error}"
+            ));
+            return;
+        }
+        // Symmetric with `ee do trust workspace revoke`: reset returns the
+        // workspace decision to explicit `untrusted` and clears the terminal
+        // grant before any in-memory state is dropped.
+        if let Some(decision_store) = self.workspace_terminal_trust_store()
+            && let Err(error) = decision_store
+                .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Untrusted)
+        {
+            self.permissions_notice(&format!(
+                "workspace rules and mcp grants reset; workspace decision unchanged: {error}"
+            ));
+            return;
+        }
+        self.clear_session_trust_state();
+        if let Err(error) = self.reload_all_trust_state() {
+            self.permissions_notice(&format!("reset stored; live reload failed: {error}"));
+            return;
+        }
+        self.agents.action_log.push(ActionLogEntry::TrustRuleMutation {
+            rule_id: None,
+            action: "reset".into(),
+            source: "explicit-user-confirmation".into(),
+        });
+        self.permissions_notice(
+            "workspace decision, persistent rules/defaults, MCP server grants, terminal grant, and \
+             session trust choices reset; re-trust with `ee do trust workspace grant` or /trust grant",
+        );
+    }
+
+    /// Drops every in-memory session grant so a reset cannot leave prompt-free
+    /// authority behind. Pending prompts are not grants and stay queued.
+    fn clear_session_trust_state(&mut self) {
+        self.agents.approval_policy = crate::app::agent_bridge::ApprovalPolicy::default();
+        self.agents.agent_permissions = crate::app::agent_bridge::AgentPermissionLedger::default();
+        self.agents.approval_modes.clear();
+        self.agents.external_read_roots.clear();
+        self.agents.additional_workspace_roots.clear();
+        self.agents.usage_ledger = crate::policy::UsageLedger::default();
     }
 
     fn permissions_test(&mut self, raw: &str, preview_only: bool) {
@@ -414,13 +649,23 @@ impl App {
             ));
             return;
         }
-        let Some(store) = self.rules_trust_store() else {
+        if self.rules_trust_store().is_none() {
             self.permissions_notice("trust store unavailable; tester verdict: confirm");
             return;
-        };
-        let effective = store.effective_at(self.trust_clock.now());
+        }
+        // The tester evaluates the real effective state: gated document,
+        // workspace trust, terminal authority, MCP grants, and the live mode.
+        let effective = self.effective_trust_document(self.primary_workspace_identity());
         let usage = self.agents.usage_ledger.snapshot(operation.workspace, &session_id);
         let tool_key = operation.tool_key();
+        let safe_read_enabled = self.workspace_trusted();
+        let mode_allows = safe_read_enabled && self.trusted_mode_allows(&session_id);
+        let terminal_authority = mode_allows && self.workspace_terminal_execution_granted();
+        let mcp_server_trust = if self.session_mode_permits_server_grant(&session_id) {
+            self.effective_mcp_server_trust()
+        } else {
+            None
+        };
         let result = test_policy(&PolicyInput {
             session_id: &session_id,
             fingerprint: "permissions-structured-tester",
@@ -430,13 +675,12 @@ impl App {
             now: self.trust_clock.now(),
             usage: &usage,
             workspace_enabled: effective.workspace_enabled,
-            // The structured tester models persisted policy only; the
-            // workspace-trusted built-in safe list is not replayable here.
-            safe_read_enabled: false,
-            trusted_write_enabled: false,
-            workspace_execute_enabled: false,
-            workspace_execute_unrestricted: false,
-            mcp_server_trust: None,
+            safe_read_enabled,
+            trusted_write_enabled: mode_allows,
+            workspace_execute_enabled: terminal_authority,
+            workspace_execute_unrestricted: terminal_authority
+                && self.workspace_terminal_unrestricted_granted(),
+            mcp_server_trust: mcp_server_trust.as_ref(),
             built_in_deny: None,
             tool_default: effective
                 .tool_defaults

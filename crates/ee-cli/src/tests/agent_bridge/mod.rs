@@ -104,11 +104,14 @@ pub(crate) fn agents_app_in(
     // Keep saved agent permissions out of the developer config tree and out
     // of sibling tests: `allow_always` persists `agent-permissions.json`.
     app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
-    // Isolate host-local workspace trust too. With no active buffer the
-    // bridge resolves the workspace root from the process cwd, so a trusted
-    // developer checkout would otherwise auto-allow the built-in safe_read
-    // commands and skip prompts these tests expect.
+    // Isolate host-local workspace trust too. These bridge tests assert the
+    // explicit approval path, so the fixture workspace stays undecided. The
+    // fake server is written into the fixture `.ee.toml`, but it is test
+    // harness plumbing rather than a repo-supplied executable: exempt it from
+    // the workspace-trust gate by dropping its repo provenance after merge.
     app.agents.test_trust_store_base = Some(temp.path().join(".ee-test-state"));
+    app.config.agents.workspace_servers.clear();
+    app.config.mcp.workspace_servers.clear();
     let fake = ScriptedFake::new(script);
     app.agents.test_fake_transports.insert(String::from("fake"), Arc::new(fake.clone()));
     (app, fake)

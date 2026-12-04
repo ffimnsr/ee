@@ -257,6 +257,10 @@ fn approval_modes_require_workspace_trust_and_explain_the_degrade() {
     app.agents.test_config_home = Some(temp.path().join(".ee-test-config"));
     let state = temp.path().join(".ee-test-state");
     app.agents.test_trust_store_base = Some(state.clone());
+    // This test exercises the /approval workspace gate, not repo-defined
+    // server launch: treat the fixture server as user-configured so the agent
+    // host still starts on the untrusted workspace.
+    app.config.agents.workspace_servers.remove("fake");
     open_pane_and_wait_ready(&mut app);
 
     type_text(&mut app, "/approval autopilot");

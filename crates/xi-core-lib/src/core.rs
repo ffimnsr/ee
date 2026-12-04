@@ -95,17 +95,31 @@ impl Handler for XiCore {
         use self::CoreNotification::*;
 
         // wait for client_started before setting up inner
-        if let ClientStarted { ref config_dir, ref client_extras_dir } = rpc {
+        if let ClientStarted { ref config_dir, ref client_extras_dir, workspace_trusted } = rpc {
             assert!(self.is_waiting(), "client_started can only be sent once");
-            let state =
-                CoreState::new(ctx.get_peer(), config_dir.clone(), client_extras_dir.clone());
+            let state = CoreState::new(
+                ctx.get_peer(),
+                config_dir.clone(),
+                client_extras_dir.clone(),
+                workspace_trusted,
+            );
             let state = Arc::new(Mutex::new(state));
             *self = XiCore::Running(state);
             let weak_self = self.weak_self().unwrap();
             self.inner().finish_setup(weak_self);
         }
-
-        self.inner().client_notification(rpc);
+        match rpc {
+            SetWorkspaceTrust { trusted } => {
+                if self.is_waiting() {
+                    return;
+                }
+                self.inner().set_workspace_trust(trusted);
+                self.plugin_cycle();
+                return;
+            }
+            ClientStarted { .. } => {}
+            other => self.inner().client_notification(other),
+        }
         self.plugin_cycle();
     }
 
@@ -196,7 +210,7 @@ pub fn dummy_weak_core() -> WeakXiCore {
     use xi_rpc::Peer;
     use xi_rpc::test_utils::DummyPeer;
     let peer = Box::new(DummyPeer);
-    let state = CoreState::new(&peer.box_clone(), None, None);
+    let state = CoreState::new(&peer.box_clone(), None, None, false);
     let core = Arc::new(Mutex::new(state));
     WeakXiCore(Arc::downgrade(&core))
 }

@@ -34,6 +34,10 @@ pub(super) const DEFAULT_MCP_HTTP_TIMEOUT_MS: u64 = 30_000;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct McpSettings {
     pub servers: BTreeMap<String, McpServerSettings>,
+    /// Server ids that any repository (ancestor) layer contributed to. They
+    /// stay inert and never start until the workspace trust decision is
+    /// `trusted`.
+    pub(crate) workspace_servers: BTreeSet<String>,
     /// ee MCP proxy mode. Enabled by default when agents mode is on; the
     /// user can opt out with `[mcp.proxy] enabled = false`.
     pub proxy: McpProxySettings,

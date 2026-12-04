@@ -105,8 +105,11 @@ fn mcp_references_deny_until_workspace_is_trusted() {
     for server in app.agents.mcp.servers.values() {
         assert_eq!(server.state, ee_mcp::McpServerState::Failed);
         assert!(
-            server.error.as_deref().is_some_and(|error| error.contains("workspace is not trusted")),
-            "failure reason names the trust gate"
+            server
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("workspace-defined MCP server")),
+            "failure reason names the workspace trust gate"
         );
     }
 
@@ -251,14 +254,17 @@ fn agent_launch_failures_surface_the_trust_gate_without_store_access() {
         .get("fake")
         .cloned()
         .expect("skipped agent is recorded as a launch failure");
-    assert!(message.contains("workspace is not trusted"), "message: {message}");
+    assert!(
+        message.contains("workspace") && message.contains("workspace grant"),
+        "message: {message}"
+    );
     assert_eq!(keychain.load_calls(), loads_before, "deny happens before store access");
 
     // Starting the skipped server reports the recorded reason in the status line.
     app.start_selected_agent_session(String::from("fake"));
     let status = app.backend.status_message.clone().unwrap_or_default();
     assert!(
-        status.contains("unavailable") && status.contains("workspace is not trusted"),
+        status.contains("unavailable") && status.contains("workspace grant"),
         "status: {status}"
     );
 }
@@ -280,8 +286,12 @@ fn literal_mcp_servers_never_touch_the_store() {
     let mut app = App::from_path(None).unwrap();
     let state = temp.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
-    app.agents.test_trust_store_base = Some(state);
+    app.agents.test_trust_store_base = Some(state.clone());
     app.agents.test_secret_store = Some(fixture.store);
+    WorkspaceTrustStore::at(&state, temp.path())
+        .unwrap()
+        .set_decision(WorkspaceTrustDecision::Trusted)
+        .unwrap();
 
     let resolved = app.resolve_mcp_servers();
     assert_eq!(resolved.len(), 1);

@@ -107,6 +107,8 @@ pub(crate) enum TrustStoreError {
     PermissionFailure(PathBuf),
     WriteFailure(io::Error),
     RenameFailure(io::Error),
+    /// Another process held the per-document lock past the bounded wait.
+    LockFailure(PathBuf),
     /// Owner-only ACL verification unavailable on this platform.
     PlatformAclUnsupported,
 }
@@ -138,6 +140,9 @@ impl std::fmt::Display for TrustStoreError {
             }
             TrustStoreError::RenameFailure(error) => {
                 write!(formatter, "trust store rename failure: {error}")
+            }
+            TrustStoreError::LockFailure(path) => {
+                write!(formatter, "trust store lock busy: {}", path.display())
             }
             TrustStoreError::PlatformAclUnsupported => formatter.write_str(
                 "persistent trust requires verified owner-only access control, unavailable on this platform",
@@ -228,9 +233,8 @@ impl TrustStore {
                 rule_states: Vec::new(),
             });
         };
-        let text = store_format::compose_rules_text(&section, self.workspace)?;
         let _ = now;
-        store_format::parse_managed_document(&text, self.workspace)
+        store_format::parse_managed_section(&section, self.workspace)
     }
 
     /// Fail-closed effective policy: any load problem yields an empty rule
@@ -268,13 +272,13 @@ impl TrustStore {
                 return Err(TrustStoreError::ValidationFailure("duplicate rule id".into()));
             }
         }
-        let text = store_format::serialize_document(document)?;
-        store_format::parse_managed_document(&text, self.workspace)?;
+        let section = store_format::serialize_rules_section_for(document)?;
+        store_format::parse_managed_section(&section, self.workspace)?;
         store_layout::save_section(
             &self.path,
             &self.workspace,
             store_layout::Section::Rules,
-            store_format::rules_section_value(&text)?,
+            section,
         )
     }
 
@@ -380,13 +384,13 @@ impl TrustStore {
 
     fn write_managed(&self, managed: &ManagedTrustDocument) -> Result<(), TrustStoreError> {
         validate_managed(managed, self.workspace)?;
-        let text = store_format::serialize_managed_document(managed)?;
-        store_format::parse_managed_document(&text, self.workspace)?;
+        let section = store_format::serialize_rules_section(managed)?;
+        store_format::parse_managed_section(&section, self.workspace)?;
         store_layout::save_section(
             &self.path,
             &self.workspace,
             store_layout::Section::Rules,
-            store_format::rules_section_value(&text)?,
+            section,
         )
     }
 }

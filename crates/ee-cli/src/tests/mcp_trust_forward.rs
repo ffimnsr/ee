@@ -151,8 +151,16 @@ fn session_new_forwarding_attaches_and_reloads_external_trust() {
     assert!(trust_meta(entry(&entries, "atlas")).is_none());
     assert!(trust_meta(entry(&entries, "remote")).is_some(), "other grants survive");
 
-    // Untrusting the workspace removes every forwarded manifest.
+    // Untrusting the workspace blocks every workspace-defined MCP server, so
+    // it is never resolved or forwarded at all.
     workspace_trust.set_decision(WorkspaceTrustDecision::Untrusted).unwrap();
     let entries = app.mcp_forward_entries();
-    assert!(trust_meta(entry(&entries, "remote")).is_none());
+    assert!(
+        entries.iter().all(|entry| match entry {
+            McpServer::Stdio(stdio) => stdio.name != "remote",
+            McpServer::Http(http) => http.name != "remote",
+            _ => true,
+        }),
+        "untrusted workspace must not forward a workspace-defined server"
+    );
 }

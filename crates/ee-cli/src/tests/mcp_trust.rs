@@ -671,6 +671,10 @@ mod e2e {
         let state_dir = temp.path().join("state");
         fs::create_dir_all(&state_dir).unwrap();
         app.agents.test_trust_store_base = Some(state_dir.clone());
+        WorkspaceTrustStore::at(&state_dir, temp.path())
+            .unwrap()
+            .set_decision(WorkspaceTrustDecision::Trusted)
+            .unwrap();
         seed_code_action(&mut app, "act_1", &target_text, "alpha-edited", 1);
         // Grant through the ACP-native route only.
         seed_mcp_rule(
@@ -708,6 +712,10 @@ mod e2e {
         let state_dir = temp.path().join("state");
         fs::create_dir_all(&state_dir).unwrap();
         app.agents.test_trust_store_base = Some(state_dir.clone());
+        WorkspaceTrustStore::at(&state_dir, temp.path())
+            .unwrap()
+            .set_decision(WorkspaceTrustDecision::Trusted)
+            .unwrap();
         seed_code_action(&mut app, "act_1", &target_text, "alpha-edited", 1);
         // The grant was created through the stdio route: it must never
         // authorize the ACP-native route.

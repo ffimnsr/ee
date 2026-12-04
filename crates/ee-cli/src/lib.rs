@@ -132,6 +132,7 @@ mod ui;
 pub mod vlf_bench_support;
 #[allow(dead_code)]
 mod window;
+mod workspace_root;
 #[allow(dead_code)]
 mod workspace_trust;
 

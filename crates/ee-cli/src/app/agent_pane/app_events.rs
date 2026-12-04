@@ -551,7 +551,8 @@ impl App {
         if let Some(command) = &request.command
             && let Some(thread_index) = self.agents.thread_index(session_id.0.as_ref())
         {
-            let decision = self.v2_command_permission(&command.command, &command.cwd);
+            let decision =
+                self.v2_command_permission(session_id.0.as_ref(), &command.command, &command.cwd);
             let outcome = match decision {
                 V2CommandPermission::Allow => {
                     select_permission_option(&request.options, &[PermissionOptionKind::AllowOnce])

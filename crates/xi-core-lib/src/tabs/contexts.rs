@@ -42,7 +42,7 @@ impl CoreState {
             CloseView { view_id } => self.do_close_view(view_id),
             SetConfig { domain, changes } => self.do_set_config(domain, changes),
             // handled at the top level
-            ClientStarted { .. } => (),
+            ClientStarted { .. } | SetWorkspaceTrust { .. } => (),
         }
     }
 

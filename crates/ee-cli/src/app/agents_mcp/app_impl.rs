@@ -19,8 +19,22 @@ impl App {
             .mcp
             .servers
             .iter()
+            .filter(|(id, _)| {
+                self.workspace_trusted() || !self.config.mcp.workspace_servers.contains(*id)
+            })
             .map(|(id, settings)| (id.clone(), settings.clone()))
             .collect();
+        if !self.workspace_trusted() {
+            for id in &self.config.mcp.workspace_servers {
+                if self.config.mcp.servers.contains_key(id) {
+                    let entry = self.agents.mcp.servers.entry(id.clone()).or_default();
+                    entry.state = McpServerState::Failed;
+                    entry.error = Some(String::from(
+                        "workspace-defined MCP server requires `ee do trust workspace grant`",
+                    ));
+                }
+            }
+        }
         let needs_store = servers
             .iter()
             .any(|(_, settings)| crate::secrets::resolve::mcp_server_has_references(settings));
@@ -60,7 +74,7 @@ impl App {
     /// grant or an untrusted workspace drops the forwarded manifest from the
     /// next session.
     pub(crate) fn mcp_forward_entries(&mut self) -> Vec<McpServer> {
-        self.reload_mcp_server_trust();
+        self.refresh_trust_if_changed();
         let trust = self.effective_mcp_server_trust();
         self.resolve_mcp_servers()
             .iter()

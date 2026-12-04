@@ -121,6 +121,8 @@ pub(crate) fn build_host_inputs(
         )
     };
     let workspace_policy = crate::workspace_trust::workspace_secret_policy(&roots[0]);
+    let workspace_trusted =
+        workspace_policy == crate::secrets::resolve::WorkspaceRefPolicy::Resolve;
     let workspace_memory = settings.agents.workspace_memory.to_host_config(roots.clone());
     let store = match crate::secrets::SecretStore::default() {
         Ok(store) => Some(store),
@@ -131,6 +133,8 @@ pub(crate) fn build_host_inputs(
     };
     let launches = crate::agent_launch::resolve_agent_launches(
         &settings.agents.servers,
+        &settings.agents.workspace_servers,
+        workspace_trusted,
         store.as_ref(),
         workspace_policy,
         crate::agent_launch::agent_sandbox_template(&roots[0], &settings.agents.sandbox).as_ref(),
@@ -221,19 +225,22 @@ fn resolve_roots(allow_roots: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {
     let roots = if allow_roots.is_empty() { vec![std::env::current_dir()?] } else { allow_roots };
     let mut canonical = Vec::with_capacity(roots.len());
     for root in roots {
-        let root = std::fs::canonicalize(&root).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("invalid --allow-root {}: {error}", root.display()),
-            )
-        })?;
+        let root =
+            crate::workspace_root::resolve_existing_workspace_root(&root).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("invalid --allow-root {}: {error}", root.display()),
+                )
+            })?;
         if !root.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("--allow-root {} is not a directory", root.display()),
             ));
         }
-        canonical.push(root);
+        if !canonical.contains(&root) {
+            canonical.push(root);
+        }
     }
     Ok(canonical)
 }
@@ -342,5 +349,37 @@ mod tests {
         both.static_dir = Some(PathBuf::from("/tmp/dist"));
         both.static_file = Some(PathBuf::from("/tmp/ee_web_bundle.html"));
         assert!(validate_transport(&both).is_err());
+    }
+
+    #[test]
+    fn subdirectory_roots_resolve_to_the_repository_and_deduplicate() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        let sub = repo.join("sub");
+        std::fs::create_dir_all(sub.join("nested")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let root = std::fs::canonicalize(&repo).unwrap();
+
+        let roots = resolve_roots(vec![sub.join("nested")]).expect("subdir root");
+        assert_eq!(roots, vec![root.clone()], "serve from a subdir shares the git root");
+
+        let deduped = resolve_roots(vec![sub, repo.clone()]).expect("deduped roots");
+        assert_eq!(deduped, vec![root], "root and subdir are one workspace, never two");
+    }
+
+    #[test]
+    fn default_serve_root_uses_the_process_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        let sub = repo.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let root = std::fs::canonicalize(&repo).unwrap();
+
+        let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+        let _restore = crate::tests::helpers::CurrentDirGuard::capture();
+        std::env::set_current_dir(&sub).unwrap();
+        let roots = resolve_roots(Vec::new()).expect("default root");
+        assert_eq!(roots, vec![root]);
     }
 }

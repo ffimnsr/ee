@@ -6,6 +6,7 @@ impl CoreState {
         peer: &RpcPeer,
         config_dir: Option<PathBuf>,
         extras_dir: Option<PathBuf>,
+        workspace_trusted: bool,
     ) -> Self {
         #[cfg(feature = "notify")]
         let mut watcher = FileWatcher::new(peer.clone());
@@ -28,6 +29,7 @@ impl CoreState {
             kill_ring: RefCell::new(Rope::from("")),
             width_cache: RefCell::new(WidthCache::new()),
             config_manager,
+            workspace_trusted,
             self_ref: None,
             pending_views: Vec::new(),
             pending_line_ending_verifications: Vec::new(),
@@ -39,6 +41,19 @@ impl CoreState {
             queued_plugin_commands: Vec::new(),
             pending_plugin_language_activations: Vec::new(),
         }
+    }
+
+    /// Applies a workspace trust change after the first-open decision: the
+    /// workspace plugin root is re-discovered, so trusting a workspace does
+    /// not require an editor restart and revoking trust unloads its plugins.
+    pub(crate) fn set_workspace_trust(&mut self, trusted: bool) {
+        if self.workspace_trusted == trusted {
+            return;
+        }
+        self.workspace_trusted = trusted;
+        self.plugin_host = None;
+        self.plugin_notifier = None;
+        self.plugin_host_start();
     }
 
     pub(super) fn next_view_id(&self) -> ViewId {

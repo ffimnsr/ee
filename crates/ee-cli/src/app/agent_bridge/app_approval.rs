@@ -513,9 +513,13 @@ impl App {
         self.attach_always_allows(&mut prompt, &operation);
         self.attach_persistent_deny(&mut prompt, &operation);
         // First-use workspace terminal opt-in: one prompt can carry every
-        // future simple command in a trusted, non-read-only session.
-        if prompt.mcp.is_none()
-            && matches!(prompt.kind, ApprovalKind::TerminalCreate { .. })
+        // future simple command in a trusted, non-read-only session. Native
+        // ACP v1 and the built-in terminal tool share this one grant.
+        if matches!(prompt.kind, ApprovalKind::TerminalCreate { .. })
+            && prompt
+                .mcp
+                .as_ref()
+                .is_none_or(super::app_terminal_trust::is_builtin_terminal_invocation)
             && self.workspace_trusted()
             && !self.workspace_terminal_execution_granted()
             && self.terminal_auto_gates_allow(&prompt.session_id, &prompt)
@@ -533,6 +537,10 @@ impl App {
         // non-read-only session; the flag arms the primary evaluator and the
         // fallback block applies the same predicate.
         let server_trust_allowed = self.server_trust_prompt_eligible(&prompt)
+            && !prompt
+                .mcp
+                .as_ref()
+                .is_some_and(super::app_terminal_trust::is_builtin_terminal_invocation)
             && self.session_mode_permits_server_grant(&session_id);
         let mut decision = self.evaluate_operation_with_safeguard(
             &operation,

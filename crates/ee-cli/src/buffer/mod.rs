@@ -496,9 +496,10 @@ impl BufferManager {
         let Some(buf) = self.bufs.get_mut(idx) else {
             return Ok(());
         };
-        if let Err(error) =
-            crate::config::configure_runtime_loader_for_file(buf.path.as_deref(), true)
-        {
+        if let Err(error) = crate::config::configure_runtime_loader_for_file(
+            buf.path.as_deref(),
+            crate::workspace_trust::runtime_workspace_trusted(buf.path.as_deref()),
+        ) {
             eprintln!("ee: warning: failed to configure runtime languages: {error}");
         }
         let (_, _, overrides) = crate::config::xi_config_tables_for_file(buf.path.as_deref());

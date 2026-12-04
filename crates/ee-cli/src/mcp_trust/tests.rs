@@ -95,7 +95,7 @@ fn non_owner_only_documents_are_rejected() {
 }
 
 #[test]
-fn execute_pins_survive_retrust_and_revoke_separately() {
+fn builtin_retrust_drops_legacy_execute_pins() {
     let temp = tempfile::tempdir().unwrap();
     let root = workspace_root(temp.path(), "repo");
     let base = temp.path().join("state");
@@ -113,22 +113,24 @@ fn execute_pins_survive_retrust_and_revoke_separately() {
         tools,
     )
     .unwrap();
-    store.add_grant(execution).unwrap();
+    // Seed a legacy document directly: add_grant is the current write path
+    // and intentionally drops builtin execute pins.
+    store.save(&McpServerTrust::new(vec![execution])).unwrap();
     assert!(store.load().unwrap().grants()[0].includes_execution());
 
-    // Re-trusting from a general prompt refreshes tools but keeps execute.
+    // Re-trusting from a general prompt drops the legacy terminal pin: the
+    // workspace terminal grant is the only terminal authority.
     store.add_grant(grant(workspace, "stdio:ee --mcp-proxy")).unwrap();
-    assert!(store.load().unwrap().grants()[0].includes_execution());
+    assert!(!store.load().unwrap().grants()[0].includes_execution());
 
-    assert_eq!(store.revoke_execute("ee", "stdio:ee --mcp-proxy").unwrap(), 1);
+    assert_eq!(store.revoke_execute("ee", "stdio:ee --mcp-proxy").unwrap(), 0);
     let loaded = store.load().unwrap();
     assert_eq!(loaded.grants().len(), 1);
-    assert!(!loaded.grants()[0].includes_execution());
     assert!(!loaded.grants()[0].tools.is_empty());
 }
 
 #[test]
-fn unrestricted_execution_round_trips_and_survives_simple_retrust() {
+fn unrestricted_execution_round_trips_until_plain_retrust_drops_it() {
     let temp = tempfile::tempdir().unwrap();
     let root = workspace_root(temp.path(), "repo");
     let base = temp.path().join("state");
@@ -145,20 +147,19 @@ fn unrestricted_execution_round_trips_and_survives_simple_retrust() {
         tools,
     )
     .unwrap();
-    store.add_grant(unrestricted).unwrap();
+    store.save(&McpServerTrust::new(vec![unrestricted])).unwrap();
     let loaded = store.load().unwrap();
     assert!(loaded.grants()[0].includes_execution());
     assert!(loaded.grants()[0].includes_unrestricted_execution());
     assert!(fs::read_to_string(store.path()).unwrap().contains("unrestricted = true"));
 
-    // Plain re-trust keeps the yolo pin rather than downgrading it.
+    // Plain re-trust drops the legacy yolo pin.
     store.add_grant(grant(workspace, "stdio:ee --mcp-proxy")).unwrap();
     let loaded = store.load().unwrap();
-    assert!(loaded.grants()[0].includes_execution());
-    assert!(loaded.grants()[0].includes_unrestricted_execution());
+    assert!(!loaded.grants()[0].includes_execution());
+    assert!(!loaded.grants()[0].includes_unrestricted_execution());
 
-    assert_eq!(store.revoke_execute("ee", "stdio:ee --mcp-proxy").unwrap(), 1);
-    assert!(!store.load().unwrap().grants()[0].includes_unrestricted_execution());
+    assert_eq!(store.revoke_execute("ee", "stdio:ee --mcp-proxy").unwrap(), 0);
 }
 
 #[test]
@@ -233,9 +234,9 @@ fn duplicate_grant_ids_are_rejected() {
     first.id = "mcp_server_dup".to_string();
     let mut second = grant(workspace, "acp:ee");
     second.id = "mcp_server_dup".to_string();
-    let text = serialize_document(workspace, &McpServerTrust::new(vec![first, second])).unwrap();
+    let section = mcp_section_value(&McpServerTrust::new(vec![first, second])).unwrap();
     assert!(matches!(
-        parse_document(text.as_bytes(), workspace),
+        parse_mcp_section(&section, workspace),
         Err(TrustStoreError::ValidationFailure(_))
     ));
 }

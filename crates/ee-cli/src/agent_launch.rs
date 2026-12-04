@@ -4,7 +4,7 @@
 //! `AgentProcessConfig` values, resolving `secret://` references through the
 //! same store and workspace trust policy in both frontends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ee_agent_host::AgentProcessConfig;
@@ -64,12 +64,23 @@ pub(crate) fn agent_sandbox_template(
 #[must_use]
 pub(crate) fn resolve_agent_launches(
     servers: &BTreeMap<String, AgentServerSettings>,
+    workspace_servers: &BTreeSet<String>,
+    workspace_trusted: bool,
     store: Option<&SecretStore>,
     workspace_policy: WorkspaceRefPolicy,
     sandbox: Option<&AgentSandboxTemplate>,
 ) -> ResolvedAgentLaunches {
     let mut resolved = ResolvedAgentLaunches::default();
     for (id, server) in servers {
+        if !workspace_trusted && workspace_servers.contains(id) {
+            resolved.failures.insert(
+                id.clone(),
+                String::from(
+                    "workspace-defined agent server requires `ee do trust workspace grant`",
+                ),
+            );
+            continue;
+        }
         let env = if agent_env_has_references(&server.env) {
             let Some(store) = store else {
                 resolved.failures.insert(id.clone(), String::from("secrets store unavailable"));
@@ -85,6 +96,13 @@ pub(crate) fn resolve_agent_launches(
         } else {
             server.env.iter().map(|(key, value)| (key.clone(), value.raw.clone())).collect()
         };
+        let mut env = env;
+        if workspace_trusted {
+            // Process-local signal for the agent plugin host. Never a user
+            // config knob: only this launcher sets it after the host-local
+            // workspace decision is trusted.
+            env.insert(String::from("EE_WORKSPACE_TRUSTED"), String::from("1"));
+        }
         for (name, value) in &env {
             if ee_agent_host::redact::is_secret_key(name) {
                 resolved.secret_values.push(value.clone());
@@ -142,8 +160,14 @@ mod tests {
         };
         let template = agent_sandbox_template(temp.path(), &settings).expect("sandbox template");
         let servers = BTreeMap::from([(String::from("a"), server(BTreeMap::new()))]);
-        let resolved =
-            resolve_agent_launches(&servers, None, WorkspaceRefPolicy::Deny, Some(&template));
+        let resolved = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            true,
+            None,
+            WorkspaceRefPolicy::Deny,
+            Some(&template),
+        );
         let config = resolved.agents.get("a").unwrap();
         let spec = config.sandbox.as_ref().expect("agent sandbox spec");
         assert_eq!(spec.workspace, std::fs::canonicalize(temp.path()).unwrap());
@@ -162,7 +186,14 @@ mod tests {
             ConfigSecretValue { layer: ConfigLayerKind::UserXdg, raw: String::from("tok") },
         );
         let servers = BTreeMap::from([(String::from("a"), server(env))]);
-        let resolved = resolve_agent_launches(&servers, None, WorkspaceRefPolicy::Deny, None);
+        let resolved = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            true,
+            None,
+            WorkspaceRefPolicy::Deny,
+            None,
+        );
         let agent = resolved.agents.get("a").expect("agent");
         assert_eq!(agent.env.get("PLAIN"), Some(&String::from("value")));
         assert_eq!(resolved.secret_values, vec![String::from("tok")]);
@@ -180,8 +211,41 @@ mod tests {
             },
         );
         let servers = BTreeMap::from([(String::from("a"), server(env))]);
-        let resolved = resolve_agent_launches(&servers, None, WorkspaceRefPolicy::Deny, None);
+        let resolved = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            true,
+            None,
+            WorkspaceRefPolicy::Deny,
+            None,
+        );
         assert!(resolved.agents.is_empty());
         assert!(resolved.failures.contains_key("a"));
+    }
+
+    #[test]
+    fn workspace_defined_server_requires_workspace_trust() {
+        let servers = BTreeMap::from([(String::from("a"), server(BTreeMap::new()))]);
+        let workspace_servers = BTreeSet::from([String::from("a")]);
+        let denied = resolve_agent_launches(
+            &servers,
+            &workspace_servers,
+            false,
+            None,
+            WorkspaceRefPolicy::Deny,
+            None,
+        );
+        assert!(denied.agents.is_empty());
+        assert!(denied.failures["a"].contains("workspace grant"));
+
+        let allowed = resolve_agent_launches(
+            &servers,
+            &workspace_servers,
+            true,
+            None,
+            WorkspaceRefPolicy::Deny,
+            None,
+        );
+        assert!(allowed.agents.contains_key("a"));
     }
 }

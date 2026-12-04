@@ -539,34 +539,20 @@ impl App {
                         <= MAX_WRITE_TOTAL_BYTES
             }
             ApprovalKind::TerminalCreate { request } => {
+                // Built-in terminal execution authority comes only from the
+                // workspace terminal grant. A pinned server grant never
+                // covers `ee_terminal_create`.
+                if prompt
+                    .mcp
+                    .as_ref()
+                    .is_some_and(super::app_terminal_trust::is_builtin_terminal_invocation)
+                {
+                    return false;
+                }
                 self.command_invocation_for_request(request).is_ok()
-                    || self.mcp_unrestricted_terminal_eligible(prompt)
             }
             _ => true,
         }
-    }
-
-    /// Whether an MCP-originated terminal request carries an unrestricted
-    /// execute pin and may skip command-shape validation. Requires the same
-    /// workspace, read-only-mode, cwd, and sandbox gates as native yolo.
-    fn mcp_unrestricted_terminal_eligible(&self, prompt: &ApprovalPrompt) -> bool {
-        let Some(invocation) = prompt.mcp.as_ref() else {
-            return false;
-        };
-        if invocation.server != "ee"
-            || invocation.tool != "ee_terminal_create"
-            || invocation.category != TrustCategory::Execute
-        {
-            return false;
-        }
-        let Some(trust) = self.effective_mcp_server_trust() else {
-            return false;
-        };
-        let Some(grant) = trust.find(&invocation.server, &invocation.transport_identity) else {
-            return false;
-        };
-        grant.includes_unrestricted_execution()
-            && self.unrestricted_terminal_gates_allow(&prompt.session_id, prompt)
     }
 
     /// Whether a pending approval may skip the prompt because the host-local
@@ -616,7 +602,7 @@ impl App {
     /// map to no live thread (proxy-originated app tools) fall back to the
     /// active thread's mode; with no mode information at all the agent backend
     /// still decides, so the trusted paths stay enabled.
-    pub(super) fn trusted_mode_allows(&self, session_id: &str) -> bool {
+    pub(crate) fn trusted_mode_allows(&self, session_id: &str) -> bool {
         let mode = self.prompt_mode_id(session_id);
         crate::mode_vocabulary::classify(mode.as_deref(), &self.config.agents.read_only_modes)
             .permits_trusted_side_effects()
@@ -626,7 +612,7 @@ impl App {
     /// built-in trusted-write allow (where a mode-less agent backend still
     /// decides), a session with no advertised mode is treated as read-only so
     /// grants never dispatch before the mode is known.
-    pub(super) fn session_mode_permits_server_grant(&self, session_id: &str) -> bool {
+    pub(crate) fn session_mode_permits_server_grant(&self, session_id: &str) -> bool {
         let mode = self.prompt_mode_id(session_id);
         crate::mode_vocabulary::classify(mode.as_deref(), &self.config.agents.read_only_modes)
             .permits_server_grant()

@@ -340,7 +340,9 @@ max_uses = 20
     write_private(store.path(), &legacy);
 
     let document = store.load_at(at("2026-08-07T12:00:00Z")).expect("migrate");
-    assert!(document.workspace_enabled);
+    // The legacy gate field is accepted for migration but never becomes
+    // authority: `[decision]` is the only effective workspace gate now.
+    assert!(!document.workspace_enabled);
     assert_eq!(document.global_default, FallbackEffect::Confirm);
     assert_eq!(document.rules.len(), 1);
     let TrustRule::Command(migrated) = &document.rules[0] else { panic!("command") };
@@ -358,6 +360,7 @@ max_uses = 20
     assert!(migrated_text.contains("[[rules.command_rules]]"));
     assert!(migrated_text.contains("effect = \"allow\""));
     assert!(!migrated_text.contains("command_allow"));
+    assert!(!migrated_text.contains("workspace_enabled"));
 }
 
 #[test]

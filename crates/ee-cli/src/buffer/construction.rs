@@ -18,6 +18,12 @@ impl BufferManager {
         initial_overrides: Table,
         lsp_config: Table,
     ) -> io::Result<Self> {
+        let trust_anchor = path
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let initial_path_trust = crate::workspace_trust::workspace_path_is_trusted(&trust_anchor);
+
         #[cfg(test)]
         {
             static INIT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -50,6 +56,7 @@ impl BufferManager {
             json!({
                 "config_dir": crate::config::xi_core_config_dir(),
                 "client_extras_dir": crate::config::xi_core_client_extras_dir(),
+                "workspace_trusted": initial_path_trust,
                 "capabilities": crate::plugin_ui::FrontendCapabilities::ee_cli().to_json(),
             }),
         )?;

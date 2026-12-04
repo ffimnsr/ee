@@ -150,6 +150,9 @@ pub struct CoreState {
     width_cache: RefCell<WidthCache>,
     /// User and platform specific settings
     config_manager: ConfigManager,
+    /// Frontend-recorded workspace trust decision. Workspace plugin roots
+    /// stay blocked until this is true.
+    workspace_trusted: bool,
     /// A weak reference to the main state container, stashed so that
     /// it can be passed to plugins.
     self_ref: Option<WeakXiCore>,

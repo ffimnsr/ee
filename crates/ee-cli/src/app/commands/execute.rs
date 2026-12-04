@@ -882,6 +882,7 @@ impl App {
                         Ok(()) => match std::env::current_dir() {
                             Ok(path) => {
                                 self.working_dir = path.clone();
+                                self.agents.trust_active_buffer.set(None);
                                 format!("cwd: {}", path.display())
                             }
                             Err(err) => format!("cd failed: {err}"),

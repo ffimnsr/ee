@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::args::McpTrustTransport;
 use crate::policy::{
     McpGrantOrigin, McpServerGrant, McpServerToolGrant, TrustCategory,
-    generate_mcp_server_grant_id, pinned_execution_tools, pinned_server_tools,
+    generate_mcp_server_grant_id, pinned_server_tools,
 };
 use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
 
@@ -27,8 +27,6 @@ const EXTERNAL_TOOL_SCHEMA_VERSION: u64 = 1;
 pub(crate) struct GrantOptions<'a> {
     pub server: &'a str,
     pub transport: McpTrustTransport,
-    pub execute: bool,
-    pub unrestricted: bool,
     pub all_tools: bool,
     pub read: &'a [String],
     pub create: &'a [String],
@@ -71,16 +69,7 @@ fn grant_builtin(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()>
             .find(server, identity)
             .map(|grant| grant.id.clone())
             .unwrap_or_else(generate_mcp_server_grant_id);
-        let (tools, execution_added) =
-            builtin_grant_tools(tool_transport, options.execute, options.unrestricted);
-        let execute_granted = execution_added
-            || existing
-                .find(server, identity)
-                .is_some_and(crate::policy::McpServerGrant::includes_execution);
-        let unrestricted_granted = options.unrestricted
-            || existing
-                .find(server, identity)
-                .is_some_and(crate::policy::McpServerGrant::includes_unrestricted_execution);
+        let tools = builtin_grant_tools(tool_transport);
         let grant = McpServerGrant::new(
             id,
             *store.workspace(),
@@ -92,18 +81,14 @@ fn grant_builtin(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()>
         .map_err(io::Error::other)?;
         store.add_grant(grant).map_err(io::Error::other)?;
         println!(
-            "mcp server trust granted: server={server} transport={identity} tools={} execute={execute_granted} unrestricted={unrestricted_granted}",
+            "mcp server trust granted: server={server} transport={identity} tools={}",
             pinned_server_tools(tool_transport).len()
-                + usize::from(execute_granted) * pinned_execution_tools(tool_transport).len()
         );
     }
     println!("host-local store: {}", store.path().display());
-    if options.unrestricted {
-        crate::trust_notice::print_unrestricted_sandbox_notice("MCP terminal");
-        println!(
-            "--unrestricted covers native ee_terminal_create only; MCP writes and other execute tools keep their pinned trust categories"
-        );
-    }
+    println!(
+        "terminal execution is a separate authority: use `ee do trust terminal grant` or `--unrestricted`"
+    );
     Ok(())
 }
 
@@ -226,36 +211,21 @@ pub(crate) fn cmd_mcp_trust_tools(server: &str, json: bool) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn cmd_mcp_trust_revoke(
-    server: &str,
-    transport: McpTrustTransport,
-    execute: bool,
-) -> io::Result<()> {
+pub(crate) fn cmd_mcp_trust_revoke(server: &str, transport: McpTrustTransport) -> io::Result<()> {
     let workspace = crate::workspace_trust::workspace_root_for_cli()?;
     let store = McpTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    let scope = if execute { "terminal execution" } else { "grants" };
     if server != "ee" {
-        let removed = if execute {
-            store.revoke_execute_server(server).map_err(io::Error::other)?
-        } else {
-            store.revoke(server, None).map_err(io::Error::other)?
-        };
-        println!("mcp server trust revoked: server={server} {scope}={removed}");
+        let removed = store.revoke(server, None).map_err(io::Error::other)?;
+        println!("mcp server trust revoked: server={server} grants={removed}");
         return Ok(());
     }
     let mut removed = 0usize;
     for tool_transport in transport.selected() {
-        if execute {
-            removed += store
-                .revoke_execute(server, transport_identity(tool_transport))
-                .map_err(io::Error::other)?;
-        } else {
-            removed += store
-                .revoke(server, Some(transport_identity(tool_transport)))
-                .map_err(io::Error::other)?;
-        }
+        removed += store
+            .revoke(server, Some(transport_identity(tool_transport)))
+            .map_err(io::Error::other)?;
     }
-    println!("mcp server trust revoked: server={server} {scope}={removed}");
+    println!("mcp server trust revoked: server={server} grants={removed}");
     Ok(())
 }
 
@@ -318,39 +288,14 @@ fn check_external_flags(options: &GrantOptions<'_>) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if options.execute {
-        return Err(
-            "--execute is the built-in ee_terminal_create flag; use --execute-tool <TOOL> or --all-tools for an external server"
-                .to_string(),
-        );
-    }
-    if options.unrestricted {
-        return Err(
-            "--unrestricted is the built-in ee_terminal_create flag; use --all-tools for an external server"
-                .to_string(),
-        );
-    }
     Ok(())
 }
 
-fn builtin_grant_tools(
-    transport: ee_mcp::ToolTransport,
-    execute: bool,
-    unrestricted: bool,
-) -> (Vec<McpServerToolGrant>, bool) {
+fn builtin_grant_tools(transport: ee_mcp::ToolTransport) -> Vec<McpServerToolGrant> {
     let mut tools = pinned_server_tools(transport);
-    let execution_tools = if unrestricted {
-        crate::policy::pinned_unrestricted_execution_tools(transport)
-    } else if execute {
-        pinned_execution_tools(transport)
-    } else {
-        Vec::new()
-    };
-    let execution_added = !execution_tools.is_empty();
-    tools.extend(execution_tools);
     tools.sort_by(|left, right| left.tool.cmp(&right.tool));
     tools.dedup_by(|left, right| left.tool == right.tool);
-    (tools, execution_added)
+    tools
 }
 
 fn build_external_pins(
@@ -712,13 +657,11 @@ mod tests {
     }
 
     #[test]
-    fn external_grants_reject_transport_and_execute_builtin_flags() {
+    fn external_grants_reject_transport_flag() {
         let empty = empty();
         let options = GrantOptions {
             server: "atlas",
             transport: McpTrustTransport::Acp,
-            execute: false,
-            unrestricted: false,
             all_tools: false,
             read: &empty,
             create: &empty,
@@ -730,37 +673,16 @@ mod tests {
 
         let options = GrantOptions { transport: McpTrustTransport::All, ..options };
         assert!(check_external_flags(&options).is_ok());
-
-        let options = GrantOptions { execute: true, ..options };
-        assert!(check_external_flags(&options).unwrap_err().contains("--execute-tool"));
-
-        let options = GrantOptions { unrestricted: true, ..options };
-        assert!(check_external_flags(&options).unwrap_err().contains("--all-tools"));
     }
 
     #[test]
     fn builtin_grant_tools_match_the_application_manifest() {
         for transport in [ee_mcp::ToolTransport::Stdio, ee_mcp::ToolTransport::Acp] {
-            assert_eq!(
-                builtin_grant_tools(transport, false, false).0,
-                pinned_server_tools(transport)
-            );
-            assert!(!builtin_grant_tools(transport, false, false).1);
-
-            let (execute_tools, added) = builtin_grant_tools(transport, true, false);
-            assert!(added);
+            let tools = builtin_grant_tools(transport);
+            assert_eq!(tools, pinned_server_tools(transport));
             assert!(
-                execute_tools
-                    .iter()
-                    .any(|tool| { tool.category == TrustCategory::Execute && !tool.unrestricted })
-            );
-
-            let (unrestricted_tools, added) = builtin_grant_tools(transport, false, true);
-            assert!(added);
-            assert!(
-                unrestricted_tools
-                    .iter()
-                    .any(|tool| { tool.category == TrustCategory::Execute && tool.unrestricted })
+                tools.iter().all(|tool| tool.category != TrustCategory::Execute),
+                "terminal execution is granted only through `ee do trust terminal`"
             );
         }
     }

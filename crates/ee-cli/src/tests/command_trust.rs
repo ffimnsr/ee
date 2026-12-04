@@ -544,15 +544,23 @@ mod e2e {
             let prompt = app.agents.approvals.front().unwrap();
             assert_eq!(
                 prompt.options.len(),
-                8,
-                "exact always-allow, deduped prefix, terminal execution, and deny persistence offered"
+                7,
+                "exact always-allow, deduped prefix, and deny persistence offered"
             );
             assert_eq!(prompt.options[4].0, "Allow always");
             assert_eq!(prompt.options[4].1, ApprovalChoice::AllowAlways);
             assert_eq!(prompt.options[5].0, "Allow always: prefix through argument 1");
             assert_eq!(prompt.options[5].1, ApprovalChoice::AllowAlwaysPrefix(1));
-            assert_eq!(prompt.options[6].1, ApprovalChoice::AllowServerExecution);
-            assert_eq!(prompt.options[7].1, ApprovalChoice::DenyPersistent);
+            assert_eq!(prompt.options[6].1, ApprovalChoice::DenyPersistent);
+            // Terminal prompts never offer an MCP server execution pin; the
+            // workspace terminal grant is the single terminal authority.
+            assert!(
+                prompt
+                    .options
+                    .iter()
+                    .all(|(_, choice)| *choice != ApprovalChoice::AllowServerExecution),
+                "terminal prompts must not offer server execution pins"
+            );
         }
         open_pane_and_select(&mut app, 4); // Allow always (exact)
 

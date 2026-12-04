@@ -27,6 +27,13 @@ pub(crate) const MCP_TRUST_SCHEMA_VERSION: u64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawSection {
+    #[serde(default)]
+    servers: Vec<RawGrant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawDocument {
     schema_version: u64,
     workspace: RawWorkspace,
@@ -108,20 +115,14 @@ impl McpTrustStore {
         let Some(section) = section else {
             return Ok(McpServerTrust::empty());
         };
-        let text = compose_mcp_text(&section, self.workspace)?;
-        parse_document(text.as_bytes(), self.workspace)
+        parse_mcp_section(&section, self.workspace)
     }
 
-    /// Atomically replaces the document.
+    /// Replaces the `[mcp]` section atomically.
     pub(crate) fn save(&self, trust: &McpServerTrust) -> Result<(), TrustStoreError> {
-        let text = serialize_document(self.workspace, trust)?;
-        parse_document(text.as_bytes(), self.workspace)?;
-        store_layout::save_section(
-            &self.path,
-            &self.workspace,
-            store_layout::Section::Mcp,
-            mcp_section_value(&text)?,
-        )
+        let section = mcp_section_value(trust)?;
+        parse_mcp_section(&section, self.workspace)?;
+        store_layout::save_section(&self.path, &self.workspace, store_layout::Section::Mcp, section)
     }
 
     /// Adds one grant, replacing the previous grant for the same server and
@@ -137,7 +138,12 @@ impl McpTrustStore {
             existing.server == grant.server
                 && existing.transport_identity == grant.transport_identity
         }) {
-            grant.preserve_execute_pins(existing);
+            // Legacy builtin execute pins are not carried forward: terminal
+            // execution authority now comes only from the workspace terminal
+            // grant. External grants still preserve their own execute pins.
+            if grant.origin == McpGrantOrigin::External {
+                grant.preserve_execute_pins(existing);
+            }
             grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
         }
         grants.retain(|existing| {
@@ -244,62 +250,9 @@ impl McpTrustStore {
     }
 }
 
-/// Wraps an mcp-section value into a full synthetic document the parser
-/// accepts; the section never stores its own schema version or identity.
-fn compose_mcp_text(
-    section: &toml::Value,
-    workspace: WorkspaceIdentity,
-) -> Result<String, TrustStoreError> {
-    let mut table = section
-        .as_table()
-        .cloned()
-        .ok_or_else(|| TrustStoreError::ParseFailure("mcp section must be a table".into()))?;
-    table.insert("schema_version".into(), toml::Value::Integer(MCP_TRUST_SCHEMA_VERSION as i64));
-    table.insert(
-        "workspace".into(),
-        toml::Value::Table(
-            [("identity".to_string(), toml::Value::String(workspace.as_string()))]
-                .into_iter()
-                .collect(),
-        ),
-    );
-    toml::to_string(&toml::Value::Table(table)).map_err(|error| {
-        TrustStoreError::ParseFailure(format!("cannot compose mcp document: {error}"))
-    })
-}
-
-/// Serializes an mcp document and strips the synthetic keys, yielding the
-/// `[mcp]` section value.
-fn mcp_section_value(text: &str) -> Result<toml::Value, TrustStoreError> {
-    let mut value: toml::Value = toml::from_str(text).map_err(|error| {
-        TrustStoreError::ParseFailure(format!("cannot reparse mcp document: {error}"))
-    })?;
-    let table = value
-        .as_table_mut()
-        .ok_or_else(|| TrustStoreError::ParseFailure("mcp document must be a table".into()))?;
-    table.remove("schema_version");
-    table.remove("workspace");
-    Ok(value)
-}
-
-/// Migration helper: parses one legacy mcp grants document and returns the
-/// current-shape `[mcp]` section value for the unified document.
-pub(crate) fn legacy_mcp_section(
-    bytes: &[u8],
-    expected: WorkspaceIdentity,
-) -> Result<toml::Value, TrustStoreError> {
-    let trust = parse_document(bytes, expected)?;
-    let text = serialize_document(expected, &trust)?;
-    mcp_section_value(&text)
-}
-
-fn serialize_document(
-    workspace: WorkspaceIdentity,
-    trust: &McpServerTrust,
-) -> Result<String, TrustStoreError> {
-    let document = RawDocument {
-        schema_version: MCP_TRUST_SCHEMA_VERSION,
-        workspace: RawWorkspace { identity: workspace.as_string() },
+/// Serializes grants into the current `[mcp]` section value.
+fn mcp_section_value(trust: &McpServerTrust) -> Result<toml::Value, TrustStoreError> {
+    let section = RawSection {
         servers: trust
             .grants()
             .iter()
@@ -324,12 +277,42 @@ fn serialize_document(
             })
             .collect(),
     };
-    toml::to_string(&document).map_err(|error| {
-        TrustStoreError::ValidationFailure(format!("cannot serialize mcp trust document: {error}"))
+    toml::Value::try_from(&section).map_err(|error| {
+        TrustStoreError::ValidationFailure(format!("cannot serialize mcp trust section: {error}"))
     })
 }
 
-fn parse_document(
+/// Migration helper: parses one legacy mcp grants document and returns the
+/// current-shape `[mcp]` section value for the unified document.
+pub(crate) fn legacy_mcp_section(
+    bytes: &[u8],
+    expected: WorkspaceIdentity,
+) -> Result<toml::Value, TrustStoreError> {
+    let trust = parse_legacy_document(bytes, expected)?;
+    mcp_section_value(&trust)
+}
+
+/// Parses the current `[mcp]` section directly. The section never carries a
+/// schema version or workspace identity.
+fn parse_mcp_section(
+    section: &toml::Value,
+    expected: WorkspaceIdentity,
+) -> Result<McpServerTrust, TrustStoreError> {
+    let table = section
+        .as_table()
+        .ok_or_else(|| TrustStoreError::ParseFailure("mcp section must be a table".into()))?;
+    if table.keys().any(|key| key != "servers") {
+        return Err(TrustStoreError::ValidationFailure(
+            "[mcp] may contain only the servers table".into(),
+        ));
+    }
+    let raw: RawSection = section.clone().try_into().map_err(|error| {
+        TrustStoreError::ParseFailure(format!("invalid mcp trust section: {error}"))
+    })?;
+    grants_from_raw(raw.servers, expected)
+}
+
+fn parse_legacy_document(
     bytes: &[u8],
     expected: WorkspaceIdentity,
 ) -> Result<McpServerTrust, TrustStoreError> {
@@ -347,11 +330,17 @@ fn parse_document(
     if workspace != expected {
         return Err(TrustStoreError::IdentityMismatch);
     }
+    grants_from_raw(document.servers, expected)
+}
 
-    let mut grants = Vec::with_capacity(document.servers.len());
+fn grants_from_raw(
+    servers: Vec<RawGrant>,
+    workspace: WorkspaceIdentity,
+) -> Result<McpServerTrust, TrustStoreError> {
+    let mut grants = Vec::with_capacity(servers.len());
     let mut seen = std::collections::BTreeSet::new();
     let mut seen_ids = std::collections::BTreeSet::new();
-    for raw in document.servers {
+    for raw in servers {
         if !seen.insert((raw.server.clone(), raw.transport_identity.clone())) {
             return Err(TrustStoreError::ValidationFailure(
                 "duplicate mcp server grant for one transport".into(),
