@@ -155,6 +155,9 @@ pub(crate) enum AgentCommands {
         /// Static asset directory for the web client
         #[arg(long = "static-dir", value_name = "DIR")]
         static_dir: Option<PathBuf>,
+        /// Single self-contained web client bundle served at /
+        #[arg(long = "static-file", value_name = "FILE", conflicts_with = "static_dir")]
+        static_file: Option<PathBuf>,
         /// Allow a non-loopback --listen address (use an SSH tunnel or TLS proxy)
         #[arg(long = "allow-remote", action = clap::ArgAction::SetTrue)]
         allow_remote: bool,

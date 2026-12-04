@@ -8,4 +8,4 @@ pub mod stdio;
 pub mod ws;
 
 pub use stdio::{MAX_FRAME_BYTES, serve_stdio, serve_stream};
-pub use ws::{DEFAULT_BIND, WsServeOptions, WsServer, serve_ws};
+pub use ws::{DEFAULT_BIND, StaticAssets, WsServeOptions, WsServer, serve_ws};

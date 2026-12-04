@@ -12,7 +12,7 @@ use std::time::Duration;
 use ee_agent_host::fake::{FakeAgent, FakeAgentScript, FakeAgentTransport, wire};
 use ee_agent_host::{AgentConnectionOptions, AgentProcessConfig, FakeTransportFactory};
 use ee_agent_remote::events::EventBus;
-use ee_agent_remote::transport::{WsServeOptions, WsServer};
+use ee_agent_remote::transport::{StaticAssets, WsServeOptions, WsServer};
 use ee_agent_remote::{RemoteHost, RemoteHostConfig};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -58,14 +58,20 @@ struct Harness {
     token_file: std::path::PathBuf,
 }
 
-async fn spawn(script: FakeAgentScript, root: &Path, static_dir: Option<&Path>) -> Harness {
-    spawn_with_idle(script, root, static_dir, TEST_TIMEOUT).await
+enum Static<'a> {
+    None,
+    Directory(&'a Path),
+    File(&'a Path),
+}
+
+async fn spawn(script: FakeAgentScript, root: &Path, static_assets: Static<'_>) -> Harness {
+    spawn_with_idle(script, root, static_assets, TEST_TIMEOUT).await
 }
 
 async fn spawn_with_idle(
     script: FakeAgentScript,
     root: &Path,
-    static_dir: Option<&Path>,
+    static_assets: Static<'_>,
     idle_timeout: Duration,
 ) -> Harness {
     let fake = ScriptedFake::new(script);
@@ -92,7 +98,11 @@ async fn spawn_with_idle(
     let token_file = root.join("token");
     write_token_file(&token_file, TOKEN);
     let mut options = WsServeOptions::new("127.0.0.1:0".parse().expect("addr"), token_file.clone());
-    options.static_dir = static_dir.map(Path::to_path_buf);
+    options.static_assets = match static_assets {
+        Static::None => None,
+        Static::Directory(path) => Some(StaticAssets::Directory(path.to_path_buf())),
+        Static::File(path) => Some(StaticAssets::File(path.to_path_buf())),
+    };
     options.idle_timeout = idle_timeout;
     let server = WsServer::bind(options).await.expect("bind");
     let addr = server.local_addr().expect("addr");
@@ -222,7 +232,7 @@ async fn handshake(client: &mut Client) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn health_endpoints_reject_origins_and_leak_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let harness = spawn(streaming_script(), dir.path(), None).await;
+    let harness = spawn(streaming_script(), dir.path(), Static::None).await;
 
     let health =
         http_request(harness.addr, "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
@@ -263,7 +273,7 @@ async fn health_endpoints_reject_origins_and_leak_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn full_turn_and_reconnect_replay_over_websocket() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let harness = spawn(streaming_script(), dir.path(), None).await;
+    let harness = spawn(streaming_script(), dir.path(), Static::None).await;
     let mut client = connect(harness.addr, TOKEN).await;
     handshake(&mut client).await;
 
@@ -338,7 +348,7 @@ async fn full_turn_and_reconnect_replay_over_websocket() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_clients_see_the_approval_and_first_answer_wins() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let harness = spawn(permission_script(), dir.path(), None).await;
+    let harness = spawn(permission_script(), dir.path(), Static::None).await;
     let mut first = connect(harness.addr, TOKEN).await;
     let mut second = connect(harness.addr, TOKEN).await;
     handshake(&mut first).await;
@@ -441,7 +451,7 @@ async fn static_assets_are_served_with_mime_types_and_no_traversal() {
     std::fs::create_dir_all(&dist).expect("dist");
     std::fs::write(dist.join("index.html"), "<!doctype html>").expect("html");
     std::fs::write(dist.join("ee_web.wasm"), b"\0asm").expect("wasm");
-    let harness = spawn(streaming_script(), dir.path(), Some(&dist)).await;
+    let harness = spawn(streaming_script(), dir.path(), Static::Directory(&dist)).await;
 
     let index = http_request(harness.addr, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
     assert!(index.starts_with("HTTP/1.1 200"), "{index}");
@@ -458,6 +468,27 @@ async fn static_assets_are_served_with_mime_types_and_no_traversal() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_bundle_file_is_served_at_root() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bundle = dir.path().join("ee_web_bundle.html");
+    std::fs::write(&bundle, "<!doctype html><title>single-file bundle</title>").expect("bundle");
+    let harness = spawn(streaming_script(), dir.path(), Static::File(&bundle)).await;
+
+    let root = http_request(harness.addr, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+    assert!(root.starts_with("HTTP/1.1 200"), "{root}");
+    assert!(root.contains("text/html"));
+    assert!(root.contains("single-file bundle"));
+
+    let index =
+        http_request(harness.addr, "GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+    assert!(index.starts_with("HTTP/1.1 200"), "{index}");
+
+    let missing =
+        http_request(harness.addr, "GET /ee_web_bg.wasm HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+    assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_disconnect_does_not_kill_an_in_flight_turn() {
     let dir = tempfile::tempdir().expect("tempdir");
     let script = FakeAgentScript::new()
@@ -468,7 +499,8 @@ async fn idle_disconnect_does_not_kill_an_in_flight_turn() {
         .wait_for("session/prompt")
         .delay(300)
         .respond(json!({ "stopReason": "end_turn" }));
-    let harness = spawn_with_idle(script, dir.path(), None, Duration::from_millis(80)).await;
+    let harness =
+        spawn_with_idle(script, dir.path(), Static::None, Duration::from_millis(80)).await;
     let mut client = connect(harness.addr, TOKEN).await;
     handshake(&mut client).await;
     send(

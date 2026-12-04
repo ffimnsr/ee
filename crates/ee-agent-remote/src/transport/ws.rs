@@ -36,6 +36,15 @@ pub const HTTP_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Recommended default loopback bind.
 pub const DEFAULT_BIND: &str = "127.0.0.1:8787";
 
+/// Static web client content exposed by the HTTP listener.
+#[derive(Debug, Clone)]
+pub enum StaticAssets {
+    /// Directory served by resolved path; `/` maps to `index.html`.
+    Directory(PathBuf),
+    /// One self-contained bundle served at `/` and `/index.html`.
+    File(PathBuf),
+}
+
 /// WebSocket/HTTP listener options.
 #[derive(Debug, Clone)]
 pub struct WsServeOptions {
@@ -43,8 +52,8 @@ pub struct WsServeOptions {
     pub bind: SocketAddr,
     /// Token file (0600) read once per connection.
     pub token_file: PathBuf,
-    /// Static asset root for the web client.
-    pub static_dir: Option<PathBuf>,
+    /// Static web client assets, if the HTTP surface should serve a browser.
+    pub static_assets: Option<StaticAssets>,
     /// Idle connection timeout; in-flight turns are never interrupted.
     pub idle_timeout: Duration,
     /// Explicit opt-in for non-loopback binds.
@@ -58,7 +67,7 @@ impl WsServeOptions {
         Self {
             bind,
             token_file,
-            static_dir: None,
+            static_assets: None,
             idle_timeout: crate::config::DEFAULT_IDLE_TIMEOUT,
             allow_non_loopback: false,
         }
@@ -81,6 +90,7 @@ impl WsServer {
     pub async fn bind(options: WsServeOptions) -> Result<Self, RemoteError> {
         validate_bind(options.bind, options.allow_non_loopback)?;
         validate_token_file(&options.token_file)?;
+        validate_static_assets(options.static_assets.as_ref())?;
         let listener = TcpListener::bind(options.bind).await.map_err(|error| {
             RemoteError::internal(format!("cannot bind {}: {error}", options.bind))
         })?;
@@ -141,6 +151,25 @@ fn validate_bind(bind: SocketAddr, allow_non_loopback: bool) -> Result<(), Remot
          `ssh -L 8787:{bind} user@host` for a tunnel, or a reverse proxy that terminates TLS \
          (for example Caddy `reverse_proxy 127.0.0.1:8787`)."
     )))
+}
+
+fn validate_static_assets(assets: Option<&StaticAssets>) -> Result<(), RemoteError> {
+    let Some(StaticAssets::File(path)) = assets else {
+        return Ok(());
+    };
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        RemoteError::invalid_params(format!(
+            "static file {} is not readable: {error}",
+            path.display()
+        ))
+    })?;
+    if !metadata.is_file() {
+        return Err(RemoteError::invalid_params(format!(
+            "static file {} is not a regular file",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn validate_token_file(path: &Path) -> Result<(), RemoteError> {
@@ -314,9 +343,16 @@ async fn handle_connection(
             }
             upgrade(host, stream, request, options).await
         }
-        ("GET", _) if options.static_dir.is_some() => {
-            let root = options.static_dir.as_deref().expect("checked");
-            serve_static(&mut stream, root, path).await
+        ("GET", _) if options.static_assets.is_some() => {
+            match options.static_assets.as_ref().expect("checked") {
+                StaticAssets::Directory(root) => serve_static(&mut stream, root, path).await,
+                StaticAssets::File(file) if matches!(path, "/" | "/index.html") => {
+                    serve_static_file(&mut stream, file).await
+                }
+                StaticAssets::File(_) => {
+                    write_plain_response(&mut stream, 404, "Not Found", "not found").await
+                }
+            }
         }
         _ => write_plain_response(&mut stream, 404, "Not Found", "not found").await,
     }
@@ -466,7 +502,20 @@ async fn serve_static(
     };
     let bytes = std::fs::read(&path)
         .map_err(|error| RemoteError::internal(format!("static read: {error}")))?;
-    let content_type = content_type(&path);
+    write_static_response(stream, content_type(&path), &bytes).await
+}
+
+async fn serve_static_file(stream: &mut TcpStream, path: &Path) -> Result<(), RemoteError> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| RemoteError::internal(format!("static read: {error}")))?;
+    write_static_response(stream, content_type(path), &bytes).await
+}
+
+async fn write_static_response(
+    stream: &mut TcpStream,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<(), RemoteError> {
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
          Cache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -477,7 +526,7 @@ async fn serve_static(
         .await
         .map_err(|error| RemoteError::internal(format!("static write: {error}")))?;
     stream
-        .write_all(&bytes)
+        .write_all(bytes)
         .await
         .map_err(|error| RemoteError::internal(format!("static write: {error}")))
 }
@@ -551,6 +600,21 @@ mod tests {
         }
         assert!(validate_token_file(&path).is_ok());
         assert_eq!(read_token(&path).expect("token"), "secret-token");
+    }
+
+    #[test]
+    fn single_file_assets_must_point_at_a_regular_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bundle = dir.path().join("ee_web_bundle.html");
+        std::fs::write(&bundle, "<!doctype html>").expect("write");
+        assert!(validate_static_assets(Some(&StaticAssets::File(bundle))).is_ok());
+        assert!(
+            validate_static_assets(Some(&StaticAssets::File(dir.path().to_path_buf()))).is_err()
+        );
+        assert!(
+            validate_static_assets(Some(&StaticAssets::File(dir.path().join("missing.html"))))
+                .is_err()
+        );
     }
 
     #[test]

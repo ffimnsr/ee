@@ -18,6 +18,7 @@ pub(crate) struct ServeOptions {
     pub(crate) listen: Option<std::net::SocketAddr>,
     pub(crate) token_file: Option<PathBuf>,
     pub(crate) static_dir: Option<PathBuf>,
+    pub(crate) static_file: Option<PathBuf>,
     pub(crate) allow_remote: bool,
     pub(crate) allow_roots: Vec<PathBuf>,
     pub(crate) permission_mode: Option<String>,
@@ -32,7 +33,7 @@ pub(crate) struct ServeOptions {
 /// Returns an I/O error for invalid roots, missing agents, a missing token
 /// file for `--listen`, runtime creation, or a transport failure.
 pub(crate) fn run(serve: ServeOptions) -> io::Result<()> {
-    validate_transport(&serve)?;
+    let static_assets = validate_transport(&serve)?;
     let (config, options) = build_host_inputs(
         serve.allow_roots,
         serve.permission_mode,
@@ -41,7 +42,6 @@ pub(crate) fn run(serve: ServeOptions) -> io::Result<()> {
     )?;
     let listen = serve.listen;
     let token_file = serve.token_file;
-    let static_dir = serve.static_dir;
     let allow_remote = serve.allow_remote;
     if listen.is_some() && token_file.is_none() {
         return Err(io::Error::new(
@@ -59,7 +59,7 @@ pub(crate) fn run(serve: ServeOptions) -> io::Result<()> {
                     bind,
                     token_file.expect("checked above"),
                 );
-                ws_options.static_dir = static_dir;
+                ws_options.static_assets = static_assets;
                 ws_options.idle_timeout = host.config().idle_timeout;
                 ws_options.allow_non_loopback = allow_remote;
                 let server =
@@ -165,8 +165,11 @@ pub(crate) fn build_host_inputs(
 }
 
 /// WebSocket-only flags are rejected instead of silently ignored on
-/// stdio, and the two transports are mutually exclusive.
-fn validate_transport(serve: &ServeOptions) -> io::Result<()> {
+/// stdio, the two transports are mutually exclusive, and at most one static
+/// source is selected.
+fn validate_transport(
+    serve: &ServeOptions,
+) -> io::Result<Option<ee_agent_remote::transport::StaticAssets>> {
     if serve.stdio && serve.listen.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -186,6 +189,12 @@ fn validate_transport(serve: &ServeOptions) -> io::Result<()> {
                 "--static-dir requires --listen",
             ));
         }
+        if serve.static_file.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--static-file requires --listen",
+            ));
+        }
         if serve.allow_remote {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -193,7 +202,19 @@ fn validate_transport(serve: &ServeOptions) -> io::Result<()> {
             ));
         }
     }
-    Ok(())
+    match (&serve.static_dir, &serve.static_file) {
+        (Some(_), Some(_)) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "choose either --static-dir or --static-file, not both",
+        )),
+        (Some(dir), None) => {
+            Ok(Some(ee_agent_remote::transport::StaticAssets::Directory(dir.clone())))
+        }
+        (None, Some(file)) => {
+            Ok(Some(ee_agent_remote::transport::StaticAssets::File(file.clone())))
+        }
+        (None, None) => Ok(None),
+    }
 }
 
 fn resolve_roots(allow_roots: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {
@@ -266,6 +287,7 @@ mod tests {
             listen,
             token_file: None,
             static_dir: None,
+            static_file: None,
             allow_remote: false,
             allow_roots: Vec::new(),
             permission_mode: None,
@@ -292,5 +314,33 @@ mod tests {
         let mut remote_only = options(false, None);
         remote_only.allow_remote = true;
         assert!(validate_transport(&remote_only).is_err());
+    }
+
+    #[test]
+    fn static_file_is_listen_only_and_excludes_static_dir() {
+        let addr: std::net::SocketAddr = "127.0.0.1:8787".parse().expect("addr");
+
+        let mut file_without_listen = options(false, None);
+        file_without_listen.static_file = Some(PathBuf::from("/tmp/ee_web_bundle.html"));
+        assert!(validate_transport(&file_without_listen).is_err());
+
+        let mut file = options(false, Some(addr));
+        file.static_file = Some(PathBuf::from("/tmp/ee_web_bundle.html"));
+        assert!(matches!(
+            validate_transport(&file),
+            Ok(Some(ee_agent_remote::transport::StaticAssets::File(_)))
+        ));
+
+        let mut dir = options(false, Some(addr));
+        dir.static_dir = Some(PathBuf::from("/tmp/dist"));
+        assert!(matches!(
+            validate_transport(&dir),
+            Ok(Some(ee_agent_remote::transport::StaticAssets::Directory(_)))
+        ));
+
+        let mut both = options(false, Some(addr));
+        both.static_dir = Some(PathBuf::from("/tmp/dist"));
+        both.static_file = Some(PathBuf::from("/tmp/ee_web_bundle.html"));
+        assert!(validate_transport(&both).is_err());
     }
 }
