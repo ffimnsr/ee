@@ -19,6 +19,7 @@ use crate::client::Runtime;
 use crate::model::AppModel;
 
 mod layout;
+mod markdown;
 mod render;
 
 pub(crate) use render::render;

@@ -385,14 +385,17 @@ fn thinking_line(thread: &crate::app::AgentThreadUi) -> Option<Line<'static>> {
     if thread.state != crate::app::ThreadUiState::Running {
         return None;
     }
-    let frame = thread
-        .turn_started_at
-        .map_or(0, |started| (started.elapsed().as_millis() / 80) % SPINNER_FRAMES.len() as u128)
+    let elapsed = thread.turn_started_at.map(|started| started.elapsed());
+    let frame = elapsed
+        .map_or(0, |elapsed| (elapsed.as_millis() / 80) % SPINNER_FRAMES.len() as u128)
         as usize;
-    Some(Line::from(Span::styled(
-        format!("{} Thinking", SPINNER_FRAMES[frame]),
-        Style::default().fg(theme::FG_DIM),
-    )))
+    let label = match elapsed {
+        Some(elapsed) => {
+            format!("{} Thinking ({})", SPINNER_FRAMES[frame], crate::app::format_duration(elapsed))
+        }
+        None => format!("{} Thinking", SPINNER_FRAMES[frame]),
+    };
+    Some(Line::from(Span::styled(label, Style::default().fg(theme::FG_DIM))))
 }
 
 /// Maximum visual-row offset for active agent transcript within `area`.

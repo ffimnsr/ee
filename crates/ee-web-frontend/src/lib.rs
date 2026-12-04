@@ -7,7 +7,8 @@
 //! - `client` + `ui` (wasm32 only): WebSocket transport and DOM rendering.
 //!   They contain no policy: every mutation is a registry method call, every
 //!   transcript line comes from backend notifications, and the DOM is built
-//!   from text nodes only (no `innerHTML`).
+//!   from text nodes only (no `innerHTML`). Markdown is parsed into a safe node
+//!   tree before rendering.
 //!
 //! Build with `scripts/build-web-frontend.sh`; the only non-Rust files in this
 //! crate are the static HTML shell and stylesheet, plus toolchain-generated
@@ -15,6 +16,9 @@
 
 pub mod model;
 pub mod protocol;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod markdown;
 
 #[cfg(target_arch = "wasm32")]
 mod client;

@@ -60,6 +60,10 @@ function __wbg_get_imports() {
             const ret = arg0.createElement(getStringFromWasm0(arg1, arg2));
             return ret;
         }, arguments); },
+        __wbg_createTextNode_6d2db3073c3d6df6: function(arg0, arg1, arg2) {
+            const ret = arg0.createTextNode(getStringFromWasm0(arg1, arg2));
+            return ret;
+        },
         __wbg_data_aa7ba49b34c0d883: function(arg0) {
             const ret = arg0.data;
             return ret;

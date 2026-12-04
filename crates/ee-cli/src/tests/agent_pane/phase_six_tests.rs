@@ -835,7 +835,8 @@ fn thinking_indicator_shows_while_turn_runs() {
             .map(ToString::to_string)
             .collect();
     let last = rendered.last().expect("transcript has a trailing spinner row");
-    assert!(last.ends_with("Thinking"), "{last}");
+    assert!(last.contains("Thinking ("), "elapsed time must render: {last}");
+    assert!(last.ends_with(')'), "{last}");
     let first = last.chars().next().expect("spinner frame");
     assert!(
         ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"].contains(&first.to_string().as_str()),

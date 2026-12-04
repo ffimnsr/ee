@@ -400,8 +400,8 @@ fn render_transcript(
                 let msg = element(document, "article", "msg msg-assistant");
                 let role = element(document, "div", "msg-role");
                 role.set_text_content(Some("Assistant"));
-                let body = element(document, "div", "msg-body");
-                append_structured_text(document, &body, text);
+                let body = element(document, "div", "msg-body markdown-body");
+                super::markdown::append_markdown(document, &body, text);
                 msg.append_child(&role).ok();
                 msg.append_child(&body).ok();
                 column.append_child(&msg).ok();
@@ -420,8 +420,8 @@ fn render_transcript(
                     "Thought process"
                 };
                 summary.set_text_content(Some(summary_label));
-                let body = element(document, "div", "thought-body");
-                body.set_text_content(Some(text));
+                let body = element(document, "div", "thought-body markdown-body");
+                super::markdown::append_markdown(document, &body, text);
                 details.append_child(&summary).ok();
                 details.append_child(&body).ok();
 
@@ -598,65 +598,6 @@ fn sync_select(
     {
         select.set_value(current);
     }
-}
-
-/// Safely renders assistant text into paragraph and fenced-code blocks using
-/// `set_text_content` only (never `innerHTML`).
-fn append_structured_text(document: &Document, container: &Element, text: &str) {
-    let mut in_code = false;
-    let mut buffer = String::new();
-    let mut lang = String::new();
-
-    for line in text.split('\n') {
-        if let Some(fence) = line.trim_start().strip_prefix("```") {
-            if in_code {
-                append_code_block(document, container, &lang, &buffer);
-                buffer.clear();
-                lang.clear();
-                in_code = false;
-            } else {
-                append_prose_block(document, container, &buffer);
-                buffer.clear();
-                lang = fence.trim().to_string();
-                in_code = true;
-            }
-            continue;
-        }
-        if !buffer.is_empty() {
-            buffer.push('\n');
-        }
-        buffer.push_str(line);
-    }
-
-    if in_code {
-        append_code_block(document, container, &lang, &buffer);
-    } else {
-        append_prose_block(document, container, &buffer);
-    }
-}
-
-fn append_prose_block(document: &Document, container: &Element, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    let block = element(document, "div", "prose-block");
-    block.set_text_content(Some(text));
-    container.append_child(&block).ok();
-}
-
-fn append_code_block(document: &Document, container: &Element, lang: &str, code: &str) {
-    let wrap = element(document, "div", "code-wrap");
-    if !lang.is_empty() {
-        let header = element(document, "div", "code-lang");
-        header.set_text_content(Some(lang));
-        wrap.append_child(&header).ok();
-    }
-    let pre = element(document, "pre", "code-block");
-    let code_el = element(document, "code", "");
-    code_el.set_text_content(Some(code));
-    pre.append_child(&code_el).ok();
-    wrap.append_child(&pre).ok();
-    container.append_child(&wrap).ok();
 }
 
 fn compact_path(path: &str) -> String {
