@@ -49,7 +49,7 @@ fn browser_flow_list_send_stream_approve_complete_and_reconnect() {
         "jsonrpc": "2.0",
         "id": list_id,
         "result": {
-            "sessions": [{ "sessionId": "s-1", "agentId": "a", "turnRunning": false }],
+            "sessions": [{ "sessionId": "s-1", "agentId": "a", "cwd": "/work/ee", "turnRunning": false }],
             "agents": []
         }
     }));
@@ -96,6 +96,7 @@ fn browser_flow_list_send_stream_approve_complete_and_reconnect() {
     }));
     assert_eq!(model.cursor, 2);
     assert_eq!(model.view().lines, vec![ViewLine::Assistant(String::from("previous answer"))]);
+    assert_eq!(model.view().active_session_cwd.as_deref(), Some("/work/ee"));
 
     model.send_task("do work");
     let sent = model.drain_outbound();
@@ -105,6 +106,7 @@ fn browser_flow_list_send_stream_approve_complete_and_reconnect() {
         "id": sent[0]["id"].as_u64().expect("turn id"),
         "result": { "turnId": 4, "sessionId": "s-1" }
     }));
+    assert!(model.view().is_running);
 
     model.apply_frame(&update(
         "s-1",
@@ -145,6 +147,7 @@ fn browser_flow_list_send_stream_approve_complete_and_reconnect() {
         }
     }));
     assert_eq!(model.view().approvals.len(), 1);
+    assert_eq!(model.view().approvals[0].options[1].decision, "deny");
     model.answer_approval(11, 0);
     let answer = model.drain_outbound();
     assert_eq!(answer[0]["id"], 900);
@@ -164,6 +167,7 @@ fn browser_flow_list_send_stream_approve_complete_and_reconnect() {
     let view = model.view();
     assert!(view.lines.iter().any(|line| matches!(line, ViewLine::Tool(title, status) if title == "cargo test" && status == "in_progress")));
     assert!(view.can_send);
+    assert!(!view.is_running);
 
     // Reconnect: transcript clears, cursor resets, replay restores it.
     model.on_close("network");
@@ -172,4 +176,90 @@ fn browser_flow_list_send_stream_approve_complete_and_reconnect() {
     assert_eq!(model.cursor, 0);
     let reconnect = model.drain_outbound();
     assert_eq!(reconnect[0]["method"], protocol::INITIALIZE);
+}
+
+#[test]
+fn browser_flow_mode_model_plan_and_session_close() {
+    let mut model = AppModel::new();
+    model.on_open();
+    let init_id = model.drain_outbound()[0]["id"].as_u64().expect("init id");
+    model.apply_frame(&initialize_response(init_id));
+    let _ = model.drain_outbound();
+
+    model.new_session();
+    let new_id = model.drain_outbound()[0]["id"].as_u64().expect("new id");
+    model.apply_frame(&json!({
+        "jsonrpc": "2.0",
+        "id": new_id,
+        "result": {
+            "sessionId": "s-10",
+            "agentId": "ee",
+            "modes": {
+                "currentModeId": "ask",
+                "availableModes": [
+                    { "id": "ask", "name": "Ask" },
+                    { "id": "code", "name": "Code" }
+                ]
+            },
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "currentValue": "gpt-5",
+                    "options": [
+                        { "value": "gpt-5", "name": "GPT-5" },
+                        { "value": "sonnet", "name": "Sonnet" }
+                    ]
+                }
+            ]
+        }
+    }));
+    let list_id = model.drain_outbound()[0]["id"].as_u64().expect("list id");
+    model.apply_frame(&json!({
+        "jsonrpc": "2.0",
+        "id": list_id,
+        "result": {
+            "sessions": [{ "sessionId": "s-10", "agentId": "ee", "cwd": "/repo", "turnRunning": false }],
+            "agents": []
+        }
+    }));
+    let _ = model.drain_outbound();
+
+    model.apply_frame(&update(
+        "s-10",
+        1,
+        json!({
+            "sessionUpdate": "plan",
+            "entries": [
+                { "content": "Audit layout", "status": "completed" },
+                { "content": "Ship UI", "status": "in_progress" }
+            ]
+        }),
+    ));
+    let view = model.view();
+    assert_eq!(view.plan_items.len(), 2);
+    assert!(view.plan_items[0].completed);
+    assert_eq!(view.current_mode.as_deref(), Some("ask"));
+    assert_eq!(view.current_model.as_deref(), Some("gpt-5"));
+
+    model.set_mode("code");
+    let mode_req = model.drain_outbound();
+    assert_eq!(mode_req[0]["method"], protocol::SESSION_SET_MODE);
+    model.apply_frame(&json!({
+        "jsonrpc": "2.0",
+        "id": mode_req[0]["id"],
+        "result": { "applied": true }
+    }));
+    assert_eq!(model.view().current_mode.as_deref(), Some("code"));
+
+    model.close_session("s-10");
+    let close_req = model.drain_outbound();
+    assert_eq!(close_req[0]["method"], protocol::SESSION_CLOSE);
+    model.apply_frame(&json!({
+        "jsonrpc": "2.0",
+        "id": close_req[0]["id"],
+        "result": { "closed": true }
+    }));
+    assert!(model.view().sessions.is_empty());
+    assert!(model.view().active_session_label.is_none());
 }

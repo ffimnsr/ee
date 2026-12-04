@@ -49,26 +49,45 @@ pub fn redact_secret_values(text: &str, secrets: &[String]) -> String {
 /// Redacts common credential forms from untrusted free-form text when exact
 /// secret values are unavailable. This conservative pass complements
 /// `redact_secret_values`; callers should still apply known-value redaction first.
+///
+/// Non-secret text keeps its exact whitespace and line endings. Streamed model
+/// chunks depend on that: a leading space or trailing newline is part of the
+/// message, not formatting to normalize.
 #[must_use]
 pub fn redact_sensitive_text(text: &str) -> String {
-    let mut output = Vec::new();
+    let mut output = String::with_capacity(text.len());
     let mut private_key = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
+    for line in text.split_inclusive('\n') {
+        let (content, ending) = split_line_ending(line);
+        let trimmed = content.trim();
         if trimmed.starts_with("-----BEGIN ") && trimmed.ends_with(" PRIVATE KEY-----") {
             private_key = true;
-            output.push(String::from("[REDACTED PRIVATE KEY]"));
+            output.push_str("[REDACTED PRIVATE KEY]");
+            output.push_str(ending);
             continue;
         }
         if private_key {
             if trimmed.starts_with("-----END ") && trimmed.ends_with(" PRIVATE KEY-----") {
                 private_key = false;
             }
+            // Preserve line endings so redaction does not collapse surrounding text.
+            output.push_str(ending);
             continue;
         }
-        output.push(redact_sensitive_line(line));
+        output.push_str(&redact_sensitive_line(content));
+        output.push_str(ending);
     }
-    output.join("\n")
+    output
+}
+
+fn split_line_ending(line: &str) -> (&str, &str) {
+    if let Some(content) = line.strip_suffix("\r\n") {
+        (content, "\r\n")
+    } else if let Some(content) = line.strip_suffix('\n') {
+        (content, "\n")
+    } else {
+        (line, "")
+    }
 }
 
 fn redact_sensitive_line(line: &str) -> String {
@@ -102,7 +121,10 @@ fn redact_sensitive_line(line: &str) -> String {
         }
     }
 
-    let mut words = line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    // Keep each word's byte span so every original whitespace run survives
+    // redaction. Streamed assistant text relies on exact chunk whitespace.
+    let spans = word_spans(line);
+    let mut words: Vec<String> = spans.iter().map(|(_, word)| (*word).to_string()).collect();
     for index in 0..words.len() {
         let raw = words[index].trim_matches(|character: char| {
             !(character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.'))
@@ -145,7 +167,33 @@ fn redact_sensitive_line(line: &str) -> String {
             words[index + 2] = String::from("***");
         }
     }
-    words.join(" ")
+    let mut output = String::with_capacity(line.len());
+    let mut cursor = 0;
+    for ((start, original), word) in spans.iter().zip(&words) {
+        output.push_str(&line[cursor..*start]);
+        output.push_str(word);
+        cursor = start + original.len();
+    }
+    output.push_str(&line[cursor..]);
+    output
+}
+
+fn word_spans(line: &str) -> Vec<(usize, &str)> {
+    let mut spans = Vec::new();
+    let mut start = None;
+    for (index, character) in line.char_indices() {
+        if character.is_whitespace() {
+            if let Some(start) = start.take() {
+                spans.push((start, &line[start..index]));
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+    }
+    if let Some(start) = start {
+        spans.push((start, &line[start..]));
+    }
+    spans
 }
 
 /// Recursively redacts JSON values held by secret-like object keys.
@@ -274,6 +322,24 @@ mod tests {
     fn empty_secret_list_passes_text_through() {
         let text = "no secrets here";
         assert_eq!(redact_secret_values(text, &[]), text);
+    }
+
+    #[test]
+    fn free_form_redaction_preserves_streamed_whitespace() {
+        let text = "User\n  asks \"what can you do?\" —\nsimple answer\t\n\n";
+        assert_eq!(redact_sensitive_text(text), text);
+
+        let first = redact_sensitive_text("User");
+        let second = redact_sensitive_text(" asks \"what can you do?\"");
+        assert_eq!(format!("{first}{second}"), "User asks \"what can you do?\"");
+        assert_eq!(redact_sensitive_text("a\r\nb\r\n"), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn token_redaction_keeps_surrounding_whitespace() {
+        let redacted = redact_sensitive_text("  ghp_1234567890abcdef  ");
+        assert!(!redacted.contains("ghp_1234567890abcdef"));
+        assert!(redacted.starts_with("  ") && redacted.ends_with("  "), "{redacted:?}");
     }
 
     #[test]

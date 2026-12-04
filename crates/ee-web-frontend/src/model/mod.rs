@@ -11,6 +11,15 @@ use serde_json::{Value, json};
 
 use crate::protocol;
 
+#[cfg(test)]
+mod tests;
+mod view;
+
+pub use view::{
+    ApprovalOptionView, ApprovalView, PlanItemView, SelectOptionView, SessionView, ViewLine,
+    ViewState,
+};
+
 /// Maximum retained transcript items.
 pub const MAX_TRANSCRIPT_ITEMS: usize = 500;
 /// Maximum retained characters per message.
@@ -60,11 +69,14 @@ pub enum ConnectionState {
     Failed(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingRequest {
     Initialize,
     SessionList,
     SessionNew,
+    SessionClose(String),
+    SessionSetMode(String),
+    SessionSetModel(String),
     HistoryTail,
     TurnStart,
     TurnInterrupt,
@@ -80,9 +92,15 @@ pub struct AppModel {
     pub transcript: Vec<TranscriptItem>,
     pub approvals: Vec<ApprovalCard>,
     pub plan: Vec<String>,
+    pub plan_items: Vec<protocol::PlanItem>,
     pub running_turn: Option<u64>,
     pub notice: Option<String>,
     pub permission_mode: Option<String>,
+    pub server_info: Option<String>,
+    pub current_mode: Option<String>,
+    pub available_modes: Vec<protocol::SelectOption>,
+    pub current_model: Option<String>,
+    pub available_models: Vec<protocol::SelectOption>,
     pub cursor: u64,
     ever_connected: bool,
     last_message: Option<(Role, Option<String>)>,
@@ -100,9 +118,15 @@ impl Default for AppModel {
             transcript: Vec::new(),
             approvals: Vec::new(),
             plan: Vec::new(),
+            plan_items: Vec::new(),
             running_turn: None,
             notice: None,
             permission_mode: None,
+            server_info: None,
+            current_mode: None,
+            available_modes: Vec::new(),
+            current_model: None,
+            available_models: Vec::new(),
             cursor: 0,
             ever_connected: false,
             last_message: None,
@@ -135,6 +159,7 @@ impl AppModel {
             // everything after cursor 0 so no delta is duplicated or lost.
             self.transcript.clear();
             self.plan.clear();
+            self.plan_items.clear();
             self.cursor = 0;
             self.last_message = None;
         }
@@ -174,7 +199,7 @@ impl AppModel {
             return;
         };
         if let Some(error) = frame.get("error") {
-            self.apply_error(kind, error);
+            self.apply_error(&kind, error);
             return;
         }
         self.apply_response(kind, &frame["result"]);
@@ -226,24 +251,32 @@ impl AppModel {
                 let session_id = params["sessionId"].as_str().unwrap_or_default();
                 self.note_cursor(session_id, params);
                 if self.selected.as_deref() == Some(session_id) {
-                    self.apply_update(&params["update"]);
+                    self.apply_update(session_id, &params["update"]);
+                } else if params["update"]["sessionUpdate"].as_str() == Some("session_info_update")
+                {
+                    self.apply_session_title(session_id, &params["update"]);
                 }
             }
             protocol::TURN_COMPLETED => {
                 let session_id = params["sessionId"].as_str().unwrap_or_default();
                 self.note_cursor(session_id, params);
+                if let Some(session) =
+                    self.sessions.iter_mut().find(|session| session.session_id == session_id)
+                {
+                    session.turn_running = false;
+                }
                 if self.selected.as_deref() == Some(session_id) {
                     self.running_turn = None;
                     self.approvals.clear();
                     let status = params["status"].as_str().unwrap_or("completed");
                     self.notice = Some(match status {
-                        "completed" => String::from("turn completed"),
-                        "cancelled" => String::from("turn cancelled"),
+                        "completed" => String::from("Turn completed"),
+                        "cancelled" => String::from("Turn cancelled"),
                         "failed" => format!(
-                            "turn failed: {}",
+                            "Turn failed: {}",
                             params["error"]["message"].as_str().unwrap_or("unknown error")
                         ),
-                        other => format!("turn {other}"),
+                        other => format!("Turn {other}"),
                     });
                 }
             }
@@ -267,17 +300,22 @@ impl AppModel {
         }
     }
 
-    fn apply_update(&mut self, update: &Value) {
+    fn apply_update(&mut self, session_id: &str, update: &Value) {
         match update["sessionUpdate"].as_str().unwrap_or_default() {
             "user_message_chunk" => {
                 self.push_chunk(Role::User, update, protocol::content_text(&update["content"]));
             }
             "agent_message_chunk" => {
-                self.push_chunk(
-                    Role::Assistant,
-                    update,
-                    protocol::content_text(&update["content"]),
-                );
+                let is_final_response = update["messageId"].as_str().is_some_and(|message_id| {
+                    message_id.starts_with(protocol::FINAL_RESPONSE_MESSAGE_ID_PREFIX)
+                });
+                if !is_final_response {
+                    self.push_chunk(
+                        Role::Assistant,
+                        update,
+                        protocol::content_text(&update["content"]),
+                    );
+                }
             }
             "agent_thought_chunk" => {
                 self.push_chunk(Role::Thought, update, protocol::content_text(&update["content"]));
@@ -297,27 +335,53 @@ impl AppModel {
                 self.upsert_tool(id, title, status);
             }
             "plan" => {
-                self.plan = update["entries"]
-                    .as_array()
-                    .map(|entries| {
-                        entries
-                            .iter()
-                            .filter_map(|entry| entry["content"].as_str())
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let items = protocol::parse_plan(&update["entries"]);
+                self.plan = items.iter().map(|item| item.content.clone()).collect();
+                self.plan_items = items;
             }
             "current_mode_update" => {
                 if let Some(mode) = update["currentModeId"].as_str() {
-                    self.notice = Some(format!("mode: {mode}"));
+                    self.current_mode = Some(mode.to_string());
+                    self.notice = Some(format!("Mode: {mode}"));
                 }
             }
-            // Usage, config-option, command-list, and session-info updates are
-            // metadata; the v1 web UI does not render them.
+            "config_option_update" => {
+                self.apply_config_options(&update["configOptions"]);
+            }
+            "session_info_update" => {
+                self.apply_session_title(session_id, update);
+            }
             _ => {}
         }
         self.trim_transcript();
+    }
+
+    fn apply_session_title(&mut self, session_id: &str, update: &Value) {
+        let Some(title) = update["title"].as_str().filter(|title| !title.is_empty()) else {
+            return;
+        };
+        if let Some(session) =
+            self.sessions.iter_mut().find(|session| session.session_id == session_id)
+        {
+            session.title = Some(title.to_string());
+        }
+    }
+
+    fn apply_config_options(&mut self, config_options: &Value) {
+        let (mode_val, mode_opts) = protocol::parse_config_select(config_options, "mode");
+        if !mode_opts.is_empty() {
+            self.available_modes = mode_opts;
+        }
+        if mode_val.is_some() {
+            self.current_mode = mode_val;
+        }
+        let (model_val, model_opts) = protocol::parse_config_select(config_options, "model");
+        if !model_opts.is_empty() {
+            self.available_models = model_opts;
+        }
+        if model_val.is_some() {
+            self.current_model = model_val;
+        }
     }
 
     fn push_chunk(&mut self, role: Role, update: &Value, text: Option<&str>) {
@@ -379,6 +443,7 @@ impl AppModel {
             PendingRequest::Initialize => {
                 self.connection = ConnectionState::Connected;
                 self.permission_mode = result["permissionMode"].as_str().map(str::to_string);
+                self.server_info = protocol::parse_server_info(result);
                 self.send_notification(protocol::INITIALIZED, json!({}));
                 self.send_request(PendingRequest::SessionList, protocol::SESSION_LIST, json!({}));
             }
@@ -397,11 +462,11 @@ impl AppModel {
             }
             PendingRequest::SessionNew => {
                 if let Some(session_id) = result["sessionId"].as_str() {
-                    self.selected = Some(session_id.to_string());
-                    self.transcript.clear();
-                    self.plan.clear();
-                    self.cursor = 0;
-                    self.last_message = None;
+                    self.reset_active_session(Some(session_id.to_string()));
+                    let (mode, modes) = protocol::parse_modes(&result["modes"]);
+                    self.current_mode = mode;
+                    self.available_modes = modes;
+                    self.apply_config_options(&result["configOptions"]);
                     self.send_request(
                         PendingRequest::SessionList,
                         protocol::SESSION_LIST,
@@ -409,10 +474,35 @@ impl AppModel {
                     );
                 }
             }
+            PendingRequest::SessionClose(session_id) => {
+                self.sessions.retain(|session| session.session_id != session_id);
+                if self.selected.as_deref() == Some(session_id.as_str()) {
+                    if let Some(next_id) =
+                        self.sessions.first().map(|session| session.session_id.clone())
+                    {
+                        self.select_session(&next_id);
+                    } else {
+                        self.reset_active_session(None);
+                    }
+                }
+                self.notice = Some(String::from("Session closed"));
+            }
+            PendingRequest::SessionSetMode(mode_id) => {
+                if result["applied"].as_bool().unwrap_or(true) {
+                    self.current_mode = Some(mode_id.clone());
+                    self.notice = Some(format!("Mode set to {mode_id}"));
+                }
+            }
+            PendingRequest::SessionSetModel(model_id) => {
+                if result["applied"].as_bool().unwrap_or(true) {
+                    self.current_model = Some(model_id.clone());
+                    self.notice = Some(format!("Model set to {model_id}"));
+                }
+            }
             PendingRequest::HistoryTail => {
                 if result["gap"].as_bool() == Some(true) {
                     self.notice =
-                        Some(String::from("history gap: replay started from the retained window"));
+                        Some(String::from("History gap: replay started from retained window"));
                 }
                 if let Some(notifications) = result["notifications"].as_array() {
                     for notification in notifications {
@@ -432,25 +522,40 @@ impl AppModel {
             PendingRequest::TurnStart => {
                 self.running_turn = result["turnId"].as_u64();
                 if self.running_turn.is_some() {
-                    self.notice = Some(String::from("turn started"));
+                    self.notice = Some(String::from("Turn running…"));
                 }
             }
             PendingRequest::TurnInterrupt => {
-                self.notice = Some(String::from("interrupt requested"));
+                self.notice = Some(String::from("Stopping turn…"));
             }
             PendingRequest::PermissionsRespond => {
-                self.notice = Some(String::from("approval recorded"));
+                self.notice = Some(String::from("Approval recorded"));
             }
         }
     }
 
-    fn apply_error(&mut self, kind: PendingRequest, error: &Value) {
+    fn apply_error(&mut self, kind: &PendingRequest, error: &Value) {
         let code = error["code"].as_i64().unwrap_or_default();
         let message = error["message"].as_str().unwrap_or("request failed");
-        if kind == PendingRequest::Initialize {
+        if *kind == PendingRequest::Initialize {
             self.connection = ConnectionState::Failed(format!("{code}: {message}"));
         }
         self.notice = Some(format!("{message} ({code})"));
+    }
+
+    fn reset_active_session(&mut self, session_id: Option<String>) {
+        self.selected = session_id;
+        self.transcript.clear();
+        self.plan.clear();
+        self.plan_items.clear();
+        self.approvals.clear();
+        self.last_message = None;
+        self.cursor = 0;
+        self.running_turn = None;
+        self.current_mode = None;
+        self.available_modes.clear();
+        self.current_model = None;
+        self.available_models.clear();
     }
 
     /// Requests a new session on the server's default agent/root.
@@ -458,15 +563,53 @@ impl AppModel {
         self.send_request(PendingRequest::SessionNew, protocol::SESSION_NEW, json!({}));
     }
 
+    /// Closes a loaded session by id.
+    pub fn close_session(&mut self, session_id: &str) {
+        self.send_request(
+            PendingRequest::SessionClose(session_id.to_string()),
+            protocol::SESSION_CLOSE,
+            json!({ "sessionId": session_id }),
+        );
+    }
+
     /// Selects a session and replays its buffered history.
     pub fn select_session(&mut self, session_id: &str) {
-        self.selected = Some(session_id.to_string());
-        self.transcript.clear();
-        self.plan.clear();
-        self.last_message = None;
-        self.cursor = 0;
-        self.running_turn = None;
+        self.reset_active_session(Some(session_id.to_string()));
         self.request_history(session_id);
+    }
+
+    /// Changes the mode of the currently selected session.
+    pub fn set_mode(&mut self, mode_id: &str) {
+        let Some(session_id) = self.selected.clone() else {
+            return;
+        };
+        if self.running_turn.is_some() {
+            self.notice =
+                Some(String::from("Wait for current turn to finish before changing mode"));
+            return;
+        }
+        self.send_request(
+            PendingRequest::SessionSetMode(mode_id.to_string()),
+            protocol::SESSION_SET_MODE,
+            json!({ "sessionId": session_id, "modeId": mode_id }),
+        );
+    }
+
+    /// Changes the model of the currently selected session.
+    pub fn set_model(&mut self, model_id: &str) {
+        let Some(session_id) = self.selected.clone() else {
+            return;
+        };
+        if self.running_turn.is_some() {
+            self.notice =
+                Some(String::from("Wait for current turn to finish before changing model"));
+            return;
+        }
+        self.send_request(
+            PendingRequest::SessionSetModel(model_id.to_string()),
+            protocol::SESSION_SET_MODEL,
+            json!({ "sessionId": session_id, "modelId": model_id }),
+        );
     }
 
     fn request_history(&mut self, session_id: &str) {
@@ -480,14 +623,14 @@ impl AppModel {
     /// Sends a task to the selected session.
     pub fn send_task(&mut self, text: &str) {
         let Some(session_id) = self.selected.clone() else {
-            self.notice = Some(String::from("select or create a session first"));
+            self.notice = Some(String::from("Select or create a session first"));
             return;
         };
         if text.trim().is_empty() {
             return;
         }
         if self.running_turn.is_some() {
-            self.notice = Some(String::from("a turn is already running"));
+            self.notice = Some(String::from("A turn is already running"));
             return;
         }
         self.transcript.push(TranscriptItem::Message {
@@ -527,7 +670,7 @@ impl AppModel {
         };
         match card.server_id {
             Some(server_id) => {
-                self.outbound.push(protocol::approval_response(server_id, option.decision))
+                self.outbound.push(protocol::approval_response(server_id, option.decision));
             }
             None => self.send_request(
                 PendingRequest::PermissionsRespond,
@@ -552,18 +695,25 @@ impl AppModel {
             },
             ConnectionState::Failed(reason) => format!("failed: {reason}"),
         };
-        let sessions = self
+        let sessions: Vec<SessionView> = self
             .sessions
             .iter()
             .map(|session| SessionView {
                 id: session.session_id.clone(),
                 label: session.title.clone().unwrap_or_else(|| session.session_id.clone()),
+                agent_id: session.agent_id.clone(),
+                cwd: session.cwd.clone(),
                 active: self.selected.as_deref() == Some(session.session_id.as_str()),
                 running: session.turn_running
-                    || self.running_turn.is_some()
-                        && self.selected.as_deref() == Some(session.session_id.as_str()),
+                    || (self.running_turn.is_some()
+                        && self.selected.as_deref() == Some(session.session_id.as_str())),
             })
             .collect();
+        let active_session = sessions.iter().find(|session| session.active);
+        let active_session_label = active_session.map(|session| session.label.clone());
+        let active_session_cwd = active_session.and_then(|session| session.cwd.clone());
+        let is_running =
+            self.running_turn.is_some() || active_session.is_some_and(|session| session.running);
         let lines: Vec<ViewLine> = self
             .transcript
             .iter()
@@ -597,71 +747,57 @@ impl AppModel {
                     .map(|(index, option)| ApprovalOptionView {
                         index,
                         label: option.label.clone(),
+                        decision: option.decision,
                     })
                     .collect(),
             })
             .collect();
+        let plan_items = self
+            .plan_items
+            .iter()
+            .map(|item| PlanItemView {
+                content: item.content.clone(),
+                completed: item.status == "completed",
+                status: item.status.clone(),
+            })
+            .collect();
+        let available_modes = self
+            .available_modes
+            .iter()
+            .map(|option| SelectOptionView { id: option.id.clone(), label: option.label.clone() })
+            .collect();
+        let available_models = self
+            .available_models
+            .iter()
+            .map(|option| SelectOptionView { id: option.id.clone(), label: option.label.clone() })
+            .collect();
+        let is_connected = self.connection == ConnectionState::Connected;
+        let is_connecting = self.connection == ConnectionState::Connecting;
         ViewState {
             connection,
+            is_connected,
+            is_connecting,
+            is_running,
+            permission_mode: self.permission_mode.clone(),
+            server_info: self.server_info.clone(),
+            active_session_label,
+            active_session_cwd,
             sessions,
             lines,
             plan: self.plan.clone(),
+            plan_items,
             approvals,
-            can_send: self.connection == ConnectionState::Connected
-                && self.selected.is_some()
-                && self.running_turn.is_none(),
+            current_mode: self.current_mode.clone(),
+            available_modes,
+            current_model: self.current_model.clone(),
+            available_models,
+            can_send: is_connected && self.selected.is_some() && !is_running,
             notice: self.notice.clone(),
         }
     }
 }
 
-/// Immutable view state consumed by the DOM layer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ViewState {
-    pub connection: String,
-    pub sessions: Vec<SessionView>,
-    pub lines: Vec<ViewLine>,
-    pub plan: Vec<String>,
-    pub approvals: Vec<ApprovalView>,
-    pub can_send: bool,
-    pub notice: Option<String>,
-}
-
-/// Session row for the sidebar.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionView {
-    pub id: String,
-    pub label: String,
-    pub active: bool,
-    pub running: bool,
-}
-
-/// One rendered transcript line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ViewLine {
-    User(String),
-    Assistant(String),
-    Thought(String),
-    Tool(String, String),
-    Notice(String),
-}
-
-/// Approval card for the DOM layer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovalView {
-    pub request_id: u64,
-    pub summary: String,
-    pub options: Vec<ApprovalOptionView>,
-}
-
-/// Approval button.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovalOptionView {
-    pub index: usize,
-    pub label: String,
-}
-
-fn append_capped(existing: &mut String, addition: &str) {
+pub(crate) fn append_capped(existing: &mut String, addition: &str) {
     existing.push_str(addition);
     let length = existing.chars().count();
     if length <= MAX_TEXT_CHARS {
@@ -671,188 +807,4 @@ fn append_capped(existing: &mut String, addition: &str) {
     let cut = existing.char_indices().nth(excess).map_or(0, |(index, _)| index);
     existing.drain(..cut);
     existing.insert(0, '…');
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn initialize_response() -> Value {
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {
-                "protocolVersion": protocol::PROTOCOL_VERSION,
-                "serverInfo": { "name": "ee-agent-remote", "version": "0.1" },
-                "capabilities": { "steering": false, "queueing": false },
-                "permissionMode": "ask"
-            }
-        })
-    }
-
-    #[test]
-    fn handshake_sequence_is_ordered() {
-        let mut model = AppModel::new();
-        model.on_open();
-        let outbound = model.drain_outbound();
-        assert_eq!(outbound[0]["method"], protocol::INITIALIZE);
-
-        model.apply_frame(&initialize_response());
-        let outbound = model.drain_outbound();
-        assert_eq!(outbound[0]["method"], protocol::INITIALIZED);
-        assert_eq!(outbound[1]["method"], protocol::SESSION_LIST);
-        assert_eq!(model.connection, ConnectionState::Connected);
-    }
-
-    #[test]
-    fn streaming_updates_render_in_order() {
-        let mut model = AppModel::new();
-        model.selected = Some(String::from("s-1"));
-        model.apply_frame(&json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "s-1",
-                "cursor": 1,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "messageId": "m-1",
-                    "content": { "type": "text", "text": "hello" }
-                }
-            }
-        }));
-        model.apply_frame(&json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "s-1",
-                "cursor": 2,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "messageId": "m-1",
-                    "content": { "type": "text", "text": " world" }
-                }
-            }
-        }));
-        let view = model.view();
-        assert_eq!(view.lines, vec![ViewLine::Assistant(String::from("hello world"))]);
-        assert_eq!(model.cursor, 2);
-    }
-
-    #[test]
-    fn notifications_for_other_sessions_do_not_leak() {
-        let mut model = AppModel::new();
-        model.selected = Some(String::from("s-1"));
-        model.apply_frame(&json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "s-2",
-                "cursor": 9,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": { "type": "text", "text": "other" }
-                }
-            }
-        }));
-        assert!(model.view().lines.is_empty());
-    }
-
-    #[test]
-    fn approvals_are_answerable_and_removed() {
-        let mut model = AppModel::new();
-        model.selected = Some(String::from("s-1"));
-        model.apply_frame(&json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "permission/requestApproval",
-            "params": {
-                "requestId": 7,
-                "sessionId": "s-1",
-                "summary": "write file",
-                "toolCall": { "toolCallId": "c-1", "title": "write" },
-                "options": [
-                    { "optionId": "allow_once", "name": "Allow", "kind": "allow_once" },
-                    { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
-                ],
-                "expiresInMs": 1000
-            }
-        }));
-        assert_eq!(model.view().approvals.len(), 1);
-        model.answer_approval(7, 0);
-        let outbound = model.drain_outbound();
-        assert_eq!(outbound[0]["id"], 3);
-        assert_eq!(outbound[0]["result"]["decision"], "allow");
-        assert!(model.view().approvals.is_empty());
-    }
-
-    #[test]
-    fn reconnect_clears_and_replays() {
-        let mut model = AppModel::new();
-        model.on_open();
-        model.apply_frame(&initialize_response());
-        let _ = model.drain_outbound();
-        model.apply_frame(&json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "s-1",
-                "cursor": 5,
-                "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "old" } }
-            }
-        }));
-        model.selected = Some(String::from("s-1"));
-        model.cursor = 5;
-        model.on_close("network");
-        model.on_open();
-        assert!(model.transcript.is_empty());
-        assert_eq!(model.cursor, 0);
-        let _ = model.drain_outbound();
-        // History replay restores the transcript from cursor 0.
-        model.apply_frame(&json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "s-1",
-                "cursor": 6,
-                "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "new" } }
-            }
-        }));
-        assert_eq!(model.view().lines, vec![ViewLine::Assistant(String::from("new"))]);
-    }
-
-    #[test]
-    fn transcript_and_view_are_capped() {
-        let mut model = AppModel::new();
-        model.selected = Some(String::from("s-1"));
-        for index in 0..(MAX_VIEW_LINES + 50) {
-            model.transcript.push(TranscriptItem::Notice(format!("line {index}")));
-        }
-        let view = model.view();
-        assert_eq!(view.lines.len(), MAX_VIEW_LINES);
-        assert_eq!(
-            view.lines.last(),
-            Some(&ViewLine::Notice(format!("line {}", MAX_VIEW_LINES + 49)))
-        );
-    }
-
-    #[test]
-    fn long_chunks_are_truncated_without_splitting_characters() {
-        let mut existing = String::from("é");
-        append_capped(&mut existing, &"x".repeat(MAX_TEXT_CHARS * 2));
-        assert!(existing.chars().count() <= MAX_TEXT_CHARS + 1);
-    }
-
-    #[test]
-    fn errors_are_surfaced_not_swallowed() {
-        let mut model = AppModel::new();
-        model.on_open();
-        model.apply_frame(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "error": { "code": -32001, "message": "outbound queue is full" }
-        }));
-        assert!(matches!(model.connection, ConnectionState::Failed(_)));
-        assert!(model.view().connection.contains("-32001"));
-    }
 }

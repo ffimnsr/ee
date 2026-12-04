@@ -28,6 +28,8 @@ features = [
   "HtmlElement",
   "HtmlButtonElement",
   "HtmlInputElement",
+  "HtmlOptionElement",
+  "HtmlSelectElement",
   "HtmlTextAreaElement",
   "Node",
   "Text",

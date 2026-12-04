@@ -22,6 +22,7 @@ pub(crate) type HandlerList = Rc<RefCell<Vec<Closure<dyn FnMut()>>>>;
 pub(crate) struct Runtime {
     pub(crate) model: Rc<RefCell<AppModel>>,
     pub(crate) elements: ui::Elements,
+    pub(crate) prefs: Rc<RefCell<ui::UiPrefs>>,
     socket: Rc<RefCell<Option<WebSocket>>>,
     token: Rc<RefCell<Option<String>>>,
     user_closed: Rc<Cell<bool>>,
@@ -36,6 +37,7 @@ impl Runtime {
         Self {
             model,
             elements,
+            prefs: Rc::new(RefCell::new(ui::UiPrefs::default())),
             socket: Rc::new(RefCell::new(None)),
             token: Rc::new(RefCell::new(None)),
             user_closed: Rc::new(Cell::new(false)),
@@ -45,31 +47,41 @@ impl Runtime {
         }
     }
 
+    /// Displayable WebSocket endpoint (without token query parameter).
+    pub(crate) fn endpoint_label(&self) -> String {
+        let Some(window) = web_sys::window() else {
+            return String::from("ws://localhost");
+        };
+        let location = window.location();
+        let scheme = if location.protocol().unwrap_or_default() == "https:" { "wss" } else { "ws" };
+        let host = location.host().unwrap_or_default();
+        format!("{scheme}://{host}")
+    }
+
     /// Connects (or reconnects) with a bearer token.
     pub(crate) fn connect(&self, token: String) {
         let token = token.trim().to_string();
         if token.is_empty() {
-            self.set_notice("enter the bearer token printed for this server");
+            self.set_notice("Enter the bearer token printed for this server");
             return;
         }
         if let Some(storage) = ui::session_storage() {
             let _ = storage.set_item("ee-web-token", &token);
         }
         self.user_closed.set(false);
+        self.prefs.borrow_mut().popover_open = false;
         *self.token.borrow_mut() = Some(token.clone());
         self.open_socket(&token);
     }
 
     fn open_socket(&self, token: &str) {
-        let Some(window) = web_sys::window() else {
-            return;
-        };
-        let location = window.location();
-        let scheme = if location.protocol().unwrap_or_default() == "https:" { "wss" } else { "ws" };
-        let host = location.host().unwrap_or_default();
-        let url = format!("{scheme}://{host}/ws?token={token}");
+        if let Some(previous) = self.socket.borrow_mut().take() {
+            let _ = previous.close();
+        }
+        let endpoint = self.endpoint_label();
+        let url = format!("{endpoint}/ws?token={token}");
         let Ok(socket) = WebSocket::new(&url) else {
-            self.set_notice("cannot open websocket");
+            self.set_notice("Cannot open WebSocket");
             return;
         };
         socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
@@ -175,6 +187,7 @@ impl Runtime {
 
     pub(crate) fn disconnect(&self) {
         self.user_closed.set(true);
+        self.prefs.borrow_mut().popover_open = false;
         if let Some(socket) = self.socket.borrow_mut().take() {
             let _ = socket.close();
         }

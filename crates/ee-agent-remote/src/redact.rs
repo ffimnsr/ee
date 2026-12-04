@@ -166,6 +166,20 @@ mod tests {
     }
 
     #[test]
+    fn outbound_values_keep_streamed_chunk_whitespace() {
+        let redactor = Redactor::default();
+        let update = json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": " asks \"what can you do?\" —" },
+        });
+        let redacted = redactor.value(&update);
+        assert_eq!(redacted["content"]["text"], " asks \"what can you do?\" —");
+
+        let newline = redactor.value(&json!({ "text": "line\n\n" }));
+        assert_eq!(newline["text"], "line\n\n");
+    }
+
+    #[test]
     fn fixtures_cover_bearer_github_and_url_credentials() {
         for (input, needle) in [
             ("Authorization: Bearer abc.def", "abc.def"),
