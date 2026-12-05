@@ -493,9 +493,9 @@ impl App {
     /// rules) already resolves it without UI.
     pub(super) fn request_bridge_approval(&mut self, mut prompt: ApprovalPrompt) {
         if matches!(prompt.kind, ApprovalKind::TerminalCreate { .. })
-            && self.config.agents.terminal_sandbox.mode != crate::config::TerminalSandboxMode::Off
-            && self.config.agents.terminal_sandbox.on_unavailable
-                == crate::config::TerminalSandboxUnavailable::Deny
+            && self.config.agents.sandbox.terminal.mode != crate::config::TerminalSandboxMode::Off
+            && self.config.agents.sandbox.terminal.on_unavailable
+                == crate::config::SandboxUnavailable::Deny
             && !self.terminal_auto_dispatch_allowed(&prompt)
         {
             let reason = self.terminal_sandbox_deny_reason(&prompt);
@@ -685,7 +685,7 @@ impl App {
                         thread.push_turn_notice(summary.clone());
                     }
                     self.backend.status_message = Some(summary);
-                    prompt.auto_sandboxed = self.terminal_auto_dispatch_allowed(&prompt);
+                    prompt.auto_sandboxed = self.terminal_auto_sandboxed(&prompt);
                     self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
                     return;
                 }
@@ -708,11 +708,22 @@ impl App {
                         thread.push_turn_notice(summary.clone());
                     }
                     self.backend.status_message = Some(summary);
-                    prompt.auto_sandboxed = self.terminal_auto_dispatch_allowed(&prompt);
+                    prompt.auto_sandboxed = self.terminal_auto_sandboxed(&prompt);
                     self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
                     return;
                 }
-                // Session allow: resolve silently, no UI.
+                // Session allow: resolve silently, no UI. When the sandbox is
+                // required but unavailable, queue the explicit approval prompt
+                // instead of spawning unsandboxed without a fresh decision.
+                if !self.terminal_auto_dispatch_allowed(&prompt) {
+                    self.agents.alignment_stats.prompts_queued += 1;
+                    self.agents.approvals.push_back(prompt);
+                    self.backend.status_message = Some(String::from(
+                        "terminal sandbox unavailable; explicit approval required",
+                    ));
+                    return;
+                }
+                prompt.auto_sandboxed = self.terminal_auto_sandboxed(&prompt);
                 self.resolve_approval(prompt, ApprovalChoice::AllowSession);
                 return;
             }
@@ -749,7 +760,7 @@ impl App {
                 thread.push_turn_notice(summary.clone());
             }
             self.backend.status_message = Some(summary);
-            prompt.auto_sandboxed = self.terminal_auto_dispatch_allowed(&prompt);
+            prompt.auto_sandboxed = self.terminal_auto_sandboxed(&prompt);
             self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
             return;
         }
@@ -768,7 +779,7 @@ impl App {
                 thread.push_turn_notice(summary.clone());
             }
             self.backend.status_message = Some(summary);
-            prompt.auto_sandboxed = true;
+            prompt.auto_sandboxed = self.terminal_auto_sandboxed(&prompt);
             self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
             return;
         }

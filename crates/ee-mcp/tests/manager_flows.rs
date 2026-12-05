@@ -56,6 +56,7 @@ fn stdio_config(id: &str, timeout_ms: u64) -> McpServerConfig {
             env: BTreeMap::new(),
             cwd: None,
             stderr_cap: 1024,
+            sandbox: None,
         }),
         timeout_ms,
     }

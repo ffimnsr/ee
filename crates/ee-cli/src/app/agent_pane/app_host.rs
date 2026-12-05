@@ -304,9 +304,11 @@ impl App {
         // resolve only for an explicitly trusted workspace (fail closed for
         // undecided, unreadable, or revoked decisions).
         let workspace_ref_policy = self.workspace_secret_ref_policy();
-        let agent_sandbox = self.primary_workspace_root().and_then(|root| {
-            crate::agent_launch::agent_sandbox_template(&root, &self.config.agents.sandbox)
-        });
+        let primary_root = self.primary_workspace_root();
+        let agent_sandbox = crate::agent_launch::AgentSandboxResolution::from_settings(
+            primary_root.as_deref(),
+            &self.config.agents.sandbox.agent_process,
+        );
         self.agents.launch_failures.clear();
         let workspace_trusted = self.workspace_trusted();
         let launches = {
@@ -317,7 +319,7 @@ impl App {
                 workspace_trusted,
                 store,
                 workspace_ref_policy,
-                agent_sandbox.as_ref(),
+                &agent_sandbox,
             );
             crate::agent_launch::apply_approval_classifier_settings(
                 &mut launches,

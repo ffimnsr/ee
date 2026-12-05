@@ -803,9 +803,36 @@ impl App {
             );
         }
         let validation = self.validation_run_for_terminal(session_id, &request);
-        let sandbox_mode = self.config.agents.terminal_sandbox.mode;
-        let sandboxed =
+        let terminal_policy = &self.config.agents.sandbox.terminal;
+        let sandbox_mode = terminal_policy.mode;
+        let mut sandboxed =
             sandboxed || matches!(sandbox_mode, crate::config::TerminalSandboxMode::All);
+        if sandbox_mode != crate::config::TerminalSandboxMode::Off
+            && !self.terminal_sandbox_ready(&request)
+        {
+            match terminal_policy.on_unavailable {
+                crate::config::SandboxUnavailable::Deny => {
+                    let message = format!(
+                        "terminal sandbox unavailable: {}",
+                        self.terminal_sandbox_deny_reason_for(&request)
+                    );
+                    self.backend.status_message = Some(message.clone());
+                    let _ = reply.send(Err(AgentError::PermissionDenied { reason: message }));
+                    return;
+                }
+                crate::config::SandboxUnavailable::Warn => {
+                    sandboxed = false;
+                    self.backend.status_message = Some(String::from(
+                        "terminal sandbox unavailable; running unsandboxed (agents.sandbox.terminal.on_unavailable = \"warn\")",
+                    ));
+                }
+                crate::config::SandboxUnavailable::Prompt => {
+                    // An explicit approval may run in the persistent shell when
+                    // the sandbox is unavailable; a forced `mode = "all"`
+                    // dispatch fails at spawn instead.
+                }
+            }
+        }
         let sandbox = if sandboxed && sandbox_mode != crate::config::TerminalSandboxMode::Off {
             match self.terminal_sandbox_spec(&request) {
                 Ok(spec) => Some(spec),

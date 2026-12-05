@@ -679,7 +679,7 @@ closed), and no loader/path environment override; a leading `cd <absolute worksp
 normalized for eligibility. `terminal grant --unrestricted` relaxes only the command-shape checks:
 any native ACP v1 terminal text auto-runs behind built-in safeguards,
 persistent/session denies, mandatory confirms, and the terminal sandbox.
-With `[agents.terminal_sandbox].mode = "off"`, yolo commands run
+With `[agents.sandbox.terminal].mode = "off"`, yolo commands run
 unsandboxed; do not combine the two unless you accept arbitrary command
 execution with your account.
 
@@ -702,29 +702,44 @@ modes always win. Its exact limits are in the
 Prompt-free terminal commands can additionally run inside an OS sandbox. Linux uses a non-setuid `bwrap`; macOS uses Seatbelt through `sandbox-exec`. The default mode is `granted`: commands auto-allowed by the workspace terminal execution grant are sandboxed, user-approved commands stay on their explicit path, and `mode = "all"` sandboxes every native terminal request.
 
 ```toml
-[agents.terminal_sandbox]
-mode = "granted"          # off | granted | all
+[agents.sandbox]
 read = "broad"            # broad | workspace
 network = "deny"          # deny | allow
-on_unavailable = "prompt" # prompt | deny
+on_unavailable = "prompt" # prompt | deny | warn
 write_paths = []
 
-[agents.terminal_sandbox.limits]
+[agents.sandbox.limits]
 wall_seconds = 1800
+
+[agents.sandbox.terminal]
+mode = "granted"          # off | granted | all
+
+[agents.sandbox.agent_process]
+mode = "workspace-write"  # off | workspace-write
+network = "allow"         # agents need model calls
+on_unavailable = "deny"   # fail the launch; "warn" runs explicitly unsandboxed
 ```
 
 The baseline profile reads broadly, writes only inside the workspace plus
 granted paths and a per-command temp directory, keeps workspace `.git`
 read-only, masks host `/run` and IPC sockets, and denies network unless
 `network = "allow"`. Missing, setuid, or unusable `bwrap` and missing
-`sandbox-exec` fall back to the approval prompt, or deny with
-`on_unavailable = "deny"`; there is no silent unsandboxed run. `ee do trust workspace status` and `ee do doctor` report backend capability and
-effective policy.
+`sandbox-exec` fall back to the approval prompt by default, deny with
+`on_unavailable = "deny"`, or run with an explicit warning when
+`on_unavailable = "warn"`; there is no silent unsandboxed run. Remote
+`serve` headless terminals use the same terminal policy and fail closed when
+the backend is unavailable. `ee do trust workspace status` and
+`ee do doctor` report backend capability and effective policy.
 
-For ACP v2, enable `[agents.sandbox] mode = "workspace-write"` to confine
-the agent subprocess itself (filesystem containment only; network stays
-available for model calls). Without this opt-in, ACP v2 command permissions
-remain on the curated `safe_read`/ask path with no OS containment claim.
+For ACP v2, enable `[agents.sandbox.agent_process] mode = "workspace-write"`
+to confine the agent subprocess itself and host-spawned helper processes
+(filesystem containment only; network stays available for model calls). The
+same policy covers stdio external MCP servers spawned by the editor. A
+configured sandbox with an unavailable backend fails closed: agent launches
+fail, and only `on_unavailable = "warn"` degrades explicitly to an
+unsandboxed run with a warning. Without this opt-in, ACP v2 command
+permissions remain on the curated `safe_read`/ask path with no OS
+containment claim.
 
 The sandbox is terminal/agent-process scoped, not an account boundary. It
 does not cover language servers, proc macros, tasks, plugins, the regular

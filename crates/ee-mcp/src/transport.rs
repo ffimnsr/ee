@@ -84,9 +84,69 @@ pub fn spawn_stdio(config: &McpServerConfig) -> Result<StdioProcess, McpError> {
             config.id
         )));
     }
-    let mut command = tokio::process::Command::new(&stdio.command);
-    command.args(&stdio.args);
-    command.envs(&stdio.env);
+    let mut command = if let Some(spec) = stdio.sandbox.as_deref() {
+        let probe = ee_sandbox::cached_probe();
+        if !probe.available {
+            return Err(McpError::Io(format!(
+                "cannot spawn mcp server {}: terminal sandbox unavailable: {}",
+                config.id,
+                probe.summary()
+            )));
+        }
+        let program = probe.program.clone().ok_or_else(|| {
+            McpError::Io(format!(
+                "cannot spawn mcp server {}: sandbox backend path is missing",
+                config.id
+            ))
+        })?;
+        let mut env: Vec<(String, String)> = std::env::vars().collect();
+        env.extend(stdio.env.iter().map(|(key, value)| (key.clone(), value.clone())));
+        #[cfg(target_os = "linux")]
+        let wrapped =
+            ee_sandbox::bwrap_direct_command(&program, spec, &stdio.command, &stdio.args, &env)
+                .map_err(|error| {
+                    McpError::Io(format!(
+                        "cannot spawn mcp server {}: sandbox setup failed: {error}",
+                        config.id
+                    ))
+                })?;
+        #[cfg(target_os = "macos")]
+        let wrapped = {
+            let temp = sandbox_temp_dir()?;
+            ee_sandbox::seatbelt_direct_command(
+                &program,
+                spec,
+                &stdio.command,
+                &stdio.args,
+                &env,
+                &temp,
+            )
+            .map_err(|error| {
+                McpError::Io(format!(
+                    "cannot spawn mcp server {}: sandbox setup failed: {error}",
+                    config.id
+                ))
+            })?
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let wrapped = return Err(McpError::Io(format!(
+            "cannot spawn mcp server {}: sandboxing is supported only on Linux and macOS",
+            config.id
+        )));
+
+        let mut command = tokio::process::Command::new(&wrapped.program);
+        command.args(&wrapped.args);
+        command.env_clear();
+        if !wrapped.env.is_empty() {
+            command.envs(wrapped.env.iter().map(|(key, value)| (key, value)));
+        }
+        command
+    } else {
+        let mut command = tokio::process::Command::new(&stdio.command);
+        command.args(&stdio.args);
+        command.envs(&stdio.env);
+        command
+    };
     if let Some(cwd) = &stdio.cwd {
         command.current_dir(cwd);
     }
@@ -117,6 +177,26 @@ fn spawn_stderr_reader(
             }
         }
     });
+}
+
+#[cfg(target_os = "macos")]
+fn sandbox_temp_dir() -> Result<std::path::PathBuf, McpError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let path = std::env::temp_dir().join(format!(
+        "ee-mcp-sandbox-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&path).map_err(|error| {
+        McpError::Io(format!("sandbox temp dir {} failed: {error}", path.display()))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(path)
 }
 
 /// Installs the ring crypto provider needed by reqwest's
@@ -234,6 +314,38 @@ mod tests {
 
     /// Real subprocess lifecycle: spawn, stderr capture, clean kill.
     #[tokio::test]
+    async fn sandboxed_stdio_fails_closed_when_uncontainable() {
+        let temp = tempfile::tempdir().unwrap();
+        let grant = temp.path().join("grant");
+        std::fs::create_dir(&grant).unwrap();
+        let spec = ee_sandbox::SandboxSpec::new(temp.path(), temp.path())
+            .unwrap()
+            .with_write_path(&grant)
+            .unwrap();
+        // The requested grant disappears after spec construction. A sandbox
+        // that cannot be applied must fail the spawn, never start unsandboxed.
+        std::fs::remove_dir(&grant).unwrap();
+        let config = McpServerConfig {
+            id: "srv".to_string(),
+            kind: McpServerKind::Stdio(crate::config::StdioMcpConfig {
+                command: "sh".to_string(),
+                args: vec!["-c".to_string(), "sleep 30".to_string()],
+                env: BTreeMap::new(),
+                cwd: None,
+                stderr_cap: 4096,
+                sandbox: Some(std::sync::Arc::new(spec)),
+            }),
+            timeout_ms: 1000,
+        };
+        let error = match spawn_stdio(&config) {
+            Ok(_) => panic!("must fail closed"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(message.contains("sandbox"), "{message}");
+    }
+
+    #[tokio::test]
     async fn stdio_subprocess_captures_stderr_and_shuts_down() {
         let config = McpServerConfig {
             id: "srv".to_string(),
@@ -243,6 +355,7 @@ mod tests {
                 env: BTreeMap::new(),
                 cwd: None,
                 stderr_cap: 4096,
+                sandbox: None,
             }),
             timeout_ms: 1000,
         };

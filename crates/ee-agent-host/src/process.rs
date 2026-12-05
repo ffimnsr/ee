@@ -16,7 +16,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::error::AgentError;
 use crate::events::AgentEvent;
-use ee_sandbox::{SandboxSpec, cached_probe};
+use ee_sandbox::{SandboxProbe, SandboxSpec, cached_probe};
 
 /// Maximum number of stderr lines retained per agent process.
 pub const STDERR_MAX_LINES: usize = 256;
@@ -146,25 +146,25 @@ impl AgentProcess {
     /// started.
     pub async fn spawn(config: &AgentProcessConfig) -> Result<Self, AgentError> {
         config.validate()?;
-        let requested_sandbox = config.sandbox.as_ref();
-        let probe = requested_sandbox.map(|_| cached_probe());
-        let sandbox = match (requested_sandbox, probe) {
-            (Some(spec), Some(probe)) if probe.available => Some(spec),
-            (Some(_), Some(probe)) => {
-                tracing::warn!(
-                    agent = %config.command,
-                    reason = %probe.summary(),
-                    "agent process sandbox unavailable; starting without containment"
-                );
-                None
+        // A requested sandbox is a fail-closed contract: never start the
+        // agent unsandboxed because the backend is missing or unusable. The
+        // host resolves `on_unavailable = "warn"` before it reaches this
+        // layer; `deny`/`prompt` launch attempts die here with the probe
+        // detail.
+        let sandbox = match config.sandbox.as_ref() {
+            Some(spec) => {
+                let probe = cached_probe();
+                if let Some(message) = sandbox_unavailable_message(true, probe) {
+                    return Err(AgentError::SpawnFailed {
+                        agent_id: config.command.clone(),
+                        message,
+                    });
+                }
+                Some((spec, probe))
             }
-            _ => None,
+            None => None,
         };
-        if sandbox.is_none() && requested_sandbox.is_some() {
-            tracing::warn!(agent = %config.command, "ACP v2 command containment is not active");
-        }
-        let mut command = if let Some(spec @ SandboxSpec { .. }) = sandbox {
-            let probe = probe.expect("checked above");
+        let mut command = if let Some((spec, probe)) = sandbox {
             let program = probe.program.clone().ok_or_else(|| AgentError::SpawnFailed {
                 agent_id: config.command.clone(),
                 message: String::from("agent sandbox backend path is missing"),
@@ -292,6 +292,18 @@ impl AgentProcess {
     }
 }
 
+/// Fail-closed decision for a requested sandbox. `None` means "no sandbox
+/// requested"; `Some(message)` means the request must be rejected.
+pub(crate) fn sandbox_unavailable_message(requested: bool, probe: &SandboxProbe) -> Option<String> {
+    if requested && !probe.available {
+        return Some(format!("agent process sandbox is unavailable: {}", probe.summary()));
+    }
+    if requested && probe.program.is_none() {
+        return Some(String::from("agent sandbox backend path is missing"));
+    }
+    None
+}
+
 /// Spawns the stderr diagnostics reader: captures into the bounded buffer
 /// and forwards every line as an [`AgentEvent::StderrLine`].  The reader
 /// exits when the pipe closes (process exit or kill).
@@ -377,6 +389,21 @@ mod tests {
         let status = process.child().wait().await.expect("agent exits");
         assert!(!status.success(), "outside write must fail inside the agent sandbox");
         assert!(!outside_marker.exists());
+    }
+
+    #[test]
+    fn requested_sandbox_fails_closed_when_backend_is_unavailable() {
+        let probe = SandboxProbe {
+            backend: ee_sandbox::SandboxBackend::Bubblewrap,
+            program: None,
+            available: false,
+            setuid: false,
+            smoke_ok: false,
+            error: Some(String::from("missing")),
+        };
+        let message = sandbox_unavailable_message(true, &probe).expect("must reject");
+        assert!(message.contains("unavailable"), "{message}");
+        assert!(sandbox_unavailable_message(false, &probe).is_none());
     }
 
     #[test]

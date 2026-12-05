@@ -43,6 +43,7 @@ pub struct HeadlessHandler {
     policy: PathPolicy,
     gate: Arc<dyn ApprovalGate>,
     terminals: TerminalRegistry,
+    terminal_sandbox: Option<ee_sandbox::SandboxPolicy>,
 }
 
 impl std::fmt::Debug for HeadlessHandler {
@@ -69,7 +70,21 @@ impl HeadlessHandler {
         gate: Arc<dyn ApprovalGate>,
         options: TerminalOptions,
     ) -> Self {
-        Self { policy: PathPolicy::new(roots), gate, terminals: TerminalRegistry::new(options) }
+        Self {
+            policy: PathPolicy::new(roots),
+            gate,
+            terminals: TerminalRegistry::new(options),
+            terminal_sandbox: None,
+        }
+    }
+
+    /// Applies the resolved terminal containment policy. Remote terminals
+    /// are always gated, so any non-`off` terminal sandbox policy applies to
+    /// every remote command; an unavailable backend fails the request closed.
+    #[must_use]
+    pub fn with_terminal_sandbox(mut self, sandbox: Option<ee_sandbox::SandboxPolicy>) -> Self {
+        self.terminal_sandbox = sandbox;
+        self
     }
 
     /// Builds a handler that denies every gated operation.
@@ -125,6 +140,24 @@ impl HeadlessHandler {
             Some(cwd) => self.policy.contain_directory(cwd)?,
             None => self.default_cwd()?,
         };
+        let sandbox = match &self.terminal_sandbox {
+            Some(policy) => {
+                let workspace =
+                    self.policy.roots().iter().find(|root| cwd.starts_with(root)).ok_or_else(
+                        || AgentError::PermissionDenied {
+                            reason: String::from(
+                                "terminal cwd is outside every configured workspace root",
+                            ),
+                        },
+                    )?;
+                Some(policy.spec_for(workspace, &cwd).map_err(|error| {
+                    AgentError::PermissionDenied {
+                        reason: format!("terminal sandbox cannot contain this command: {error}"),
+                    }
+                })?)
+            }
+            None => None,
+        };
         let summary = bounded_summary(&format!("run {}", request.command));
         self.require_approval(
             &request.session_id,
@@ -136,7 +169,7 @@ impl HeadlessHandler {
             },
         )
         .await?;
-        let response = self.terminals.create(request, &cwd)?;
+        let response = self.terminals.create_with_sandbox(request, &cwd, sandbox.as_ref())?;
         Ok(response.terminal_id.0.to_string())
     }
 
@@ -379,6 +412,27 @@ mod tests {
         .expect_err("timed-out approval");
         assert!(matches!(error, AgentError::PermissionDenied { .. }));
         assert!(!target.exists());
+    }
+
+    #[tokio::test]
+    async fn terminal_sandbox_spec_failure_fails_closed() {
+        let dir = tempdir().expect("dir");
+        let missing = dir.path().join("missing-write-path");
+        let policy = ee_sandbox::SandboxPolicy {
+            write_paths: vec![missing],
+            ..ee_sandbox::SandboxPolicy::default()
+        };
+        let handler = handler(dir.path(), Answer::Allow).with_terminal_sandbox(Some(policy));
+        let request = CreateTerminalRequest::new(SessionId::new("s-1"), "/bin/sh")
+            .args(vec!["-c".to_string(), "printf hello".to_string()]);
+        let error = call(&handler, ClientRequest::CreateTerminal(request))
+            .await
+            .expect_err("uncontainable terminal must fail closed");
+        assert!(
+            matches!(error, AgentError::PermissionDenied { ref reason } if reason.contains("cannot contain")),
+            "{error:?}"
+        );
+        assert!(handler.terminals().is_empty());
     }
 
     #[tokio::test]

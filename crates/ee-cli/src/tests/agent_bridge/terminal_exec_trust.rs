@@ -130,8 +130,7 @@ fn on_unavailable_deny_blocks_auto_dispatch_even_with_spec_failure() {
     trust_workspace(&mut app, &temp, false);
     app.config.agents.read_only_modes.clear();
     app.agents.test_sandbox_available = Some(false);
-    app.config.agents.terminal_sandbox.on_unavailable =
-        crate::config::TerminalSandboxUnavailable::Deny;
+    app.config.agents.sandbox.terminal.on_unavailable = crate::config::SandboxUnavailable::Deny;
     app.agents.approval_modes.insert(String::from("s1"), crate::app::ToolApprovalMode::Bypass);
 
     let mut reply = queue_terminal(&mut app, "git", &["status"], None);
@@ -139,6 +138,30 @@ fn on_unavailable_deny_blocks_auto_dispatch_even_with_spec_failure() {
     assert!(result.is_err(), "deny fails closed");
     assert!(app.agents.approvals.is_empty());
     assert_eq!(app.agents.terminals.tracked_count(), 0);
+}
+
+#[test]
+fn session_allow_falls_back_to_prompt_when_sandbox_is_unavailable() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = native_app(&temp);
+    trust_workspace(&mut app, &temp, false);
+    app.config.agents.read_only_modes.clear();
+    app.agents.test_sandbox_available = Some(false);
+
+    let _first_reply = queue_terminal(&mut app, "git", &["status"], None);
+    wait_until(&mut app, "explicit terminal prompt", |app| !app.agents.approvals.is_empty());
+    app.confirm_bridge_approval_for_test(crate::app::ApprovalChoice::AllowSession);
+    let tracked_before = app.agents.terminals.tracked_count();
+
+    let _second_reply = queue_terminal(&mut app, "git", &["status"], None);
+    wait_until(&mut app, "session allow must fall back to a fresh prompt", |app| {
+        !app.agents.approvals.is_empty()
+    });
+    assert_eq!(
+        app.agents.terminals.tracked_count(),
+        tracked_before,
+        "session allow must not auto-spawn unsandboxed"
+    );
 }
 
 #[test]

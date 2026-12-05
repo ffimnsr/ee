@@ -6,7 +6,7 @@ use crate::config::{TerminalSandboxMode, load_config};
 /// the affected route (native ACP v1 terminal or MCP terminal).
 pub(crate) fn print_unrestricted_sandbox_notice(scope: &str) {
     let settings = load_config(None);
-    let sandbox = &settings.agents.terminal_sandbox;
+    let sandbox = &settings.agents.sandbox.terminal;
     if sandbox.mode == TerminalSandboxMode::Off {
         println!(
             "warning: --unrestricted is active while terminal sandbox mode is off; accepted {scope} commands run unsandboxed"

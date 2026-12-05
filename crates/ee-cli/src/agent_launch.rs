@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ee_agent_host::AgentProcessConfig;
-use ee_sandbox::{NetworkAccess, SandboxSpec};
+use ee_sandbox::{SandboxPolicy, SandboxSpec};
 
 use crate::config::{AgentApprovalSettings, AgentProcessSandboxSettings, AgentServerSettings};
 use crate::secrets::SecretStore;
@@ -29,32 +29,159 @@ pub(crate) struct ResolvedAgentLaunches {
 #[derive(Debug, Clone)]
 pub(crate) struct AgentSandboxTemplate {
     workspace: PathBuf,
-    write_paths: Vec<PathBuf>,
+    policy: SandboxPolicy,
 }
 
-/// Builds the agent-process sandbox template when `[agents.sandbox]` is on.
-pub(crate) fn agent_sandbox_template(
-    workspace: &std::path::Path,
-    settings: &AgentProcessSandboxSettings,
-) -> Option<AgentSandboxTemplate> {
-    if settings.mode == crate::config::AgentProcessSandboxMode::Off {
-        return None;
+/// Resolved agent-process containment for launch resolution.
+#[derive(Debug, Clone)]
+pub(crate) enum AgentSandboxResolution {
+    /// `[agents.sandbox.agent_process].mode = "off"`.
+    Disabled,
+    /// Sandbox every configured agent process.
+    Enabled(AgentSandboxTemplate),
+    /// The configured sandbox cannot be built or run: fail every launch.
+    Failed(String),
+}
+
+impl AgentSandboxResolution {
+    /// Resolves the host-global agent-process policy. A sandbox that is
+    /// configured but unavailable never silently runs agents unsandboxed:
+    /// `deny` and `prompt` (no launch-time prompt exists) fail closed, and
+    /// `warn` degrades explicitly with a warning.
+    pub(crate) fn from_settings(
+        workspace: Option<&std::path::Path>,
+        settings: &AgentProcessSandboxSettings,
+    ) -> Self {
+        if settings.mode == crate::config::AgentProcessSandboxMode::Off {
+            return Self::Disabled;
+        }
+        let Some(workspace) = workspace else {
+            return Self::Failed(String::from(
+                "agents.sandbox.agent_process requires a primary workspace root",
+            ));
+        };
+        let workspace = match std::fs::canonicalize(workspace) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                return Self::Failed(format!(
+                    "agents.sandbox.agent_process workspace {} cannot be resolved: {error}",
+                    workspace.display()
+                ));
+            }
+        };
+        let probe = ee_sandbox::cached_probe();
+        if !probe.available {
+            let message = format!(
+                "agents.sandbox.agent_process is enabled but unavailable: {}",
+                probe.summary()
+            );
+            if settings.on_unavailable == crate::config::SandboxUnavailable::Warn {
+                eprintln!("ee: warning: {message}; starting agents without containment");
+                return Self::Disabled;
+            }
+            return Self::Failed(format!(
+                "{message} (set on_unavailable = \"warn\" to run explicitly without containment)"
+            ));
+        }
+        let policy = agent_process_sandbox_policy(settings);
+        if let Err(error) = policy.spec_for(&workspace, &workspace) {
+            return Self::Failed(format!(
+                "agents.sandbox.agent_process policy cannot be applied: {error}"
+            ));
+        }
+        Self::Enabled(AgentSandboxTemplate { workspace, policy })
     }
-    let workspace = std::fs::canonicalize(workspace).ok()?;
-    let mut write_paths = settings.write_paths.clone();
-    // Agent session logs and caches are outside the workspace by design.
+
+    /// Builds a process sandbox for one agent cwd, or reports why it cannot.
+    fn spec_for(&self, cwd: Option<&std::path::Path>) -> Result<Option<SandboxSpec>, String> {
+        match self {
+            Self::Disabled => Ok(None),
+            Self::Failed(message) => Err(message.clone()),
+            Self::Enabled(template) => {
+                let cwd = cwd.unwrap_or(&template.workspace);
+                template.policy.spec_for(&template.workspace, cwd).map(Some).map_err(|error| {
+                    format!("agents.sandbox.agent_process cannot contain this agent cwd: {error}")
+                })
+            }
+        }
+    }
+}
+
+/// Shared agent-process policy plus the host state/cache directories that
+/// agent sessions, harness runs, and helper processes need to write.
+pub(crate) fn agent_process_sandbox_policy(
+    settings: &AgentProcessSandboxSettings,
+) -> SandboxPolicy {
+    let mut policy = settings.policy();
     for path in [
         dirs::data_local_dir().map(|dir| dir.join("ee").join("agent-sessions")),
+        dirs::state_dir().map(|dir| dir.join("ee")),
         dirs::cache_dir().map(|dir| dir.join("ee")),
     ]
     .into_iter()
     .flatten()
     {
-        if path.is_dir() && !write_paths.iter().any(|existing| existing == &path) {
-            write_paths.push(path);
+        if path.is_dir() && !policy.write_paths.iter().any(|existing| existing == &path) {
+            policy.write_paths.push(path);
         }
     }
-    Some(AgentSandboxTemplate { workspace, write_paths })
+    policy
+}
+
+/// Applies the resolved agent-process containment policy to stdio MCP
+/// servers. A server whose cwd/policy cannot be contained is removed when the
+/// policy fails closed (`deny`/`prompt`); `on_unavailable = "warn"` keeps it
+/// with an explicit warning.
+pub(crate) fn apply_mcp_process_sandbox(
+    configs: &mut BTreeMap<String, ee_mcp::McpServerConfig>,
+    settings: &AgentProcessSandboxSettings,
+    workspace: Option<&std::path::Path>,
+) {
+    if settings.mode == crate::config::AgentProcessSandboxMode::Off {
+        return;
+    }
+    if !ee_sandbox::cached_probe().available
+        && settings.on_unavailable == crate::config::SandboxUnavailable::Warn
+    {
+        eprintln!(
+            "ee: warning: agents.sandbox.agent_process backend is unavailable; stdio MCP servers run unsandboxed"
+        );
+        return;
+    }
+    // `deny`/`prompt` keep the spec so the spawn fails closed with the backend
+    // detail instead of silently dropping containment.
+    let Some(workspace) = workspace else {
+        eprintln!(
+            "ee: warning: agents.sandbox.agent_process requires a workspace root; disabling stdio MCP servers"
+        );
+        configs.retain(|_, config| !matches!(config.kind, ee_mcp::McpServerKind::Stdio(_)));
+        return;
+    };
+    let policy = agent_process_sandbox_policy(settings);
+    let mut rejected = Vec::new();
+    for (id, config) in configs.iter_mut() {
+        let ee_mcp::McpServerKind::Stdio(stdio) = &mut config.kind else {
+            continue;
+        };
+        let cwd = stdio.cwd.clone().unwrap_or_else(|| workspace.to_path_buf());
+        match policy.spec_for(workspace, &cwd) {
+            Ok(spec) => stdio.sandbox = Some(std::sync::Arc::new(spec)),
+            Err(error) => {
+                let message = format!(
+                    "mcp server `{id}` cannot be contained by agents.sandbox.agent_process: {error}"
+                );
+                if settings.on_unavailable == crate::config::SandboxUnavailable::Warn {
+                    eprintln!("ee: warning: {message}; running it unsandboxed");
+                } else {
+                    eprintln!("ee: warning: {message}; server disabled");
+                    rejected.push(id.clone());
+                }
+            }
+        }
+    }
+    for id in rejected {
+        configs.remove(&id);
+    }
 }
 
 /// Resolves every configured agent server into a launch config.
@@ -68,7 +195,7 @@ pub(crate) fn resolve_agent_launches(
     workspace_trusted: bool,
     store: Option<&SecretStore>,
     workspace_policy: WorkspaceRefPolicy,
-    sandbox: Option<&AgentSandboxTemplate>,
+    sandbox: &AgentSandboxResolution,
 ) -> ResolvedAgentLaunches {
     let mut resolved = ResolvedAgentLaunches::default();
     for (id, server) in servers {
@@ -81,6 +208,13 @@ pub(crate) fn resolve_agent_launches(
             );
             continue;
         }
+        let sandbox = match sandbox.spec_for(server.cwd.as_deref()) {
+            Ok(sandbox) => sandbox,
+            Err(error) => {
+                resolved.failures.insert(id.clone(), error);
+                continue;
+            }
+        };
         let env = if agent_env_has_references(&server.env) {
             let Some(store) = store else {
                 resolved.failures.insert(id.clone(), String::from("secrets store unavailable"));
@@ -115,18 +249,7 @@ pub(crate) fn resolve_agent_launches(
                 args: server.args.clone(),
                 env,
                 cwd: server.cwd.clone(),
-                sandbox: sandbox.and_then(|template| {
-                    let cwd = server.cwd.clone().unwrap_or_else(|| template.workspace.clone());
-                    let mut spec = SandboxSpec::new(&template.workspace, &cwd)
-                        .ok()?
-                        .with_network(NetworkAccess::Allow);
-                    for path in &template.write_paths {
-                        if let Ok(with_path) = spec.clone().with_write_path(path) {
-                            spec = with_path;
-                        }
-                    }
-                    Some(spec)
-                }),
+                sandbox,
             },
         );
     }
@@ -202,7 +325,7 @@ mod tests {
             true,
             None,
             WorkspaceRefPolicy::Deny,
-            None,
+            &AgentSandboxResolution::Disabled,
         );
         let approval = crate::config::AgentApprovalSettings {
             classifier: Some(crate::config::ClassifierMode::Auto),
@@ -233,9 +356,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let settings = crate::config::AgentProcessSandboxSettings {
             mode: crate::config::AgentProcessSandboxMode::WorkspaceWrite,
-            write_paths: Vec::new(),
+            ..crate::config::AgentProcessSandboxSettings::default()
         };
-        let template = agent_sandbox_template(temp.path(), &settings).expect("sandbox template");
+        let sandbox = AgentSandboxResolution::from_settings(Some(temp.path()), &settings);
+        assert!(matches!(sandbox, AgentSandboxResolution::Enabled(_)));
         let servers = BTreeMap::from([(String::from("a"), server(BTreeMap::new()))]);
         let resolved = resolve_agent_launches(
             &servers,
@@ -243,12 +367,65 @@ mod tests {
             true,
             None,
             WorkspaceRefPolicy::Deny,
-            Some(&template),
+            &sandbox,
         );
         let config = resolved.agents.get("a").unwrap();
         let spec = config.sandbox.as_ref().expect("agent sandbox spec");
         assert_eq!(spec.workspace, std::fs::canonicalize(temp.path()).unwrap());
         assert_eq!(spec.network, ee_sandbox::NetworkAccess::Allow);
+    }
+
+    #[test]
+    fn mcp_stdio_servers_get_the_agent_process_sandbox_or_are_disabled() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let stdio = |cwd: &std::path::Path| ee_mcp::McpServerConfig {
+            id: String::from("mcp"),
+            kind: ee_mcp::McpServerKind::Stdio(ee_mcp::StdioMcpConfig {
+                command: String::from("server"),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                cwd: Some(cwd.to_path_buf()),
+                stderr_cap: 1024,
+                sandbox: None,
+            }),
+            timeout_ms: 1000,
+        };
+        let mut configs = BTreeMap::from([
+            (String::from("inside"), stdio(workspace.path())),
+            (String::from("outside"), stdio(outside.path())),
+        ]);
+        let settings = crate::config::AgentProcessSandboxSettings {
+            mode: crate::config::AgentProcessSandboxMode::WorkspaceWrite,
+            ..crate::config::AgentProcessSandboxSettings::default()
+        };
+        apply_mcp_process_sandbox(&mut configs, &settings, Some(workspace.path()));
+
+        let inside = configs.get("inside").expect("inside server");
+        let ee_mcp::McpServerKind::Stdio(stdio) = &inside.kind else {
+            panic!("stdio server");
+        };
+        assert!(stdio.sandbox.is_some(), "in-workspace MCP stdio server is contained");
+        assert!(
+            !configs.contains_key("outside"),
+            "out-of-workspace MCP server fails closed instead of running unsandboxed"
+        );
+    }
+
+    #[test]
+    fn failed_agent_sandbox_fails_every_launch_closed() {
+        let servers = BTreeMap::from([(String::from("a"), server(BTreeMap::new()))]);
+        let sandbox = AgentSandboxResolution::Failed(String::from("sandbox unavailable"));
+        let resolved = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            true,
+            None,
+            WorkspaceRefPolicy::Deny,
+            &sandbox,
+        );
+        assert!(resolved.agents.is_empty());
+        assert_eq!(resolved.failures.get("a").map(String::as_str), Some("sandbox unavailable"));
     }
 
     #[test]
@@ -269,7 +446,7 @@ mod tests {
             true,
             None,
             WorkspaceRefPolicy::Deny,
-            None,
+            &AgentSandboxResolution::Disabled,
         );
         let agent = resolved.agents.get("a").expect("agent");
         assert_eq!(agent.env.get("PLAIN"), Some(&String::from("value")));
@@ -294,7 +471,7 @@ mod tests {
             true,
             None,
             WorkspaceRefPolicy::Deny,
-            None,
+            &AgentSandboxResolution::Disabled,
         );
         assert!(resolved.agents.is_empty());
         assert!(resolved.failures.contains_key("a"));
@@ -310,7 +487,7 @@ mod tests {
             false,
             None,
             WorkspaceRefPolicy::Deny,
-            None,
+            &AgentSandboxResolution::Disabled,
         );
         assert!(denied.agents.is_empty());
         assert!(denied.failures["a"].contains("workspace grant"));
@@ -321,7 +498,7 @@ mod tests {
             true,
             None,
             WorkspaceRefPolicy::Deny,
-            None,
+            &AgentSandboxResolution::Disabled,
         );
         assert!(allowed.agents.contains_key("a"));
     }

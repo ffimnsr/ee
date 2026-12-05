@@ -115,7 +115,7 @@ impl App {
         &self,
         request: &CreateTerminalRequest,
     ) -> Result<SandboxSpec, SandboxError> {
-        let policy = &self.config.agents.terminal_sandbox;
+        let policy = &self.config.agents.sandbox.terminal;
         let workspace = self.primary_workspace_root().ok_or_else(|| {
             SandboxError::Invalid(String::from("primary workspace root is unavailable"))
         })?;
@@ -218,6 +218,14 @@ impl App {
         let ApprovalKind::TerminalCreate { request } = &prompt.kind else {
             return String::from("terminal sandbox unavailable");
         };
+        self.terminal_sandbox_deny_reason_for(request)
+    }
+
+    /// Actionable fail-closed reason for one concrete terminal request.
+    pub(super) fn terminal_sandbox_deny_reason_for(
+        &self,
+        request: &CreateTerminalRequest,
+    ) -> String {
         if !self.sandbox_backend_available() {
             return format!(
                 "terminal sandbox unavailable: {}",
@@ -233,17 +241,37 @@ impl App {
     /// One gate for every auto-resolved terminal path. Returns false when the
     /// configured sandbox is required but its backend/spec is unavailable, so
     /// the caller must fall through to the explicit approval prompt. `mode =
-    /// off` explicitly permits unsandboxed auto-dispatch, and non-terminal
-    /// prompts have no sandbox requirement.
+    /// off` explicitly permits unsandboxed auto-dispatch, `on_unavailable =
+    /// "warn"` permits an explicitly-warned unsandboxed run, and
+    /// non-terminal prompts have no sandbox requirement.
     pub(super) fn terminal_auto_dispatch_allowed(&self, prompt: &ApprovalPrompt) -> bool {
         let ApprovalKind::TerminalCreate { request } = &prompt.kind else {
             return true;
         };
         terminal_sandbox_dispatch_allowed(
-            self.config.agents.terminal_sandbox.mode,
+            self.config.agents.sandbox.terminal.mode,
+            self.config.agents.sandbox.terminal.on_unavailable,
             self.sandbox_backend_available(),
             self.terminal_sandbox_spec(request).is_ok(),
         )
+    }
+
+    /// Whether the sandbox backend and spec are ready for one terminal.
+    pub(super) fn terminal_sandbox_ready(&self, request: &CreateTerminalRequest) -> bool {
+        self.sandbox_backend_available() && self.terminal_sandbox_spec(request).is_ok()
+    }
+
+    /// Whether one auto-dispatched terminal prompt runs in the OS sandbox.
+    /// Manual explicit approvals stay on the persistent-shell path unless
+    /// `mode = "all"`; every prompt-free path must set this from the same
+    /// decision so a terminal can never auto-run unsandboxed while the
+    /// configured sandbox is available.
+    pub(super) fn terminal_auto_sandboxed(&self, prompt: &ApprovalPrompt) -> bool {
+        let ApprovalKind::TerminalCreate { request } = &prompt.kind else {
+            return false;
+        };
+        self.config.agents.sandbox.terminal.mode != crate::config::TerminalSandboxMode::Off
+            && self.terminal_sandbox_ready(request)
     }
 
     /// Host-local terminal execution opt-in for the primary workspace. Any
@@ -279,6 +307,7 @@ impl App {
             return;
         }
         self.backend.status_message = Some(String::from("workspace terminal execution granted"));
+        prompt.auto_sandboxed = self.terminal_auto_sandboxed(&prompt);
         self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
     }
 
@@ -307,10 +336,15 @@ impl App {
 
 fn terminal_sandbox_dispatch_allowed(
     mode: crate::config::TerminalSandboxMode,
+    on_unavailable: crate::config::SandboxUnavailable,
     backend_available: bool,
     spec_ok: bool,
 ) -> bool {
-    mode == crate::config::TerminalSandboxMode::Off || (backend_available && spec_ok)
+    match mode {
+        crate::config::TerminalSandboxMode::Off => true,
+        _ if backend_available && spec_ok => true,
+        _ => on_unavailable == crate::config::SandboxUnavailable::Warn,
+    }
 }
 
 /// Whether an MCP invocation is the application-owned terminal tool. Only
@@ -338,17 +372,45 @@ fn terminal_env_allows_trust(request: &CreateTerminalRequest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::terminal_sandbox_dispatch_allowed;
-    use crate::config::TerminalSandboxMode;
+    use crate::config::{SandboxUnavailable, TerminalSandboxMode};
 
     #[test]
     fn sandbox_dispatch_gate_matrix() {
         for mode in [TerminalSandboxMode::Granted, TerminalSandboxMode::All] {
-            assert!(terminal_sandbox_dispatch_allowed(mode, true, true));
-            assert!(!terminal_sandbox_dispatch_allowed(mode, false, true));
-            assert!(!terminal_sandbox_dispatch_allowed(mode, true, false));
-            assert!(!terminal_sandbox_dispatch_allowed(mode, false, false));
+            assert!(terminal_sandbox_dispatch_allowed(
+                mode,
+                SandboxUnavailable::Prompt,
+                true,
+                true
+            ));
+            assert!(!terminal_sandbox_dispatch_allowed(
+                mode,
+                SandboxUnavailable::Prompt,
+                false,
+                true
+            ));
+            assert!(!terminal_sandbox_dispatch_allowed(
+                mode,
+                SandboxUnavailable::Deny,
+                true,
+                false
+            ));
+            assert!(!terminal_sandbox_dispatch_allowed(
+                mode,
+                SandboxUnavailable::Deny,
+                false,
+                false
+            ));
+            assert!(
+                terminal_sandbox_dispatch_allowed(mode, SandboxUnavailable::Warn, false, false),
+                "warn runs explicitly unsandboxed instead of blocking"
+            );
         }
-        assert!(terminal_sandbox_dispatch_allowed(TerminalSandboxMode::Off, false, false));
-        assert!(terminal_sandbox_dispatch_allowed(TerminalSandboxMode::Off, true, false));
+        assert!(terminal_sandbox_dispatch_allowed(
+            TerminalSandboxMode::Off,
+            SandboxUnavailable::Deny,
+            false,
+            false
+        ));
     }
 }

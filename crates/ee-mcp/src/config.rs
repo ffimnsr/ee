@@ -44,6 +44,11 @@ pub struct StdioMcpConfig {
     pub cwd: Option<PathBuf>,
     /// Cap on retained stderr diagnostics bytes.
     pub stderr_cap: usize,
+    /// Optional OS sandbox applied to the server process. A requested sandbox
+    /// fails closed when the backend is unavailable; the host never starts a
+    /// configured-to-be-contained server unsandboxed. Stored behind `Arc` so
+    /// the small transport enum stays cheap to clone.
+    pub sandbox: Option<std::sync::Arc<ee_sandbox::SandboxSpec>>,
 }
 
 /// Streamable HTTP server configuration.
@@ -160,6 +165,7 @@ impl RawMcpServerSettings {
                 env: stdio.env,
                 cwd: stdio.cwd,
                 stderr_cap: stdio.stderr_cap.unwrap_or(crate::DEFAULT_STDERR_DIAGNOSTICS_CAP),
+                sandbox: None,
             });
         }
         if let Some(http) = self.streamable_http {
@@ -174,6 +180,7 @@ impl RawMcpServerSettings {
             env: BTreeMap::new(),
             cwd: None,
             stderr_cap: crate::DEFAULT_STDERR_DIAGNOSTICS_CAP,
+            sandbox: None,
         })
     }
 }
@@ -222,6 +229,7 @@ mod tests {
                 env: BTreeMap::new(),
                 cwd: None,
                 stderr_cap: 1024,
+                sandbox: None,
             }),
             timeout_ms: 1000,
         }

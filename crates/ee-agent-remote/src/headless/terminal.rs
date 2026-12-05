@@ -129,6 +129,23 @@ impl TerminalRegistry {
         request: &CreateTerminalRequest,
         cwd: &std::path::Path,
     ) -> Result<CreateTerminalResponse, AgentError> {
+        self.create_with_sandbox(request, cwd, None)
+    }
+
+    /// Spawns one terminal, optionally inside an OS sandbox. A requested
+    /// sandbox fails closed when the backend is unavailable; remote terminals
+    /// never silently run unsandboxed once containment is configured.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidParams` for an empty/oversized command, invalid env names, or
+    /// spawn failure; `Io` when a requested sandbox backend is unavailable.
+    pub fn create_with_sandbox(
+        &self,
+        request: &CreateTerminalRequest,
+        cwd: &std::path::Path,
+        sandbox: Option<&ee_sandbox::SandboxSpec>,
+    ) -> Result<CreateTerminalResponse, AgentError> {
         validate_command(&request.command, &request.args)?;
         let limit = request
             .output_byte_limit
@@ -136,17 +153,75 @@ impl TerminalRegistry {
             .unwrap_or(self.options.max_output_bytes)
             .min(self.options.max_output_bytes);
 
-        let mut command = Command::new(&request.command);
+        let mut command = if let Some(spec) = sandbox {
+            let probe = ee_sandbox::cached_probe();
+            if !probe.available {
+                return Err(AgentError::Io(format!(
+                    "terminal sandbox unavailable: {}",
+                    probe.summary()
+                )));
+            }
+            let program = probe.program.clone().ok_or_else(|| {
+                AgentError::Io(String::from("terminal sandbox backend path is missing"))
+            })?;
+            let mut env: Vec<(String, String)> = std::env::vars().collect();
+            for variable in &request.env {
+                validate_env_name(&variable.name)?;
+                env.push((variable.name.clone(), variable.value.clone()));
+            }
+            #[cfg(target_os = "linux")]
+            let wrapped = ee_sandbox::bwrap_direct_command(
+                &program,
+                spec,
+                &request.command,
+                &request.args,
+                &env,
+            )
+            .map_err(|error| AgentError::Io(format!("terminal sandbox setup failed: {error}")))?;
+            #[cfg(target_os = "macos")]
+            let wrapped = {
+                let temp = sandbox_temp_dir()?;
+                ee_sandbox::seatbelt_direct_command(
+                    &program,
+                    spec,
+                    &request.command,
+                    &request.args,
+                    &env,
+                    &temp,
+                )
+                .map_err(|error| {
+                    AgentError::Io(format!("terminal sandbox setup failed: {error}"))
+                })?
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let wrapped = return Err(AgentError::Io(String::from(
+                "terminal sandbox is supported only on Linux and macOS",
+            )));
+
+            let mut command = Command::new(&wrapped.program);
+            command.args(&wrapped.args);
+            command.env_clear();
+            if !wrapped.env.is_empty() {
+                command.envs(wrapped.env.iter().map(|(name, value)| (name, value)));
+            }
+            command
+        } else {
+            let mut command = Command::new(&request.command);
+            command.args(&request.args);
+            for variable in &request.env {
+                validate_env_name(&variable.name)?;
+                command.env(&variable.name, &variable.value);
+            }
+            command
+        };
         command
-            .args(&request.args)
             .current_dir(cwd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        for variable in &request.env {
-            validate_env_name(&variable.name)?;
-            command.env(&variable.name, &variable.value);
+        if let Some(spec) = sandbox {
+            apply_process_limits(&mut command, spec.limits);
         }
 
         let mut child = command.spawn().map_err(|error| {
@@ -340,6 +415,61 @@ fn validate_env_name(name: &str) -> Result<(), AgentError> {
     } else {
         Err(AgentError::InvalidParams(format!("invalid env variable name {name:?}")))
     }
+}
+
+#[cfg(unix)]
+fn apply_process_limits(command: &mut Command, limits: ee_sandbox::ProcessLimits) {
+    if !limits.is_enabled() {
+        return;
+    }
+    command.process_group(0);
+    unsafe {
+        let _ = command.pre_exec(move || {
+            let set = |resource: libc::c_int, value: u64| {
+                let limit = libc::rlimit { rlim_cur: value, rlim_max: value };
+                let _ = libc::setrlimit(resource as _, &limit);
+            };
+            if let Some(value) = limits.max_cpu_seconds {
+                set(libc::RLIMIT_CPU as _, value);
+            }
+            if let Some(value) = limits.max_rss_bytes {
+                set(libc::RLIMIT_AS as _, value);
+            }
+            if let Some(value) = limits.max_open_files {
+                set(libc::RLIMIT_NOFILE as _, value);
+            }
+            if let Some(value) = limits.max_file_bytes {
+                set(libc::RLIMIT_FSIZE as _, value);
+            }
+            if let Some(value) = limits.max_processes {
+                set(libc::RLIMIT_NPROC as _, value);
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(unix))]
+fn apply_process_limits(_command: &mut Command, _limits: ee_sandbox::ProcessLimits) {}
+
+#[cfg(target_os = "macos")]
+fn sandbox_temp_dir() -> Result<std::path::PathBuf, AgentError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let path = std::env::temp_dir().join(format!(
+        "ee-remote-sandbox-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&path).map_err(|error| {
+        AgentError::Io(format!("sandbox temp dir {} failed: {error}", path.display()))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(path)
 }
 
 async fn pump<R>(mut reader: R, output: Arc<Mutex<OutputBuffer>>, limit: usize)

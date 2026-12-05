@@ -104,6 +104,8 @@ pub struct RemoteHostConfig {
     pub permission_mode: RemotePermissionMode,
     /// Roots the headless handler may touch without further grants.
     pub allowed_roots: Vec<PathBuf>,
+    /// Optional terminal containment applied to every headless terminal.
+    pub terminal_sandbox: Option<ee_sandbox::SandboxPolicy>,
     /// Known secret values (configured env values) removed from every outbound
     /// payload in addition to the generic credential-shape pass.
     pub secret_values: Vec<String>,
@@ -143,6 +145,7 @@ impl Default for RemoteHostConfig {
             read_only_modes: ["ask", "plan"].into_iter().map(str::to_string).collect(),
             permission_mode: RemotePermissionMode::Ask,
             allowed_roots: Vec::new(),
+            terminal_sandbox: None,
             secret_values: Vec::new(),
             default_agent: None,
             approval_timeout: DEFAULT_APPROVAL_TIMEOUT,

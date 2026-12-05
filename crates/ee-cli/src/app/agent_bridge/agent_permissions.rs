@@ -688,6 +688,14 @@ impl App {
         if mode == AgentAlignmentMode::Off {
             return AgentPermissionAlignment::None;
         }
+        // Do not consume an alignment grant for a terminal that cannot be
+        // dispatched under the configured sandbox policy; the bridge keeps the
+        // explicit approval path instead of running unsandboxed.
+        if matches!(prompt.kind, ApprovalKind::TerminalCreate { .. })
+            && !self.terminal_auto_dispatch_allowed(prompt)
+        {
+            return AgentPermissionAlignment::None;
+        }
         let Some(key) = self.agent_operation_key_for_prompt(prompt) else {
             return AgentPermissionAlignment::None;
         };
@@ -827,7 +835,7 @@ impl App {
     /// notice so the automatic decision stays visible.
     pub(super) fn resolve_agent_permission_allow(
         &mut self,
-        prompt: ApprovalPrompt,
+        mut prompt: ApprovalPrompt,
         operation: &TrustOperation,
         session_id: &str,
     ) {
@@ -840,6 +848,7 @@ impl App {
             thread.push_turn_notice(summary.clone());
         }
         self.backend.status_message = Some(summary);
+        prompt.auto_sandboxed = self.terminal_auto_sandboxed(&prompt);
         self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
     }
 

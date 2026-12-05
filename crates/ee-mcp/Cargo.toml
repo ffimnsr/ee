@@ -17,6 +17,7 @@ serde_json.workspace = true
 # pulling aws-lc-rs/aws-lc-sys; transport.rs installs the ring provider.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls.workspace = true
+ee-sandbox = { path = "../ee-sandbox" }
 sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "io-util", "process", "net"] }
 tokio-util = { workspace = true, features = ["rt"] }

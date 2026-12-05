@@ -182,8 +182,10 @@ impl RemoteHost {
     ) -> Result<(Self, Arc<HeadlessHandler>), RemoteError> {
         config.validate()?;
         let (redactor, bus, approvals) = Self::services(&config);
-        let handler =
-            Arc::new(HeadlessHandler::new(config.allowed_roots.clone(), approvals.clone()));
+        let handler = Arc::new(
+            HeadlessHandler::new(config.allowed_roots.clone(), approvals.clone())
+                .with_terminal_sandbox(config.terminal_sandbox.clone()),
+        );
         Ok((Self::assemble(config, handler.clone(), options, bus, approvals, redactor), handler))
     }
 

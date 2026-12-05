@@ -101,11 +101,11 @@ Prior P0–P5 and G0–G4 work unified the top-level `ee do trust` command and m
 
 #### Phase U2 — Unified Fail-Closed Sandboxing
 
-- [ ] **U2.1 Collapse `[agents.sandbox]` and `[agents.terminal_sandbox]` into one fail-closed config model**
+- [x] **U2.1 Collapse `[agents.sandbox]` and `[agents.terminal_sandbox]` into one fail-closed config model**
   - Problem: `[agents.sandbox]` (default `off`, only `mode` + `write_paths`, silent fail-open in `ee-agent-host/src/process.rs:149-165` and `agent_launch.rs:100-111`) and `[agents.terminal_sandbox]` (default `granted`, full `read`/`network`/`on_unavailable`/`write_paths`/`limits`, fail-closed) split one containment concept across two asymmetric tables (`config/agents_settings.rs:88-293`).
   - Fix: Consolidate into a single cohesive `[agents.sandbox]` config surface (with clear `terminal` and `agent_process` policy defaults, shared `read`/`network`/`write_paths`/`limits`/`on_unavailable` semantics), make agent-process sandbox fail-closed (or explicitly prompt/warn per `on_unavailable`, never silent fail-open), and regenerate `schemas/ee-config.schema.json`.
 
-- [ ] **U2.2 Close terminal sandbox bypasses and extend containment to remote, MCP, and harness**
+- [x] **U2.2 Close terminal sandbox bypasses and extend containment to remote, MCP, and harness**
   - Problem: Under `mode = "granted"`, `SessionAllow` (`app_approval.rs:707-709`) and alignment auto-allow (`agent_permissions.rs:588-604`) leave `auto_sandboxed = false` and spawn unsandboxed; manually approved commands run unsandboxed in `PersistentShell` while auto-approved commands run per-process sandboxed (breaking `cd`/env continuity). Remote headless terminals (`ee-agent-remote/src/headless/terminal.rs:127-154`), stdio external MCP servers (`ee-mcp/src/transport.rs:87`, `orchestrator/src/mcp/transport.rs:65`), and `/harness` child processes run completely unsandboxed.
   - Fix: Require sandbox readiness on EVERY auto-approved terminal path (`SessionAllow`, alignment, MCP server grant, `/approval`, trusted grant) whenever sandbox mode != `off`, and unify persistent-shell vs sandboxed terminal execution semantics. Wrap remote headless terminals, stdio external MCP servers, and harness subprocesses with `ee-sandbox` according to resolved sandbox policy.
 

@@ -73,6 +73,8 @@ pub(crate) struct DiscoveredServer {
 /// Test-only discovery hooks. Production uses the defaults.
 #[derive(Default)]
 pub(crate) struct DiscoveryEnv {
+    /// Optional OS sandbox for the discovered stdio server.
+    pub(crate) sandbox: Option<std::sync::Arc<ee_sandbox::SandboxSpec>>,
     #[cfg(test)]
     pub(crate) fake_transport: Option<std::sync::Arc<dyn ee_mcp::fake::FakeMcpTransportFactory>>,
 }
@@ -102,7 +104,55 @@ pub(crate) fn discover_server(
         None
     };
     let resolved = resolve_mcp_values(server_id, &settings, store.as_ref(), workspace_refs)?;
-    discover_resolved(&resolved, &DiscoveryEnv::default())
+    let sandbox = discovery_sandbox(workspace, &settings, &config.agents.sandbox.agent_process)?;
+    discover_resolved(
+        &resolved,
+        &DiscoveryEnv {
+            sandbox,
+            #[cfg(test)]
+            fake_transport: None,
+        },
+    )
+}
+
+/// Applies the agent-process containment policy to a stdio discovery spawn.
+/// Returns `None` for HTTP servers, sandbox-off config, or explicit `warn`
+/// degradation; returns an error when a required sandbox cannot be built.
+fn discovery_sandbox(
+    workspace: &Path,
+    settings: &crate::config::McpServerSettings,
+    sandbox: &crate::config::AgentProcessSandboxSettings,
+) -> Result<Option<std::sync::Arc<ee_sandbox::SandboxSpec>>, String> {
+    if sandbox.mode == crate::config::AgentProcessSandboxMode::Off {
+        return Ok(None);
+    }
+    let crate::config::McpServerSettings::Stdio { cwd, .. } = settings else {
+        return Ok(None);
+    };
+    if !ee_sandbox::cached_probe().available
+        && sandbox.on_unavailable == crate::config::SandboxUnavailable::Warn
+    {
+        eprintln!(
+            "ee: warning: agents.sandbox.agent_process backend is unavailable; mcp discovery runs unsandboxed"
+        );
+        return Ok(None);
+    }
+    // `deny`/`prompt` keep the spec below so discovery fails closed with the
+    // probe detail.
+    let policy = crate::agent_launch::agent_process_sandbox_policy(sandbox);
+    let cwd = cwd.clone().unwrap_or_else(|| workspace.to_path_buf());
+    match policy.spec_for(workspace, &cwd) {
+        Ok(spec) => Ok(Some(std::sync::Arc::new(spec))),
+        Err(error) if sandbox.on_unavailable == crate::config::SandboxUnavailable::Warn => {
+            eprintln!(
+                "ee: warning: mcp discovery cannot apply agents.sandbox.agent_process: {error}; running it unsandboxed"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(format!(
+            "agents.sandbox.agent_process cannot contain mcp server discovery: {error}"
+        )),
+    }
 }
 
 /// Discovery for an already-resolved server (the production path calls this
@@ -112,7 +162,12 @@ pub(crate) fn discover_resolved(
     env: &DiscoveryEnv,
 ) -> Result<DiscoveredServer, String> {
     let (transport, transport_identity) = transport_identity(server);
-    let config = mcp_client_config(server)?;
+    let mut config = mcp_client_config(server)?;
+    if let (ee_mcp::McpServerKind::Stdio(stdio), Some(sandbox)) =
+        (&mut config.kind, env.sandbox.as_ref())
+    {
+        stdio.sandbox = Some(sandbox.clone());
+    }
     let server_id = server.id.clone();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -327,7 +382,7 @@ mod tests {
                 "inputSchema": { "type": "object" },
             }
         ])));
-        let env = DiscoveryEnv { fake_transport: Some(Arc::new(fake.clone())) };
+        let env = DiscoveryEnv { sandbox: None, fake_transport: Some(Arc::new(fake.clone())) };
         let server = discover_resolved(&resolved_stdio(), &env).expect("discovery succeeds");
         assert_eq!(server.id, "atlas");
         assert_eq!(server.transport, ExternalTransportKind::Stdio);
@@ -355,7 +410,7 @@ mod tests {
         let fake = ScriptedFake::new(script(json!([
             { "name": "query_graph", "inputSchema": { "type": "object" } }
         ])));
-        let env = DiscoveryEnv { fake_transport: Some(Arc::new(fake.clone())) };
+        let env = DiscoveryEnv { sandbox: None, fake_transport: Some(Arc::new(fake.clone())) };
         let server = discover_resolved(&resolved_http(), &env).expect("discovery succeeds");
         assert_eq!(server.transport, ExternalTransportKind::StreamableHttp);
         assert!(server.transport_identity.starts_with("external-http:sha256:"));
@@ -396,7 +451,7 @@ mod tests {
             .map(|index| json!({ "name": format!("tool_{index}"), "inputSchema": { "type": "object" } }))
             .collect::<Vec<_>>();
         let fake = ScriptedFake::new(script(json!(tools)));
-        let env = DiscoveryEnv { fake_transport: Some(Arc::new(fake)) };
+        let env = DiscoveryEnv { sandbox: None, fake_transport: Some(Arc::new(fake)) };
         let error = discover_resolved(&resolved_stdio(), &env).expect_err("oversized list fails");
         assert!(error.contains("capped at"), "{error}");
     }

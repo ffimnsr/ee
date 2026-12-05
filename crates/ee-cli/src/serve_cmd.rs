@@ -156,6 +156,10 @@ pub(crate) fn build_host_inputs(
         workspace_policy == crate::secrets::resolve::WorkspaceRefPolicy::Resolve;
     let acp_permission_decider = build_serve_acp_decider(&settings, &roots, workspace_trusted);
     let workspace_memory = settings.agents.workspace_memory.to_host_config(roots.clone());
+    let terminal_sandbox = match settings.agents.sandbox.terminal.mode {
+        crate::config::TerminalSandboxMode::Off => None,
+        _ => Some(settings.agents.sandbox.terminal.policy()),
+    };
     let store = match crate::secrets::SecretStore::default() {
         Ok(store) => Some(store),
         Err(error) => {
@@ -163,13 +167,17 @@ pub(crate) fn build_host_inputs(
             None
         }
     };
+    let agent_sandbox = crate::agent_launch::AgentSandboxResolution::from_settings(
+        roots.first().map(PathBuf::as_path),
+        &settings.agents.sandbox.agent_process,
+    );
     let launches = crate::agent_launch::resolve_agent_launches(
         &settings.agents.servers,
         &settings.agents.workspace_servers,
         workspace_trusted,
         store.as_ref(),
         workspace_policy,
-        crate::agent_launch::agent_sandbox_template(&roots[0], &settings.agents.sandbox).as_ref(),
+        &agent_sandbox,
     );
     let mut launches = launches;
     crate::agent_launch::apply_approval_classifier_settings(
@@ -181,6 +189,12 @@ pub(crate) fn build_host_inputs(
         eprintln!("ee: warning: agent `{id}` launch aborted: {message}");
     }
     if launches.agents.is_empty() {
+        if let Some((id, message)) = launches.failures.iter().next() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("agent `{id}` launch aborted: {message}"),
+            ));
+        }
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "no agents configured: add [agents.servers.<id>] to ee config or run `ee do agent setup`",
@@ -194,6 +208,7 @@ pub(crate) fn build_host_inputs(
         read_only_modes: settings.agents.read_only_modes.clone(),
         permission_mode: mode,
         allowed_roots: roots,
+        terminal_sandbox,
         workspace_memory,
         secret_values: launches.secret_values,
         default_agent: settings.agents.default_agent.clone(),

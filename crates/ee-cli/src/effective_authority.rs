@@ -271,13 +271,20 @@ pub(crate) fn collect(inputs: AuthorityInputs<'_>) -> EffectiveAuthority {
             .unwrap_or_else(|| "ask (default)".to_string()),
         terminal_sandbox: format!(
             "mode={} read={} network={} on_unavailable={} write_paths={}",
-            inputs.settings.terminal_sandbox.mode.label(),
-            inputs.settings.terminal_sandbox.read.label(),
-            inputs.settings.terminal_sandbox.network.label(),
-            inputs.settings.terminal_sandbox.on_unavailable.label(),
-            inputs.settings.terminal_sandbox.write_paths.len()
+            inputs.settings.sandbox.terminal.mode.label(),
+            inputs.settings.sandbox.terminal.read.label(),
+            inputs.settings.sandbox.terminal.network.label(),
+            inputs.settings.sandbox.terminal.on_unavailable.label(),
+            inputs.settings.sandbox.terminal.write_paths.len()
         ),
-        process_sandbox: format!("mode={}", inputs.settings.sandbox.mode.label()),
+        process_sandbox: format!(
+            "mode={} read={} network={} on_unavailable={} write_paths={}",
+            inputs.settings.sandbox.agent_process.mode.label(),
+            inputs.settings.sandbox.agent_process.read.label(),
+            inputs.settings.sandbox.agent_process.network.label(),
+            inputs.settings.sandbox.agent_process.on_unavailable.label(),
+            inputs.settings.sandbox.agent_process.write_paths.len()
+        ),
         sandbox_backend: inputs.sandbox_backend,
         sandbox_available: inputs.sandbox_available,
         session_approvals: inputs.session_approvals,

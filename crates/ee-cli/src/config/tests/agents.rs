@@ -18,55 +18,81 @@ fn agents_settings_enabled_by_default() {
     );
     assert!(settings.agents.servers.is_empty());
     assert!(settings.mcp.servers.is_empty());
-    assert_eq!(settings.agents.terminal_sandbox.mode, TerminalSandboxMode::Granted);
-    assert_eq!(settings.agents.terminal_sandbox.read, ee_sandbox::ReadAccess::Broad);
-    assert_eq!(settings.agents.terminal_sandbox.network, ee_sandbox::NetworkAccess::Deny);
-    assert_eq!(settings.agents.terminal_sandbox.on_unavailable, TerminalSandboxUnavailable::Prompt);
-    assert!(!settings.agents.terminal_sandbox.limits.is_enabled());
-    assert_eq!(settings.agents.sandbox.mode, AgentProcessSandboxMode::Off);
+    assert_eq!(settings.agents.sandbox.terminal.mode, TerminalSandboxMode::Granted);
+    assert_eq!(settings.agents.sandbox.terminal.read, ee_sandbox::ReadAccess::Broad);
+    assert_eq!(settings.agents.sandbox.terminal.network, ee_sandbox::NetworkAccess::Deny);
+    assert_eq!(settings.agents.sandbox.terminal.on_unavailable, SandboxUnavailable::Prompt);
+    assert!(!settings.agents.sandbox.terminal.limits.is_enabled());
+    assert_eq!(settings.agents.sandbox.agent_process.mode, AgentProcessSandboxMode::Off);
+    assert_eq!(settings.agents.sandbox.agent_process.read, ee_sandbox::ReadAccess::Broad);
+    assert_eq!(settings.agents.sandbox.agent_process.network, ee_sandbox::NetworkAccess::Allow);
+    assert_eq!(settings.agents.sandbox.agent_process.on_unavailable, SandboxUnavailable::Deny);
 }
 
 #[test]
-fn terminal_sandbox_config_is_host_global_only() {
+fn sandbox_config_shares_defaults_and_is_host_global_only() {
     let raw: EeToml = toml::from_str(
         r#"
-[agents.terminal_sandbox]
-mode = "all"
+[agents.sandbox]
 read = "workspace"
 network = "allow"
 on_unavailable = "deny"
 write_paths = ["/tmp/cache"]
 
-[agents.terminal_sandbox.limits]
+[agents.sandbox.limits]
 wall_seconds = 5
 max_rss_bytes = 1024
+
+[agents.sandbox.terminal]
+mode = "all"
+
+[agents.sandbox.agent_process]
+mode = "workspace-write"
+network = "deny"
 "#,
     )
     .unwrap();
     let mut settings = EditorSettings::default();
     settings.merge_toml(&raw, ConfigLayerKind::UserXdg);
-    assert_eq!(settings.agents.terminal_sandbox.mode, TerminalSandboxMode::All);
-    assert_eq!(settings.agents.terminal_sandbox.read, ee_sandbox::ReadAccess::Workspace);
-    assert_eq!(settings.agents.terminal_sandbox.network, ee_sandbox::NetworkAccess::Allow);
-    assert_eq!(settings.agents.terminal_sandbox.on_unavailable, TerminalSandboxUnavailable::Deny);
+    assert_eq!(settings.agents.sandbox.terminal.mode, TerminalSandboxMode::All);
+    assert_eq!(settings.agents.sandbox.agent_process.mode, AgentProcessSandboxMode::WorkspaceWrite);
+    for scope in [
+        (
+            &settings.agents.sandbox.terminal.read,
+            &settings.agents.sandbox.terminal.on_unavailable,
+            &settings.agents.sandbox.terminal.write_paths,
+            &settings.agents.sandbox.terminal.limits,
+        ),
+        (
+            &settings.agents.sandbox.agent_process.read,
+            &settings.agents.sandbox.agent_process.on_unavailable,
+            &settings.agents.sandbox.agent_process.write_paths,
+            &settings.agents.sandbox.agent_process.limits,
+        ),
+    ] {
+        assert_eq!(*scope.0, ee_sandbox::ReadAccess::Workspace);
+        assert_eq!(*scope.1, SandboxUnavailable::Deny);
+        assert_eq!(*scope.2, vec![Path::new("/tmp/cache").to_path_buf()]);
+        assert_eq!(scope.3.wall_seconds, Some(5));
+        assert_eq!(scope.3.max_rss_bytes, Some(1024));
+    }
+    assert_eq!(settings.agents.sandbox.terminal.network, ee_sandbox::NetworkAccess::Allow);
     assert_eq!(
-        settings.agents.terminal_sandbox.write_paths,
-        vec![Path::new("/tmp/cache").to_path_buf()]
+        settings.agents.sandbox.agent_process.network,
+        ee_sandbox::NetworkAccess::Deny,
+        "scope overrides win over shared defaults"
     );
-    assert_eq!(settings.agents.terminal_sandbox.limits.wall_seconds, Some(5));
-    assert_eq!(settings.agents.terminal_sandbox.limits.max_rss_bytes, Some(1024));
 
-    let raw: EeToml = toml::from_str("[agents.terminal_sandbox]\nmode = \"off\"\n").unwrap();
+    let raw: EeToml = toml::from_str("[agents.sandbox.terminal]\nmode = \"off\"\n").unwrap();
     settings.merge_toml(&raw, ConfigLayerKind::Ancestor);
     assert_eq!(
-        settings.agents.terminal_sandbox.mode,
+        settings.agents.sandbox.terminal.mode,
         TerminalSandboxMode::All,
         "repository config cannot disable the sandbox"
     );
 
-    let raw: EeToml = toml::from_str("[agents.sandbox]\nmode = \"workspace-write\"\n").unwrap();
-    settings.merge_toml(&raw, ConfigLayerKind::UserXdg);
-    assert_eq!(settings.agents.sandbox.mode, AgentProcessSandboxMode::WorkspaceWrite);
+    let legacy = toml::from_str::<EeToml>("[agents.terminal_sandbox]\nmode = \"off\"\n");
+    assert!(legacy.is_err(), "the legacy asymmetric table is removed, not aliased");
 }
 #[test]
 fn ee_toml_parses_agents_settings() {

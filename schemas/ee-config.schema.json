@@ -893,22 +893,11 @@
             }
           ]
         },
-        "terminal_sandbox": {
-          "description": "OS sandbox policy for prompt-free terminal commands.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TerminalSandboxToml"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "sandbox": {
-          "description": "OS sandbox policy for the agent subprocess itself (ACP v2 containment).",
+          "description": "OS sandbox policy shared by terminal commands and agent/MCP helper\nprocesses (`[agents.sandbox]`).",
           "anyOf": [
             {
-              "$ref": "#/$defs/AgentProcessSandboxToml"
+              "$ref": "#/$defs/AgentSandboxToml"
             },
             {
               "type": "null"
@@ -1549,17 +1538,10 @@
         "advanced"
       ]
     },
-    "TerminalSandboxToml": {
-      "description": "Raw `[agents.terminal_sandbox]` table.",
+    "AgentSandboxToml": {
+      "description": "Raw `[agents.sandbox]` table.\n\nRoot fields are shared defaults applied to both scopes. The `terminal`\nand `agent_process` sub-tables select the scope mode and may override any\nshared field.",
       "type": "object",
       "properties": {
-        "mode": {
-          "description": "`off`, `granted` (default), or `all`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "read": {
           "description": "`broad` (default) or `workspace`.",
           "type": [
@@ -1575,14 +1557,14 @@
           ]
         },
         "on_unavailable": {
-          "description": "`prompt` (default) or `deny` when the backend is unavailable.",
+          "description": "`prompt` (default), `deny`, or `warn` when the backend is unavailable.",
           "type": [
             "string",
             "null"
           ]
         },
         "write_paths": {
-          "description": "Additional host write paths; validated to stay inside the workspace.",
+          "description": "Additional host write paths; each must exist and canonicalize.",
           "type": [
             "array",
             "null"
@@ -1592,10 +1574,32 @@
           }
         },
         "limits": {
-          "description": "Resource ceilings for sandboxed commands.",
+          "description": "Resource ceilings for sandboxed processes.",
           "anyOf": [
             {
-              "$ref": "#/$defs/TerminalSandboxLimitsToml"
+              "$ref": "#/$defs/SandboxLimitsToml"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "terminal": {
+          "description": "Prompt-free native terminal commands.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentTerminalSandboxToml"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent_process": {
+          "description": "Agent subprocesses and host-spawned helper processes.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentProcessSandboxToml"
             },
             {
               "type": "null"
@@ -1605,8 +1609,8 @@
       },
       "additionalProperties": false
     },
-    "TerminalSandboxLimitsToml": {
-      "description": "Raw `[agents.terminal_sandbox.limits]` table.",
+    "SandboxLimitsToml": {
+      "description": "Raw sandbox resource limits table (`[agents.sandbox[.<scope>].limits]`).",
       "type": "object",
       "properties": {
         "wall_seconds": {
@@ -1660,8 +1664,64 @@
       },
       "additionalProperties": false
     },
+    "AgentTerminalSandboxToml": {
+      "description": "Raw `[agents.sandbox.terminal]` table.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "`off`, `granted` (default), or `all`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "read": {
+          "description": "`broad` (default) or `workspace`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "network": {
+          "description": "`deny` (default) or `allow`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_unavailable": {
+          "description": "`prompt` (default), `deny`, or `warn` when the backend is unavailable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "write_paths": {
+          "description": "Additional host write paths; each must exist and canonicalize.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "limits": {
+          "description": "Resource ceilings for sandboxed commands.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SandboxLimitsToml"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "AgentProcessSandboxToml": {
-      "description": "Raw `[agents.sandbox]` table.",
+      "description": "Raw `[agents.sandbox.agent_process]` table.",
       "type": "object",
       "properties": {
         "mode": {
@@ -1671,8 +1731,29 @@
             "null"
           ]
         },
+        "read": {
+          "description": "`broad` (default) or `workspace`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "network": {
+          "description": "`deny` or `allow` (default; agents need model network access).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_unavailable": {
+          "description": "`deny` (default), `prompt`, or `warn` when the backend is unavailable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "write_paths": {
-          "description": "Additional canonical writable paths for the agent process.",
+          "description": "Additional host write paths; each must exist and canonicalize.",
           "type": [
             "array",
             "null"
@@ -1680,6 +1761,17 @@
           "items": {
             "type": "string"
           }
+        },
+        "limits": {
+          "description": "Resource ceilings for the sandboxed process tree.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SandboxLimitsToml"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false

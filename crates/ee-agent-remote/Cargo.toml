@@ -18,10 +18,12 @@ test-utils = ["ee-agent-host/test-utils"]
 ee-agent-host.workspace = true
 ee-agent-protocol.workspace = true
 ee-mcp.workspace = true
+ee-sandbox = { path = "../ee-sandbox" }
 futures.workspace = true
 rmcp = { workspace = true, features = ["server", "transport-io"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake", "connect"] }
 chrono.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

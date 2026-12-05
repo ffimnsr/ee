@@ -14,8 +14,8 @@ use super::discovery::ConfigLayerKind;
 #[cfg(feature = "agents")]
 use super::discovery::{ConfigEnvironment, ConfigScope};
 use super::raw::{
-    AgentApprovalToml, AgentProcessSandboxToml, AgentServerToml, AgentsToml, RubberDuckToml,
-    TerminalSandboxLimitsToml, TerminalSandboxToml, WorkspaceMemoryToml,
+    AgentApprovalToml, AgentProcessSandboxToml, AgentSandboxToml, AgentServerToml,
+    AgentTerminalSandboxToml, AgentsToml, RubberDuckToml, SandboxLimitsToml, WorkspaceMemoryToml,
 };
 use super::rubber_duck::{RubberDuckModeSetting, RubberDuckSettings};
 use super::secret_value::ConfigSecretValue;
@@ -84,7 +84,7 @@ impl AgentAlignmentMode {
     }
 }
 
-/// Resolved `[agents.sandbox]` policy for the agent subprocess.
+/// Resolved agent-subprocess sandbox mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum AgentProcessSandboxMode {
     /// Run the agent process without an OS sandbox.
@@ -102,7 +102,7 @@ impl AgentProcessSandboxMode {
             "off" => Ok(Self::Off),
             "workspace-write" => Ok(Self::WorkspaceWrite),
             other => Err(format!(
-                "agents.sandbox.mode must be \"off\" or \"workspace-write\", got {other:?}"
+                "agents.sandbox.agent_process.mode must be \"off\" or \"workspace-write\", got {other:?}"
             )),
         }
     }
@@ -114,38 +114,6 @@ impl AgentProcessSandboxMode {
             Self::Off => "off",
             Self::WorkspaceWrite => "workspace-write",
         }
-    }
-}
-
-/// Resolved `[agents.sandbox]` policy.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct AgentProcessSandboxSettings {
-    pub mode: AgentProcessSandboxMode,
-    pub write_paths: Vec<PathBuf>,
-}
-
-/// Merges `[agents.sandbox]`; host-global only because it controls containment.
-pub(super) fn merge_agent_process_sandbox(
-    settings: &mut AgentProcessSandboxSettings,
-    patch: &AgentProcessSandboxToml,
-    kind: ConfigLayerKind,
-) {
-    if !kind.is_host_global() {
-        eprintln!(
-            "ee: warning: {kind} agents.sandbox is host-global only; ignoring layer",
-            kind = kind.label()
-        );
-        return;
-    }
-    if let Some(mode) = patch.mode.as_deref() {
-        match AgentProcessSandboxMode::parse(mode) {
-            Ok(mode) => settings.mode = mode,
-            Err(error) => eprintln!("ee: warning: invalid agents.sandbox.mode: {error}"),
-        }
-    }
-    if let Some(paths) = &patch.write_paths {
-        settings.write_paths =
-            paths.iter().filter(|path| !path.trim().is_empty()).map(PathBuf::from).collect();
     }
 }
 
@@ -169,7 +137,7 @@ impl TerminalSandboxMode {
             "granted" => Ok(Self::Granted),
             "all" => Ok(Self::All),
             other => Err(format!(
-                "terminal_sandbox.mode must be \"off\", \"granted\", or \"all\", got {other:?}"
+                "agents.sandbox.terminal.mode must be \"off\", \"granted\", or \"all\", got {other:?}"
             )),
         }
     }
@@ -187,22 +155,25 @@ impl TerminalSandboxMode {
 
 /// Behavior when the sandbox backend is unavailable.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum TerminalSandboxUnavailable {
-    /// Fall back to the explicit approval prompt.
+pub(crate) enum SandboxUnavailable {
+    /// Fall back to the explicit approval prompt (terminal scope).
     #[default]
     Prompt,
-    /// Deny the request instead of prompting.
+    /// Deny the request or process launch instead of running unsandboxed.
     Deny,
+    /// Run unsandboxed with an explicit warning. Never a silent fail-open.
+    Warn,
 }
 
-impl TerminalSandboxUnavailable {
+impl SandboxUnavailable {
     /// Parses a config value.
     pub(super) fn parse(value: &str) -> Result<Self, String> {
         match value.trim() {
             "prompt" => Ok(Self::Prompt),
             "deny" => Ok(Self::Deny),
+            "warn" => Ok(Self::Warn),
             other => Err(format!(
-                "terminal_sandbox.on_unavailable must be \"prompt\" or \"deny\", got {other:?}"
+                "agents.sandbox.on_unavailable must be \"prompt\", \"deny\", or \"warn\", got {other:?}"
             )),
         }
     }
@@ -213,17 +184,18 @@ impl TerminalSandboxUnavailable {
         match self {
             Self::Prompt => "prompt",
             Self::Deny => "deny",
+            Self::Warn => "warn",
         }
     }
 }
 
-/// Resolved `[agents.terminal_sandbox]` policy.
+/// Resolved `[agents.sandbox.terminal]` policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TerminalSandboxSettings {
     pub mode: TerminalSandboxMode,
     pub read: ee_sandbox::ReadAccess,
     pub network: ee_sandbox::NetworkAccess,
-    pub on_unavailable: TerminalSandboxUnavailable,
+    pub on_unavailable: SandboxUnavailable,
     pub write_paths: Vec<PathBuf>,
     pub limits: ee_sandbox::ProcessLimits,
 }
@@ -234,65 +206,240 @@ impl Default for TerminalSandboxSettings {
             mode: TerminalSandboxMode::Granted,
             read: ee_sandbox::ReadAccess::Broad,
             network: ee_sandbox::NetworkAccess::Deny,
-            on_unavailable: TerminalSandboxUnavailable::Prompt,
+            on_unavailable: SandboxUnavailable::Prompt,
             write_paths: Vec::new(),
             limits: ee_sandbox::ProcessLimits::default(),
         }
     }
 }
 
-/// Merges one `[agents.terminal_sandbox]` patch. Only host-global config may
-/// change sandbox policy: a checked-in workspace file must not disable it.
-pub(super) fn merge_terminal_sandbox(
-    settings: &mut TerminalSandboxSettings,
-    patch: &TerminalSandboxToml,
+impl TerminalSandboxSettings {
+    /// Shared containment policy for this scope.
+    #[must_use]
+    pub(crate) fn policy(&self) -> ee_sandbox::SandboxPolicy {
+        ee_sandbox::SandboxPolicy {
+            read: self.read,
+            network: self.network,
+            write_paths: self.write_paths.clone(),
+            limits: self.limits,
+        }
+    }
+}
+
+/// Resolved `[agents.sandbox.agent_process]` policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentProcessSandboxSettings {
+    pub mode: AgentProcessSandboxMode,
+    pub read: ee_sandbox::ReadAccess,
+    pub network: ee_sandbox::NetworkAccess,
+    pub on_unavailable: SandboxUnavailable,
+    pub write_paths: Vec<PathBuf>,
+    pub limits: ee_sandbox::ProcessLimits,
+}
+
+impl Default for AgentProcessSandboxSettings {
+    fn default() -> Self {
+        Self {
+            mode: AgentProcessSandboxMode::Off,
+            read: ee_sandbox::ReadAccess::Broad,
+            // Agent processes need model calls, so allow network by default.
+            network: ee_sandbox::NetworkAccess::Allow,
+            // No prompt path exists at process launch: fail closed by default.
+            on_unavailable: SandboxUnavailable::Deny,
+            write_paths: Vec::new(),
+            limits: ee_sandbox::ProcessLimits::default(),
+        }
+    }
+}
+
+impl AgentProcessSandboxSettings {
+    /// Shared containment policy for this scope.
+    #[must_use]
+    pub(crate) fn policy(&self) -> ee_sandbox::SandboxPolicy {
+        ee_sandbox::SandboxPolicy {
+            read: self.read,
+            network: self.network,
+            write_paths: self.write_paths.clone(),
+            limits: self.limits,
+        }
+    }
+}
+
+/// Resolved `[agents.sandbox]` surface.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SandboxSettings {
+    pub terminal: TerminalSandboxSettings,
+    pub agent_process: AgentProcessSandboxSettings,
+}
+
+impl SandboxSettings {
+    /// Terminal containment policy.
+    #[must_use]
+    pub(crate) fn terminal_policy(&self) -> ee_sandbox::SandboxPolicy {
+        self.terminal.policy()
+    }
+
+    /// Agent-process containment policy.
+    #[must_use]
+    pub(crate) fn agent_process_policy(&self) -> ee_sandbox::SandboxPolicy {
+        self.agent_process.policy()
+    }
+}
+
+/// Mutable fields shared by both sandbox scopes.
+struct SandboxFields<'a> {
+    read: &'a mut ee_sandbox::ReadAccess,
+    network: &'a mut ee_sandbox::NetworkAccess,
+    on_unavailable: &'a mut SandboxUnavailable,
+    write_paths: &'a mut Vec<PathBuf>,
+    limits: &'a mut ee_sandbox::ProcessLimits,
+}
+
+/// Merges one `[agents.sandbox]` patch. Only host-global config may change
+/// containment: a checked-in workspace file must not disable it.
+pub(super) fn merge_sandbox(
+    settings: &mut SandboxSettings,
+    patch: &AgentSandboxToml,
     kind: ConfigLayerKind,
 ) {
     if !kind.is_host_global() {
         eprintln!(
-            "ee: warning: {kind} agents.terminal_sandbox is host-global only; ignoring layer",
+            "ee: warning: {kind} agents.sandbox is host-global only; ignoring layer",
             kind = kind.label()
         );
         return;
     }
-    if let Some(mode) = patch.mode.as_deref() {
-        match TerminalSandboxMode::parse(mode) {
-            Ok(mode) => settings.mode = mode,
-            Err(error) => eprintln!("ee: warning: invalid agents.terminal_sandbox.mode: {error}"),
-        }
+    merge_sandbox_fields(
+        "agents.sandbox",
+        patch.read.as_deref(),
+        patch.network.as_deref(),
+        patch.on_unavailable.as_deref(),
+        patch.write_paths.as_ref(),
+        patch.limits.as_ref(),
+        SandboxFields {
+            read: &mut settings.terminal.read,
+            network: &mut settings.terminal.network,
+            on_unavailable: &mut settings.terminal.on_unavailable,
+            write_paths: &mut settings.terminal.write_paths,
+            limits: &mut settings.terminal.limits,
+        },
+    );
+    merge_sandbox_fields(
+        "agents.sandbox",
+        patch.read.as_deref(),
+        patch.network.as_deref(),
+        patch.on_unavailable.as_deref(),
+        patch.write_paths.as_ref(),
+        patch.limits.as_ref(),
+        SandboxFields {
+            read: &mut settings.agent_process.read,
+            network: &mut settings.agent_process.network,
+            on_unavailable: &mut settings.agent_process.on_unavailable,
+            write_paths: &mut settings.agent_process.write_paths,
+            limits: &mut settings.agent_process.limits,
+        },
+    );
+    if let Some(terminal) = &patch.terminal {
+        merge_terminal_sandbox(&mut settings.terminal, terminal);
     }
-    if let Some(read) = patch.read.as_deref() {
-        match ee_sandbox::ReadAccess::parse(read) {
-            Ok(read) => settings.read = read,
-            Err(error) => eprintln!("ee: warning: invalid agents.terminal_sandbox.read: {error}"),
-        }
-    }
-    if let Some(network) = patch.network.as_deref() {
-        match ee_sandbox::NetworkAccess::parse(network) {
-            Ok(network) => settings.network = network,
-            Err(error) => {
-                eprintln!("ee: warning: invalid agents.terminal_sandbox.network: {error}")
-            }
-        }
-    }
-    if let Some(value) = patch.on_unavailable.as_deref() {
-        match TerminalSandboxUnavailable::parse(value) {
-            Ok(value) => settings.on_unavailable = value,
-            Err(error) => {
-                eprintln!("ee: warning: invalid agents.terminal_sandbox.on_unavailable: {error}")
-            }
-        }
-    }
-    if let Some(paths) = &patch.write_paths {
-        settings.write_paths =
-            paths.iter().filter(|path| !path.trim().is_empty()).map(PathBuf::from).collect();
-    }
-    if let Some(limits) = &patch.limits {
-        settings.limits = parse_terminal_limits(limits);
+    if let Some(agent_process) = &patch.agent_process {
+        merge_agent_process_sandbox(&mut settings.agent_process, agent_process);
     }
 }
 
-fn parse_terminal_limits(limits: &TerminalSandboxLimitsToml) -> ee_sandbox::ProcessLimits {
+fn merge_terminal_sandbox(
+    settings: &mut TerminalSandboxSettings,
+    patch: &AgentTerminalSandboxToml,
+) {
+    if let Some(mode) = patch.mode.as_deref() {
+        match TerminalSandboxMode::parse(mode) {
+            Ok(mode) => settings.mode = mode,
+            Err(error) => eprintln!("ee: warning: invalid agents.sandbox.terminal.mode: {error}"),
+        }
+    }
+    merge_sandbox_fields(
+        "agents.sandbox.terminal",
+        patch.read.as_deref(),
+        patch.network.as_deref(),
+        patch.on_unavailable.as_deref(),
+        patch.write_paths.as_ref(),
+        patch.limits.as_ref(),
+        SandboxFields {
+            read: &mut settings.read,
+            network: &mut settings.network,
+            on_unavailable: &mut settings.on_unavailable,
+            write_paths: &mut settings.write_paths,
+            limits: &mut settings.limits,
+        },
+    );
+}
+
+fn merge_agent_process_sandbox(
+    settings: &mut AgentProcessSandboxSettings,
+    patch: &AgentProcessSandboxToml,
+) {
+    if let Some(mode) = patch.mode.as_deref() {
+        match AgentProcessSandboxMode::parse(mode) {
+            Ok(mode) => settings.mode = mode,
+            Err(error) => {
+                eprintln!("ee: warning: invalid agents.sandbox.agent_process.mode: {error}")
+            }
+        }
+    }
+    merge_sandbox_fields(
+        "agents.sandbox.agent_process",
+        patch.read.as_deref(),
+        patch.network.as_deref(),
+        patch.on_unavailable.as_deref(),
+        patch.write_paths.as_ref(),
+        patch.limits.as_ref(),
+        SandboxFields {
+            read: &mut settings.read,
+            network: &mut settings.network,
+            on_unavailable: &mut settings.on_unavailable,
+            write_paths: &mut settings.write_paths,
+            limits: &mut settings.limits,
+        },
+    );
+}
+
+fn merge_sandbox_fields(
+    label: &str,
+    read: Option<&str>,
+    network: Option<&str>,
+    on_unavailable: Option<&str>,
+    write_paths: Option<&Vec<String>>,
+    limits: Option<&SandboxLimitsToml>,
+    fields: SandboxFields<'_>,
+) {
+    if let Some(read) = read {
+        match ee_sandbox::ReadAccess::parse(read) {
+            Ok(value) => *fields.read = value,
+            Err(error) => eprintln!("ee: warning: invalid {label}.read: {error}"),
+        }
+    }
+    if let Some(network) = network {
+        match ee_sandbox::NetworkAccess::parse(network) {
+            Ok(value) => *fields.network = value,
+            Err(error) => eprintln!("ee: warning: invalid {label}.network: {error}"),
+        }
+    }
+    if let Some(value) = on_unavailable {
+        match SandboxUnavailable::parse(value) {
+            Ok(value) => *fields.on_unavailable = value,
+            Err(error) => eprintln!("ee: warning: invalid {label}.on_unavailable: {error}"),
+        }
+    }
+    if let Some(paths) = write_paths {
+        *fields.write_paths =
+            paths.iter().filter(|path| !path.trim().is_empty()).map(PathBuf::from).collect();
+    }
+    if let Some(limits) = limits {
+        *fields.limits = parse_terminal_limits(limits);
+    }
+}
+
+fn parse_terminal_limits(limits: &SandboxLimitsToml) -> ee_sandbox::ProcessLimits {
     let positive = |value: Option<u64>| value.filter(|value| *value > 0);
     ee_sandbox::ProcessLimits {
         wall_seconds: positive(limits.wall_seconds),
@@ -424,10 +571,8 @@ pub(crate) struct AgentsSettings {
     pub remote_permission_mode: Option<String>,
     /// Frontend-resolved critic policy; translated to backend policy on use.
     pub rubber_duck: RubberDuckSettings,
-    /// OS sandbox policy for prompt-free terminal commands.
-    pub terminal_sandbox: TerminalSandboxSettings,
-    /// OS sandbox policy for the agent subprocess.
-    pub sandbox: AgentProcessSandboxSettings,
+    /// OS sandbox policy for terminal commands and agent/helper processes.
+    pub sandbox: SandboxSettings,
     /// Durable workspace memory with persistence. Enabled by default when
     /// agents mode is on; set `enabled = false` to opt out.
     pub workspace_memory: WorkspaceMemorySettings,
@@ -455,8 +600,7 @@ impl Default for AgentsSettings {
             permissions: None,
             remote_permission_mode: None,
             rubber_duck: RubberDuckSettings::default(),
-            terminal_sandbox: TerminalSandboxSettings::default(),
-            sandbox: AgentProcessSandboxSettings::default(),
+            sandbox: SandboxSettings::default(),
             workspace_memory: WorkspaceMemorySettings::default(),
             #[cfg(any(feature = "agents", test))]
             web_context: AgentWebContextConfig::default(),
@@ -724,33 +868,60 @@ pub(super) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
             max_output_bytes: Some(agents.rubber_duck.max_output_bytes),
             timeout_ms: Some(agents.rubber_duck.timeout_ms),
         }),
-        terminal_sandbox: Some(TerminalSandboxToml {
-            mode: Some(agents.terminal_sandbox.mode.label().to_string()),
-            read: Some(agents.terminal_sandbox.read.label().to_string()),
-            network: Some(agents.terminal_sandbox.network.label().to_string()),
-            on_unavailable: Some(agents.terminal_sandbox.on_unavailable.label().to_string()),
-            write_paths: Some(
-                agents
-                    .terminal_sandbox
-                    .write_paths
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect(),
-            ),
-            limits: Some(TerminalSandboxLimitsToml {
-                wall_seconds: agents.terminal_sandbox.limits.wall_seconds,
-                max_rss_bytes: agents.terminal_sandbox.limits.max_rss_bytes,
-                max_cpu_seconds: agents.terminal_sandbox.limits.max_cpu_seconds,
-                max_open_files: agents.terminal_sandbox.limits.max_open_files,
-                max_file_bytes: agents.terminal_sandbox.limits.max_file_bytes,
-                max_processes: agents.terminal_sandbox.limits.max_processes,
+        sandbox: Some(AgentSandboxToml {
+            read: None,
+            network: None,
+            on_unavailable: None,
+            write_paths: None,
+            limits: None,
+            terminal: Some(AgentTerminalSandboxToml {
+                mode: Some(agents.sandbox.terminal.mode.label().to_string()),
+                read: Some(agents.sandbox.terminal.read.label().to_string()),
+                network: Some(agents.sandbox.terminal.network.label().to_string()),
+                on_unavailable: Some(agents.sandbox.terminal.on_unavailable.label().to_string()),
+                write_paths: Some(
+                    agents
+                        .sandbox
+                        .terminal
+                        .write_paths
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect(),
+                ),
+                limits: Some(SandboxLimitsToml {
+                    wall_seconds: agents.sandbox.terminal.limits.wall_seconds,
+                    max_rss_bytes: agents.sandbox.terminal.limits.max_rss_bytes,
+                    max_cpu_seconds: agents.sandbox.terminal.limits.max_cpu_seconds,
+                    max_open_files: agents.sandbox.terminal.limits.max_open_files,
+                    max_file_bytes: agents.sandbox.terminal.limits.max_file_bytes,
+                    max_processes: agents.sandbox.terminal.limits.max_processes,
+                }),
             }),
-        }),
-        sandbox: Some(AgentProcessSandboxToml {
-            mode: Some(agents.sandbox.mode.label().to_string()),
-            write_paths: Some(
-                agents.sandbox.write_paths.iter().map(|path| path.display().to_string()).collect(),
-            ),
+            agent_process: Some(AgentProcessSandboxToml {
+                mode: Some(agents.sandbox.agent_process.mode.label().to_string()),
+                read: Some(agents.sandbox.agent_process.read.label().to_string()),
+                network: Some(agents.sandbox.agent_process.network.label().to_string()),
+                on_unavailable: Some(
+                    agents.sandbox.agent_process.on_unavailable.label().to_string(),
+                ),
+                write_paths: Some(
+                    agents
+                        .sandbox
+                        .agent_process
+                        .write_paths
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect(),
+                ),
+                limits: Some(SandboxLimitsToml {
+                    wall_seconds: agents.sandbox.agent_process.limits.wall_seconds,
+                    max_rss_bytes: agents.sandbox.agent_process.limits.max_rss_bytes,
+                    max_cpu_seconds: agents.sandbox.agent_process.limits.max_cpu_seconds,
+                    max_open_files: agents.sandbox.agent_process.limits.max_open_files,
+                    max_file_bytes: agents.sandbox.agent_process.limits.max_file_bytes,
+                    max_processes: agents.sandbox.agent_process.limits.max_processes,
+                }),
+            }),
         }),
         web_context: {
             #[cfg(any(feature = "agents", test))]

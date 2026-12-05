@@ -252,7 +252,7 @@ pub(crate) fn cmd_terminal_trust_status(workspace: &Path) -> io::Result<()> {
     let unrestricted = store.terminal_execution_unrestricted().unwrap_or(false);
     let effective = decision == Some(WorkspaceTrustDecision::Trusted) && terminal;
     let settings = crate::config::load_config(None);
-    let sandbox = &settings.agents.terminal_sandbox;
+    let sandbox = &settings.agents.sandbox.terminal;
     let probe = ee_sandbox::cached_probe();
     println!("workspace: {}", workspace.display());
     println!(
@@ -320,7 +320,7 @@ pub(crate) fn cmd_trust_status() -> io::Result<()> {
     println!("host-local decision file: {}", store.path().display());
     println!("terminal sandbox: {}", ee_sandbox::cached_probe().summary());
     let settings = crate::config::load_config(None);
-    let sandbox = &settings.agents.terminal_sandbox;
+    let sandbox = &settings.agents.sandbox.terminal;
     println!(
         "terminal sandbox policy: mode={} read={} network={} on_unavailable={} write_paths={}",
         sandbox.mode.label(),
@@ -329,7 +329,14 @@ pub(crate) fn cmd_trust_status() -> io::Result<()> {
         sandbox.on_unavailable.label(),
         sandbox.write_paths.len()
     );
-    println!("agent process sandbox: mode={}", settings.agents.sandbox.mode.label());
+    println!(
+        "agent process sandbox: mode={} read={} network={} on_unavailable={} write_paths={}",
+        settings.agents.sandbox.agent_process.mode.label(),
+        settings.agents.sandbox.agent_process.read.label(),
+        settings.agents.sandbox.agent_process.network.label(),
+        settings.agents.sandbox.agent_process.on_unavailable.label(),
+        settings.agents.sandbox.agent_process.write_paths.len()
+    );
     if decision.is_none() {
         println!(
             "workspace secret references stay blocked until the workspace is trusted \

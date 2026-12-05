@@ -95,6 +95,11 @@ pub(super) async fn handle_harness_command(
     let domain = super::reflect_command::resolve_domain(None, ctx.workspace)?;
     let executable = resolve_ee_executable().map_err(ProviderError::BackendFailure)?;
     let argv = child_args(&executable, &args, ctx.workspace, &task, &domain);
+    // The host launches this provider as an agent subprocess. When
+    // `[agents.sandbox.agent_process]` is enabled the provider itself runs
+    // inside bwrap/Seatbelt, so the harness child and its agent/MCP
+    // descendants inherit that containment. Never wrap again here: nested
+    // user namespaces are not portable across Linux/macOS backends.
     let mut command = tokio::process::Command::new(&argv[0]);
     command
         .args(&argv[1..])

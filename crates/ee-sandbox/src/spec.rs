@@ -137,6 +137,48 @@ impl SandboxSpec {
     }
 }
 
+/// Reusable containment policy shared by every process ee spawns.
+///
+/// A policy is the resolved host-global config surface without the mode
+/// selector: callers decide whether to apply it, then build one
+/// [`SandboxSpec`] for the concrete workspace and working directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxPolicy {
+    /// Read breadth.
+    pub read: ReadAccess,
+    /// Network policy.
+    pub network: NetworkAccess,
+    /// Host-global writable paths. Each must exist and canonicalize.
+    pub write_paths: Vec<PathBuf>,
+    /// Resource ceilings for the sandboxed process tree.
+    pub limits: crate::ProcessLimits,
+}
+
+impl Default for SandboxPolicy {
+    fn default() -> Self {
+        Self {
+            read: ReadAccess::Broad,
+            network: NetworkAccess::Deny,
+            write_paths: Vec::new(),
+            limits: crate::ProcessLimits::default(),
+        }
+    }
+}
+
+impl SandboxPolicy {
+    /// Builds one validated spec for `workspace` and `cwd`.
+    pub fn spec_for(&self, workspace: &Path, cwd: &Path) -> Result<SandboxSpec, SandboxError> {
+        let mut spec = SandboxSpec::new(workspace, cwd)?
+            .with_network(self.network)
+            .with_read(self.read)
+            .with_limits(self.limits);
+        for path in &self.write_paths {
+            spec = spec.with_write_path(path)?;
+        }
+        Ok(spec)
+    }
+}
+
 /// One fully constructed sandbox command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxCommand {
@@ -243,6 +285,30 @@ mod tests {
                 .is_err(),
             "grant paths must exist and canonicalize"
         );
+    }
+
+    #[test]
+    fn policy_builds_a_spec_with_shared_fields() {
+        let temp = tempfile::tempdir().unwrap();
+        let grant = temp.path().join("grant");
+        std::fs::create_dir(&grant).unwrap();
+        let policy = SandboxPolicy {
+            read: ReadAccess::Workspace,
+            network: NetworkAccess::Allow,
+            write_paths: vec![grant.clone()],
+            limits: crate::ProcessLimits { wall_seconds: Some(5), ..Default::default() },
+        };
+        let spec = policy.spec_for(temp.path(), temp.path()).unwrap();
+        assert_eq!(spec.network, NetworkAccess::Allow);
+        assert_eq!(spec.read, ReadAccess::Workspace);
+        assert_eq!(spec.write_paths[0], std::fs::canonicalize(grant).unwrap());
+        assert_eq!(spec.limits.wall_seconds, Some(5));
+
+        let missing = SandboxPolicy {
+            write_paths: vec![temp.path().join("missing")],
+            ..SandboxPolicy::default()
+        };
+        assert!(missing.spec_for(temp.path(), temp.path()).is_err());
     }
 
     #[test]

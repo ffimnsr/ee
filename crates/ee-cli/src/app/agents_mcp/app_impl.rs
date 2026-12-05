@@ -94,7 +94,15 @@ impl App {
             .map(|server| (server.id.clone(), raw_server_settings(server)))
             .collect();
         let configs = match ee_mcp::config::resolve_server_configs(raw) {
-            Ok(configs) => configs,
+            Ok(mut configs) => {
+                let workspace = self.primary_workspace_root();
+                crate::agent_launch::apply_mcp_process_sandbox(
+                    &mut configs,
+                    &self.config.agents.sandbox.agent_process,
+                    workspace.as_deref(),
+                );
+                configs
+            }
             Err(error) => {
                 self.agents.mcp.error = Some(format!("invalid mcp config: {error}"));
                 return;

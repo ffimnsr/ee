@@ -195,44 +195,75 @@ pub(crate) struct AgentsToml {
     /// default; only user-global config can grant search-provider access. Workspace
     /// files can only disable or restrict web context.
     pub web_context: Option<AgentWebContextToml>,
-    /// OS sandbox policy for prompt-free terminal commands.
-    pub terminal_sandbox: Option<TerminalSandboxToml>,
-    /// OS sandbox policy for the agent subprocess itself (ACP v2 containment).
-    pub sandbox: Option<AgentProcessSandboxToml>,
+    /// OS sandbox policy shared by terminal commands and agent/MCP helper
+    /// processes (`[agents.sandbox]`).
+    pub sandbox: Option<AgentSandboxToml>,
 }
 
 /// Raw `[agents.sandbox]` table.
+///
+/// Root fields are shared defaults applied to both scopes. The `terminal`
+/// and `agent_process` sub-tables select the scope mode and may override any
+/// shared field.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct AgentProcessSandboxToml {
-    /// `off` (default) or `workspace-write`.
-    pub mode: Option<String>,
-    /// Additional canonical writable paths for the agent process.
+pub(crate) struct AgentSandboxToml {
+    /// `broad` (default) or `workspace`.
+    pub read: Option<String>,
+    /// `deny` (default) or `allow`.
+    pub network: Option<String>,
+    /// `prompt` (default), `deny`, or `warn` when the backend is unavailable.
+    pub on_unavailable: Option<String>,
+    /// Additional host write paths; each must exist and canonicalize.
     pub write_paths: Option<Vec<String>>,
+    /// Resource ceilings for sandboxed processes.
+    pub limits: Option<SandboxLimitsToml>,
+    /// Prompt-free native terminal commands.
+    pub terminal: Option<AgentTerminalSandboxToml>,
+    /// Agent subprocesses and host-spawned helper processes.
+    pub agent_process: Option<AgentProcessSandboxToml>,
 }
 
-/// Raw `[agents.terminal_sandbox]` table.
+/// Raw `[agents.sandbox.terminal]` table.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct TerminalSandboxToml {
+pub(crate) struct AgentTerminalSandboxToml {
     /// `off`, `granted` (default), or `all`.
     pub mode: Option<String>,
     /// `broad` (default) or `workspace`.
     pub read: Option<String>,
     /// `deny` (default) or `allow`.
     pub network: Option<String>,
-    /// `prompt` (default) or `deny` when the backend is unavailable.
+    /// `prompt` (default), `deny`, or `warn` when the backend is unavailable.
     pub on_unavailable: Option<String>,
-    /// Additional host write paths; validated to stay inside the workspace.
+    /// Additional host write paths; each must exist and canonicalize.
     pub write_paths: Option<Vec<String>>,
     /// Resource ceilings for sandboxed commands.
-    pub limits: Option<TerminalSandboxLimitsToml>,
+    pub limits: Option<SandboxLimitsToml>,
 }
 
-/// Raw `[agents.terminal_sandbox.limits]` table.
+/// Raw `[agents.sandbox.agent_process]` table.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct TerminalSandboxLimitsToml {
+pub(crate) struct AgentProcessSandboxToml {
+    /// `off` (default) or `workspace-write`.
+    pub mode: Option<String>,
+    /// `broad` (default) or `workspace`.
+    pub read: Option<String>,
+    /// `deny` or `allow` (default; agents need model network access).
+    pub network: Option<String>,
+    /// `deny` (default), `prompt`, or `warn` when the backend is unavailable.
+    pub on_unavailable: Option<String>,
+    /// Additional host write paths; each must exist and canonicalize.
+    pub write_paths: Option<Vec<String>>,
+    /// Resource ceilings for the sandboxed process tree.
+    pub limits: Option<SandboxLimitsToml>,
+}
+
+/// Raw sandbox resource limits table (`[agents.sandbox[.<scope>].limits]`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SandboxLimitsToml {
     pub wall_seconds: Option<u64>,
     pub max_rss_bytes: Option<u64>,
     pub max_cpu_seconds: Option<u64>,

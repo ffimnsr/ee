@@ -23,7 +23,8 @@ pub use probe::{
     SandboxBackend, SandboxProbe, cached_probe, find_program, probe_linux, probe_macos,
 };
 pub use spec::{
-    NetworkAccess, ReadAccess, SandboxCommand, SandboxError, SandboxSpec, git_metadata_path,
+    NetworkAccess, ReadAccess, SandboxCommand, SandboxError, SandboxPolicy, SandboxSpec,
+    git_metadata_path,
 };
 
 /// Default `PATH` for sandboxed commands when the caller does not supply one.

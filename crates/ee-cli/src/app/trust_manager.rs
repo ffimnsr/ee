@@ -330,7 +330,7 @@ impl App {
                         "granted (validated simple commands)"
                     },
                     decision,
-                    self.config.agents.terminal_sandbox.mode.label(),
+                    self.config.agents.sandbox.terminal.mode.label(),
                     if effective {
                         "`/trust terminal revoke` to remove"
                     } else if decision

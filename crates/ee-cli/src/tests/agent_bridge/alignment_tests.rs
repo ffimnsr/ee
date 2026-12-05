@@ -372,6 +372,29 @@ fn immediate_permission_prompt_is_presented_in_the_registration_pump_pass() {
 // ── Terminals ────────────────────────────────────────────────────────────────
 
 #[test]
+fn agent_permission_alignment_skips_terminal_when_sandbox_is_unavailable() {
+    let script = base_script()
+        .emit(permission_request(100, "s1", terminal_permission_tool_call("echo aligned")))
+        .wait_for_response(100)
+        .emit(terminal_create(102, "s1", "echo", json!(["aligned"]), json!({})));
+    let (mut app, _temp, fake) = fake_agents_app(script);
+    app.agents.test_sandbox_available = Some(false);
+    open_pane_and_wait_ready(&mut app);
+
+    wait_until(&mut app, "agent permission prompt", |app| app.agents.permission().is_some());
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE); // Allow once
+
+    wait_until(&mut app, "alignment must leave the bridge prompt", |app| {
+        app.agents.approvals.front().is_some()
+    });
+    assert_eq!(app.agents.terminals.tracked_count(), 0, "no unsandboxed auto-spawn");
+    assert!(
+        fake.agent().response_with_id(102).is_none(),
+        "the bridge request stays pending behind the explicit prompt"
+    );
+}
+
+#[test]
 fn agent_permission_allow_resolves_matching_terminal_without_second_prompt() {
     let script = base_script()
         .emit(permission_request(100, "s1", terminal_permission_tool_call("echo aligned")))

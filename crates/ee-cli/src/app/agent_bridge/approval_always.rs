@@ -292,6 +292,7 @@ impl App {
             }
             return;
         }
+        prompt.auto_sandboxed = self.terminal_auto_sandboxed(&prompt);
         self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
     }
 
