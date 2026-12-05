@@ -14,23 +14,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ee_agent_acp_server::{
-    AgentProvider, ClientBridge, LoadSessionContext, LoginContext, NewSessionContext,
-    PromptContext, PromptResult, ProviderError, ProviderFuture, SessionInit,
-    SetConfigOptionContext, SetModeContext, SetModelContext, UpdateSink, env_or_dotenv,
-};
-use ee_agent_protocol::{
-    AgentCapabilities, AvailableCommand, ContentBlock, EmbeddedResourceResource, Implementation,
-    PromptResponse, SessionId, StopReason, parse_slash_command,
-};
-use tokio::sync::watch;
+use ee_agent_acp_server::{AgentCommand, ProviderFuture, env_or_dotenv};
+use ee_agent_protocol::AvailableCommand;
 
 use crate::usage::{self, Budget, Meter, UsageProbe, UsageReport};
 
 /// Advertised command name.
 pub const USAGE_COMMAND_NAME: &str = "usage";
-/// Message id used for the command's transcript reply.
-const USAGE_MESSAGE_ID: &str = "usage";
 /// Hard cap for the rendered report so one response cannot flood a transcript.
 const MAX_USAGE_TEXT_BYTES: usize = 8 * 1024;
 /// Cap for one provider-supplied field (ids, timestamps, notices).
@@ -84,164 +74,41 @@ impl UsageReporter for ConfigUsageReporter {
     }
 }
 
-/// Wraps an [`AgentProvider`] with the OpenCode `/usage` command.
+/// The OpenCode `/usage` command implementation.
 ///
-/// Advertising happens on `session/new`, `session/load`, and `session/resume`;
-/// prompts naming `/usage` are answered locally and never reach the inner
-/// provider or the model.
-pub struct UsageCommandProvider<P> {
-    inner: P,
+/// Wrapped by [`ee_agent_acp_server::CommandProvider`]; advertising and prompt
+/// interception live in the shared wrapper so every first-party provider uses
+/// one command path.
+pub struct UsageCommand {
     reporter: Arc<dyn UsageReporter>,
 }
 
-impl<P> UsageCommandProvider<P> {
-    /// Wraps a provider with the shared usage reporter.
+impl UsageCommand {
+    /// Wraps the shared usage reporter.
     #[must_use]
-    pub fn new(inner: P, reporter: Arc<dyn UsageReporter>) -> Self {
-        Self { inner, reporter }
-    }
-
-    /// The wrapped provider, for provider-specific accessors in tests.
-    #[must_use]
-    pub fn inner(&self) -> &P {
-        &self.inner
+    pub fn new(reporter: Arc<dyn UsageReporter>) -> Self {
+        Self { reporter }
     }
 }
 
-impl<P: AgentProvider> AgentProvider for UsageCommandProvider<P> {
-    fn info(&self) -> Implementation {
-        self.inner.info()
+impl AgentCommand for UsageCommand {
+    fn name(&self) -> &'static str {
+        USAGE_COMMAND_NAME
     }
 
-    fn capabilities(&self) -> AgentCapabilities {
-        self.inner.capabilities()
+    fn description(&self) -> &'static str {
+        "Show OpenCode workspace budgets and Go rolling, weekly, and monthly usage."
     }
 
-    fn new_session(
-        &self,
-        ctx: NewSessionContext,
-    ) -> ProviderFuture<Result<SessionInit, ProviderError>> {
-        let future = self.inner.new_session(ctx);
-        Box::pin(async move { future.await.map(advertise_usage) })
-    }
-
-    fn load_session(
-        &self,
-        ctx: LoadSessionContext,
-    ) -> ProviderFuture<Result<SessionInit, ProviderError>> {
-        let future = self.inner.load_session(ctx);
-        Box::pin(async move { future.await.map(advertise_usage) })
-    }
-
-    fn resume_session(
-        &self,
-        ctx: LoadSessionContext,
-    ) -> ProviderFuture<Result<SessionInit, ProviderError>> {
-        let future = self.inner.resume_session(ctx);
-        Box::pin(async move { future.await.map(advertise_usage) })
-    }
-
-    fn prompt(
-        &self,
-        ctx: PromptContext,
-        sink: UpdateSink,
-        client: ClientBridge,
-        cancel: watch::Receiver<bool>,
-    ) -> ProviderFuture<Result<PromptResult, ProviderError>> {
-        if !is_usage_prompt(&ctx.prompt) {
-            return self.inner.prompt(ctx, sink, client, cancel);
-        }
+    fn execute(&self) -> ProviderFuture<Result<String, String>> {
         let reporter = Arc::clone(&self.reporter);
-        Box::pin(async move { Ok(answer_usage(reporter, sink, cancel).await) })
-    }
-
-    fn set_mode(&self, ctx: SetModeContext) -> ProviderFuture<Result<(), ProviderError>> {
-        self.inner.set_mode(ctx)
-    }
-
-    fn set_model(&self, ctx: SetModelContext) -> ProviderFuture<Result<(), ProviderError>> {
-        self.inner.set_model(ctx)
-    }
-
-    fn set_config_option(
-        &self,
-        ctx: SetConfigOptionContext,
-    ) -> ProviderFuture<Result<Vec<ee_agent_protocol::SessionConfigOption>, ProviderError>> {
-        self.inner.set_config_option(ctx)
-    }
-
-    fn auth_methods(&self) -> Vec<ee_agent_protocol::v2::AuthMethod> {
-        self.inner.auth_methods()
-    }
-
-    fn login(&self, ctx: LoginContext) -> ProviderFuture<Result<(), ProviderError>> {
-        self.inner.login(ctx)
-    }
-
-    fn logout(&self) -> ProviderFuture<Result<(), ProviderError>> {
-        self.inner.logout()
-    }
-
-    fn cancel_session(&self, session_id: SessionId) -> ProviderFuture<Result<(), ProviderError>> {
-        self.inner.cancel_session(session_id)
-    }
-
-    fn close_session(&self, session_id: SessionId) -> ProviderFuture<Result<(), ProviderError>> {
-        self.inner.close_session(session_id)
-    }
-}
-
-/// Adds `/usage` unless the inner provider already advertised it.
-fn advertise_usage(mut init: SessionInit) -> SessionInit {
-    if !init.commands.iter().any(|command| command.name == USAGE_COMMAND_NAME) {
-        init.commands.push(usage_available_command());
-    }
-    init
-}
-
-/// Answers one `/usage` prompt without touching the inner provider.
-async fn answer_usage(
-    reporter: Arc<dyn UsageReporter>,
-    sink: UpdateSink,
-    mut cancel: watch::Receiver<bool>,
-) -> PromptResult {
-    let text = tokio::select! {
-        result = reporter.report() => match result {
-            Ok(report) => format_usage_report(&report),
-            Err(error) => format_usage_error(&error),
-        },
-        () = wait_until_cancelled(&mut cancel) => {
-            return PromptResponse::new(StopReason::Cancelled);
-        }
-    };
-    let _ = sink.agent_message_chunk(USAGE_MESSAGE_ID, text);
-    PromptResponse::new(StopReason::EndTurn)
-}
-
-/// Resolves only after the session's cancellation watch flips to `true`.
-///
-/// A dropped sender without a cancellation signal must not cancel the command;
-/// it leaves this future pending so the usage fetch still decides the result.
-async fn wait_until_cancelled(cancel: &mut watch::Receiver<bool>) {
-    if cancel.wait_for(|value| *value).await.is_err() {
-        std::future::pending::<()>().await;
-    }
-}
-
-/// Whether the prompt starts with the exact `/usage` command.
-fn is_usage_prompt(prompt: &[ContentBlock]) -> bool {
-    let text = prompt.iter().filter_map(content_text).collect::<Vec<_>>().join(" ");
-    parse_slash_command(&text).is_some_and(|command| command.name == USAGE_COMMAND_NAME)
-}
-
-fn content_text(block: &ContentBlock) -> Option<&str> {
-    match block {
-        ContentBlock::Text(text) => Some(text.text.as_str()),
-        ContentBlock::Resource(resource) => match &resource.resource {
-            EmbeddedResourceResource::TextResourceContents(text) => Some(text.text.as_str()),
-            _ => None,
-        },
-        _ => None,
+        Box::pin(async move {
+            Ok(reporter
+                .report()
+                .await
+                .map(|report| format_usage_report(&report))
+                .unwrap_or_else(|error| format_usage_error(&error)))
+        })
     }
 }
 
@@ -399,8 +266,15 @@ mod tests {
     use std::time::Duration;
 
     use ee_agent_acp_server::server::OutboundEvent;
-    use ee_agent_protocol::{SessionUpdate, TextContent};
-    use tokio::sync::mpsc;
+    use ee_agent_acp_server::{
+        AgentProvider, ClientBridge, CommandProvider, LoadSessionContext, NewSessionContext,
+        PromptContext, PromptResult, ProviderError, ProviderFuture, SessionInit, UpdateSink,
+    };
+    use ee_agent_protocol::{
+        AgentCapabilities, ContentBlock, Implementation, PromptResponse, SessionId, SessionUpdate,
+        StopReason, TextContent,
+    };
+    use tokio::sync::{mpsc, watch};
 
     use super::*;
     use crate::usage::GoUsage;
@@ -495,6 +369,10 @@ mod tests {
         )
     }
 
+    fn wrapped(reporter: Arc<dyn UsageReporter>) -> CommandProvider<StubProvider> {
+        CommandProvider::new(StubProvider::new(), Arc::new(UsageCommand::new(reporter)))
+    }
+
     fn prompt_context(text: &str) -> PromptContext {
         PromptContext::new(
             SessionId::new("session-1"),
@@ -557,10 +435,7 @@ mod tests {
 
     #[tokio::test]
     async fn new_load_and_resume_sessions_advertise_usage() {
-        let provider = UsageCommandProvider::new(
-            StubProvider::new(),
-            Arc::new(FixedReporter { result: Ok(sample_report()) }),
-        );
+        let provider = wrapped(Arc::new(FixedReporter { result: Ok(sample_report()) }));
         let cwd = std::env::temp_dir();
 
         let created =
@@ -585,10 +460,7 @@ mod tests {
 
     #[tokio::test]
     async fn usage_prompt_is_answered_without_reaching_the_inner_provider() {
-        let provider = UsageCommandProvider::new(
-            StubProvider::new(),
-            Arc::new(FixedReporter { result: Ok(sample_report()) }),
-        );
+        let provider = wrapped(Arc::new(FixedReporter { result: Ok(sample_report()) }));
         let (sink, client, mut rx) = plumbing("session-1");
         let (_cancel_tx, cancel_rx) = watch::channel(false);
 
@@ -607,10 +479,9 @@ mod tests {
 
     #[tokio::test]
     async fn usage_prompt_reports_a_bounded_error() {
-        let provider = UsageCommandProvider::new(
-            StubProvider::new(),
-            Arc::new(FixedReporter { result: Err(String::from("probe failed\u{1b}[31m")) }),
-        );
+        let provider = wrapped(Arc::new(FixedReporter {
+            result: Err(String::from("probe failed\u{1b}[31m")),
+        }));
         let (sink, client, mut rx) = plumbing("session-1");
         let (_cancel_tx, cancel_rx) = watch::channel(false);
 
@@ -627,7 +498,7 @@ mod tests {
 
     #[tokio::test]
     async fn usage_prompt_honors_cancellation() {
-        let provider = UsageCommandProvider::new(StubProvider::new(), Arc::new(PendingReporter));
+        let provider = wrapped(Arc::new(PendingReporter));
         let (sink, client, _rx) = plumbing("session-1");
         let (_cancel_tx, cancel_rx) = watch::channel(true);
 
@@ -642,10 +513,7 @@ mod tests {
 
     #[tokio::test]
     async fn ordinary_prompts_reach_the_inner_provider() {
-        let provider = UsageCommandProvider::new(
-            StubProvider::new(),
-            Arc::new(FixedReporter { result: Ok(sample_report()) }),
-        );
+        let provider = wrapped(Arc::new(FixedReporter { result: Ok(sample_report()) }));
         let (sink, client, _rx) = plumbing("session-1");
         let (_cancel_tx, cancel_rx) = watch::channel(false);
 

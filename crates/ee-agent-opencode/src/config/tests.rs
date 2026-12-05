@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 /// Lookup over explicit values, so tests never mutate the process
@@ -36,16 +38,16 @@ fn args(surface: Option<&str>, model: Option<&str>) -> Args {
         rubber_duck_mode: None,
         reasoning_effort: None,
         system_prompt: String::from(DEFAULT_SYSTEM_PROMPT),
-        timeout_ms: Some(DEFAULT_TIMEOUT_MS),
+        timeout_ms: None,
         timeout_total_ms: None,
         timeout_headers_ms: None,
         timeout_chunk_ms: None,
         max_iterations: None,
         context_window: None,
         max_output_tokens: None,
-        retry_max_attempts: DEFAULT_RETRY_MAX_ATTEMPTS,
-        retry_base_delay_ms: DEFAULT_RETRY_BASE_DELAY_MS,
-        retry_max_delay_ms: DEFAULT_RETRY_MAX_DELAY_MS,
+        retry_max_attempts: None,
+        retry_base_delay_ms: None,
+        retry_max_delay_ms: None,
         checkpoint_dir: None,
         session_log_dir: None,
         session_log_durable: false,
@@ -65,7 +67,7 @@ fn explicit_args_resolve_the_route_and_keep_the_knobs() {
     args.timeout_ms = Some(5_000);
     args.max_iterations = Some(7);
     args.context_window = Some(32_768);
-    args.retry_max_attempts = 4;
+    args.retry_max_attempts = Some(4);
     args.system_prompt = String::from("custom");
     args.checkpoint_dir = Some(PathBuf::from("/tmp/ee-checkpoints"));
 
@@ -1092,4 +1094,56 @@ fn session_log_disable_env_opts_out() {
     let config = Config::from_args_and_dotenv(parsed, &dotenv(&[(API_KEY_ENV, "sk-test")]))
         .expect("configured");
     assert!(config.session_log_root(std::path::Path::new("/tmp/session-state")).is_none());
+}
+
+#[test]
+fn typed_runtime_settings_supply_model_compaction_timeouts_and_retry() {
+    let config = Config::from_args_and_dotenv(
+        args(None, None),
+        &dotenv(&[
+            (SURFACE_ENV, "zen"),
+            ("EE_AGENT_MODEL", "gpt-5.5"),
+            ("EE_AGENT_COMPACTION_MODE", "auto"),
+            ("EE_AGENT_TIMEOUT_TOTAL_MS", "1500"),
+            ("EE_AGENT_TIMEOUT_HEADERS_MS", "250"),
+            ("EE_AGENT_TIMEOUT_CHUNK_MS", "350"),
+            ("EE_AGENT_RETRY_MAX_ATTEMPTS", "2"),
+            ("EE_AGENT_RETRY_BASE_DELAY_MS", "10"),
+            ("EE_AGENT_RETRY_MAX_DELAY_MS", "20"),
+            (API_KEY_ENV, "sk-test"),
+        ]),
+    )
+    .expect("typed runtime config");
+
+    assert_eq!(config.route.model_id, "gpt-5.5");
+    assert_eq!(config.compaction_mode, ee_agent_orchestrator::CompactionMode::Auto);
+    assert_eq!(config.timeouts.total, Some(std::time::Duration::from_millis(1500)));
+    assert_eq!(config.timeouts.headers, std::time::Duration::from_millis(250));
+    assert_eq!(config.timeouts.chunk, std::time::Duration::from_millis(350));
+    assert_eq!(config.retry.max_attempts, 2);
+    assert_eq!(config.retry.base_delay, std::time::Duration::from_millis(10));
+    assert_eq!(config.retry.max_delay, std::time::Duration::from_millis(20));
+}
+
+#[test]
+fn typed_base_url_fails_closed_for_catalog_endpoints() {
+    let error = Config::from_args_and_dotenv(
+        args(Some("zen"), Some("gpt-5.5")),
+        &dotenv(&[
+            (API_KEY_ENV, "sk-test"),
+            ("EE_AGENT_BASE_URL", "https://proxy.example.test/v1"),
+        ]),
+    )
+    .expect_err("OpenCode rejects endpoint overrides");
+    assert!(error.to_string().contains("base_url is not supported"), "{error}");
+}
+
+#[test]
+fn typed_runtime_settings_reject_malformed_values() {
+    let error = Config::from_args_and_dotenv(
+        args(Some("zen"), Some("gpt-5.5")),
+        &dotenv(&[(API_KEY_ENV, "sk-test"), ("EE_AGENT_TIMEOUT_TOTAL_MS", "0")]),
+    )
+    .expect_err("zero timeout rejected");
+    assert!(error.to_string().contains("EE_AGENT_TIMEOUT_TOTAL_MS"), "{error}");
 }

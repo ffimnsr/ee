@@ -238,6 +238,7 @@ pub use prompt::{
 pub mod prompt_attachments;
 pub mod prompt_injection;
 pub mod provider_adapter;
+pub mod provider_env;
 pub mod rate_limit;
 pub mod recovery;
 pub mod reflection;
@@ -469,6 +470,7 @@ pub use provider_adapter::{
     DEFAULT_IMPLEMENTATION_NAME, DEFAULT_IMPLEMENTATION_TITLE, OrchestratorProvider,
     OrchestratorProviderConfig, ReasoningEffortControl, SESSION_ID_PREFIX,
 };
+pub use provider_env::{approval_classifier_from, workspace_isolation_from};
 pub use rate_limit::{RateLimitClock, RateLimitConfig, RateLimitPermit, RateLimiter, TokioClock};
 pub use recovery::{RecoverableInterruption, TurnOutcome, session_timeout_expired};
 pub use reflection::{

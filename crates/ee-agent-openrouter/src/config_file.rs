@@ -1,4 +1,8 @@
-//! Bounded OpenRouter agent configuration file and its errors.
+//! Bounded OpenRouter agent configuration file and its errors (deprecated).
+//!
+//! Prefer the typed `[agents.servers.<id>]` runtime fields in `ee.toml`; this
+//! file remains readable for advanced provider overlays and emits a one-time
+//! deprecation warning per changed version.
 //!
 //! Location: `$XDG_CONFIG_HOME/ee/agents/agent-openrouter.json`, falling back
 //! to the platform config directory. The file is optional; every value in it is
@@ -41,7 +45,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 /// File name under `<config>/ee/agents/`.
-pub const FILE_NAME: &str = "agent-openrouter.json";
+pub const FILE_NAME: &str = ee_agent_protocol::provider_runtime::LEGACY_OPENROUTER_CONFIG_FILE;
 
 /// Environment variables a configuration value may reference.
 pub const ALLOWED_ENV: [&str; 4] =
@@ -202,6 +206,20 @@ pub struct ResolvedConfig {
 pub fn path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(dirs::config_dir)?;
     Some(base.join("ee").join("agents").join(FILE_NAME))
+}
+
+/// Returns the one-time deprecation warning for this legacy file, when present.
+#[must_use]
+pub fn deprecation_warning() -> Option<String> {
+    if !config_files_enabled() {
+        return None;
+    }
+    let path = path()?;
+    ee_agent_acp_server::legacy_config::deprecation_warning(
+        &path,
+        dirs::state_dir().as_deref(),
+        "model, base_url, compaction_mode, timeouts, and retry settings",
+    )
 }
 
 /// Loads the configuration file from [`path`], if it exists.

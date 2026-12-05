@@ -39,7 +39,8 @@
 //! - [`discovery`] is the bounded, display-only `/models` probe behind
 //!   `--discover-models`: one explicit local action against the trusted surface
 //!   root whose output can never select an endpoint, dialect, or route.
-//! - [`config_file`] is the optional `agent-opencode.json` overlay: default and
+//! - [`config_file`] is the deprecated optional `agent-opencode.json` overlay:
+//!   default and
 //!   small-model selection, disabled models, allowlisted `${VAR}` interpolation,
 //!   and bounded header/body overlays. Credential and endpoint overrides are
 //!   rejected.

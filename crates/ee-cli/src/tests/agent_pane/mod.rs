@@ -296,8 +296,6 @@ fn openrouter_fixture_config() -> OpenRouterConfig {
         timeouts: ee_chat_completions::Timeouts::new().with_total(Some(Duration::from_secs(1))),
         system_prompt: String::from("system"),
         reasoning_effort: None,
-        orchestrated: true,
-        compact_min_messages: 4,
         compact_retained_tail: 2,
         compact_max_input_bytes: 65_536,
         context_window: 128_000,

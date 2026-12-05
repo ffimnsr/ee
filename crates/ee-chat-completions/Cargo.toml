@@ -10,6 +10,7 @@ description = "Provider-neutral OpenAI-compatible Chat Completions transport, co
 [dependencies]
 ee-agent-acp-server.workspace = true
 ee-agent-orchestrator.workspace = true
+ee-agent-protocol.workspace = true
 flate2.workspace = true
 reqwest.workspace = true
 serde.workspace = true

@@ -287,6 +287,7 @@ mod tests {
             cwd: None,
             protocol: AgentProtocol::V1,
             mcp_servers: None,
+            runtime: Default::default(),
         }
     }
 

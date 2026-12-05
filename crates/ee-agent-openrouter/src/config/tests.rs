@@ -21,15 +21,6 @@ impl EnvGuard {
         unsafe { std::env::set_var(name, value) };
         Self { _lock: lock, name, previous }
     }
-
-    fn unset(name: &'static str) -> Self {
-        let lock = ENV_LOCK.lock().expect("env lock poisoned");
-        let previous = std::env::var(name).ok();
-        // SAFETY: test holds a process-wide env mutex for this crate and
-        // restores the value in Drop before releasing the lock.
-        unsafe { std::env::remove_var(name) };
-        Self { _lock: lock, name, previous }
-    }
 }
 
 impl Drop for EnvGuard {
@@ -50,42 +41,181 @@ fn args() -> Args {
         ee_config: false,
         list_models: false,
         json: false,
+        print_route: false,
+        print_catalog: false,
+        discover_models: false,
+        usage: false,
         model: Some(String::from("test/model")),
         model_family: None,
         rubber_duck_model: None,
         rubber_duck_model_family: None,
-        rubber_duck_mode: RubberDuckMode::Manual,
-        rubber_duck_max_calls: DEFAULT_RUBBER_DUCK_MAX_CALLS,
-        rubber_duck_context_bytes: DEFAULT_RUBBER_DUCK_CONTEXT_BYTES,
-        rubber_duck_output_bytes: DEFAULT_RUBBER_DUCK_OUTPUT_BYTES,
-        rubber_duck_timeout_ms: u64::try_from(DEFAULT_RUBBER_DUCK_TIMEOUT.as_millis()).unwrap(),
+        rubber_duck_mode: Some(RubberDuckMode::Manual),
+        rubber_duck_max_calls: Some(DEFAULT_RUBBER_DUCK_MAX_CALLS),
+        rubber_duck_context_bytes: Some(DEFAULT_RUBBER_DUCK_CONTEXT_BYTES),
+        rubber_duck_output_bytes: Some(DEFAULT_RUBBER_DUCK_OUTPUT_BYTES),
+        rubber_duck_timeout_ms: Some(
+            u64::try_from(DEFAULT_RUBBER_DUCK_TIMEOUT.as_millis()).unwrap(),
+        ),
         api_url: Some(String::from(DEFAULT_API_URL)),
-        api_kind: OpenRouterApiKind::Chat,
+        api_kind: Some(OpenRouterApiKind::Chat),
         responses_url: Some(String::from(DEFAULT_RESPONSES_URL)),
         site_url: None,
-        app_title: String::from("ee-test"),
+        app_title: Some(String::from("ee-test")),
         timeout_ms: Some(1_000),
         timeout_total_ms: None,
         timeout_headers_ms: None,
         timeout_chunk_ms: None,
         reasoning_effort: None,
-        system_prompt: String::from("system"),
-        orchestrated: true,
-        compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
-        compact_retained_tail: DEFAULT_COMPACT_RETAINED_TAIL,
-        compact_max_input_bytes: DEFAULT_COMPACT_MAX_INPUT_BYTES,
+        system_prompt: Some(String::from("system")),
+        compact_retained_tail: Some(DEFAULT_COMPACT_RETAINED_TAIL),
+        compact_max_input_bytes: Some(DEFAULT_COMPACT_MAX_INPUT_BYTES),
         context_window: None,
-        auto_compact_threshold_percent: DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
+        auto_compact_threshold_percent: Some(DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT),
         max_iterations: None,
-        retry_max_attempts: DEFAULT_RETRY_MAX_ATTEMPTS,
-        retry_base_delay_ms: DEFAULT_RETRY_BASE_DELAY_MS,
-        retry_max_delay_ms: DEFAULT_RETRY_MAX_DELAY_MS,
+        retry_max_attempts: Some(DEFAULT_RETRY_MAX_ATTEMPTS),
+        retry_base_delay_ms: Some(DEFAULT_RETRY_BASE_DELAY_MS),
+        retry_max_delay_ms: Some(DEFAULT_RETRY_MAX_DELAY_MS),
         checkpoint_dir: None,
         session_log_dir: None,
-        session_log_durable: false,
-        session_headers: true,
+        session_log_durable: Some(false),
+        session_headers: Some(true),
         compaction_mode: None,
     }
+}
+
+#[test]
+fn dotenv_supplies_every_runtime_option() {
+    let dotenv = BTreeMap::from([
+        (String::from("OPENROUTER_MODEL"), String::from("deepseek/deepseek-v4-flash")),
+        (
+            String::from("OPENROUTER_API_URL"),
+            String::from("https://proxy.test/v1/chat/completions"),
+        ),
+        (String::from("OPENROUTER_API_KIND"), String::from("chat")),
+        (String::from("OPENROUTER_RESPONSES_URL"), String::from("https://proxy.test/v1/responses")),
+        (String::from("OPENROUTER_APP_TITLE"), String::from("dotenv-title")),
+        (String::from("OPENROUTER_SYSTEM_PROMPT"), String::from("dotenv prompt")),
+        (String::from("OPENROUTER_TIMEOUT_TOTAL_MS"), String::from("1234")),
+        (String::from("OPENROUTER_TIMEOUT_HEADERS_MS"), String::from("234")),
+        (String::from("OPENROUTER_TIMEOUT_CHUNK_MS"), String::from("345")),
+        (String::from("OPENROUTER_RETRY_MAX_ATTEMPTS"), String::from("2")),
+        (String::from("OPENROUTER_RETRY_BASE_DELAY_MS"), String::from("10")),
+        (String::from("OPENROUTER_RETRY_MAX_DELAY_MS"), String::from("20")),
+        (String::from("OPENROUTER_COMPACTION_MODE"), String::from("auto")),
+        (String::from("OPENROUTER_SESSION_HEADERS"), String::from("false")),
+        (String::from("OPENROUTER_RUBBER_DUCK_MODE"), String::from("automatic")),
+        (String::from("OPENROUTER_MAX_ITERATIONS"), String::from("7")),
+        (String::from("OPENROUTER_CONTEXT_WINDOW"), String::from("4096")),
+        (String::from("OPENROUTER_AUTO_COMPACT_THRESHOLD_PERCENT"), String::from("50")),
+        (String::from("OPENROUTER_COMPACT_RETAINED_TAIL"), String::from("1")),
+        (String::from("OPENROUTER_COMPACT_MAX_INPUT_BYTES"), String::from("2048")),
+        (String::from("EE_SESSION_LOG_DURABLE"), String::from("false")),
+    ]);
+
+    let config = Config::from_args_and_dotenv(bare_args(), &dotenv).expect("dotenv config");
+    assert_eq!(config.model, "deepseek/deepseek-v4-flash");
+    assert_eq!(config.api_url, "https://proxy.test/v1/chat/completions");
+    assert_eq!(config.api_kind, OpenRouterApiKind::Chat);
+    assert_eq!(config.responses_url, "https://proxy.test/v1/responses");
+    assert_eq!(config.app_title, "dotenv-title");
+    assert_eq!(config.system_prompt, "dotenv prompt");
+    assert_eq!(config.timeouts.total, Some(Duration::from_millis(1234)));
+    assert_eq!(config.timeouts.headers, Duration::from_millis(234));
+    assert_eq!(config.timeouts.chunk, Duration::from_millis(345));
+    assert_eq!(config.retry_max_attempts, 2);
+    assert_eq!(config.retry_base_delay, Duration::from_millis(10));
+    assert_eq!(config.retry_max_delay, Duration::from_millis(20));
+    assert_eq!(config.compaction_mode, ee_agent_orchestrator::CompactionMode::Auto);
+    assert!(!config.session_headers);
+    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Automatic);
+    assert_eq!(config.max_iterations, Some(7));
+    assert_eq!(config.context_window, 4096);
+    assert_eq!(config.auto_compact_threshold_percent, 50);
+    assert_eq!(config.compact_retained_tail, 1);
+    assert_eq!(config.compact_max_input_bytes, 2048);
+    assert!(!config.session_log_durable);
+}
+
+#[test]
+fn canonical_agent_runtime_settings_override_provider_variables() {
+    let dotenv = BTreeMap::from([
+        (String::from("EE_AGENT_MODEL"), String::from("gpt-test")),
+        (String::from("OPENROUTER_MODEL"), String::from("provider/model")),
+        (String::from("EE_AGENT_TIMEOUT_TOTAL_MS"), String::from("999")),
+        (String::from("EE_AGENT_RETRY_MAX_ATTEMPTS"), String::from("1")),
+        (String::from("EE_AGENT_COMPACTION_MODE"), String::from("local")),
+    ]);
+
+    let typed = Config::from_args_and_dotenv(bare_args(), &dotenv).expect("typed wins");
+    assert_eq!(typed.model, "gpt-test", "typed settings outrank provider env");
+    assert_eq!(typed.timeouts.total, Some(Duration::from_millis(999)));
+    assert_eq!(typed.retry_max_attempts, 1);
+
+    let mut cli = bare_args();
+    cli.model = Some(String::from("cli/model"));
+    let cli = Config::from_args_and_dotenv(cli, &dotenv).expect("cli wins");
+    assert_eq!(cli.model, "cli/model", "an explicit flag stays the standalone override");
+}
+
+#[test]
+fn invalid_canonical_runtime_setting_fails_closed() {
+    let dotenv = BTreeMap::from([(String::from("EE_AGENT_TIMEOUT_TOTAL_MS"), String::from("0"))]);
+    let error =
+        Config::from_args_and_dotenv(bare_args(), &dotenv).expect_err("zero timeout rejected");
+    assert!(error.to_string().contains("EE_AGENT_TIMEOUT_TOTAL_MS"), "{error}");
+}
+
+fn bare_args() -> Args {
+    let mut parsed = args();
+    parsed.model = None;
+    parsed.model_family = None;
+    parsed.rubber_duck_model = None;
+    parsed.rubber_duck_model_family = None;
+    parsed.rubber_duck_mode = None;
+    parsed.rubber_duck_max_calls = None;
+    parsed.rubber_duck_context_bytes = None;
+    parsed.rubber_duck_output_bytes = None;
+    parsed.rubber_duck_timeout_ms = None;
+    parsed.api_url = None;
+    parsed.api_kind = None;
+    parsed.responses_url = None;
+    parsed.site_url = None;
+    parsed.app_title = None;
+    parsed.timeout_ms = None;
+    parsed.timeout_total_ms = None;
+    parsed.timeout_headers_ms = None;
+    parsed.timeout_chunk_ms = None;
+    parsed.session_headers = None;
+    parsed.reasoning_effort = None;
+    parsed.system_prompt = None;
+    parsed.compact_retained_tail = None;
+    parsed.compact_max_input_bytes = None;
+    parsed.context_window = None;
+    parsed.auto_compact_threshold_percent = None;
+    parsed.max_iterations = None;
+    parsed.retry_max_attempts = None;
+    parsed.retry_base_delay_ms = None;
+    parsed.retry_max_delay_ms = None;
+    parsed.checkpoint_dir = None;
+    parsed.session_log_dir = None;
+    parsed.session_log_durable = None;
+    parsed.compaction_mode = None;
+    parsed
+}
+
+#[test]
+fn model_family_auto_derives_from_the_catalog_and_an_explicit_value_wins() {
+    let mut parsed = args();
+    parsed.model = Some(String::from("deepseek/deepseek-v4-flash"));
+    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
+    let expected = crate::catalog::find("deepseek/deepseek-v4-flash").expect("catalog row").family;
+    assert_eq!(config.model_family.as_deref(), Some(expected));
+
+    let mut parsed = args();
+    parsed.model = Some(String::from("deepseek/deepseek-v4-flash"));
+    parsed.model_family = Some(String::from("other:custom"));
+    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
+    assert_eq!(config.model_family.as_deref(), Some("other:custom"));
 }
 
 #[test]
@@ -184,16 +314,10 @@ fn from_args_and_dotenv_keeps_all_args() {
     assert_eq!(config.timeouts.total, Some(Duration::from_millis(42_000)));
     assert_eq!(config.system_prompt, "system");
     assert!(config.reasoning_effort.is_none());
-    assert!(config.orchestrated, "defaults to orchestrated mode");
-    assert_eq!(config.compact_min_messages, DEFAULT_COMPACT_MIN_MESSAGES);
     assert_eq!(config.compact_retained_tail, DEFAULT_COMPACT_RETAINED_TAIL);
     assert_eq!(config.compact_max_input_bytes, DEFAULT_COMPACT_MAX_INPUT_BYTES);
     assert_eq!(config.context_window, DEFAULT_CONTEXT_WINDOW_TOKENS);
     assert_eq!(config.auto_compact_threshold_percent, DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT);
-    assert_eq!(
-        config.auto_compact_threshold_tokens(),
-        Some(DEFAULT_CONTEXT_WINDOW_TOKENS * 80 / 100 - DEFAULT_CONTEXT_WINDOW_TOKENS / 10)
-    );
     assert_eq!(config.max_iterations, None);
     assert_eq!(config.retry_max_attempts, DEFAULT_RETRY_MAX_ATTEMPTS);
     assert_eq!(config.retry_base_delay, Duration::from_millis(DEFAULT_RETRY_BASE_DELAY_MS));
@@ -448,15 +572,6 @@ fn ee_config_flag_parses() {
 }
 
 #[test]
-fn cli_default_keeps_orchestrated_enabled() {
-    let _env = EnvGuard::unset("OPENROUTER_ORCHESTRATED");
-    let parsed = Args::try_parse_from(["ee-agent-openrouter"]).expect("default args parse");
-    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
-
-    assert!(config.orchestrated, "OpenRouter defaults to orchestrated mode");
-}
-
-#[test]
 fn max_iterations_cli_and_env_override_share_one_limit() {
     let parsed = Args::try_parse_from(["ee-agent-openrouter", "--max-iterations", "64"])
         .expect("CLI iteration cap parses");
@@ -476,25 +591,6 @@ fn zero_max_iterations_is_rejected() {
         .expect_err("zero iteration cap must fail");
 
     assert!(error.to_string().contains("must be at least 1"));
-}
-
-#[test]
-fn explicit_cli_false_disables_orchestrated_mode() {
-    let parsed = Args::try_parse_from(["ee-agent-openrouter", "--orchestrated=false"])
-        .expect("explicit false parses");
-    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
-
-    assert!(!config.orchestrated, "explicit false remains fallback opt-out");
-}
-
-#[test]
-fn explicit_env_false_disables_orchestrated_mode() {
-    let _env = EnvGuard::set("OPENROUTER_ORCHESTRATED", "0");
-    let parsed = Args::try_parse_from(["ee-agent-openrouter"])
-        .expect("env false parses when OPENROUTER_ORCHESTRATED=0");
-    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
-
-    assert!(!config.orchestrated, "OPENROUTER_ORCHESTRATED=0 disables fallback");
 }
 
 #[test]
@@ -582,17 +678,19 @@ fn config_file_body_overlay_reaches_the_profile() {
 #[test]
 fn durable_session_log_defaults_on_and_can_be_disabled() {
     let parsed = Args::try_parse_from(["ee-agent-openrouter"]).expect("parse defaults");
-    assert!(parsed.session_log_durable, "durable session log is on by default");
+    assert_eq!(parsed.session_log_durable, None, "unset defers to the documented default");
+    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
+    assert!(config.session_log_durable, "durable session log is on by default");
     let parsed = Args::try_parse_from(["ee-agent-openrouter", "--session-log-durable=false"])
         .expect("parse opt-out");
-    assert!(!parsed.session_log_durable);
+    assert_eq!(parsed.session_log_durable, Some(false));
 }
 
 #[test]
 fn session_log_disable_env_opts_out() {
     let _guard = EnvGuard::set("EE_SESSION_LOG_DISABLE", "1");
     let mut parsed = args();
-    parsed.session_log_durable = true;
+    parsed.session_log_durable = Some(true);
     let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("configured");
     assert!(config.session_log_root(std::path::Path::new("/tmp/session-state")).is_none());
 }

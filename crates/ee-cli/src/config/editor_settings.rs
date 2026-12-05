@@ -523,6 +523,26 @@ impl EditorSettings {
                 );
             }
         }
+        if let Some(enabled) = patch.worktree_isolation {
+            if kind.is_host_global() {
+                self.agents.worktree_isolation = Some(enabled);
+            } else {
+                eprintln!(
+                    "ee: warning: {kind} agents.worktree_isolation is host-global only; ignoring layer",
+                    kind = kind.label()
+                );
+            }
+        }
+        if let Some(keep) = patch.keep_worktrees {
+            if kind.is_host_global() {
+                self.agents.keep_worktrees = Some(keep);
+            } else {
+                eprintln!(
+                    "ee: warning: {kind} agents.keep_worktrees is host-global only; ignoring layer",
+                    kind = kind.label()
+                );
+            }
+        }
         if let Some(permissions) = &patch.permissions {
             // Host-global config owns the full ruleset. Repository layers may
             // only add deny rules: allowing or asking from a checked-in file
@@ -607,12 +627,8 @@ impl EditorSettings {
         }
         #[cfg(any(feature = "agents", test))]
         {
-            // External ids are frontend-known. Internal model existence is
-            // process-owned and revalidated by ee-owned provider registry.
-            let model_ids =
-                self.agents.rubber_duck.internal_model_id.iter().cloned().collect::<BTreeSet<_>>();
             let agent_ids = self.agents.servers.keys().cloned().collect::<BTreeSet<_>>();
-            match self.agents.rubber_duck.resolve_backend_policy(&model_ids, &agent_ids) {
+            match self.agents.rubber_duck.resolve_backend_policy(&agent_ids) {
                 Ok(resolved) if resolved.unavailable.is_some() => eprintln!(
                     "ee: warning: configured rubber duck backend is unavailable; ordinary agent operation remains enabled"
                 ),

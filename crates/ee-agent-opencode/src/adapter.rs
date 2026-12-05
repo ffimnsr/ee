@@ -581,7 +581,7 @@ fn forward_error(error: ModelError) -> ProviderError {
 /// silently ignored.
 ///
 /// The configuration also advertises the provider-owned `/usage` command;
-/// serve the provider through [`crate::usage_command::UsageCommandProvider`]
+/// serve the provider through [`ee_agent_acp_server::CommandProvider`] with the
 /// so the command is answered instead of leaking into the model prompt.
 #[must_use]
 pub fn opencode_orchestrator_config(
@@ -653,15 +653,7 @@ fn reasoning_effort_control(config: &Config) -> Option<ReasoningEffortControl> {
 /// Unset or `off` keeps interactive host approval unchanged.
 #[must_use]
 pub fn approval_classifier_config() -> ee_agent_orchestrator::ApprovalClassifierConfig {
-    let mode = std::env::var("EE_APPROVAL_CLASSIFIER")
-        .ok()
-        .and_then(|value| ee_agent_orchestrator::ApprovalClassifierMode::parse(&value))
-        .unwrap_or_default();
-    let model_id = std::env::var("EE_APPROVAL_CLASSIFIER_MODEL")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    ee_agent_orchestrator::ApprovalClassifierConfig { mode, model_id, ..Default::default() }
+    ee_agent_orchestrator::approval_classifier_from(|name| std::env::var(name).ok())
 }
 
 /// Resolves the opt-in worktree isolation policy for a session state root.
@@ -673,16 +665,10 @@ pub fn approval_classifier_config() -> ee_agent_orchestrator::ApprovalClassifier
 pub fn workspace_isolation_config(
     session_state_dir: &std::path::Path,
 ) -> ee_agent_orchestrator::WorkspaceIsolationConfig {
-    fn env_flag(name: &str) -> bool {
-        std::env::var(name).ok().is_some_and(|value| {
-            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-        })
-    }
-    ee_agent_orchestrator::WorkspaceIsolationConfig {
-        enabled: env_flag("EE_WORKTREE_ISOLATION"),
-        worktree_root: Some(session_state_dir.join("worktrees")),
-        keep_worktrees: env_flag("EE_KEEP_WORKTREES"),
-    }
+    ee_agent_orchestrator::workspace_isolation_from(
+        |name| std::env::var(name).ok(),
+        session_state_dir,
+    )
 }
 
 /// Builds the production provider: the OpenCode adapter plus the same tool

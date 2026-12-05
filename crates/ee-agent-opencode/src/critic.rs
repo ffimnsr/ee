@@ -24,7 +24,7 @@ use crate::adapter::{OpenCodeModelAdapter, opencode_orchestrator_config};
 use crate::config::Config;
 use crate::family;
 use crate::routes::{self, OpenCodeRoute};
-use crate::usage_command::{ConfigUsageReporter, UsageCommandProvider, UsageReporter};
+use crate::usage_command::{ConfigUsageReporter, UsageCommand, UsageReporter};
 
 /// Capabilities declared for both root and critic routes: the codecs speak chat,
 /// tools, and streaming for every dialect.
@@ -79,7 +79,7 @@ pub fn opencode_multi_model_provider(
     config: &Config,
     session_state_dir: PathBuf,
     dotenv: &BTreeMap<String, String>,
-) -> Result<(UsageCommandProvider<OrchestratorProvider>, Option<String>), String> {
+) -> Result<(ee_agent_acp_server::CommandProvider<OrchestratorProvider>, Option<String>), String> {
     let root = OpenCodeModelAdapter::new(config)?;
     let (critic, warning) = match resolve_critic(config) {
         Err(reason) => (None, Some(format!("rubber duck unavailable: {reason}"))),
@@ -119,7 +119,7 @@ pub fn opencode_multi_model_provider_with_codecs(
     session_state_dir: PathBuf,
     root: (OpenCodeRoute, Arc<dyn crate::adapter::DialectCodec>),
     critic: Option<(OpenCodeRoute, Arc<dyn crate::adapter::DialectCodec>)>,
-) -> Result<(UsageCommandProvider<OrchestratorProvider>, Option<String>), String> {
+) -> Result<(ee_agent_acp_server::CommandProvider<OrchestratorProvider>, Option<String>), String> {
     let (root_route, root_codec) = root;
     let token = config.token_source();
     let root = OpenCodeModelAdapter::with_codec(root_route, token.clone(), root_codec);
@@ -162,7 +162,7 @@ fn provider_from_adapters(
     root: Arc<dyn ModelAdapter>,
     critic: Option<(OpenCodeRoute, Arc<dyn ModelAdapter>)>,
     reporter: Arc<dyn UsageReporter>,
-) -> Result<UsageCommandProvider<OrchestratorProvider>, String> {
+) -> Result<ee_agent_acp_server::CommandProvider<OrchestratorProvider>, String> {
     let registry = registry_with_root(root, config.route, critic)?;
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let plugins = Arc::new(
@@ -180,7 +180,10 @@ fn provider_from_adapters(
         plugins,
     )
     .map_err(|error| error.to_string())?;
-    Ok(UsageCommandProvider::new(provider, reporter))
+    Ok(ee_agent_acp_server::CommandProvider::new(
+        provider,
+        std::sync::Arc::new(UsageCommand::new(reporter)),
+    ))
 }
 
 /// Registers the root route and, when present, the critic route.

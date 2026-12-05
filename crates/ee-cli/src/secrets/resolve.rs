@@ -326,6 +326,7 @@ mod tests {
             cwd: None,
             protocol: crate::config::AgentProtocol::V1,
             mcp_servers: None,
+            runtime: Default::default(),
         }
     }
 
@@ -442,6 +443,7 @@ mod tests {
             cwd: None,
             protocol: crate::config::AgentProtocol::V1,
             mcp_servers: None,
+            runtime: Default::default(),
         };
 
         let resolved = resolve_agent_env(&store, &server, WorkspaceRefPolicy::Resolve)

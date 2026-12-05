@@ -47,6 +47,7 @@ mod tests {
             cwd: None::<PathBuf>,
             protocol: crate::config::AgentProtocol::V1,
             mcp_servers: None,
+            runtime: Default::default(),
         }
     }
 

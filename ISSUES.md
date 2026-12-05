@@ -151,15 +151,15 @@ Prior P0–P5 and G0–G4 work unified the top-level `ee do trust` command and m
 
 #### Phase U5 — Provider Parity & Config Surface Consolidation
 
-- [ ] **U5.1 Fold out-of-band provider JSON files and raw `EE_*` env toggles into typed `ee.toml`**
+- [x] **U5.1 Fold out-of-band provider JSON files and raw `EE_*` env toggles into typed `ee.toml`**
   - Problem: `$XDG_CONFIG_HOME/ee/agents/agent-opencode.json` and `agent-openrouter.json` have incompatible schemas (`base_url`/`compaction_mode` vs `disable_free_models`/`org_id`) and are invisible to `ee do config|validate|doctor`. `opencode` and `openrouter` load CWD `.env` inconsistently (openrouter ignores `.env` for all `OpenRouterOptions`) and bypass workspace trust; both duplicate `EE_WORKTREE_ISOLATION`/`EE_KEEP_WORKTREES`/`EE_APPROVAL_CLASSIFIER` via raw `std::env::var`.
   - Fix: Move shared provider runtime settings (`model`, `base_url`, `compaction_mode`, `worktree_isolation`, `keep_worktrees`, `approval_classifier`, timeouts, retry bounds) into typed `[agents.*]` / `[agents.servers.<id>]` TOML config (passed cleanly to agent subprocesses and validated by `ee do validate`/`doctor`), with one-time migration/deprecation warning for legacy `agent-*.json` and trust-gated `.env` loading.
 
-- [ ] **U5.2 Retire legacy OpenRouter `Simple` mode and unify first-party provider parity**
+- [x] **U5.2 Retire legacy OpenRouter `Simple` mode and unify first-party provider parity**
   - Problem: `OPENROUTER_ORCHESTRATED=false` (`OpenRouterProvider` in `crates/ee-agent-openrouter/src/provider.rs`) lacks modes, model switching, skills, hooks, `AGENTS.md`, memory, subagents, MCP, and session logs; 4 `OPENROUTER_COMPACT_*` env vars only wire to `Simple` mode and are dead in default orchestrated mode (`orchestrated.rs:77-80`). `opencode` and `openrouter` diverge on CLI introspection (`--print-catalog`, `--print-route`, `--discover-models`, `--usage`), `/usage` slash command, and setup manifest inputs (OpenRouter requires hand-typing `OPENROUTER_MODEL_FAMILY`). Duplicate retry implementations live in `ee-chat-completions/src/transport/retry.rs` and `ee-agent-orchestrator/src/retries.rs`.
   - Fix: Remove deprecated OpenRouter `Simple` mode (or enforce full orchestrator parity), wire or remove the 4 dead `OPENROUTER_COMPACT_*` knobs uniformly across orchestrated providers, align CLI introspection/manifests/`/usage` between `opencode` and `openrouter` (auto-deriving model family where possible), and consolidate shared retry/backoff primitives.
 
-- [ ] **U5.3 Unify critic / rubber-duck configuration**
+- [x] **U5.3 Unify critic / rubber-duck configuration**
   - Problem: Critic configuration is split 3 ways (`[agents.rubber_duck]`, `OPENCODE_CRITIC_*`, `OPENROUTER_RUBBER_DUCK_*`); `agent_setup.rs:258-356` writes dead `[agents.rubber_duck].internal_model_id = "rubber_duck"` which `ee-cli` never wires (`app_host.rs:246-257`); merging global `internal_model_id` with workspace `external_agent_id` fails validation because TOML cannot unset inherited keys (`config/rubber_duck.rs:109-117`).
   - Fix: Make `[agents.rubber_duck]` the single source of truth, remove dead `internal_model_id` (or wire it end-to-end and forward to first-party providers), fix layer merge so higher-priority `external_agent_id` cleanly supersedes lower-layer `internal_model_id` (and vice versa), and stop setup wizard from prompting twice for critic configuration.
 

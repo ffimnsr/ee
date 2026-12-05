@@ -16,9 +16,9 @@ use std::time::{Duration, Instant};
 use ee_agent_protocol::setup::{SETUP_MANIFEST_SCHEMA_VERSION, SetupChoice, SetupManifest};
 
 use crate::agent_registry::{self, RegistryAgent};
-use crate::agent_setup_prompt::collect_setup_values;
+use crate::agent_setup_prompt::{collect_setup_values, collect_setup_values_for_critic};
 use crate::setup_prompt::{
-    confirm, prompt_line, prompt_selection, prompt_value, validate_env_name, validate_server_name,
+    confirm, prompt_selection, prompt_value, validate_env_name, validate_server_name,
 };
 use crate::{config, secrets};
 
@@ -47,7 +47,7 @@ pub(crate) fn run(user: bool) -> Result<(), String> {
     let candidates = collect_candidates()?;
     let candidate = select_agent(&candidates)?;
     match candidate {
-        SetupCandidate::Local(candidate) => setup_local_agent(candidate, scope, true)?,
+        SetupCandidate::Local(candidate) => setup_local_agent(candidate, scope, true, false)?,
         SetupCandidate::Registry(agent) => setup_registry_agent(agent, scope, true)?,
     };
     let result = setup_rubber_duck(&candidates, scope);
@@ -116,14 +116,22 @@ fn setup_local_agent(
     candidate: &AgentCandidate,
     scope: config::ConfigScope,
     make_default: bool,
+    for_critic: bool,
 ) -> Result<String, String> {
     let manifest = read_manifest(&candidate.path)?;
     println!("Setting up {}.", manifest.agent.display_name);
     let server_id =
         prompt_server_name(&manifest.agent.display_name, default_server_name(make_default))?;
-    let env = collect_setup_values(&manifest, |key, collected| {
+    let fetch = |key: &str, collected: &BTreeMap<String, String>| {
         read_choices(&candidate.path, key, collected)
-    })?;
+    };
+    // A critic agent does not need its own critic configured: that would ask
+    // the same class of question twice in one setup run.
+    let env = if for_critic {
+        collect_setup_values_for_critic(&manifest, fetch)?
+    } else {
+        collect_setup_values(&manifest, fetch)?
+    };
     configure_agent_setup(&server_id, &candidate.path, &[], &env, scope, make_default)?;
     Ok(server_id)
 }
@@ -243,51 +251,11 @@ fn configure_agent_setup(
     Ok(())
 }
 
-enum RubberDuckBackendChoice {
-    InternalModel,
-    ExternalAgent,
-}
-
-/// Prompts for the ee-owned model registry slot to run as critic.
-///
-/// The registry registers the root under `DEFAULT_MODEL_ID` (`default`) and
-/// the critic under `RUBBER_DUCK_ROLE` (`rubber_duck`). The default agent
-/// hosts its critic under RUBBER_DUCK_ROLE; `default` is the root slot, which
-/// stays the active model and never acts as critic. Custom id stays available
-/// for agent servers that register other critic slots.
-fn select_internal_critic_model_id() -> Result<String, String> {
-    println!("Critic model registry id:");
-    println!("  1) rubber_duck (RUBBER_DUCK_ROLE critic slot; the default agent uses this)");
-    println!(
-        "  2) default (DEFAULT_MODEL_ID root slot; only a custom agent registers its critic here)"
-    );
-    println!("  3) custom id");
-    loop {
-        let selected = prompt_line("Select model slot [1-3]: ")?;
-        if let Some(slot) = internal_slot_choice(&selected) {
-            return Ok(String::from(slot));
-        }
-        if selected.trim() == "3" {
-            let custom = prompt_value("Custom critic model registry id", None, true)?
-                .expect("required prompt always returns a value");
-            return Ok(custom);
-        }
-        eprintln!("Enter 1, 2, or 3.");
-    }
-}
-
-/// Maps the wizard slot choice to a built-in registry id.
-fn internal_slot_choice(choice: &str) -> Option<&'static str> {
-    match choice.trim() {
-        "1" => Some("rubber_duck"),
-        "2" => Some("default"),
-        _ => None,
-    }
-}
-
-/// Post-setup wizard: optionally enable the rubber duck critic, choose its
-/// backend (internal model or a fully configured agent server), and write
-/// `[agents.rubber_duck]` to the same config layer as the agent server.
+/// Post-setup wizard: optionally enable the EE-level rubber duck critic and
+/// point it at a fully configured external ACP agent server. The EE critic is
+/// an external agent by design; `[agents.rubber_duck]` is its single config
+/// source. A built-in provider's own critic is configured by that provider's
+/// manifest and is a separate feature.
 fn setup_rubber_duck(
     candidates: &[SetupCandidate],
     scope: config::ConfigScope,
@@ -309,48 +277,19 @@ fn setup_rubber_duck(
             _ => config::RubberDuckModeSetting::Manual,
         };
 
-    println!("EE critic backend:");
-    println!("  1) Internal model (EE host model)");
-    println!("  2) External agent server");
-    let backend = loop {
-        let selected = prompt_line("Select EE critic backend [1-2]: ")?;
-        match selected.trim() {
-            "1" => break RubberDuckBackendChoice::InternalModel,
-            "2" => break RubberDuckBackendChoice::ExternalAgent,
-            _ => eprintln!("Enter 1 or 2."),
-        }
+    println!("The EE critic runs as a separate configured ACP agent server:");
+    let candidate = select_agent(candidates)?;
+    let agent_id = match candidate {
+        SetupCandidate::Local(candidate) => setup_local_agent(candidate, scope, false, true)?,
+        SetupCandidate::Registry(agent) => setup_registry_agent(agent, scope, false)?,
     };
-    let (internal_model_id, external_agent_id) = match backend {
-        RubberDuckBackendChoice::InternalModel => {
-            let model_id = select_internal_critic_model_id()?;
-            (Some(model_id), None)
-        }
-        RubberDuckBackendChoice::ExternalAgent => {
-            let candidate = select_agent(candidates)?;
-            let agent_id = match candidate {
-                SetupCandidate::Local(candidate) => setup_local_agent(candidate, scope, false)?,
-                SetupCandidate::Registry(agent) => setup_registry_agent(agent, scope, false)?,
-            };
-            (None, Some(agent_id))
-        }
-    };
-    let path = config::configure_rubber_duck(
-        scope,
-        mode,
-        internal_model_id.as_deref(),
-        external_agent_id.as_deref(),
-    )?;
-    let backend = match (&internal_model_id, &external_agent_id) {
-        (Some(model_id), _) => format!("internal model `{model_id}`"),
-        (_, Some(agent_id)) => format!("external agent `{agent_id}`"),
-        (None, None) => String::from("none"),
-    };
+    let path = config::configure_rubber_duck(scope, mode, Some(&agent_id))?;
     let mode_name = match mode {
         config::RubberDuckModeSetting::Manual => "manual",
         config::RubberDuckModeSetting::Automatic => "automatic",
         config::RubberDuckModeSetting::Off => unreachable!("wizard never writes off"),
     };
-    println!("EE rubber duck critic enabled (mode: {mode_name}, backend: {backend}).");
+    println!("EE rubber duck critic enabled (mode: {mode_name}, external agent: `{agent_id}`).");
     println!("Wrote [agents.rubber_duck] to {}.", path.display());
     Ok(())
 }
@@ -622,16 +561,6 @@ mod tests {
     fn default_server_names_keep_primary_and_critic_entries_distinct() {
         assert_eq!(default_server_name(true), "agent");
         assert_eq!(default_server_name(false), "agent-critic");
-    }
-
-    #[test]
-    fn internal_slot_choice_maps_builtin_slots_and_rejects_rest() {
-        assert_eq!(internal_slot_choice("1"), Some("rubber_duck"));
-        assert_eq!(internal_slot_choice(" 1 "), Some("rubber_duck"));
-        assert_eq!(internal_slot_choice("2"), Some("default"));
-        for invalid in ["", "3", "0", "rubber_duck", "1.5"] {
-            assert_eq!(internal_slot_choice(invalid), None, "{invalid:?} should be rejected");
-        }
     }
 
     #[test]

@@ -24,4 +24,5 @@ tracing.workspace = true
 
 [dev-dependencies]
 ee-agent-acp-server = { path = ".", features = ["test-utils"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "sync", "test-util", "time"] }

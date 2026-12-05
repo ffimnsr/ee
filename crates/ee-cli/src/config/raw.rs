@@ -161,6 +161,12 @@ pub(crate) struct AgentsToml {
     /// Agent server id used when the user starts a session without choosing
     /// an explicit agent.
     pub default_agent: Option<String>,
+    /// Opt-in git-worktree isolation for provider write subagents. Applies to
+    /// every launched provider; host-global layers only.
+    pub worktree_isolation: Option<bool>,
+    /// Keep completed child worktrees for host apply instead of pruning them.
+    /// Host-global layers only.
+    pub keep_worktrees: Option<bool>,
     /// Per-connection prompt concurrency. Valid range: 1 through 32.
     pub max_concurrent_prompts: Option<usize>,
     /// Agent modes that never receive trusted-workspace write auto-approval.
@@ -310,9 +316,7 @@ pub(crate) struct WorkspaceMemoryToml {
 pub(crate) struct RubberDuckToml {
     /// `off`, `manual`, or `automatic`.
     pub mode: Option<String>,
-    /// Explicit ee-owned model registry id. Mutually exclusive with external_agent_id.
-    pub internal_model_id: Option<String>,
-    /// Explicit configured ACP agent id. Mutually exclusive with internal_model_id.
+    /// Explicit configured ACP agent id that runs the EE-level critique.
     pub external_agent_id: Option<String>,
     pub max_calls: Option<usize>,
     pub max_context_bytes: Option<usize>,
@@ -549,6 +553,48 @@ pub(crate) struct AgentServerToml {
     /// list forwards none. The built-in `ee` proxy is always attached and is
     /// not governed by this list.
     pub mcp_servers: Option<Vec<String>>,
+    /// Provider model id override. Passed to built-in providers through the
+    /// canonical `EE_AGENT_MODEL` contract; provider-prefixed variables are
+    /// deprecated for host-launched agents.
+    pub model: Option<String>,
+    /// Provider endpoint override. Must be an absolute `http(s)` URL without
+    /// embedded credentials. Providers whose endpoints are catalog-derived
+    /// (OpenCode) reject it at startup.
+    pub base_url: Option<String>,
+    /// `/compact` strategy: `local` (default), `native`, or `auto`.
+    pub compaction_mode: Option<AgentCompactionModeToml>,
+    /// Whole-exchange timeout in milliseconds.
+    pub timeout_ms: Option<u64>,
+    /// Budget until response headers arrive, in milliseconds.
+    pub headers_timeout_ms: Option<u64>,
+    /// Idle budget between streamed chunks, in milliseconds.
+    pub chunk_timeout_ms: Option<u64>,
+    /// Maximum transient retries per model call.
+    pub retry_max_attempts: Option<u32>,
+    /// Initial retry backoff in milliseconds.
+    pub retry_base_delay_ms: Option<u64>,
+    /// Retry backoff cap in milliseconds.
+    pub retry_max_delay_ms: Option<u64>,
+}
+
+/// Typed `/compact` strategy for a provider server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AgentCompactionModeToml {
+    Local,
+    Native,
+    Auto,
+}
+
+impl AgentCompactionModeToml {
+    /// Stable lowercase config label.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Native => "native",
+            Self::Auto => "auto",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]

@@ -268,9 +268,7 @@ impl App {
 
     pub(super) fn external_rubber_duck_available(&self) -> bool {
         let settings = &self.config.agents.rubber_duck;
-        if settings.mode == crate::config::RubberDuckModeSetting::Off
-            || settings.internal_model_id.is_some()
-        {
+        if settings.mode == crate::config::RubberDuckModeSetting::Off {
             return false;
         }
         let Some(agent_id) = settings.external_agent_id.as_deref() else {
@@ -326,6 +324,12 @@ impl App {
                 &mut launches,
                 &servers,
                 &self.config.agents.approval,
+            );
+            crate::agent_launch::apply_provider_runtime_settings(
+                &mut launches,
+                &servers,
+                self.config.agents.worktree_isolation,
+                self.config.agents.keep_worktrees,
             );
             launches
         };

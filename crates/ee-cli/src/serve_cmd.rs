@@ -209,6 +209,12 @@ pub(crate) fn build_host_inputs(
         &settings.agents.servers,
         &settings.agents.approval,
     );
+    crate::agent_launch::apply_provider_runtime_settings(
+        &mut launches,
+        &settings.agents.servers,
+        settings.agents.worktree_isolation,
+        settings.agents.keep_worktrees,
+    );
     for (id, message) in &launches.failures {
         eprintln!("ee: warning: agent `{id}` launch aborted: {message}");
     }

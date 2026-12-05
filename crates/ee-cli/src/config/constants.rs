@@ -141,10 +141,10 @@ pub(super) const CONFIG_TEMPLATE: &str = r#"# ee configuration
 # # [agents.servers.local]
 # # protocol = "auto"
 #
-# # Optional rubber duck. Select at most one backend.
+# # Optional EE-level rubber duck critic. It runs as one configured external
+# # agent server; a provider's own built-in critic is configured separately.
 # # [agents.rubber_duck]
 # # mode = "manual" # "off", "manual", or "automatic"
-# # internal_model_id = "rubber_duck" # ee-owned agent model registry id
 # # external_agent_id = "critic-agent" # configured [agents.servers] id
 # # max_calls = 2
 # # max_context_bytes = 65536

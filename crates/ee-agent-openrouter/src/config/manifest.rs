@@ -84,7 +84,7 @@ pub fn setup_manifest() -> SetupManifest {
             model,
             input(
                 "model_family",
-                "Model family",
+                "Model family override (blank auto-derives from the committed catalog)",
                 None,
                 false,
                 MODEL_SECTION,
@@ -93,7 +93,7 @@ pub fn setup_manifest() -> SetupManifest {
             rubber_duck_model,
             input(
                 "rubber_duck_model_family",
-                "Built-in critic model family (required with a built-in critic)",
+                "Built-in critic family override (blank auto-derives from the catalog)",
                 None,
                 false,
                 BEHAVIOR_SECTION,

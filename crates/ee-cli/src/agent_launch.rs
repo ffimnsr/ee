@@ -290,6 +290,42 @@ pub(crate) fn apply_approval_classifier_settings(
     }
 }
 
+/// Applies typed `[agents.servers.<id>]` runtime settings and the host-global
+/// worktree policy to resolved launches.
+///
+/// The typed values reach built-in providers through the canonical
+/// `EE_AGENT_*` contract and override any provider-prefixed env left by an
+/// older setup. Only explicitly configured values are written, so an unset
+/// knob keeps the provider default or its legacy fallback.
+pub(crate) fn apply_provider_runtime_settings(
+    resolved: &mut ResolvedAgentLaunches,
+    servers: &BTreeMap<String, AgentServerSettings>,
+    worktree_isolation: Option<bool>,
+    keep_worktrees: Option<bool>,
+) {
+    for (id, process) in &mut resolved.agents {
+        if let Some(server) = servers.get(id) {
+            server.runtime.apply_to_env(&mut process.env);
+        }
+        if let Some(enabled) = worktree_isolation {
+            process.env.insert(
+                String::from(ee_agent_protocol::provider_runtime::WORKTREE_ISOLATION_ENV),
+                bool_env(enabled),
+            );
+        }
+        if let Some(keep) = keep_worktrees {
+            process.env.insert(
+                String::from(ee_agent_protocol::provider_runtime::KEEP_WORKTREES_ENV),
+                bool_env(keep),
+            );
+        }
+    }
+}
+
+fn bool_env(value: bool) -> String {
+    if value { String::from("1") } else { String::from("0") }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::config::ConfigLayerKind;
@@ -306,7 +342,53 @@ mod tests {
             cwd: None,
             protocol: crate::config::AgentProtocol::V1,
             mcp_servers: None,
+            runtime: ee_agent_protocol::RuntimeOverrides::default(),
         }
+    }
+
+    #[test]
+    fn typed_runtime_settings_and_worktree_policy_reach_the_child_env() {
+        let runtime = ee_agent_protocol::RuntimeOverrides {
+            model: Some(String::from("gpt-test")),
+            compaction_mode: Some(String::from("auto")),
+            retry_max_attempts: Some(2),
+            ..Default::default()
+        };
+        let servers = BTreeMap::from([(
+            String::from("provider"),
+            AgentServerSettings { runtime, ..server(BTreeMap::new()) },
+        )]);
+        let mut resolved = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            true,
+            None,
+            WorkspaceRefPolicy::Deny,
+            &AgentSandboxResolution::Disabled,
+        );
+        apply_provider_runtime_settings(&mut resolved, &servers, Some(true), Some(false));
+
+        let env = &resolved.agents.get("provider").expect("resolved launch").env;
+        assert_eq!(
+            env.get(ee_agent_protocol::provider_runtime::MODEL_ENV),
+            Some(&String::from("gpt-test"))
+        );
+        assert_eq!(
+            env.get(ee_agent_protocol::provider_runtime::COMPACTION_MODE_ENV),
+            Some(&String::from("auto"))
+        );
+        assert_eq!(
+            env.get(ee_agent_protocol::provider_runtime::RETRY_MAX_ATTEMPTS_ENV),
+            Some(&String::from("2"))
+        );
+        assert_eq!(
+            env.get(ee_agent_protocol::provider_runtime::WORKTREE_ISOLATION_ENV),
+            Some(&String::from("1"))
+        );
+        assert_eq!(
+            env.get(ee_agent_protocol::provider_runtime::KEEP_WORKTREES_ENV),
+            Some(&String::from("0"))
+        );
     }
 
     #[test]

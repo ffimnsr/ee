@@ -31,8 +31,6 @@ pub const DEFAULT_RESPONSES_URL: &str = "https://openrouter.ai/api/v1/responses"
 pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash-0731";
 /// Default system prompt sent with each session history.
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are an agent running inside ee editor. Answer concisely and help with software engineering tasks. Use available tools for workspace file reads; never print tool-call syntax as prose.";
-/// Default minimum stored messages before `/compact` triggers a model summary.
-pub const DEFAULT_COMPACT_MIN_MESSAGES: usize = 16;
 /// Default stored messages kept verbatim at the tail after `/compact`.
 pub const DEFAULT_COMPACT_RETAINED_TAIL: usize = 8;
 /// Default maximum serialized bytes of history included in one compaction
@@ -69,18 +67,87 @@ fn parse_positive_u64(value: &str) -> Result<u64, String> {
     Ok(value)
 }
 
-/// Builds the per-phase HTTP budgets from the parsed arguments.
+/// Builds the per-phase HTTP budgets from explicit arguments, typed runtime
+/// settings, and the historical `OPENROUTER_TIMEOUT_*` variables.
 ///
 /// The historical `--timeout-ms` / `OPENROUTER_TIMEOUT_MS` value is the
 /// whole-exchange budget; the header and chunk budgets fall back to the shared
 /// reference defaults when unset.
-fn timeouts_from_args(args: &Args) -> Timeouts {
+fn timeouts_from_args<F>(
+    args: &Args,
+    runtime: &ee_agent_protocol::RuntimeOverrides,
+    lookup: &F,
+) -> Result<Timeouts, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
     let defaults = Timeouts::new();
-    let total = args.timeout_total_ms.or(args.timeout_ms);
-    Timeouts {
-        total: total.map(Duration::from_millis),
-        headers: args.timeout_headers_ms.map_or(defaults.headers, Duration::from_millis),
-        chunk: args.timeout_chunk_ms.map_or(defaults.chunk, Duration::from_millis),
+    let total = args
+        .timeout_total_ms
+        .or(args.timeout_ms)
+        .or(runtime.timeout_ms)
+        .or(env_option(lookup, "OPENROUTER_TIMEOUT_TOTAL_MS", parse_positive_u64)?)
+        .or(env_option(lookup, "OPENROUTER_TIMEOUT_MS", parse_positive_u64)?);
+    let headers = args
+        .timeout_headers_ms
+        .or(runtime.headers_timeout_ms)
+        .or(env_option(lookup, "OPENROUTER_TIMEOUT_HEADERS_MS", parse_positive_u64)?)
+        .map_or(defaults.headers, Duration::from_millis);
+    let chunk = args
+        .timeout_chunk_ms
+        .or(runtime.chunk_timeout_ms)
+        .or(env_option(lookup, "OPENROUTER_TIMEOUT_CHUNK_MS", parse_positive_u64)?)
+        .map_or(defaults.chunk, Duration::from_millis);
+    Ok(Timeouts { total: total.map(Duration::from_millis), headers, chunk })
+}
+
+/// Parses one environment or `.env` value with a bounded diagnostic.
+fn env_option<T, F>(
+    lookup: &F,
+    variable: &'static str,
+    parse: impl Fn(&str) -> Result<T, String>,
+) -> Result<Option<T>, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    match lookup(variable).filter(|value| !value.trim().is_empty()) {
+        Some(raw) => parse(raw.trim()).map(Some).map_err(|detail| ConfigError::InvalidOption {
+            variable: String::from(variable),
+            detail,
+        }),
+        None => Ok(None),
+    }
+}
+
+fn resolved_usize<F>(
+    explicit: Option<usize>,
+    lookup: &F,
+    variable: &'static str,
+    default: usize,
+) -> Result<usize, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    Ok(explicit.or(env_option(lookup, variable, parse_usize_value)?).unwrap_or(default))
+}
+
+fn parse_u32_value(raw: &str) -> Result<u32, String> {
+    raw.parse::<u32>().map_err(|_| String::from("must be a non-negative integer"))
+}
+
+fn parse_u64_value(raw: &str) -> Result<u64, String> {
+    raw.parse::<u64>().map_err(|_| String::from("must be a non-negative integer"))
+}
+
+fn parse_usize_value(raw: &str) -> Result<usize, String> {
+    raw.parse::<usize>().map_err(|_| String::from("must be a non-negative integer"))
+}
+
+fn parse_bool_value(raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(String::from("must be a boolean (true/false, 1/0, yes/no, on/off)")),
     }
 }
 
@@ -179,175 +246,138 @@ pub struct Args {
     /// Emit machine-readable JSON for `--list-models`.
     #[arg(long, requires = "list_models")]
     pub json: bool,
+    /// Resolve and print the exact route for the selected model, then exit.
+    #[arg(long, conflicts_with_all = ["print_catalog", "ee_config", "discover_models"])]
+    pub print_route: bool,
+    /// Print every documented OpenRouter catalog entry, then exit.
+    #[arg(long, conflicts_with = "ee_config")]
+    pub print_catalog: bool,
+    /// Fetch provider model metadata (one network call) and print it as
+    /// display-only JSON; live metadata never changes routing.
+    #[arg(long, conflicts_with = "ee_config")]
+    pub discover_models: bool,
+    /// Query the OpenRouter key/credit endpoint, then exit. No other path
+    /// performs this network call.
+    #[arg(
+        long,
+        conflicts_with_all = ["print_route", "print_catalog", "list_models", "discover_models"]
+    )]
+    pub usage: bool,
     /// OpenRouter model id, e.g. deepseek/deepseek-v4-flash-0731.
-    #[arg(long, env = "OPENROUTER_MODEL")]
+    #[arg(long)]
     model: Option<String>,
     /// Declared root model family; required for trustworthy critic contrast.
-    #[arg(long, env = "OPENROUTER_MODEL_FAMILY")]
+    #[arg(long)]
     model_family: Option<String>,
     /// Optional independent rubber-duck critic model id.
-    #[arg(long, env = "OPENROUTER_RUBBER_DUCK_MODEL")]
+    #[arg(long)]
     rubber_duck_model: Option<String>,
     /// Declared critic family; required with `--rubber-duck-model`.
-    #[arg(long, env = "OPENROUTER_RUBBER_DUCK_MODEL_FAMILY")]
+    #[arg(long)]
     rubber_duck_model_family: Option<String>,
     /// Rubber-duck execution mode.
-    #[arg(
-        long,
-        env = "OPENROUTER_RUBBER_DUCK_MODE",
-        default_value = "manual",
-        value_parser = parse_rubber_duck_mode,
-    )]
-    rubber_duck_mode: RubberDuckMode,
+    #[arg(long, value_parser = parse_rubber_duck_mode)]
+    rubber_duck_mode: Option<RubberDuckMode>,
     /// Maximum critic calls retained per session.
-    #[arg(
-        long,
-        env = "OPENROUTER_RUBBER_DUCK_MAX_CALLS",
-        default_value_t = DEFAULT_RUBBER_DUCK_MAX_CALLS,
-        value_parser = parse_rubber_duck_max_calls,
-    )]
-    rubber_duck_max_calls: usize,
+    #[arg(long, value_parser = parse_rubber_duck_max_calls)]
+    rubber_duck_max_calls: Option<usize>,
     /// Maximum bounded context bytes sent to critic.
-    #[arg(
-        long,
-        env = "OPENROUTER_RUBBER_DUCK_CONTEXT_BYTES",
-        default_value_t = DEFAULT_RUBBER_DUCK_CONTEXT_BYTES,
-        value_parser = parse_rubber_duck_context_bytes,
-    )]
-    rubber_duck_context_bytes: usize,
+    #[arg(long, value_parser = parse_rubber_duck_context_bytes)]
+    rubber_duck_context_bytes: Option<usize>,
     /// Maximum critic output bytes accepted for verification.
-    #[arg(
-        long,
-        env = "OPENROUTER_RUBBER_DUCK_OUTPUT_BYTES",
-        default_value_t = DEFAULT_RUBBER_DUCK_OUTPUT_BYTES,
-        value_parser = parse_rubber_duck_output_bytes,
-    )]
-    rubber_duck_output_bytes: usize,
+    #[arg(long, value_parser = parse_rubber_duck_output_bytes)]
+    rubber_duck_output_bytes: Option<usize>,
     /// Per-critique timeout in milliseconds.
-    #[arg(
-        long,
-        env = "OPENROUTER_RUBBER_DUCK_TIMEOUT_MS",
-        default_value_t = u64::try_from(DEFAULT_RUBBER_DUCK_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
-        value_parser = parse_rubber_duck_timeout_ms,
-    )]
-    rubber_duck_timeout_ms: u64,
+    #[arg(long, value_parser = parse_rubber_duck_timeout_ms)]
+    rubber_duck_timeout_ms: Option<u64>,
     /// Chat completions endpoint.
-    #[arg(long, env = "OPENROUTER_API_URL")]
+    #[arg(long)]
     api_url: Option<String>,
     /// Protocol route: `chat` (default) or `responses`.
-    #[arg(
-        long,
-        env = "OPENROUTER_API_KIND",
-        default_value = "chat",
-        value_parser = OpenRouterApiKind::parse,
-    )]
-    api_kind: OpenRouterApiKind,
+    #[arg(long, value_parser = OpenRouterApiKind::parse)]
+    api_kind: Option<OpenRouterApiKind>,
     /// Responses endpoint used when `--api-kind responses`.
-    #[arg(long, env = "OPENROUTER_RESPONSES_URL")]
+    #[arg(long)]
     responses_url: Option<String>,
     /// Optional HTTP-Referer value recommended by OpenRouter.
-    #[arg(long, env = "OPENROUTER_SITE_URL")]
+    #[arg(long)]
     site_url: Option<String>,
     /// Optional X-Title value recommended by OpenRouter.
-    #[arg(long, env = "OPENROUTER_APP_TITLE", default_value = "ee")]
-    app_title: String,
+    #[arg(long)]
+    app_title: Option<String>,
     /// Whole-exchange timeout in milliseconds (historical alias; unset is
     /// unbounded and the per-phase budgets apply).
-    #[arg(long, env = "OPENROUTER_TIMEOUT_MS", hide = true)]
+    #[arg(long, hide = true)]
     timeout_ms: Option<u64>,
     /// Whole-exchange timeout in milliseconds (unset = unbounded).
-    #[arg(long, env = "OPENROUTER_TIMEOUT_TOTAL_MS")]
+    #[arg(long)]
     timeout_total_ms: Option<u64>,
     /// Budget until response headers arrive, in milliseconds.
-    #[arg(long, env = "OPENROUTER_TIMEOUT_HEADERS_MS")]
+    #[arg(long)]
     timeout_headers_ms: Option<u64>,
     /// Idle budget between streamed chunks, in milliseconds.
-    #[arg(long, env = "OPENROUTER_TIMEOUT_CHUNK_MS")]
+    #[arg(long)]
     timeout_chunk_ms: Option<u64>,
     /// Emit provider session-affinity headers (`OPENROUTER_SESSION_HEADERS`).
-    #[arg(long, env = "OPENROUTER_SESSION_HEADERS", default_value_t = true, action = ArgAction::Set)]
-    session_headers: bool,
+    #[arg(long, action = ArgAction::Set)]
+    session_headers: Option<bool>,
     /// Optional OpenRouter reasoning effort (`none`, `minimal`, `low`, `medium`,
     /// `high`, `xhigh`, or `max`; the selected model's catalog row decides which
     /// values reach the request).
-    #[arg(long, env = "OPENROUTER_REASONING_EFFORT")]
+    #[arg(long)]
     reasoning_effort: Option<String>,
     /// System prompt sent with each session history.
-    #[arg(long, env = "OPENROUTER_SYSTEM_PROMPT", default_value = DEFAULT_SYSTEM_PROMPT)]
-    system_prompt: String,
-    /// Minimum stored messages before `/compact` triggers a model summary.
-    #[arg(long, env = "OPENROUTER_COMPACT_MIN_MESSAGES", default_value_t = DEFAULT_COMPACT_MIN_MESSAGES)]
-    compact_min_messages: usize,
+    #[arg(long)]
+    system_prompt: Option<String>,
     /// Stored messages kept verbatim at the tail after `/compact`.
-    #[arg(long, env = "OPENROUTER_COMPACT_RETAINED_TAIL", default_value_t = DEFAULT_COMPACT_RETAINED_TAIL)]
-    compact_retained_tail: usize,
+    #[arg(long)]
+    compact_retained_tail: Option<usize>,
     /// Maximum serialized bytes of history included in one compaction request.
-    #[arg(long, env = "OPENROUTER_COMPACT_MAX_INPUT_BYTES", default_value_t = DEFAULT_COMPACT_MAX_INPUT_BYTES)]
-    compact_max_input_bytes: usize,
+    #[arg(long)]
+    compact_max_input_bytes: Option<usize>,
     /// Model context-window size in tokens (reported as `usage_update.size`).
     /// Blank uses the catalog limit, then the default.
-    #[arg(long, env = "OPENROUTER_CONTEXT_WINDOW", value_parser = parse_positive_u64)]
+    #[arg(long, value_parser = parse_positive_u64)]
     context_window: Option<u64>,
     /// Percentage of the context window that triggers automatic compaction after
     /// a reported near-limit request. Zero disables automatic compaction.
-    #[arg(
-        long,
-        env = "OPENROUTER_AUTO_COMPACT_THRESHOLD_PERCENT",
-        default_value_t = DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
-        value_parser = parse_percentage,
-    )]
-    auto_compact_threshold_percent: u8,
+    #[arg(long, value_parser = parse_percentage)]
+    auto_compact_threshold_percent: Option<u8>,
     /// Maximum model–tool iterations and model calls per orchestrated turn.
     /// Omit for unlimited.
-    #[arg(long, env = "OPENROUTER_MAX_ITERATIONS", value_parser = parse_positive_usize)]
+    #[arg(long, value_parser = parse_positive_usize)]
     max_iterations: Option<usize>,
-    /// Run in orchestrated mode: ee-agent-orchestrator owns the model–tool
-    /// loop and OpenRouter acts as the model adapter instead of the simple
-    /// provider mode. Default after parity; opt out for fallback diagnostics.
-    #[arg(
-        long,
-        env = "OPENROUTER_ORCHESTRATED",
-        default_value_t = true,
-        action = ArgAction::Set,
-        value_parser = BoolishValueParser::new(),
-        num_args = 0..=1,
-        require_equals = true,
-        default_missing_value = "true",
-    )]
-    orchestrated: bool,
     /// Maximum transient/429 retries per model call before failing the turn.
-    #[arg(long, env = "OPENROUTER_RETRY_MAX_ATTEMPTS", default_value_t = DEFAULT_RETRY_MAX_ATTEMPTS)]
-    retry_max_attempts: u32,
+    #[arg(long)]
+    retry_max_attempts: Option<u32>,
     /// Initial retry backoff in milliseconds (doubles per attempt, capped).
-    #[arg(long, env = "OPENROUTER_RETRY_BASE_DELAY_MS", default_value_t = DEFAULT_RETRY_BASE_DELAY_MS)]
-    retry_base_delay_ms: u64,
+    #[arg(long)]
+    retry_base_delay_ms: Option<u64>,
     /// Retry backoff cap in milliseconds (and cap for server Retry-After hints).
-    #[arg(long, env = "OPENROUTER_RETRY_MAX_DELAY_MS", default_value_t = DEFAULT_RETRY_MAX_DELAY_MS)]
-    retry_max_delay_ms: u64,
+    #[arg(long)]
+    retry_max_delay_ms: Option<u64>,
     /// Directory for durable turn checkpoints (recovery); unset keeps
     /// checkpoints in memory only.
-    #[arg(long, env = "EE_CHECKPOINT_DIR")]
+    #[arg(long)]
     checkpoint_dir: Option<PathBuf>,
     /// Explicit durable session-log root. Records and content-addressed
     /// message bodies are written under `<dir>/session-log`.
-    #[arg(long, env = "EE_SESSION_LOG_DIR")]
+    #[arg(long)]
     session_log_dir: Option<PathBuf>,
     /// Durable session log under `<session-state-dir>/session-log`. Enabled by
     /// default; set `EE_SESSION_LOG_DURABLE=false` or
     /// `EE_SESSION_LOG_DISABLE=1` to opt out.
     #[arg(
         long,
-        env = "EE_SESSION_LOG_DURABLE",
-        default_value_t = true,
         action = ArgAction::Set,
         value_parser = BoolishValueParser::new(),
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = "true",
     )]
-    session_log_durable: bool,
+    session_log_durable: Option<bool>,
     /// `/compact` strategy: `local` (default), `native`, or `auto`.
-    #[arg(long, env = COMPACTION_MODE_ENV)]
+    #[arg(long)]
     compaction_mode: Option<String>,
 }
 
@@ -383,11 +413,6 @@ pub struct Config {
     pub system_prompt: String,
     /// Optional reasoning effort passed as `reasoning.effort`.
     pub reasoning_effort: Option<String>,
-    /// Whether to run through the orchestrator (model–tool loop owned by
-    /// ee-agent-orchestrator) instead of the simple provider mode.
-    pub orchestrated: bool,
-    /// Minimum stored messages before `/compact` triggers a model summary.
-    pub compact_min_messages: usize,
     /// Stored messages kept verbatim at the tail after `/compact`.
     pub compact_retained_tail: usize,
     /// Maximum serialized bytes of history included in one compaction
@@ -439,7 +464,6 @@ impl std::fmt::Debug for Config {
             .field("site_url", &self.site_url)
             .field("app_title", &self.app_title)
             .field("timeouts", &self.timeouts)
-            .field("orchestrated", &self.orchestrated)
             .field("compaction_mode", &self.compaction_mode)
             .field("file_headers", &self.file.headers.len())
             .field("file_body", &self.file.body.is_some())
@@ -482,10 +506,19 @@ impl Config {
         dotenv: &BTreeMap<String, String>,
         file: crate::config_file::FileConfig,
     ) -> Result<Self, ConfigError> {
+        let lookup = |name: &str| Self::env_or_dotenv(name, dotenv);
+        // Typed `[agents.servers.<id>]` settings arrive through the canonical
+        // `EE_AGENT_*` variables and win over the historical provider-prefixed
+        // variables. Explicit CLI flags remain the standalone override.
+        let runtime =
+            ee_agent_protocol::RuntimeOverrides::from_lookup(&lookup).map_err(|detail| {
+                ConfigError::InvalidOption { variable: String::from("EE_AGENT_*"), detail }
+            })?;
         let selected = args
             .model
             .clone()
-            .or_else(|| Self::env_or_dotenv("OPENROUTER_MODEL", dotenv))
+            .or(runtime.model.clone())
+            .or_else(|| lookup("OPENROUTER_MODEL"))
             .filter(|value| !value.trim().is_empty())
             .or_else(|| file.default_model.clone())
             .unwrap_or_else(|| default_model_for(&file));
@@ -507,10 +540,15 @@ impl Config {
             }
             _ => selected,
         };
-        let api_kind = args.api_kind;
+        let api_kind = args
+            .api_kind
+            .or(env_option(&lookup, "OPENROUTER_API_KIND", OpenRouterApiKind::parse)?)
+            .unwrap_or_default();
         let compaction_mode = match args
             .compaction_mode
             .clone()
+            .or(runtime.compaction_mode.clone())
+            .or_else(|| lookup(COMPACTION_MODE_ENV))
             .or_else(|| file.compaction_mode.clone())
             .filter(|value| !value.trim().is_empty())
         {
@@ -535,11 +573,12 @@ impl Config {
                 },
             });
         }
-        let timeouts = timeouts_from_args(&args);
+        let timeouts = timeouts_from_args(&args, &runtime, &lookup)?;
         let catalog_limits =
             crate::catalog::find(base_model_id(&model)).and_then(|entry| entry.limits);
         let context_window = args
             .context_window
+            .or(env_option(&lookup, "OPENROUTER_CONTEXT_WINDOW", parse_positive_u64)?)
             .or_else(|| catalog_limits.map(|limits| limits.context))
             .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS);
         // A disabled small model never becomes the critic: skip it here so the
@@ -548,82 +587,185 @@ impl Config {
         let small_model = args
             .rubber_duck_model
             .clone()
+            .or_else(|| lookup("OPENROUTER_RUBBER_DUCK_MODEL"))
             .or_else(|| file.small_model.clone())
             .filter(|id| !file.resolve(base_model_id(id)).disabled);
         let has_small_model = small_model.is_some();
+        // Catalog rows carry the family identity, so setup and ad-hoc config no
+        // longer have to hand-type `OPENROUTER_MODEL_FAMILY`; an explicit
+        // value still wins.
+        let model_family =
+            args.model_family.or_else(|| lookup("OPENROUTER_MODEL_FAMILY")).or_else(|| {
+                crate::catalog::find(base_model_id(&model)).map(|entry| entry.family.to_string())
+            });
+        let rubber_duck_model_family = args
+            .rubber_duck_model_family
+            .or_else(|| lookup("OPENROUTER_RUBBER_DUCK_MODEL_FAMILY"))
+            .or_else(|| {
+                small_model.as_deref().and_then(|id| {
+                    crate::catalog::find(base_model_id(id)).map(|entry| entry.family.to_string())
+                })
+            });
         let resolved = file.resolve(base_model_id(&model));
         Ok(Self {
             model,
-            model_family: args.model_family,
+            model_family,
             rubber_duck: RubberDuckConfig {
-                mode: args.rubber_duck_mode,
+                mode: args
+                    .rubber_duck_mode
+                    .or(env_option(&lookup, "OPENROUTER_RUBBER_DUCK_MODE", parse_rubber_duck_mode)?)
+                    .unwrap_or(RubberDuckMode::Manual),
                 backend: has_small_model.then(|| RubberDuckBackend::InternalModel {
                     model_id: ee_agent_orchestrator::RUBBER_DUCK_ROLE.to_string(),
                 }),
 
-                max_calls: args.rubber_duck_max_calls,
+                max_calls: args
+                    .rubber_duck_max_calls
+                    .or(env_option(
+                        &lookup,
+                        "OPENROUTER_RUBBER_DUCK_MAX_CALLS",
+                        parse_rubber_duck_max_calls,
+                    )?)
+                    .unwrap_or(DEFAULT_RUBBER_DUCK_MAX_CALLS),
 
-                max_context_bytes: args.rubber_duck_context_bytes,
+                max_context_bytes: args
+                    .rubber_duck_context_bytes
+                    .or(env_option(
+                        &lookup,
+                        "OPENROUTER_RUBBER_DUCK_CONTEXT_BYTES",
+                        parse_rubber_duck_context_bytes,
+                    )?)
+                    .unwrap_or(DEFAULT_RUBBER_DUCK_CONTEXT_BYTES),
 
-                max_output_bytes: args.rubber_duck_output_bytes,
+                max_output_bytes: args
+                    .rubber_duck_output_bytes
+                    .or(env_option(
+                        &lookup,
+                        "OPENROUTER_RUBBER_DUCK_OUTPUT_BYTES",
+                        parse_rubber_duck_output_bytes,
+                    )?)
+                    .unwrap_or(DEFAULT_RUBBER_DUCK_OUTPUT_BYTES),
 
-                timeout: Duration::from_millis(args.rubber_duck_timeout_ms),
+                timeout: Duration::from_millis(
+                    args.rubber_duck_timeout_ms
+                        .or(env_option(
+                            &lookup,
+                            "OPENROUTER_RUBBER_DUCK_TIMEOUT_MS",
+                            parse_rubber_duck_timeout_ms,
+                        )?)
+                        .unwrap_or_else(|| {
+                            u64::try_from(DEFAULT_RUBBER_DUCK_TIMEOUT.as_millis())
+                                .unwrap_or(u64::MAX)
+                        }),
+                ),
             },
 
             rubber_duck_model: small_model,
 
-            rubber_duck_model_family: args.rubber_duck_model_family,
+            rubber_duck_model_family,
 
             api_url: args
                 .api_url
+                .or(runtime.base_url)
+                .or_else(|| lookup("OPENROUTER_API_URL"))
                 .or_else(|| file.base_url.clone())
                 .unwrap_or_else(|| String::from(DEFAULT_API_URL)),
             api_kind,
 
             responses_url: args
                 .responses_url
+                .or_else(|| lookup("OPENROUTER_RESPONSES_URL"))
                 .or_else(|| file.responses_url.clone())
                 .unwrap_or_else(|| String::from(DEFAULT_RESPONSES_URL)),
 
-            api_key: Self::env_or_dotenv("OPENROUTER_API_KEY", dotenv),
+            api_key: lookup("OPENROUTER_API_KEY"),
 
-            site_url: args.site_url.or_else(|| Self::env_or_dotenv("OPENROUTER_SITE_URL", dotenv)),
+            site_url: args.site_url.or_else(|| lookup("OPENROUTER_SITE_URL")),
 
-            app_title: args.app_title,
+            app_title: args
+                .app_title
+                .or_else(|| lookup("OPENROUTER_APP_TITLE"))
+                .unwrap_or_else(|| String::from("ee")),
 
             timeouts,
 
-            system_prompt: args.system_prompt,
+            system_prompt: args
+                .system_prompt
+                .or_else(|| lookup("OPENROUTER_SYSTEM_PROMPT"))
+                .unwrap_or_else(|| String::from(DEFAULT_SYSTEM_PROMPT)),
 
-            reasoning_effort: args.reasoning_effort,
+            reasoning_effort: args
+                .reasoning_effort
+                .or_else(|| lookup("OPENROUTER_REASONING_EFFORT")),
 
-            orchestrated: args.orchestrated,
+            compact_retained_tail: resolved_usize(
+                args.compact_retained_tail,
+                &lookup,
+                "OPENROUTER_COMPACT_RETAINED_TAIL",
+                DEFAULT_COMPACT_RETAINED_TAIL,
+            )?,
 
-            compact_min_messages: args.compact_min_messages,
-
-            compact_retained_tail: args.compact_retained_tail,
-
-            compact_max_input_bytes: args.compact_max_input_bytes,
+            compact_max_input_bytes: resolved_usize(
+                args.compact_max_input_bytes,
+                &lookup,
+                "OPENROUTER_COMPACT_MAX_INPUT_BYTES",
+                DEFAULT_COMPACT_MAX_INPUT_BYTES,
+            )?,
 
             context_window,
 
-            auto_compact_threshold_percent: args.auto_compact_threshold_percent,
+            auto_compact_threshold_percent: args
+                .auto_compact_threshold_percent
+                .or(env_option(
+                    &lookup,
+                    "OPENROUTER_AUTO_COMPACT_THRESHOLD_PERCENT",
+                    parse_percentage,
+                )?)
+                .unwrap_or(DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT),
 
-            max_iterations: args.max_iterations,
+            max_iterations: args.max_iterations.or(env_option(
+                &lookup,
+                "OPENROUTER_MAX_ITERATIONS",
+                parse_positive_usize,
+            )?),
 
-            retry_max_attempts: args.retry_max_attempts,
+            retry_max_attempts: args
+                .retry_max_attempts
+                .or(runtime.retry_max_attempts)
+                .or(env_option(&lookup, "OPENROUTER_RETRY_MAX_ATTEMPTS", parse_u32_value)?)
+                .unwrap_or(DEFAULT_RETRY_MAX_ATTEMPTS),
 
-            retry_base_delay: Duration::from_millis(args.retry_base_delay_ms),
+            retry_base_delay: Duration::from_millis(
+                args.retry_base_delay_ms
+                    .or(runtime.retry_base_delay_ms)
+                    .or(env_option(&lookup, "OPENROUTER_RETRY_BASE_DELAY_MS", parse_u64_value)?)
+                    .unwrap_or(DEFAULT_RETRY_BASE_DELAY_MS),
+            ),
 
-            retry_max_delay: Duration::from_millis(args.retry_max_delay_ms),
+            retry_max_delay: Duration::from_millis(
+                args.retry_max_delay_ms
+                    .or(runtime.retry_max_delay_ms)
+                    .or(env_option(&lookup, "OPENROUTER_RETRY_MAX_DELAY_MS", parse_u64_value)?)
+                    .unwrap_or(DEFAULT_RETRY_MAX_DELAY_MS),
+            ),
 
-            checkpoint_dir: args.checkpoint_dir,
+            checkpoint_dir: args
+                .checkpoint_dir
+                .or_else(|| lookup("EE_CHECKPOINT_DIR").map(PathBuf::from)),
 
-            session_log_dir: args.session_log_dir,
+            session_log_dir: args
+                .session_log_dir
+                .or_else(|| lookup("EE_SESSION_LOG_DIR").map(PathBuf::from)),
 
-            session_log_durable: args.session_log_durable,
+            session_log_durable: args
+                .session_log_durable
+                .or(env_option(&lookup, "EE_SESSION_LOG_DURABLE", parse_bool_value)?)
+                .unwrap_or(true),
 
-            session_headers: args.session_headers,
+            session_headers: args
+                .session_headers
+                .or(env_option(&lookup, "OPENROUTER_SESSION_HEADERS", parse_bool_value)?)
+                .unwrap_or(true),
 
             compaction_mode,
             file: resolved,
@@ -644,18 +786,6 @@ impl Config {
             return Some(dir.clone());
         }
         self.session_log_durable.then(|| session_state_dir.to_path_buf())
-    }
-
-    /// Returns the reported input-token threshold for automatic compaction.
-    ///
-    /// The threshold leaves room for the compaction summary output. Zero-percent
-    /// configuration disables the feature.
-    #[must_use]
-    pub fn auto_compact_threshold_tokens(&self) -> Option<u64> {
-        ee_agent_orchestrator::compaction_threshold_tokens(
-            self.context_window,
-            self.auto_compact_threshold_percent,
-        )
     }
 
     /// Looks a variable up in the process environment first, then in the
@@ -684,6 +814,34 @@ impl Config {
     pub fn catalog_entry(&self) -> Option<&'static crate::catalog::CatalogModel> {
         crate::catalog::find(self.base_model())
     }
+}
+
+/// Derives the `/models` endpoint from any documented API endpoint.
+pub fn models_url(api_url: &str) -> Result<String, String> {
+    endpoint_sibling(api_url, "/models")
+}
+
+/// Derives the `/key` endpoint from any documented API endpoint.
+pub fn key_url(api_url: &str) -> Result<String, String> {
+    endpoint_sibling(api_url, "/key")
+}
+
+/// Replaces the known API path suffix with `suffix` on the same origin.
+pub fn endpoint_sibling(api_url: &str, suffix: &str) -> Result<String, String> {
+    let parsed = url::Url::parse(api_url)
+        .map_err(|error| format!("invalid provider endpoint {api_url:?}: {error}"))?;
+    let mut path = parsed.path().trim_end_matches('/').to_string();
+    for known in ["/chat/completions", "/responses", "/messages"] {
+        if let Some(stripped) = path.strip_suffix(known) {
+            path = stripped.to_string();
+            break;
+        }
+    }
+    let mut url = parsed;
+    url.set_path(&format!("{path}{suffix}"));
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url.to_string())
 }
 
 /// Strips a trailing `#variant` and trims the model id.

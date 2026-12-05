@@ -13,7 +13,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ee_agent_acp_server::env_or_dotenv;
@@ -193,7 +192,7 @@ pub struct Args {
     #[arg(long, env = SURFACE_ENV)]
     surface: Option<String>,
     /// Exact documented model id for the selected surface.
-    #[arg(long, env = MODEL_ENV)]
+    #[arg(long)]
     model: Option<String>,
     /// Optional critic model id for the rubber-duck second opinion; must be another
     /// documented model on the same surface, from a different vendor.
@@ -213,16 +212,16 @@ pub struct Args {
     ///
     /// Historical alias for the whole-exchange budget; the per-phase budgets are
     /// `OPENCODE_TIMEOUT_HEADERS_MS` and `OPENCODE_TIMEOUT_CHUNK_MS`.
-    #[arg(long, env = "OPENCODE_TIMEOUT_MS", value_parser = parse_positive_u64, hide = true)]
+    #[arg(long, value_parser = parse_positive_u64, hide = true)]
     timeout_ms: Option<u64>,
     /// Whole-exchange timeout in milliseconds (unset = unbounded).
-    #[arg(long, env = "OPENCODE_TIMEOUT_TOTAL_MS", value_parser = parse_positive_u64)]
+    #[arg(long, value_parser = parse_positive_u64)]
     timeout_total_ms: Option<u64>,
     /// Budget until response headers arrive, in milliseconds.
-    #[arg(long, env = "OPENCODE_TIMEOUT_HEADERS_MS", value_parser = parse_positive_u64)]
+    #[arg(long, value_parser = parse_positive_u64)]
     timeout_headers_ms: Option<u64>,
     /// Idle budget between streamed chunks, in milliseconds.
-    #[arg(long, env = "OPENCODE_TIMEOUT_CHUNK_MS", value_parser = parse_positive_u64)]
+    #[arg(long, value_parser = parse_positive_u64)]
     timeout_chunk_ms: Option<u64>,
     /// Emit provider session-affinity headers (`OPENCODE_SESSION_HEADERS`).
     #[arg(long, env = "OPENCODE_SESSION_HEADERS", default_value_t = true, action = clap::ArgAction::Set)]
@@ -240,14 +239,14 @@ pub struct Args {
     #[arg(long, env = "OPENCODE_MAX_OUTPUT_TOKENS", value_parser = parse_positive_u64)]
     max_output_tokens: Option<u64>,
     /// Maximum transient/429 retries per model call.
-    #[arg(long, env = "OPENCODE_RETRY_MAX_ATTEMPTS", default_value_t = DEFAULT_RETRY_MAX_ATTEMPTS)]
-    retry_max_attempts: u32,
+    #[arg(long)]
+    retry_max_attempts: Option<u32>,
     /// Initial retry backoff in milliseconds.
-    #[arg(long, env = "OPENCODE_RETRY_BASE_DELAY_MS", default_value_t = DEFAULT_RETRY_BASE_DELAY_MS)]
-    retry_base_delay_ms: u64,
+    #[arg(long)]
+    retry_base_delay_ms: Option<u64>,
     /// Retry backoff cap in milliseconds.
-    #[arg(long, env = "OPENCODE_RETRY_MAX_DELAY_MS", default_value_t = DEFAULT_RETRY_MAX_DELAY_MS)]
-    retry_max_delay_ms: u64,
+    #[arg(long)]
+    retry_max_delay_ms: Option<u64>,
     /// Durable checkpoint directory for recovery across processes.
     #[arg(long, env = "EE_CHECKPOINT_DIR")]
     checkpoint_dir: Option<PathBuf>,
@@ -270,7 +269,7 @@ pub struct Args {
     )]
     session_log_durable: bool,
     /// `/compact` strategy: `local` (default), `native`, or `auto`.
-    #[arg(long, env = COMPACTION_MODE_ENV)]
+    #[arg(long)]
     compaction_mode: Option<String>,
 }
 
@@ -306,9 +305,9 @@ impl Args {
             max_iterations: None,
             context_window: None,
             max_output_tokens: None,
-            retry_max_attempts: DEFAULT_RETRY_MAX_ATTEMPTS,
-            retry_base_delay_ms: DEFAULT_RETRY_BASE_DELAY_MS,
-            retry_max_delay_ms: DEFAULT_RETRY_MAX_DELAY_MS,
+            retry_max_attempts: None,
+            retry_base_delay_ms: None,
+            retry_max_delay_ms: None,
             checkpoint_dir: None,
             session_log_dir: None,
             session_log_durable: false,
@@ -433,6 +432,15 @@ impl Config {
         dotenv: &BTreeMap<String, String>,
         file: crate::config_file::FileConfig,
     ) -> Result<Self, ConfigError> {
+        // Typed `[agents.servers.<id>]` settings arrive through the canonical
+        // `EE_AGENT_*` variables. They are authoritative for an ee-launched
+        // subprocess; direct CLI flags stay available for standalone runs.
+        let runtime =
+            ee_agent_protocol::RuntimeOverrides::from_lookup(|name| env_or_dotenv(name, dotenv))
+                .map_err(|detail| ConfigError::InvalidRuntimeSetting { detail })?;
+        if runtime.base_url.is_some() {
+            return Err(ConfigError::UnsupportedBaseUrl);
+        }
         let disable_free_models = file.disable_free_models
             || env_or_dotenv(DISABLE_FREE_MODELS_ENV, dotenv).is_some_and(|value| {
                 matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
@@ -449,6 +457,7 @@ impl Config {
         };
         let model = match args
             .model
+            .or(runtime.model.clone())
             .or_else(|| env_or_dotenv(MODEL_ENV, dotenv))
             .filter(|value| !value.trim().is_empty())
             .or_else(|| file.default_model.clone())
@@ -473,6 +482,7 @@ impl Config {
         }
         let compaction_mode = match args
             .compaction_mode
+            .or(runtime.compaction_mode.clone())
             .or_else(|| env_or_dotenv(COMPACTION_MODE_ENV, dotenv))
             .filter(|value| !value.trim().is_empty())
         {
@@ -561,9 +571,9 @@ impl Config {
             system_prompt: args.system_prompt,
             timeouts: options::timeouts_from(
                 |name| env_or_dotenv(name, dotenv),
-                args.timeout_total_ms.or(args.timeout_ms),
-                args.timeout_headers_ms,
-                args.timeout_chunk_ms,
+                args.timeout_total_ms.or(args.timeout_ms).or(runtime.timeout_ms),
+                args.timeout_headers_ms.or(runtime.headers_timeout_ms),
+                args.timeout_chunk_ms.or(runtime.chunk_timeout_ms),
             )?,
             generation: {
                 let generation = options::generation_from(|name| env_or_dotenv(name, dotenv))?;
@@ -592,11 +602,12 @@ impl Config {
                     })
                 })
                 .transpose()?,
-            retry: RetryPolicy::new(
-                args.retry_max_attempts,
-                Duration::from_millis(args.retry_base_delay_ms),
-                Duration::from_millis(args.retry_max_delay_ms),
-            ),
+            retry: options::retry_from(
+                |name| env_or_dotenv(name, dotenv),
+                args.retry_max_attempts.or(runtime.retry_max_attempts),
+                args.retry_base_delay_ms.or(runtime.retry_base_delay_ms),
+                args.retry_max_delay_ms.or(runtime.retry_max_delay_ms),
+            )?,
             checkpoint_dir: args.checkpoint_dir,
             session_log_dir: args.session_log_dir,
             session_log_durable: args.session_log_durable,

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use super::agents_settings::AgentEnvValue;
 use super::discovery::ConfigLayerKind;
-use super::raw::AgentServerToml;
+use super::raw::{AgentCompactionModeToml, AgentServerToml};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentServerSettings {
@@ -26,6 +26,9 @@ pub(crate) struct AgentServerSettings {
     /// configured server; `Some(empty)` forwards none. The built-in `ee`
     /// proxy is always attached and is not governed by this list.
     pub mcp_servers: Option<BTreeSet<String>>,
+    /// Typed provider runtime settings passed to the subprocess through the
+    /// canonical `EE_AGENT_*` environment contract.
+    pub runtime: ee_agent_protocol::RuntimeOverrides,
 }
 
 /// Selected ACP protocol preference for one configured agent.
@@ -95,6 +98,53 @@ pub(super) fn validate_agent_server(id: &str, server: &AgentServerToml) -> Resul
     if let Some(mcp_servers) = &server.mcp_servers {
         super::agent_mcp_allowlist::validate(id, mcp_servers)?;
     }
+    if let Some(model) = &server.model
+        && model.trim().is_empty()
+    {
+        return Err(format!("agents.servers.{id}.model must not be empty"));
+    }
+    if let Some(base_url) = &server.base_url {
+        validate_base_url(id, base_url)?;
+    }
+    for (name, value) in [
+        ("timeout_ms", server.timeout_ms),
+        ("headers_timeout_ms", server.headers_timeout_ms),
+        ("chunk_timeout_ms", server.chunk_timeout_ms),
+    ] {
+        if value == Some(0) {
+            return Err(format!("agents.servers.{id}.{name} must be at least 1"));
+        }
+    }
+    if let (Some(base), Some(max)) = (server.retry_base_delay_ms, server.retry_max_delay_ms)
+        && base > max
+    {
+        return Err(format!(
+            "agents.servers.{id}.retry_base_delay_ms ({base}) must not exceed \
+             retry_max_delay_ms ({max})"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a provider endpoint override: absolute `http(s)` URL without
+/// embedded credentials.
+fn validate_base_url(id: &str, raw: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(raw.trim())
+        .map_err(|error| format!("agents.servers.{id}.base_url is not a URL: {error}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "agents.servers.{id}.base_url must use http or https, got {:?}",
+            parsed.scheme()
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(format!("agents.servers.{id}.base_url must name a host"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!(
+            "agents.servers.{id}.base_url must not embed credentials; use secret:// env values"
+        ));
+    }
     Ok(())
 }
 
@@ -146,5 +196,41 @@ pub(super) fn merge_agent_server(
             None => existing.map_or(AgentProtocol::Auto, |server| server.protocol),
         },
         mcp_servers: super::agent_mcp_allowlist::merge(server, existing),
+        runtime: ee_agent_protocol::RuntimeOverrides {
+            model: merged(&server.model, existing.and_then(|s| s.runtime.model.as_ref())),
+            base_url: merged(&server.base_url, existing.and_then(|s| s.runtime.base_url.as_ref())),
+            compaction_mode: merged(
+                &server.compaction_mode.map(AgentCompactionModeToml::label).map(str::to_owned),
+                existing.and_then(|s| s.runtime.compaction_mode.as_ref()),
+            ),
+            timeout_ms: merged(
+                &server.timeout_ms,
+                existing.and_then(|s| s.runtime.timeout_ms.as_ref()),
+            ),
+            headers_timeout_ms: merged(
+                &server.headers_timeout_ms,
+                existing.and_then(|s| s.runtime.headers_timeout_ms.as_ref()),
+            ),
+            chunk_timeout_ms: merged(
+                &server.chunk_timeout_ms,
+                existing.and_then(|s| s.runtime.chunk_timeout_ms.as_ref()),
+            ),
+            retry_max_attempts: merged(
+                &server.retry_max_attempts,
+                existing.and_then(|s| s.runtime.retry_max_attempts.as_ref()),
+            ),
+            retry_base_delay_ms: merged(
+                &server.retry_base_delay_ms,
+                existing.and_then(|s| s.runtime.retry_base_delay_ms.as_ref()),
+            ),
+            retry_max_delay_ms: merged(
+                &server.retry_max_delay_ms,
+                existing.and_then(|s| s.runtime.retry_max_delay_ms.as_ref()),
+            ),
+        },
     })
+}
+
+fn merged<T: Clone>(patch: &Option<T>, existing: Option<&T>) -> Option<T> {
+    patch.clone().or_else(|| existing.cloned())
 }

@@ -21,6 +21,7 @@ ee-chat-completions.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+url.workspace = true
 
 [dev-dependencies]
 ee-agent-acp-server = { workspace = true, features = ["test-utils"] }

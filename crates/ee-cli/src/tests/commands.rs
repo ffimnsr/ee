@@ -164,7 +164,8 @@ fn discover_log_paths_prefers_logical_cwd_paths_when_overrides_live_in_cwd() {
 fn doctor_report_adds_blank_line_before_log_files() {
     let report = crate::doctor_report(Some(&PathBuf::from("custom.toml")));
 
-    assert!(report.contains("[not found]\n\n  log files\n"));
+    assert!(report.contains("[not found]"));
+    assert!(report.contains("\n\n  log files\n"), "{report}");
 }
 
 #[test]

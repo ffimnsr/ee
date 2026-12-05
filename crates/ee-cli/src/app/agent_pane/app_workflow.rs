@@ -284,7 +284,7 @@ impl App {
                 return;
             }
         };
-        let resolved = match settings.resolve_backend_policy(&BTreeSet::new(), &agent_ids) {
+        let resolved = match settings.resolve_backend_policy(&agent_ids) {
             Ok(resolved) => resolved,
             Err(error) => {
                 self.backend.status_message = Some(format!("rubber duck config invalid: {error}"));

@@ -467,6 +467,7 @@ fn validate_agent_server_rejects_malformed_secret_reference_with_field_path() {
         cwd: None,
         protocol: None,
         mcp_servers: None,
+        ..Default::default()
     };
     let err = validate_agent_server("gh", &server).expect_err("rejected");
     assert!(err.contains("agents.servers.gh.env.OPENROUTER_API_KEY"), "field path: {err}");
@@ -486,6 +487,7 @@ fn agent_env_embedded_secret_reference_is_rejected_in_every_layer() {
             cwd: None,
             protocol: None,
             mcp_servers: None,
+            ..Default::default()
         };
         let err = validate_agent_server("gh", &server).expect_err("embedded token rejected");
         assert!(err.contains("agents.servers.gh.env.ENDPOINT"), "field path: {err}");
@@ -512,6 +514,7 @@ fn agent_env_literals_without_the_prefix_stay_literal() {
         cwd: None,
         protocol: None,
         mcp_servers: None,
+        ..Default::default()
     };
     let resolved =
         merge_agent_server("gh", &server, None, ConfigLayerKind::Ancestor).expect("literals");
@@ -597,13 +600,11 @@ fn merged_config_document_keeps_agents_enabled_without_config() {
     assert!(text.contains("[mcp.proxy]"), "proxy defaults on with agents mode: {text}");
 }
 #[test]
-fn rubber_duck_config_rejects_ambiguous_backend_and_roundtrips_limits() {
-    let ambiguous = RubberDuckToml {
-        internal_model_id: Some("critic-model".into()),
-        external_agent_id: Some("critic-agent".into()),
-        ..RubberDuckToml::default()
-    };
-    assert!(validate_rubber_duck_toml(&ambiguous).unwrap_err().contains("mutually exclusive"));
+fn rubber_duck_config_retires_internal_model_and_roundtrips_limits() {
+    let legacy = toml::from_str::<RubberDuckToml>(
+        "internal_model_id = \"critic-model\"\nexternal_agent_id = \"critic-agent\"\n",
+    );
+    assert!(legacy.is_err(), "the retired internal backend key is rejected, not aliased");
 
     let patch = RubberDuckToml {
         mode: Some("automatic".into()),
@@ -612,7 +613,6 @@ fn rubber_duck_config_rejects_ambiguous_backend_and_roundtrips_limits() {
         max_context_bytes: Some(4096),
         max_output_bytes: Some(2048),
         timeout_ms: Some(5000),
-        ..RubberDuckToml::default()
     };
     let settings = merge_rubber_duck(&RubberDuckSettings::default(), &patch).unwrap();
     assert_eq!(settings.mode, RubberDuckModeSetting::Automatic);
@@ -620,14 +620,208 @@ fn rubber_duck_config_rejects_ambiguous_backend_and_roundtrips_limits() {
     assert_eq!(settings.max_calls, 3);
 }
 #[test]
+fn rubber_duck_workspace_layer_supersedes_inherited_user_backend() {
+    let user: EeToml = toml::from_str(
+        "[agents.rubber_duck]\nmode = \"automatic\"\nexternal_agent_id = \"user-critic\"\n",
+    )
+    .unwrap();
+    let workspace: EeToml = toml::from_str(
+        "[agents.rubber_duck]\nmode = \"manual\"\nexternal_agent_id = \"workspace-critic\"\n",
+    )
+    .unwrap();
+    let mut settings = EditorSettings::default();
+    settings.merge_toml(&user, ConfigLayerKind::UserXdg);
+    settings.merge_toml(&workspace, ConfigLayerKind::Ancestor);
+
+    assert_eq!(settings.agents.rubber_duck.mode, RubberDuckModeSetting::Manual);
+    assert_eq!(
+        settings.agents.rubber_duck.external_agent_id.as_deref(),
+        Some("workspace-critic"),
+        "a higher-priority layer replaces the inherited backend id outright"
+    );
+}
+#[test]
+fn rubber_duck_retired_internal_model_layer_fails_closed() {
+    let legacy = toml::from_str::<EeToml>(
+        "[agents.rubber_duck]\nmode = \"manual\"\ninternal_model_id = \"rubber_duck\"\n",
+    );
+
+    assert!(
+        legacy.is_err(),
+        "a layer carrying the retired internal backend key must not silently resurrect it"
+    );
+}
+#[test]
+fn typed_provider_runtime_settings_merge_validate_and_round_trip() {
+    let raw: EeToml = toml::from_str(
+        r#"
+[agents]
+worktree_isolation = true
+keep_worktrees = true
+
+[agents.servers.provider]
+command = "ee-agent-openrouter"
+model = "test/model"
+base_url = "https://example.test/v1"
+compaction_mode = "auto"
+timeout_ms = 1000
+headers_timeout_ms = 2000
+chunk_timeout_ms = 3000
+retry_max_attempts = 4
+retry_base_delay_ms = 100
+retry_max_delay_ms = 2000
+"#,
+    )
+    .unwrap();
+    let mut settings = EditorSettings::default();
+    settings.merge_toml(&raw, ConfigLayerKind::UserXdg);
+
+    assert_eq!(settings.agents.worktree_isolation, Some(true));
+    assert_eq!(settings.agents.keep_worktrees, Some(true));
+    let runtime = &settings.agents.servers.get("provider").expect("server").runtime;
+    assert_eq!(runtime.model.as_deref(), Some("test/model"));
+    assert_eq!(runtime.base_url.as_deref(), Some("https://example.test/v1"));
+    assert_eq!(runtime.compaction_mode.as_deref(), Some("auto"));
+    assert_eq!(runtime.timeout_ms, Some(1000));
+    assert_eq!(runtime.retry_max_attempts, Some(4));
+    assert_eq!(runtime.retry_base_delay_ms, Some(100));
+    assert_eq!(runtime.retry_max_delay_ms, Some(2000));
+
+    let toml = agents_settings_to_toml(&settings.agents).expect("settings serialize");
+    assert_eq!(toml.worktree_isolation, Some(true));
+    let server = toml.servers.get("provider").expect("typed server");
+    assert_eq!(server.model.as_deref(), Some("test/model"));
+    assert_eq!(server.base_url.as_deref(), Some("https://example.test/v1"));
+    assert_eq!(server.compaction_mode, Some(AgentCompactionModeToml::Auto));
+    assert_eq!(server.retry_max_delay_ms, Some(2000));
+}
+
+#[test]
+fn worktree_isolation_is_host_global_only() {
+    let raw: EeToml =
+        toml::from_str("[agents]\nworktree_isolation = false\nkeep_worktrees = false\n").unwrap();
+    let mut settings = EditorSettings::default();
+    settings.merge_toml(&raw, ConfigLayerKind::UserXdg);
+    assert_eq!(settings.agents.worktree_isolation, Some(false));
+
+    let workspace: EeToml = toml::from_str("[agents]\nworktree_isolation = true\n").unwrap();
+    settings.merge_toml(&workspace, ConfigLayerKind::Ancestor);
+    assert_eq!(
+        settings.agents.worktree_isolation,
+        Some(false),
+        "a repository layer cannot enable host-global process behavior"
+    );
+}
+
+#[test]
+fn validate_config_file_rejects_invalid_typed_runtime_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(".ee.toml");
+    for (body, expected) in [
+        (
+            "[agents.servers.provider]\ncommand = \"agent\"\nbase_url = \"ftp://example.test\"\n",
+            "base_url must use http or https",
+        ),
+        (
+            "[agents.servers.provider]\ncommand = \"agent\"\nbase_url = \"https://user:pass@example.test\"\n",
+            "must not embed credentials",
+        ),
+        (
+            "[agents.servers.provider]\ncommand = \"agent\"\ntimeout_ms = 0\n",
+            "timeout_ms must be at least 1",
+        ),
+        (
+            "[agents.servers.provider]\ncommand = \"agent\"\nretry_base_delay_ms = 500\nretry_max_delay_ms = 100\n",
+            "must not exceed retry_max_delay_ms",
+        ),
+        (
+            "[agents.servers.provider]\ncommand = \"agent\"\ncompaction_mode = \"fast\"\n",
+            "unknown variant",
+        ),
+    ] {
+        std::fs::write(&path, body).unwrap();
+        let error = validate_config_file(&path).unwrap_err();
+        assert!(error.contains(expected), "{body} => {error}");
+    }
+}
+
+#[test]
+fn setup_moves_builtin_provider_env_into_typed_runtime_and_mirrors_classifier() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    std::fs::create_dir_all(env.cwd.as_path()).unwrap();
+    std::fs::create_dir_all(env.config_dir.as_ref().unwrap().join("ee")).unwrap();
+    let values = BTreeMap::from([
+        (String::from("OPENCODE_MODEL"), String::from("gpt-5.5")),
+        (String::from("OPENCODE_TIMEOUT_MS"), String::from("1500")),
+        (String::from("OPENCODE_RETRY_MAX_ATTEMPTS"), String::from("3")),
+        (String::from("OPENCODE_RETRY_BASE_DELAY_MS"), String::from("250")),
+        (String::from("OPENCODE_RETRY_MAX_DELAY_MS"), String::from("10000")),
+        (String::from("EE_APPROVAL_CLASSIFIER"), String::from("auto")),
+        (String::from("EE_APPROVAL_CLASSIFIER_MODEL"), String::from("rubber_duck")),
+        (String::from("OPENCODE_SURFACE"), String::from("zen")),
+    ]);
+    let path = configure_global_agent_server_with_env(
+        "opencode",
+        Path::new("/home/example/.local/bin/ee-agent-opencode"),
+        &[],
+        &values,
+        true,
+        &env,
+    )
+    .expect("configure built-in agent");
+    let document: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let server = &document["agents"]["servers"]["opencode"];
+    assert_eq!(server["model"].as_str(), Some("gpt-5.5"));
+    assert_eq!(server["timeout_ms"].as_integer(), Some(1500));
+    assert_eq!(server["retry_max_attempts"].as_integer(), Some(3));
+    assert_eq!(server["retry_base_delay_ms"].as_integer(), Some(250));
+    assert_eq!(server["retry_max_delay_ms"].as_integer(), Some(10000));
+    assert!(!server["env"].as_table().unwrap().contains_key("OPENCODE_MODEL"));
+    assert!(!server["env"].as_table().unwrap().contains_key("OPENCODE_TIMEOUT_MS"));
+    assert_eq!(
+        server["env"]["OPENCODE_SURFACE"].as_str(),
+        Some("zen"),
+        "non-runtime provider env stays in the launch environment"
+    );
+    assert_eq!(document["agents"]["approval"]["classifier"].as_str(), Some("auto"));
+    assert_eq!(document["agents"]["approval"]["classifier_model"].as_str(), Some("rubber_duck"));
+    assert_eq!(
+        server["env"]["EE_APPROVAL_CLASSIFIER"].as_str(),
+        Some("auto"),
+        "the server env remains the capability marker for the typed policy"
+    );
+}
+
+#[test]
+fn setup_keeps_external_agent_env_and_typed_fields_untouched() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    std::fs::create_dir_all(env.cwd.as_path()).unwrap();
+    std::fs::create_dir_all(env.config_dir.as_ref().unwrap().join("ee")).unwrap();
+    let values = BTreeMap::from([(String::from("OPENROUTER_MODEL"), String::from("x/y"))]);
+    let path = configure_global_agent_server_with_env(
+        "external",
+        Path::new("/home/example/bin/custom-agent"),
+        &[],
+        &values,
+        true,
+        &env,
+    )
+    .expect("configure external agent");
+    let document: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let server = &document["agents"]["servers"]["external"];
+    assert_eq!(server["env"]["OPENROUTER_MODEL"].as_str(), Some("x/y"));
+    assert!(server.get("model").is_none());
+}
+
+#[test]
 fn rubber_duck_resolution_degrades_unknown_optional_agent_only() {
     let settings = RubberDuckSettings {
         external_agent_id: Some("missing".into()),
         ..RubberDuckSettings::default()
     };
-    let resolved = settings
-        .resolve_backend_policy(&BTreeSet::new(), &BTreeSet::from(["root".into()]))
-        .unwrap();
+    let resolved = settings.resolve_backend_policy(&BTreeSet::from(["root".into()])).unwrap();
     assert!(resolved.unavailable.is_some());
     assert!(!resolved.critic_available());
 }
@@ -680,6 +874,18 @@ fn agent_setup_writes_complete_server_to_global_config_only() {
         Some("secret://agent.openrouter.OPENROUTER_API_KEY")
     );
     assert_eq!(
+        document["agents"]["servers"]["openrouter"]["model"].as_str(),
+        Some("example/model"),
+        "built-in provider runtime settings are typed"
+    );
+    assert!(
+        !document["agents"]["servers"]["openrouter"]["env"]
+            .as_table()
+            .unwrap()
+            .contains_key("OPENROUTER_MODEL"),
+        "typed settings leave no duplicate provider-prefixed env"
+    );
+    assert_eq!(
         document["agents"]["servers"]["openrouter"]["env"]["OPENROUTER_MAX_ITERATIONS"].as_str(),
         Some("32")
     );
@@ -721,13 +927,20 @@ fn agent_setup_local_scope_writes_secret_references_into_workspace_config() {
         Some("/home/example/.local/bin/ee-agent-openrouter")
     );
     assert_eq!(
-        workspace["agents"]["servers"]["openrouter"]["env"]["OPENROUTER_MODEL"].as_str(),
-        Some("example/model")
-    );
-    assert_eq!(
         workspace["agents"]["servers"]["openrouter"]["env"]["OPENROUTER_API_KEY"].as_str(),
         Some("secret://agent.openrouter.OPENROUTER_API_KEY"),
         "workspace config carries the reference; the value stays in the vault"
+    );
+    assert_eq!(
+        workspace["agents"]["servers"]["openrouter"]["model"].as_str(),
+        Some("example/model")
+    );
+    assert!(
+        !workspace["agents"]["servers"]["openrouter"]["env"]
+            .as_table()
+            .unwrap()
+            .contains_key("OPENROUTER_MODEL"),
+        "the model moved out of the raw env map"
     );
     assert!(
         !env.config_dir.as_ref().unwrap().join("ee").join("config.toml").exists(),
@@ -744,8 +957,10 @@ fn agent_setup_local_scope_writes_secret_references_into_workspace_config() {
     assert_eq!(api_key.layer, ConfigLayerKind::Ancestor);
     assert_eq!(
         server.env.get("OPENROUTER_MODEL").map(|value| value.raw.as_str()),
-        Some("example/model")
+        None,
+        "the model is typed, not raw env"
     );
+    assert_eq!(server.runtime.model.as_deref(), Some("example/model"));
 }
 #[test]
 fn agent_setup_local_scope_without_secrets_writes_only_workspace_config() {
@@ -867,7 +1082,6 @@ fn rubber_duck_setup_writes_mode_and_backend_to_chosen_scope() {
     let path = configure_rubber_duck_with_env(
         ConfigScope::Local,
         RubberDuckModeSetting::Automatic,
-        None,
         Some("claude-code"),
         &env,
     )
@@ -883,45 +1097,40 @@ fn rubber_duck_setup_writes_mode_and_backend_to_chosen_scope() {
     assert!(document["agents"]["rubber_duck"].get("internal_model_id").is_none());
 }
 #[test]
-fn rubber_duck_reconfigure_removes_stale_backend_key() {
+fn rubber_duck_reconfigure_removes_retired_internal_model_key() {
     let temp = tempfile::tempdir().unwrap();
     let env = test_config_environment(temp.path());
     std::fs::create_dir_all(env.cwd.as_path()).unwrap();
+    std::fs::write(
+        env.cwd.join(".ee.toml"),
+        "[agents.rubber_duck]\nmode = \"manual\"\ninternal_model_id = \"critic/model\"\n",
+    )
+    .unwrap();
 
     configure_rubber_duck_with_env(
         ConfigScope::Local,
         RubberDuckModeSetting::Manual,
-        None,
         Some("claude-code"),
         &env,
     )
-    .expect("first backend");
-    configure_rubber_duck_with_env(
-        ConfigScope::Local,
-        RubberDuckModeSetting::Manual,
-        Some("critic/model"),
-        None,
-        &env,
-    )
-    .expect("second backend");
+    .expect("external backend");
 
     let document: toml::Value =
         toml::from_str(&std::fs::read_to_string(env.cwd.join(".ee.toml")).unwrap()).unwrap();
     assert_eq!(
-        document["agents"]["rubber_duck"]["internal_model_id"].as_str(),
-        Some("critic/model")
+        document["agents"]["rubber_duck"]["external_agent_id"].as_str(),
+        Some("claude-code")
     );
     assert!(
-        document["agents"]["rubber_duck"].get("external_agent_id").is_none(),
-        "stale backend key must be removed"
+        document["agents"]["rubber_duck"].get("internal_model_id").is_none(),
+        "the retired backend key must be removed on upgrade"
     );
 
     let settings = load_for(&env);
-    assert_eq!(settings.agents.rubber_duck.internal_model_id.as_deref(), Some("critic/model"));
-    assert!(settings.agents.rubber_duck.external_agent_id.is_none());
+    assert_eq!(settings.agents.rubber_duck.external_agent_id.as_deref(), Some("claude-code"));
 }
 #[test]
-fn rubber_duck_setup_rejects_ambiguous_or_missing_backend() {
+fn rubber_duck_setup_rejects_missing_backend_and_off_mode() {
     let temp = tempfile::tempdir().unwrap();
     let env = test_config_environment(temp.path());
     std::fs::create_dir_all(env.cwd.as_path()).unwrap();
@@ -929,27 +1138,15 @@ fn rubber_duck_setup_rejects_ambiguous_or_missing_backend() {
     let error = configure_rubber_duck_with_env(
         ConfigScope::Local,
         RubberDuckModeSetting::Manual,
-        Some("critic/model"),
-        Some("critic-agent"),
-        &env,
-    )
-    .expect_err("ambiguous backend rejected");
-    assert!(error.contains("mutually exclusive"));
-
-    let error = configure_rubber_duck_with_env(
-        ConfigScope::Local,
-        RubberDuckModeSetting::Manual,
-        None,
         None,
         &env,
     )
     .expect_err("missing backend rejected");
-    assert!(error.contains("backend is required"));
+    assert!(error.contains("external agent backend is required"));
 
     let error = configure_rubber_duck_with_env(
         ConfigScope::Local,
         RubberDuckModeSetting::Off,
-        None,
         Some("critic-agent"),
         &env,
     )

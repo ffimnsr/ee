@@ -76,6 +76,9 @@ pub fn openrouter_orchestrator_config(
             approval_classifier,
             compaction: ee_agent_orchestrator::CompactionConfig {
                 mode: config.compaction_mode,
+                max_input_bytes: config.compact_max_input_bytes,
+                auto_threshold_percent: config.auto_compact_threshold_percent,
+                auto_retained_messages: config.compact_retained_tail,
                 ..ee_agent_orchestrator::CompactionConfig::default()
             },
             instructions: ee_agent_orchestrator::InstructionSourceConfig::from_env(),
@@ -89,6 +92,7 @@ pub fn openrouter_orchestrator_config(
         session_state_dir: Some(session_state_dir),
         session_log_dir: session_log_root.clone(),
         remote_instruction_fetcher: Some(ee_chat_completions::http_instruction_fetcher()),
+        additional_commands: vec![crate::usage::usage_available_command()],
         ..OrchestratorProviderConfig::default()
     };
     if let Some(root) = session_log_root {
@@ -122,16 +126,10 @@ fn reasoning_effort_control(config: &Config) -> Option<ReasoningEffortControl> {
 pub fn workspace_isolation_config(
     session_state_dir: &std::path::Path,
 ) -> ee_agent_orchestrator::WorkspaceIsolationConfig {
-    fn env_flag(name: &str) -> bool {
-        std::env::var(name).ok().is_some_and(|value| {
-            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-        })
-    }
-    ee_agent_orchestrator::WorkspaceIsolationConfig {
-        enabled: env_flag("EE_WORKTREE_ISOLATION"),
-        worktree_root: Some(session_state_dir.join("worktrees")),
-        keep_worktrees: env_flag("EE_KEEP_WORKTREES"),
-    }
+    ee_agent_orchestrator::workspace_isolation_from(
+        |name| std::env::var(name).ok(),
+        session_state_dir,
+    )
 }
 
 /// Resolves the opt-in approval classifier.
@@ -141,15 +139,7 @@ pub fn workspace_isolation_config(
 /// Unset or `off` keeps interactive host approval unchanged.
 #[must_use]
 pub fn approval_classifier_config() -> ee_agent_orchestrator::ApprovalClassifierConfig {
-    let mode = std::env::var("EE_APPROVAL_CLASSIFIER")
-        .ok()
-        .and_then(|value| ee_agent_orchestrator::ApprovalClassifierMode::parse(&value))
-        .unwrap_or_default();
-    let model_id = std::env::var("EE_APPROVAL_CLASSIFIER_MODEL")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    ee_agent_orchestrator::ApprovalClassifierConfig { mode, model_id, ..Default::default() }
+    ee_agent_orchestrator::approval_classifier_from(|name| std::env::var(name).ok())
 }
 
 /// Builds the production OpenRouter adapter and orchestrator policy combination.

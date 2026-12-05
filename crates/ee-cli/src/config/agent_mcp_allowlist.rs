@@ -65,6 +65,7 @@ mod tests {
             cwd: None,
             protocol: Default::default(),
             mcp_servers: Some(set(&["atlas"])),
+            runtime: Default::default(),
         };
         let omitted =
             AgentServerToml { command: Some(String::from("agent-2")), ..Default::default() };

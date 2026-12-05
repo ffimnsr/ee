@@ -16,8 +16,9 @@ use super::discovery::ConfigLayerKind;
 #[cfg(feature = "agents")]
 use super::discovery::{ConfigEnvironment, ConfigScope};
 use super::raw::{
-    AgentApprovalToml, AgentProcessSandboxToml, AgentSandboxToml, AgentServerToml,
-    AgentTerminalSandboxToml, AgentsToml, RubberDuckToml, SandboxLimitsToml, WorkspaceMemoryToml,
+    AgentApprovalToml, AgentCompactionModeToml, AgentProcessSandboxToml, AgentSandboxToml,
+    AgentServerToml, AgentTerminalSandboxToml, AgentsToml, RubberDuckToml, SandboxLimitsToml,
+    WorkspaceMemoryToml,
 };
 use super::rubber_duck::{RubberDuckModeSetting, RubberDuckSettings};
 use super::secret_value::ConfigSecretValue;
@@ -546,6 +547,10 @@ pub(crate) struct AgentsSettings {
     /// exists. Set `enabled = false` to opt out entirely.
     pub enabled: bool,
     pub default_agent: Option<String>,
+    /// Opt-in git-worktree isolation for provider write subagents.
+    pub worktree_isolation: Option<bool>,
+    /// Keep completed child worktrees for host apply instead of pruning.
+    pub keep_worktrees: Option<bool>,
     /// Maximum provider prompts in flight on each configured agent connection.
     pub max_concurrent_prompts: usize,
     /// Agent modes that never receive trusted-workspace write auto-approval.
@@ -589,6 +594,8 @@ impl Default for AgentsSettings {
         Self {
             enabled: true,
             default_agent: None,
+            worktree_isolation: None,
+            keep_worktrees: None,
             max_concurrent_prompts: DEFAULT_AGENT_MAX_CONCURRENT_PROMPTS,
             read_only_modes: DEFAULT_READ_ONLY_MODES
                 .iter()
@@ -622,6 +629,8 @@ pub(super) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
     Some(AgentsToml {
         enabled: Some(agents.enabled),
         default_agent: agents.default_agent.clone(),
+        worktree_isolation: agents.worktree_isolation,
+        keep_worktrees: agents.keep_worktrees,
         max_concurrent_prompts: Some(agents.max_concurrent_prompts),
         read_only_modes: Some(agents.read_only_modes.iter().cloned().collect()),
         approval: Some(AgentApprovalToml {
@@ -683,7 +692,6 @@ pub(super) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
                 }
                 .to_string(),
             ),
-            internal_model_id: agents.rubber_duck.internal_model_id.clone(),
             external_agent_id: agents.rubber_duck.external_agent_id.clone(),
             max_calls: Some(agents.rubber_duck.max_calls),
             max_context_bytes: Some(agents.rubber_duck.max_context_bytes),
@@ -776,6 +784,22 @@ pub(super) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
                         protocol: (server.protocol != AgentProtocol::Auto)
                             .then(|| server.protocol.label().to_string()),
                         mcp_servers: super::agent_mcp_allowlist::to_toml(server),
+                        model: server.runtime.model.clone(),
+                        base_url: server.runtime.base_url.clone(),
+                        compaction_mode: server.runtime.compaction_mode.as_deref().and_then(
+                            |value| match value {
+                                "local" => Some(AgentCompactionModeToml::Local),
+                                "native" => Some(AgentCompactionModeToml::Native),
+                                "auto" => Some(AgentCompactionModeToml::Auto),
+                                _ => None,
+                            },
+                        ),
+                        timeout_ms: server.runtime.timeout_ms,
+                        headers_timeout_ms: server.runtime.headers_timeout_ms,
+                        chunk_timeout_ms: server.runtime.chunk_timeout_ms,
+                        retry_max_attempts: server.runtime.retry_max_attempts,
+                        retry_base_delay_ms: server.runtime.retry_base_delay_ms,
+                        retry_max_delay_ms: server.runtime.retry_max_delay_ms,
                     },
                 )
             })
@@ -860,23 +884,25 @@ pub(super) fn configure_agent_server_with_env(
 ) -> Result<PathBuf, String> {
     let command =
         command.to_str().ok_or_else(|| String::from("agent executable path is not valid UTF-8"))?;
+    let split = split_provider_env(command, env_values);
     mutate_config_at_scope(scope, env, |root| {
         let agents = ensure_named_table(root, "agents", "agents")?;
         agents.insert(String::from("enabled"), toml::Value::Boolean(true));
         if make_default {
             agents.insert(String::from("default_agent"), toml::Value::String(agent_id.to_owned()));
         }
-        let servers = ensure_named_table(agents, "servers", "agents.servers")?;
-        let existing_protocol = servers
-            .get(agent_id)
-            .and_then(toml::Value::as_table)
-            .and_then(|server| server.get("protocol"))
-            .cloned();
-        let mut server = toml::map::Map::new();
+        // Setup is authoritative for every input it asks, but it must not
+        // wipe settings it does not collect (typed runtime fields, cwd, MCP
+        // allowlists, labels). Start from the existing table and overwrite the
+        // setup-owned keys below.
+        let existing = servers_table(agents, agent_id);
+        let mut server = existing.cloned().unwrap_or_default();
         server.insert(String::from("command"), toml::Value::String(command.to_owned()));
         server.insert(
             String::from("protocol"),
-            existing_protocol
+            server
+                .get("protocol")
+                .cloned()
                 .unwrap_or_else(|| toml::Value::String(String::from(AgentProtocol::Auto.label()))),
         );
         server.insert(
@@ -886,31 +912,192 @@ pub(super) fn configure_agent_server_with_env(
         server.insert(
             String::from("env"),
             toml::Value::Table(
-                env_values
+                split
+                    .env
                     .iter()
                     .map(|(name, value)| (name.clone(), toml::Value::String(value.clone())))
                     .collect(),
             ),
         );
+        insert_optional_string(&mut server, "model", split.runtime.model.as_deref());
+        insert_optional_string(&mut server, "base_url", split.runtime.base_url.as_deref());
+        insert_optional_string(
+            &mut server,
+            "compaction_mode",
+            split.runtime.compaction_mode.as_deref(),
+        );
+        insert_optional_integer(&mut server, "timeout_ms", split.runtime.timeout_ms);
+        insert_optional_integer(
+            &mut server,
+            "headers_timeout_ms",
+            split.runtime.headers_timeout_ms,
+        );
+        insert_optional_integer(&mut server, "chunk_timeout_ms", split.runtime.chunk_timeout_ms);
+        insert_optional_integer(
+            &mut server,
+            "retry_max_attempts",
+            split.runtime.retry_max_attempts.map(u64::from),
+        );
+        insert_optional_integer(
+            &mut server,
+            "retry_base_delay_ms",
+            split.runtime.retry_base_delay_ms,
+        );
+        insert_optional_integer(
+            &mut server,
+            "retry_max_delay_ms",
+            split.runtime.retry_max_delay_ms,
+        );
+        let servers = ensure_named_table(agents, "servers", "agents.servers")?;
         servers.insert(agent_id.to_owned(), toml::Value::Table(server));
+        // The approval classifier is a host-global policy even though setup
+        // reaches it through one server's manifest. Mirror the collected value
+        // into `[agents.approval]` so `ee do config` and the launcher share one
+        // typed source; keep the server env as the capability marker.
+        if let Some(value) = env_values.get("EE_APPROVAL_CLASSIFIER").map(String::as_str) {
+            let approval = ensure_named_table(agents, "approval", "agents.approval")?;
+            approval.insert(
+                String::from("classifier"),
+                toml::Value::String(value.trim().to_ascii_lowercase()),
+            );
+        }
+        if let Some(value) = env_values.get("EE_APPROVAL_CLASSIFIER_MODEL").map(String::as_str) {
+            let approval = ensure_named_table(agents, "approval", "agents.approval")?;
+            approval.insert(
+                String::from("classifier_model"),
+                toml::Value::String(value.trim().to_owned()),
+            );
+        }
         Ok(())
     })
 }
 
+fn servers_table<'a>(
+    agents: &'a toml::map::Map<String, toml::Value>,
+    id: &str,
+) -> Option<&'a toml::map::Map<String, toml::Value>> {
+    agents.get("servers")?.as_table()?.get(id)?.as_table()
+}
+
+fn insert_optional_string(
+    table: &mut toml::map::Map<String, toml::Value>,
+    key: &str,
+    value: Option<&str>,
+) {
+    if let Some(value) = value {
+        table.insert(key.to_owned(), toml::Value::String(value.to_owned()));
+    }
+}
+
+fn insert_optional_integer(
+    table: &mut toml::map::Map<String, toml::Value>,
+    key: &str,
+    value: Option<u64>,
+) {
+    if let Some(value) = value {
+        // TOML integers are signed; manifests bound these fields well below
+        // i64::MAX.
+        table
+            .insert(key.to_owned(), toml::Value::Integer(i64::try_from(value).unwrap_or(i64::MAX)));
+    }
+}
+
+/// Setup inputs that predate typed runtime settings arrive as provider-prefixed
+/// environment variables. For built-in providers, move the shared runtime knobs
+/// into the typed server table and drop them from `env` so the configuration is
+/// visible to `ee do config|validate|doctor` and to the canonical `EE_AGENT_*`
+/// launch contract. External agents keep their environment untouched.
+fn split_provider_env(command: &str, env: &BTreeMap<String, String>) -> ProviderEnvSplit {
+    let file = Path::new(command).file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if !(file.starts_with("ee-agent-opencode") || file.starts_with("ee-agent-openrouter")) {
+        return ProviderEnvSplit {
+            env: env.clone(),
+            runtime: ee_agent_protocol::RuntimeOverrides::default(),
+        };
+    }
+    let mut env = env.clone();
+    let runtime = ee_agent_protocol::RuntimeOverrides {
+        model: take_string(&mut env, &["OPENCODE_MODEL", "OPENROUTER_MODEL"]),
+        base_url: take_string(&mut env, &["OPENROUTER_API_URL"]),
+        compaction_mode: take_string(
+            &mut env,
+            &["OPENCODE_COMPACTION_MODE", "OPENROUTER_COMPACTION_MODE"],
+        ),
+        timeout_ms: take_parsed(
+            &mut env,
+            &[
+                "OPENCODE_TIMEOUT_TOTAL_MS",
+                "OPENCODE_TIMEOUT_MS",
+                "OPENROUTER_TIMEOUT_TOTAL_MS",
+                "OPENROUTER_TIMEOUT_MS",
+            ],
+        ),
+        headers_timeout_ms: take_parsed(
+            &mut env,
+            &["OPENCODE_TIMEOUT_HEADERS_MS", "OPENROUTER_TIMEOUT_HEADERS_MS"],
+        ),
+        chunk_timeout_ms: take_parsed(
+            &mut env,
+            &["OPENCODE_TIMEOUT_CHUNK_MS", "OPENROUTER_TIMEOUT_CHUNK_MS"],
+        ),
+        retry_max_attempts: take_parsed(
+            &mut env,
+            &["OPENCODE_RETRY_MAX_ATTEMPTS", "OPENROUTER_RETRY_MAX_ATTEMPTS"],
+        ),
+        retry_base_delay_ms: take_parsed(
+            &mut env,
+            &["OPENCODE_RETRY_BASE_DELAY_MS", "OPENROUTER_RETRY_BASE_DELAY_MS"],
+        ),
+        retry_max_delay_ms: take_parsed(
+            &mut env,
+            &["OPENCODE_RETRY_MAX_DELAY_MS", "OPENROUTER_RETRY_MAX_DELAY_MS"],
+        ),
+    };
+    ProviderEnvSplit { env, runtime }
+}
+
+struct ProviderEnvSplit {
+    env: BTreeMap<String, String>,
+    runtime: ee_agent_protocol::RuntimeOverrides,
+}
+
+fn take_string(env: &mut BTreeMap<String, String>, names: &[&str]) -> Option<String> {
+    let value = names.iter().find_map(|name| env.remove(*name));
+    // A duplicate spelling from an older setup must not stay behind and
+    // compete with the typed value at launch time.
+    for name in names {
+        env.remove(*name);
+    }
+    value.filter(|value| !value.trim().is_empty())
+}
+
+fn take_parsed<T: std::str::FromStr>(
+    env: &mut BTreeMap<String, String>,
+    names: &[&str],
+) -> Option<T> {
+    let value = names.iter().find_map(|name| env.get(*name).cloned());
+    let parsed = value.and_then(|value| value.trim().parse::<T>().ok());
+    if parsed.is_some() {
+        for name in names {
+            env.remove(*name);
+        }
+    }
+    parsed
+}
+
 #[cfg(feature = "agents")]
-/// Writes `[agents.rubber_duck]` mode and one backend id into the chosen
-/// config layer. Limits stay at defaults unless already configured; the other
-/// backend key is removed so a re-run cannot leave an ambiguous pair.
+/// Writes `[agents.rubber_duck]` mode and the external critic agent id into the
+/// chosen config layer. Limits stay at defaults unless already configured; the
+/// retired `internal_model_id` key is removed so an upgraded file cannot keep a
+/// dead backend.
 pub(crate) fn configure_rubber_duck(
     scope: ConfigScope,
     mode: RubberDuckModeSetting,
-    internal_model_id: Option<&str>,
     external_agent_id: Option<&str>,
 ) -> Result<PathBuf, String> {
     configure_rubber_duck_with_env(
         scope,
         mode,
-        internal_model_id,
         external_agent_id,
         &ConfigEnvironment::from_process(),
     )
@@ -920,20 +1107,14 @@ pub(crate) fn configure_rubber_duck(
 pub(super) fn configure_rubber_duck_with_env(
     scope: ConfigScope,
     mode: RubberDuckModeSetting,
-    internal_model_id: Option<&str>,
     external_agent_id: Option<&str>,
     env: &ConfigEnvironment,
 ) -> Result<PathBuf, String> {
-    if internal_model_id.is_some() && external_agent_id.is_some() {
-        return Err(String::from(
-            "rubber duck internal model id and external agent id are mutually exclusive",
-        ));
-    }
     if matches!(mode, RubberDuckModeSetting::Off) {
         return Err(String::from("rubber duck setup cannot write mode `off`"));
     }
-    if internal_model_id.is_none() && external_agent_id.is_none() {
-        return Err(String::from("rubber duck backend is required"));
+    if external_agent_id.is_none() {
+        return Err(String::from("rubber duck external agent backend is required"));
     }
     mutate_config_at_scope(scope, env, |root| {
         let agents = ensure_named_table(root, "agents", "agents")?;
@@ -949,22 +1130,12 @@ pub(super) fn configure_rubber_duck_with_env(
                 .to_owned(),
             ),
         );
-        match (internal_model_id, external_agent_id) {
-            (Some(model_id), None) => {
-                duck.insert(
-                    String::from("internal_model_id"),
-                    toml::Value::String(model_id.to_owned()),
-                );
-                duck.remove("external_agent_id");
-            }
-            (None, Some(agent_id)) => {
-                duck.insert(
-                    String::from("external_agent_id"),
-                    toml::Value::String(agent_id.to_owned()),
-                );
-                duck.remove("internal_model_id");
-            }
-            _ => unreachable!("backend shape validated above"),
+        duck.remove("internal_model_id");
+        if let Some(agent_id) = external_agent_id {
+            duck.insert(
+                String::from("external_agent_id"),
+                toml::Value::String(agent_id.to_owned()),
+            );
         }
         Ok(())
     })

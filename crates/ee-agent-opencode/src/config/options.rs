@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use ee_agent_orchestrator::{GenerationOptions, SamplingSupport};
-use ee_chat_completions::{ProviderOptions, RequestEncoding, Timeouts};
+use ee_chat_completions::{ProviderOptions, RequestEncoding, RetryPolicy, Timeouts};
 
 use crate::config::ConfigError;
 
@@ -28,6 +28,8 @@ pub const SEED_ENV: &str = "OPENCODE_SEED";
 pub const STOP_ENV: &str = "OPENCODE_STOP";
 /// Whole-exchange timeout; `OPENCODE_TIMEOUT_MS` is the historical alias.
 pub const TIMEOUT_TOTAL_ENV: &str = "OPENCODE_TIMEOUT_TOTAL_MS";
+/// Historical whole-exchange timeout alias.
+pub const TIMEOUT_MS_ENV: &str = "OPENCODE_TIMEOUT_MS";
 /// Budget until response headers arrive.
 pub const TIMEOUT_HEADERS_ENV: &str = "OPENCODE_TIMEOUT_HEADERS_MS";
 /// Idle budget between streamed chunks.
@@ -105,7 +107,9 @@ pub(crate) fn timeouts_from<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
-    let total = parse_u64(TIMEOUT_TOTAL_ENV, lookup(TIMEOUT_TOTAL_ENV))?.or(total);
+    let total = total
+        .or(parse_u64(TIMEOUT_TOTAL_ENV, lookup(TIMEOUT_TOTAL_ENV))?)
+        .or(parse_u64(TIMEOUT_MS_ENV, lookup(TIMEOUT_MS_ENV))?);
     let defaults = Timeouts::new();
     let headers = headers
         .or(parse_u64(TIMEOUT_HEADERS_ENV, lookup(TIMEOUT_HEADERS_ENV))?)
@@ -114,6 +118,60 @@ where
         .or(parse_u64(TIMEOUT_CHUNK_ENV, lookup(TIMEOUT_CHUNK_ENV))?)
         .map_or(defaults.chunk, Duration::from_millis);
     Ok(Timeouts { total: total.map(Duration::from_millis), headers, chunk })
+}
+
+/// Reads the retry policy, preferring explicit typed/CLI values over the
+/// historical `OPENCODE_RETRY_*` variables and the documented defaults.
+pub(crate) fn retry_from<F>(
+    lookup: F,
+    attempts: Option<u32>,
+    base_delay_ms: Option<u64>,
+    max_delay_ms: Option<u64>,
+) -> Result<RetryPolicy, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let attempts = match attempts {
+        Some(value) => value,
+        None => match lookup("OPENCODE_RETRY_MAX_ATTEMPTS").filter(|value| !value.is_empty()) {
+            Some(raw) => raw.parse::<u32>().map_err(|_| ConfigError::InvalidGenerationOption {
+                variable: String::from("OPENCODE_RETRY_MAX_ATTEMPTS"),
+                detail: String::from("must be a non-negative integer"),
+            })?,
+            None => crate::config::DEFAULT_RETRY_MAX_ATTEMPTS,
+        },
+    };
+    let base = parse_retry_delay(
+        "OPENCODE_RETRY_BASE_DELAY_MS",
+        base_delay_ms,
+        lookup("OPENCODE_RETRY_BASE_DELAY_MS"),
+    )?;
+    let max = parse_retry_delay(
+        "OPENCODE_RETRY_MAX_DELAY_MS",
+        max_delay_ms,
+        lookup("OPENCODE_RETRY_MAX_DELAY_MS"),
+    )?;
+    Ok(RetryPolicy::new(attempts, Duration::from_millis(base), Duration::from_millis(max)))
+}
+
+fn parse_retry_delay(
+    name: &'static str,
+    explicit: Option<u64>,
+    raw: Option<String>,
+) -> Result<u64, ConfigError> {
+    if let Some(value) = explicit {
+        return Ok(value);
+    }
+    match raw.filter(|value| !value.is_empty()) {
+        Some(value) => value.parse::<u64>().map_err(|_| ConfigError::InvalidGenerationOption {
+            variable: String::from(name),
+            detail: String::from("must be a non-negative integer"),
+        }),
+        None => Ok(match name {
+            "OPENCODE_RETRY_BASE_DELAY_MS" => crate::config::DEFAULT_RETRY_BASE_DELAY_MS,
+            _ => crate::config::DEFAULT_RETRY_MAX_DELAY_MS,
+        }),
+    }
 }
 
 fn parse_f64(name: &str, raw: Option<String>) -> Result<Option<f64>, ConfigError> {

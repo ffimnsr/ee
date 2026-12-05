@@ -1,14 +1,17 @@
-//! Thin stdio entry point: parse arguments, load `.env`, build the provider
-//! (simple or orchestrated), and let the framework own the ACP protocol loop.
+//! Thin stdio entry point: parse arguments, load `.env`, build the orchestrated
+//! provider, and let the framework own the ACP protocol loop.
 
 use clap::Parser;
-use ee_agent_acp_server::{AcpAgentServer, AcpAgentServerConfig};
-use ee_agent_openrouter::config::{Args, Config, setup_manifest};
-use ee_agent_openrouter::dotenv::load_dotenv;
+use ee_agent_acp_server::{AcpAgentServer, AcpAgentServerConfig, CommandProvider};
+use ee_agent_openrouter::config::{Args, Config, key_url, models_url, setup_manifest};
+use ee_agent_openrouter::config_file;
+use ee_agent_openrouter::dotenv::load_workspace_dotenv;
 use ee_agent_openrouter::orchestrated::openrouter_multi_model_provider;
-use ee_agent_openrouter::provider::OpenRouterProvider;
+use ee_agent_openrouter::usage::{UsageCommand, UsageProbe};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -36,14 +39,35 @@ async fn main() {
         }
         return;
     }
+    if args.print_catalog {
+        if let Err(error) = print_models(args.json) {
+            eprintln!("ee-agent-openrouter: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
-    let dotenv = match load_dotenv(Path::new(".env")) {
-        Ok(values) => values,
+    let dotenv = match load_workspace_dotenv(Path::new(".env")) {
+        Ok(read) => {
+            if read.ignored_untrusted {
+                eprintln!(
+                    "ee-agent-openrouter: warning: ignoring .env: workspace is not trusted \
+                     (`ee do trust workspace grant`)"
+                );
+            }
+            read.values
+        }
         Err(error) => {
             eprintln!("ee-agent-openrouter: warning: failed to read .env: {error}");
             BTreeMap::new()
         }
     };
+    if let Some(warning) = config_file::deprecation_warning() {
+        eprintln!("ee-agent-openrouter: warning: {warning}");
+    }
+    let print_route_flag = args.print_route;
+    let discover_models = args.discover_models;
+    let usage = args.usage;
     let config = match Config::from_args_and_dotenv(args, &dotenv) {
         Ok(config) => config,
         Err(error) => {
@@ -51,21 +75,19 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let server_config = AcpAgentServerConfig::default();
-    let result = match provider_mode(&config) {
-        ProviderMode::Orchestrated => run_orchestrated(config, server_config).await,
-        ProviderMode::Simple => run_simple(config, server_config).await,
+    let result = if print_route_flag {
+        print_route(&config)
+    } else if discover_models {
+        print_discovered_models(&config).await
+    } else if usage {
+        print_usage(&config).await
+    } else {
+        run_orchestrated(config).await
     };
     if let Err(error) = result {
         eprintln!("ee-agent-openrouter: {error}");
         std::process::exit(1);
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProviderMode {
-    Simple,
-    Orchestrated,
 }
 
 /// Extracts the input key from a `--ee-config-choices` request.
@@ -214,32 +236,19 @@ fn model_line(entry: &ee_agent_openrouter::catalog::CatalogModel) -> String {
     )
 }
 
-fn provider_mode(config: &Config) -> ProviderMode {
-    if config.orchestrated { ProviderMode::Orchestrated } else { ProviderMode::Simple }
-}
-
-/// Simple provider mode: OpenRouter owns session history and the bounded
-/// tool loop, the framework owns the protocol.
-async fn run_simple(config: Config, server_config: AcpAgentServerConfig) -> Result<(), String> {
-    let provider = OpenRouterProvider::new(config)?;
-    AcpAgentServer::new(provider, server_config)
-        .run_stdio()
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// Orchestrated mode: the orchestrator owns the model–tool loop, task graph,
-/// memory, budgets, and policy; OpenRouter only answers model calls.
-async fn run_orchestrated(
-    config: Config,
-    server_config: AcpAgentServerConfig,
-) -> Result<(), String> {
+/// Orchestration is the only provider mode: the orchestrator owns the
+/// model–tool loop, task graph, memory, budgets, and policy; OpenRouter only
+/// answers model calls.
+async fn run_orchestrated(config: Config) -> Result<(), String> {
+    let usage_probe = UsageProbe::resolve(&config)?;
     let (provider, critic_warning) =
         openrouter_multi_model_provider(&config, default_session_state_dir()?)?;
     if let Some(warning) = critic_warning {
         eprintln!("ee-agent-openrouter: warning: {warning}");
     }
-    AcpAgentServer::new(provider, server_config)
+    let provider =
+        CommandProvider::new(provider, std::sync::Arc::new(UsageCommand::new(usage_probe)));
+    AcpAgentServer::new(provider, AcpAgentServerConfig::default())
         .run_stdio()
         .await
         .map_err(|error| error.to_string())
@@ -253,6 +262,103 @@ fn default_session_state_dir() -> Result<PathBuf, String> {
     )
 }
 
+/// Prints the effective route without a credential or a network call.
+fn print_route(config: &Config) -> Result<(), String> {
+    print_json(&route_json(config))
+}
+
+/// Fetches OpenRouter's public model metadata. Display-only: the committed
+/// catalog stays the routing source of truth.
+async fn print_discovered_models(config: &Config) -> Result<(), String> {
+    let url = models_url(&config.api_url)?;
+    let body = fetch_json(config, &url).await?;
+    print_json(&body)
+}
+
+/// Queries the OpenRouter key/credit endpoint on explicit request only.
+async fn print_usage(config: &Config) -> Result<(), String> {
+    if !config.api_key.as_deref().is_some_and(|key| !key.is_empty()) {
+        return Err(String::from("OPENROUTER_API_KEY is required for --usage"));
+    }
+    let url = key_url(&config.api_url)?;
+    let body = fetch_json(config, &url).await?;
+    print_json(&body)
+}
+
+/// Fetches one bounded JSON document with the provider attribution headers.
+async fn fetch_json(config: &Config, url: &str) -> Result<Value, String> {
+    const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+    let client = reqwest::Client::builder()
+        .timeout(config.timeouts.total.unwrap_or(Duration::from_secs(30)))
+        .build()
+        .map_err(|error| format!("failed to build HTTP client: {error}"))?;
+    let mut request = client.get(url);
+    if let Some(key) = config.api_key.as_deref().filter(|key| !key.is_empty()) {
+        request = request.bearer_auth(key);
+    }
+    if let Some(site) = config.site_url.as_deref() {
+        request = request.header("HTTP-Referer", site);
+    }
+    request = request.header("X-Title", &config.app_title);
+    let response = request.send().await.map_err(|error| format!("{url}: {error}"))?;
+    let status = response.status();
+    if response.content_length().is_some_and(|length| length > MAX_RESPONSE_BYTES as u64) {
+        return Err(format!("{url}: response exceeds {MAX_RESPONSE_BYTES} bytes"));
+    }
+    let bytes = response.bytes().await.map_err(|error| format!("{url}: {error}"))?;
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return Err(format!("{url}: response exceeds {MAX_RESPONSE_BYTES} bytes"));
+    }
+    if !status.is_success() {
+        return Err(format!("{url}: HTTP {status}"));
+    }
+    serde_json::from_slice(&bytes).map_err(|error| format!("{url}: invalid JSON: {error}"))
+}
+
+fn print_json(value: &Value) -> Result<(), String> {
+    let rendered = serde_json::to_string_pretty(value)
+        .map_err(|error| format!("failed to serialize output: {error}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+/// One machine-readable route record; never carries a credential.
+fn route_json(config: &Config) -> Value {
+    let timeout_ms = |duration: Duration| u64::try_from(duration.as_millis()).ok();
+    json!({
+        "model": config.model,
+        "base_model": config.base_model(),
+        "variant": config.variant_id(),
+        "model_family": config.model_family,
+        "orchestrated": true,
+        "api_kind": config.api_kind.as_str(),
+        "api_url": config.api_url,
+        "responses_url": config.responses_url,
+        "context_window": config.context_window,
+        "max_iterations": config.max_iterations,
+        "compaction": {
+            "mode": match config.compaction_mode {
+                ee_agent_orchestrator::CompactionMode::Local => "local",
+                ee_agent_orchestrator::CompactionMode::Native => "native",
+                ee_agent_orchestrator::CompactionMode::Auto => "auto",
+            },
+            "max_input_bytes": config.compact_max_input_bytes,
+            "auto_threshold_percent": config.auto_compact_threshold_percent,
+            "auto_retained_messages": config.compact_retained_tail,
+        },
+        "timeouts": {
+            "total_ms": config.timeouts.total.and_then(timeout_ms),
+            "headers_ms": timeout_ms(config.timeouts.headers),
+            "chunk_ms": timeout_ms(config.timeouts.chunk),
+        },
+        "retry": {
+            "max_attempts": config.retry_max_attempts,
+            "base_delay_ms": timeout_ms(config.retry_base_delay),
+            "max_delay_ms": timeout_ms(config.retry_max_delay),
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -262,7 +368,7 @@ mod tests {
     use ee_agent_openrouter::config::{DEFAULT_API_URL, DEFAULT_RESPONSES_URL, OpenRouterApiKind};
     use ee_agent_openrouter::orchestrated::openrouter_orchestrator_config;
 
-    fn config(orchestrated: bool) -> Config {
+    fn config() -> Config {
         Config {
             model: String::from("test/model"),
             model_family: None,
@@ -278,8 +384,6 @@ mod tests {
             timeouts: ee_chat_completions::Timeouts::new().with_total(Some(Duration::from_secs(1))),
             system_prompt: String::from("system"),
             reasoning_effort: None,
-            orchestrated,
-            compact_min_messages: 4,
             compact_retained_tail: 2,
             compact_max_input_bytes: 65_536,
             context_window: DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -341,15 +445,8 @@ mod tests {
     }
 
     #[test]
-    fn default_config_selects_orchestrator_provider_path() {
-        let config = config(true);
-
-        assert_eq!(provider_mode(&config), ProviderMode::Orchestrated);
-    }
-
-    #[test]
     fn shared_iteration_cap_applies_to_loop_and_model_call_budgets() {
-        let mut config = config(true);
+        let mut config = config();
         config.max_iterations = Some(64);
 
         let orchestrator =
@@ -362,7 +459,7 @@ mod tests {
 
     #[test]
     fn rubber_duck_policy_reaches_production_orchestrator_config() {
-        let mut config = config(true);
+        let mut config = config();
         config.rubber_duck.mode = ee_agent_orchestrator::RubberDuckMode::Automatic;
         config.rubber_duck.max_calls = 3;
         config.rubber_duck.timeout = Duration::from_secs(5);
@@ -379,9 +476,48 @@ mod tests {
     }
 
     #[test]
-    fn opt_out_config_selects_simple_openrouter_provider_path() {
-        let config = config(false);
+    fn compaction_knobs_reach_the_orchestrated_config() {
+        let mut config = config();
+        config.compact_max_input_bytes = 12_345;
+        config.auto_compact_threshold_percent = 55;
+        config.compact_retained_tail = 3;
 
-        assert_eq!(provider_mode(&config), ProviderMode::Simple);
+        let orchestrator =
+            openrouter_orchestrator_config(&config, PathBuf::from("/tmp/ee-agent-sessions"))
+                .orchestrator;
+
+        assert_eq!(orchestrator.compaction.max_input_bytes, 12_345);
+        assert_eq!(orchestrator.compaction.auto_threshold_percent, 55);
+        assert_eq!(orchestrator.compaction.auto_retained_messages, 3);
+    }
+
+    #[test]
+    fn introspection_endpoints_derive_from_every_documented_api_url() {
+        assert_eq!(
+            models_url(DEFAULT_API_URL).expect("models url"),
+            "https://openrouter.ai/api/v1/models"
+        );
+        assert_eq!(key_url(DEFAULT_API_URL).expect("key url"), "https://openrouter.ai/api/v1/key");
+        assert_eq!(
+            models_url(DEFAULT_RESPONSES_URL).expect("responses models url"),
+            "https://openrouter.ai/api/v1/models"
+        );
+        assert!(models_url("not a url").is_err());
+    }
+
+    #[test]
+    fn route_json_reports_the_resolved_route_without_secrets() {
+        let mut config = config();
+        config.model = String::from("deepseek/deepseek-v4-flash#high");
+        config.model_family = Some(String::from("deepseek"));
+
+        let route = route_json(&config);
+        assert_eq!(route["base_model"], "deepseek/deepseek-v4-flash");
+        assert_eq!(route["variant"], "high");
+        assert_eq!(route["model_family"], "deepseek");
+        assert_eq!(route["orchestrated"], true);
+        assert_eq!(route["api_kind"], "chat");
+        assert_eq!(route["compaction"]["auto_threshold_percent"], 80);
+        assert!(!route.to_string().contains("sk-test"), "no credential in route output");
     }
 }

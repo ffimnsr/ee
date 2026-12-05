@@ -8,6 +8,50 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
+/// Set by the ee host only after the workspace trust decision is `trusted`.
+pub const WORKSPACE_TRUSTED_ENV: &str = "EE_WORKSPACE_TRUSTED";
+
+/// Outcome of a trust-gated `.env` read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceDotenv {
+    /// Parsed values; empty when the file is missing or the workspace is
+    /// untrusted.
+    pub values: BTreeMap<String, String>,
+    /// The file exists but was ignored because the workspace is not trusted.
+    pub ignored_untrusted: bool,
+}
+
+/// Reads `path` only when the host marked the workspace trusted.
+///
+/// A checked-in `.env` is untrusted input: without the host's explicit trust
+/// signal it must never change provider credentials, endpoints, or prompts.
+///
+/// # Errors
+///
+/// Propagates I/O failures other than a missing file.
+pub fn load_workspace_dotenv(path: &Path) -> io::Result<WorkspaceDotenv> {
+    load_dotenv_with_trust(path, workspace_trusted())
+}
+
+fn load_dotenv_with_trust(path: &Path, trusted: bool) -> io::Result<WorkspaceDotenv> {
+    if !trusted {
+        return Ok(WorkspaceDotenv { values: BTreeMap::new(), ignored_untrusted: path.exists() });
+    }
+    Ok(WorkspaceDotenv { values: load_dotenv(path)?, ignored_untrusted: false })
+}
+
+/// Whether the host marked the workspace trusted for this subprocess.
+#[must_use]
+pub fn workspace_trusted() -> bool {
+    workspace_trusted_value(std::env::var(WORKSPACE_TRUSTED_ENV).ok().as_deref())
+}
+
+fn workspace_trusted_value(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    })
+}
+
 /// Reads and parses the `.env` file at `path`; a missing file yields an
 /// empty map, other I/O failures propagate.
 pub fn load_dotenv(path: &Path) -> io::Result<BTreeMap<String, String>> {
@@ -92,6 +136,39 @@ fn unquote_dotenv_value(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_dotenv_is_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let loaded = load_dotenv(&temp.path().join("missing.env")).unwrap();
+        assert!(loaded.is_empty());
+    }
+
+    #[test]
+    fn untrusted_workspace_never_reads_dotenv() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(".env");
+        std::fs::write(&path, "OPENROUTER_API_KEY=sk-workspace\n").unwrap();
+
+        let ignored = load_dotenv_with_trust(&path, false).unwrap();
+        assert!(ignored.ignored_untrusted);
+        assert!(ignored.values.is_empty());
+
+        let trusted = load_dotenv_with_trust(&path, true).unwrap();
+        assert!(!trusted.ignored_untrusted);
+        assert_eq!(
+            trusted.values.get("OPENROUTER_API_KEY").map(String::as_str),
+            Some("sk-workspace")
+        );
+    }
+
+    #[test]
+    fn workspace_trust_accepts_only_truthy_values() {
+        assert!(workspace_trusted_value(Some("1")));
+        assert!(workspace_trusted_value(Some(" TRUE ")));
+        assert!(!workspace_trusted_value(Some("0")));
+        assert!(!workspace_trusted_value(None));
+    }
 
     #[test]
     fn parses_dotenv_values_without_mutating_process_env() {

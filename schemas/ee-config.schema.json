@@ -804,6 +804,20 @@
             "null"
           ]
         },
+        "worktree_isolation": {
+          "description": "Opt-in git-worktree isolation for provider write subagents. Applies to\nevery launched provider; host-global layers only.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "keep_worktrees": {
+          "description": "Keep completed child worktrees for host apply instead of pruning them.\nHost-global layers only.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "max_concurrent_prompts": {
           "description": "Per-connection prompt concurrency. Valid range: 1 through 32.",
           "type": [
@@ -992,9 +1006,97 @@
           "items": {
             "type": "string"
           }
+        },
+        "model": {
+          "description": "Provider model id override. Passed to built-in providers through the\ncanonical `EE_AGENT_MODEL` contract; provider-prefixed variables are\ndeprecated for host-launched agents.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "description": "Provider endpoint override. Must be an absolute `http(s)` URL without\nembedded credentials. Providers whose endpoints are catalog-derived\n(OpenCode) reject it at startup.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compaction_mode": {
+          "description": "`/compact` strategy: `local` (default), `native`, or `auto`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentCompactionModeToml"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout_ms": {
+          "description": "Whole-exchange timeout in milliseconds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "headers_timeout_ms": {
+          "description": "Budget until response headers arrive, in milliseconds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "chunk_timeout_ms": {
+          "description": "Idle budget between streamed chunks, in milliseconds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "retry_max_attempts": {
+          "description": "Maximum transient retries per model call.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "retry_base_delay_ms": {
+          "description": "Initial retry backoff in milliseconds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "retry_max_delay_ms": {
+          "description": "Retry backoff cap in milliseconds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "additionalProperties": false
+    },
+    "AgentCompactionModeToml": {
+      "description": "Typed `/compact` strategy for a provider server.",
+      "type": "string",
+      "enum": [
+        "local",
+        "native",
+        "auto"
+      ]
     },
     "RubberDuckToml": {
       "type": "object",
@@ -1006,15 +1108,8 @@
             "null"
           ]
         },
-        "internal_model_id": {
-          "description": "Explicit ee-owned model registry id. Mutually exclusive with external_agent_id.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "external_agent_id": {
-          "description": "Explicit configured ACP agent id. Mutually exclusive with internal_model_id.",
+          "description": "Explicit configured ACP agent id that runs the EE-level critique.",
           "type": [
             "string",
             "null"

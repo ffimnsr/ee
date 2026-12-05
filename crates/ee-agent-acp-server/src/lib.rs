@@ -163,12 +163,14 @@
 //! `cargo test -p ee-agent-acp-server --examples`.
 
 pub mod client;
+pub mod command_provider;
 pub mod config;
 pub mod dispatch;
 pub mod dotenv;
 pub mod error;
 pub mod ids;
 mod inbox;
+pub mod legacy_config;
 pub mod provider;
 mod runner;
 pub mod server;
@@ -181,8 +183,12 @@ pub mod validate;
 // ── Primary public types ────────────────────────────────────────────────
 
 pub use client::ClientBridge;
+pub use command_provider::{AgentCommand, CommandProvider};
 pub use config::AcpAgentServerConfig;
-pub use dotenv::{env_or_dotenv, load_dotenv, parse_dotenv};
+pub use dotenv::{
+    WORKSPACE_TRUSTED_ENV, WorkspaceDotenv, env_or_dotenv, load_dotenv, load_workspace_dotenv,
+    parse_dotenv, workspace_trusted,
+};
 pub use error::{AcpServerError, Delivery, ProviderError, RateLimitInfo, Recovery};
 pub use ids::{RequestIdGenerator, SessionIdGenerator};
 pub use inbox::{SteerInbox, SteerSendError, SteerSender};

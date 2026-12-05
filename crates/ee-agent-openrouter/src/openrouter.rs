@@ -1,4 +1,4 @@
-//! OpenRouter-specific Chat Completions configuration and simple-provider glue.
+//! OpenRouter-specific Chat Completions configuration and request shaping.
 //!
 //! The request body, wire decoding, SSE framing, retry boundary, and normalized
 //! adapter mapping live in [`ee_chat_completions`], shared with every other
@@ -8,29 +8,23 @@
 //! - the `OPENROUTER_*` environment names and the missing-key wording,
 //! - the `HTTP-Referer` / `X-Title` attribution headers,
 //! - reasoning-effort request shaping,
-//! - OpenRouter error wording, injected as the shared profile label,
-//! - the simple provider's single `tool_read_file` schema.
+//! - OpenRouter error wording, injected as the shared profile label.
 //!
 //! The shared wire types keep their historical `OpenRouter*` names here so
-//! [`crate::provider`], [`crate::tools`], and [`crate::orchestrated`] read
-//! naturally.
+//! [`crate::orchestrated`] reads naturally.
 
 use std::sync::Arc;
 
 use ee_agent_orchestrator::Modalities;
 use ee_chat_completions::{
-    BearerToken, CacheDirective, CacheFormat, CachePolicy, CacheSupport, ChatCompletionsClient,
-    EndpointProfile, MaxTokensField, RetryPolicy, TokenSource, TrustedEndpoint,
+    BearerToken, CacheDirective, CacheFormat, CachePolicy, CacheSupport, EndpointProfile,
+    MaxTokensField, RetryPolicy, TokenSource, TrustedEndpoint,
 };
 use reqwest::header::{HeaderName, HeaderValue};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::catalog::CatalogModel;
 use crate::config::{Config, OpenRouterApiKind};
-
-pub(crate) use ee_chat_completions::{
-    StreamDelta as OpenRouterStreamDelta, ToolCall as OpenRouterToolCall, Usage as OpenRouterUsage,
-};
 
 /// Environment variable holding the OpenRouter API key.
 pub(crate) const API_KEY_ENV: &str = "OPENROUTER_API_KEY";
@@ -285,44 +279,6 @@ pub(crate) fn openrouter_token_source(config: &Config) -> TokenSource {
     })
 }
 
-/// Whether the configuration carries a usable OpenRouter key.
-pub(crate) fn has_api_key(config: &Config) -> bool {
-    config.api_key.as_deref().is_some_and(|key| !key.is_empty())
-}
-
-/// Builds the Chat Completions client for one OpenRouter model id.
-pub(crate) fn openrouter_client(
-    config: &Config,
-    model: &str,
-) -> Result<ChatCompletionsClient, String> {
-    ChatCompletionsClient::new(openrouter_profile(config, model)?, openrouter_token_source(config))
-}
-
-/// The tool schema advertised by the simple provider.
-///
-/// The orchestrated mode uses the orchestrator's registry tools instead; this
-/// single read-only tool is the fallback mode's whole tool surface.
-pub(crate) fn openrouter_tools() -> Vec<Value> {
-    vec![json!({
-        "type": "function",
-        "function": {
-            "name": "tool_read_file",
-            "description": "Read a UTF-8 text file from the current ee workspace. Use this instead of printing tool syntax.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Absolute path, or path relative to the session cwd."
-                    }
-                },
-                "required": ["path"],
-                "additionalProperties": false
-            }
-        }
-    })]
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -348,9 +304,7 @@ mod tests {
             timeouts: ee_chat_completions::Timeouts::new().with_total(Some(Duration::from_secs(1))),
             system_prompt: String::from("system"),
             reasoning_effort: None,
-            orchestrated: true,
-            compact_min_messages: 4,
-            compact_retained_tail: 2,
+            compact_retained_tail: 4,
             compact_max_input_bytes: 65_536,
             auto_compact_threshold_percent: 80,
             retry_max_attempts: 2,
@@ -746,23 +700,12 @@ mod tests {
         config.api_key = None;
         let missing = openrouter_token_source(&config);
         assert_eq!(missing().unwrap_err(), MISSING_API_KEY);
-        assert!(!has_api_key(&config));
 
         config.api_key = Some(String::from("sk-secret"));
         let present = openrouter_token_source(&config);
         let token = present().expect("token");
         assert_eq!(token.expose(), "sk-secret");
         assert!(!format!("{token:?}").contains("sk-secret"));
-        assert!(has_api_key(&config));
-    }
-
-    #[test]
-    fn simple_provider_tool_schema_stays_single_and_read_only() {
-        let tools = openrouter_tools();
-
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0]["function"]["name"], "tool_read_file");
-        assert_eq!(tools[0]["function"]["parameters"]["required"][0], "path");
     }
 
     #[test]

@@ -97,6 +97,7 @@ fn referencing_server() -> AgentServerSettings {
         cwd: None,
         protocol: crate::config::AgentProtocol::V1,
         mcp_servers: None,
+        runtime: Default::default(),
     }
 }
 
@@ -380,6 +381,7 @@ fn secrets_e2e_agent_without_references_launches_through_existing_path() {
         cwd: None,
         protocol: crate::config::AgentProtocol::V1,
         mcp_servers: None,
+        runtime: Default::default(),
     };
     assert!(!resolve::agent_env_has_references(&server.env));
 

@@ -1,31 +1,30 @@
-//! OpenRouter ACP v1 agent provider built on `ee-agent-acp-server`.
+//! OpenRouter ACP agent provider built on `ee-agent-acp-server`.
 //!
-//! [`provider::OpenRouterProvider`] carries the business logic (session
-//! history, prompt turns, the bounded tool loop) while the framework owns
+//! [`orchestrated::OpenRouterModelAdapter`] feeds OpenRouter into
+//! `ee-agent-orchestrator`'s bounded model–tool loop; the framework owns
 //! JSON-RPC dispatch, version negotiation, the session store, typed updates,
-//! and agent → client requests.  The binary in `main.rs` only parses
-//! arguments and runs the framework over stdio.
+//! and agent → client requests. The binary in `main.rs` only parses arguments
+//! and runs the framework over stdio.
 //!
 //! All `OPENROUTER_*` configuration variables are documented on
 //! [`config::Args`]; `.env` parsing lives in [`dotenv`] and never mutates
 //! the process environment.  `OPENROUTER_API_KEY` is used only for the
 //! Authorization header and is never logged. [`config_file`] adds the optional
-//! `agent-openrouter.json` overlay (default/small model, disabled models,
+//! `agent-openrouter.json` overlay (deprecated; prefer typed
+//! `[agents.servers.<id>]` model/base_url/compaction/timeouts/retry fields in
+//! `ee.toml`) for default/small model, disabled models,
 //! allowlisted `${VAR}` interpolation, bounded header/body and endpoint
 //! overrides).
 //!
-//! Orchestrated mode is the default: [`orchestrated::OpenRouterModelAdapter`]
-//! feeds OpenRouter into `ee-agent-orchestrator`'s bounded model–tool loop
-//! instead of the simple provider mode. `OPENROUTER_ORCHESTRATED=0` is a
-//! temporary fallback for diagnostics.
+//! Orchestration is the only provider mode: [`orchestrated::OpenRouterModelAdapter`]
+//! feeds OpenRouter into `ee-agent-orchestrator`'s bounded model–tool loop.
 //!
-//! Both modes speak OpenAI-compatible Chat Completions through
+//! The transport speaks OpenAI-compatible Chat Completions through
 //! `ee-chat-completions`, the provider-neutral transport, codec, SSE decoding,
 //! retry boundary, and normalized adapter mapping shared with other
 //! OpenAI-compatible providers.  [`openrouter`] keeps only what is OpenRouter's
 //! own: the `OPENROUTER_*` names, the `HTTP-Referer` / `X-Title` headers,
-//! reasoning-effort request shaping, error wording, and the simple provider's
-//! tool schema.
+//! reasoning-effort request shaping, and error wording.
 //!
 //! # MCP servers
 //!
@@ -51,7 +50,6 @@
 //!   without the failed server's tools.
 
 pub mod catalog;
-pub mod compaction;
 pub mod config;
 pub mod config_file;
 mod options;
@@ -61,9 +59,10 @@ mod route_plan;
 /// The parser lives in `ee-agent-acp-server` so every ee agent binary shares one
 /// implementation; this module keeps the historical path working.
 pub mod dotenv {
-    pub use ee_agent_acp_server::dotenv::{env_or_dotenv, load_dotenv, parse_dotenv};
+    pub use ee_agent_acp_server::dotenv::{
+        env_or_dotenv, load_dotenv, load_workspace_dotenv, parse_dotenv,
+    };
 }
 pub mod openrouter;
 pub mod orchestrated;
-pub mod provider;
-pub mod tools;
+pub mod usage;

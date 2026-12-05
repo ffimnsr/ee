@@ -1437,6 +1437,7 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -1531,6 +1532,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1598,6 +1600,7 @@ version = "0.11.20"
 dependencies = [
  "ee-agent-acp-server",
  "ee-agent-orchestrator",
+ "ee-agent-protocol",
  "flate2",
  "reqwest 0.12.28",
  "serde",

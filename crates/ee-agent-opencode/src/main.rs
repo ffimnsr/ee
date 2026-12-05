@@ -15,8 +15,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use ee_agent_acp_server::{AcpAgentServer, AcpAgentServerConfig, env_or_dotenv, load_dotenv};
+use ee_agent_acp_server::{
+    AcpAgentServer, AcpAgentServerConfig, env_or_dotenv, load_workspace_dotenv,
+};
 use ee_agent_opencode::config::{self, Args, Config};
+use ee_agent_opencode::config_file;
 use ee_agent_opencode::critic::opencode_multi_model_provider;
 use ee_agent_opencode::discovery::{self, HttpMetadataFetcher};
 use ee_agent_opencode::routes::{self, OpenCodeRoute, OpenCodeSurface};
@@ -239,6 +242,7 @@ fn print_route() -> Result<(), String> {
 /// This is an explicit local action: one request to the trusted surface root,
 /// and the printed report is display-only — it never selects a route.
 async fn print_discovered_models(args: Args) -> Result<(), String> {
+    warn_legacy_config();
     let config =
         Config::from_args_and_dotenv(args, &read_dotenv()).map_err(|error| error.to_string())?;
     if !config.has_api_key() {
@@ -252,6 +256,7 @@ async fn print_discovered_models(args: Args) -> Result<(), String> {
 /// Queries workspace budgets and the Go allowance. Reachable through `--usage`
 /// or the advertised `/usage` command: no startup path performs this request.
 async fn print_usage() -> Result<(), String> {
+    warn_legacy_config();
     let dotenv = read_dotenv();
     let probe = UsageProbe::resolve(&mut |name| env_or_dotenv(name, &dotenv))?;
     let report = usage::fetch_usage(&probe).await?;
@@ -261,6 +266,7 @@ async fn print_usage() -> Result<(), String> {
 /// Runs the production path: resolve config, build the routed adapter (plus the
 /// configured critic), serve ACP over stdio.
 async fn run(args: Args) -> Result<(), String> {
+    warn_legacy_config();
     let dotenv = read_dotenv();
     let config = Config::from_args_and_dotenv(args, &dotenv).map_err(|error| error.to_string())?;
     if !config.has_api_key() {
@@ -281,14 +287,30 @@ async fn run(args: Args) -> Result<(), String> {
 }
 
 /// Reads `.env` next to the working directory without mutating the process
-/// environment; a missing or unreadable file is not fatal.
+/// environment, only after the ee host recorded a trusted workspace decision.
+/// A workspace `.env` is untrusted input and is ignored otherwise.
 fn read_dotenv() -> BTreeMap<String, String> {
-    match load_dotenv(Path::new(".env")) {
-        Ok(values) => values,
+    match load_workspace_dotenv(Path::new(".env")) {
+        Ok(read) => {
+            if read.ignored_untrusted {
+                eprintln!(
+                    "ee-agent-opencode: warning: ignoring .env: workspace is not trusted \
+                     (`ee do trust workspace grant`)"
+                );
+            }
+            read.values
+        }
         Err(error) => {
             eprintln!("ee-agent-opencode: warning: failed to read .env: {error}");
             BTreeMap::new()
         }
+    }
+}
+
+/// Prints the one-time deprecation warning for the out-of-band provider file.
+fn warn_legacy_config() {
+    if let Some(warning) = config_file::deprecation_warning() {
+        eprintln!("ee-agent-opencode: warning: {warning}");
     }
 }
 

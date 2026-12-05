@@ -85,17 +85,12 @@ impl BackoffStrategy {
     /// capped at `max_delay` (saturating, never overflowing).
     #[must_use]
     pub fn delay_for(&self, attempt: usize) -> Duration {
-        let mut delay = self.base_delay;
-        for _ in 0..attempt {
-            match delay.checked_mul(self.multiplier) {
-                Some(next) => delay = next,
-                None => return self.max_delay,
-            }
-            if delay >= self.max_delay {
-                return self.max_delay;
-            }
-        }
-        delay.min(self.max_delay)
+        ee_agent_protocol::exponential_backoff(
+            self.base_delay,
+            self.max_delay,
+            self.multiplier,
+            u32::try_from(attempt).unwrap_or(u32::MAX),
+        )
     }
 
     /// Sleeps for the delay before the attempt-th retry.

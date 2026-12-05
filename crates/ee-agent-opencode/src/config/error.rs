@@ -160,6 +160,13 @@ pub enum ConfigError {
         /// Bounded parser diagnostic naming the key or variable, never a value.
         detail: String,
     },
+    /// A canonical `EE_AGENT_*` runtime setting is malformed.
+    InvalidRuntimeSetting {
+        /// Parser diagnostic naming the variable.
+        detail: String,
+    },
+    /// The provider does not support endpoint overrides.
+    UnsupportedBaseUrl,
     /// The selected model is disabled in the configuration file.
     DisabledModel {
         /// Catalog model id.
@@ -278,6 +285,14 @@ impl std::fmt::Display for ConfigError {
             Self::ConfigFile { detail } => {
                 write!(formatter, "invalid agent configuration: {detail}")
             }
+            Self::InvalidRuntimeSetting { detail } => {
+                write!(formatter, "invalid runtime setting: {detail}")
+            }
+            Self::UnsupportedBaseUrl => write!(
+                formatter,
+                "agents.servers.<id>.base_url is not supported by OpenCode: endpoints come from \
+                 the static catalog"
+            ),
             Self::DisabledModel { model_id } => write!(
                 formatter,
                 "model {model_id:?} is disabled in the agent configuration: enable it or pick \
