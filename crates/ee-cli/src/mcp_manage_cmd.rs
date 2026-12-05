@@ -8,14 +8,20 @@ use std::collections::BTreeMap;
 use std::io;
 
 use crate::args::{AgentMcpAddArgs, AgentMcpCommands, AgentMcpListArgs, AgentMcpRemoveArgs};
-use crate::config::{self, ConfigScope, McpServerSettings, McpServerToml, McpTransportToml};
-use crate::setup_prompt::{validate_env_name, validate_header_name, validate_server_name};
+use crate::config::{
+    self, ConfigScope, McpConfigFormat, McpServerSettings, McpServerToml, McpTransportToml,
+};
+use crate::secrets::{SecretName, SecretReference, SecretStore};
+use crate::setup_prompt::{
+    read_hidden_value, validate_env_name, validate_header_name, validate_server_name,
+};
 
 pub(crate) fn run(command: AgentMcpCommands) -> io::Result<()> {
     match command {
         AgentMcpCommands::Add(args) => add(&args),
         AgentMcpCommands::List(args) => list(&args),
         AgentMcpCommands::Rm(args) => remove(&args),
+        AgentMcpCommands::Setup(args) => crate::mcp_setup::run(args.user).map_err(io::Error::other),
     }
 }
 
@@ -39,7 +45,7 @@ fn add(args: &AgentMcpAddArgs) -> io::Result<()> {
     }
     let command = args.command.as_deref().map(str::trim).filter(|value| !value.is_empty());
     let url = args.url.as_deref().map(str::trim).filter(|value| !value.is_empty());
-    let server = match (command, url) {
+    let mut server = match (command, url) {
         (Some(command), None) => {
             if !args.headers.is_empty() || args.timeout_ms.is_some() {
                 return Err(invalid(String::from(
@@ -48,6 +54,7 @@ fn add(args: &AgentMcpAddArgs) -> io::Result<()> {
             }
             McpServerToml {
                 transport: McpTransportToml::Stdio,
+                enabled: None,
                 command: Some(command.to_owned()),
                 args: Some(args.args.clone()),
                 env: parse_pairs(&args.env, "environment variable", validate_env_name)?,
@@ -65,6 +72,7 @@ fn add(args: &AgentMcpAddArgs) -> io::Result<()> {
             }
             McpServerToml {
                 transport: McpTransportToml::StreamableHttp,
+                enabled: None,
                 command: None,
                 args: None,
                 env: BTreeMap::new(),
@@ -83,16 +91,34 @@ fn add(args: &AgentMcpAddArgs) -> io::Result<()> {
             return Err(invalid(String::from("--command and --url are mutually exclusive")));
         }
     };
+    match server.transport {
+        McpTransportToml::Stdio => prompt_secret_values(
+            id,
+            &args.prompt_secret,
+            "env",
+            validate_env_name,
+            &mut server.env,
+        )?,
+        McpTransportToml::StreamableHttp => prompt_secret_values(
+            id,
+            &args.prompt_secret,
+            "headers",
+            validate_header_name,
+            &mut server.headers,
+        )?,
+    }
     config::validate_mcp_server_shape(id, &server).map_err(invalid)?;
 
     let scope = scope(args.user);
     let path = config::write_mcp_server(scope, id, &server).map_err(io::Error::other)?;
     println!("mcp server {id} written to {} ({})", path.display(), scope_label(scope));
-    match id {
-        "ee" => println!("trust grants for the built-in server: ee do trust mcp grant --server ee"),
-        _ => println!(
-            "agent-owned server: ee forwards this entry to agents; trust grants cover only the built-in ee server"
-        ),
+    if id == "ee" {
+        println!("trust grants for the built-in server: ee do trust mcp grant --server ee");
+    } else {
+        println!(
+            "external MCP servers are forwarded to agents; pin their tools per workspace with \
+             `ee do trust mcp grant --server {id}`"
+        );
     }
     Ok(())
 }
@@ -100,15 +126,21 @@ fn add(args: &AgentMcpAddArgs) -> io::Result<()> {
 fn list(args: &AgentMcpListArgs) -> io::Result<()> {
     if args.user {
         let scope = ConfigScope::Global;
-        let path = config::mcp_config_path(scope).map_err(io::Error::other)?;
         let servers = config::list_mcp_servers(scope).map_err(io::Error::other)?;
-        println!("MCP servers in {} ({}):", path.display(), scope_label(scope));
+        println!("MCP servers in user config layers:");
         if servers.is_empty() {
             println!("  (none)");
             return Ok(());
         }
-        for (id, transport) in servers {
-            println!("  {id}  {transport}");
+        for entry in servers {
+            println!(
+                "  {}  {}{}  source={} ({})",
+                entry.id,
+                entry.transport,
+                if entry.enabled { "" } else { "  disabled" },
+                entry.source.display(),
+                entry.format.label()
+            );
         }
         return Ok(());
     }
@@ -120,12 +152,18 @@ fn list(args: &AgentMcpListArgs) -> io::Result<()> {
     }
     println!("MCP servers (effective):");
     for (id, server) in &settings.mcp.servers {
+        let source = settings
+            .mcp
+            .origins
+            .get(id)
+            .map(|path| format!("  source={}", path.display()))
+            .unwrap_or_default();
         match server {
             McpServerSettings::Stdio { command, args, .. } => {
-                println!("  {id}  stdio  {command}  ({} args)", args.len());
+                println!("  {id}  stdio  {command}  ({} args){source}", args.len());
             }
             McpServerSettings::StreamableHttp { url, .. } => {
-                println!("  {id}  streamable_http  {}", sanitized_url(url));
+                println!("  {id}  streamable_http  {}{source}", sanitized_url(url));
             }
         }
     }
@@ -138,22 +176,80 @@ fn remove(args: &AgentMcpRemoveArgs) -> io::Result<()> {
         return Err(invalid(format!("invalid mcp server id {id:?}")));
     }
     let scope = scope(args.user);
-    let path = config::mcp_config_path(scope).map_err(io::Error::other)?;
-    let existed = config::list_mcp_servers(scope)
+    let entries = config::list_mcp_servers(scope).map_err(io::Error::other)?;
+    let Some(entry) = entries.iter().find(|entry| entry.id == id) else {
+        println!("no mcp server {id} in {} config", scope_label(scope));
+        return Ok(());
+    };
+    if entry.format == McpConfigFormat::StandardJson {
+        println!(
+            "mcp server {id} is defined in {} (standard MCP JSON import)",
+            entry.source.display()
+        );
+        println!(
+            "ee never rewrites standard MCP JSON; edit that file, or add a higher-priority \
+             `[mcp.servers.{id}]` entry with `enabled = false`"
+        );
+        return Ok(());
+    }
+    let source = entry.source.clone();
+    config::remove_mcp_server(scope, id).map_err(io::Error::other)?;
+    println!("removed mcp server {id} from {} ({})", source.display(), scope_label(scope));
+    if let Some(remaining) = config::list_mcp_servers(scope)
         .map_err(io::Error::other)?
         .iter()
-        .any(|(entry, _)| entry == id);
-    config::remove_mcp_server(scope, id).map_err(io::Error::other)?;
-    if existed {
-        println!("removed mcp server {id} from {} ({})", path.display(), scope_label(scope));
-        if id == "ee" {
-            println!(
-                "pinned trust grants are separate; remove them with `ee do trust mcp revoke --server ee`"
-            );
-        }
-    } else {
-        println!("no mcp server {id} in {} ({})", path.display(), scope_label(scope));
+        .find(|entry| entry.id == id)
+    {
+        println!(
+            "note: mcp server {id} is still provided by {} ({}); it becomes effective",
+            remaining.source.display(),
+            remaining.format.label()
+        );
     }
+    if id == "ee" {
+        println!(
+            "pinned trust grants are separate; remove them with `ee do trust mcp revoke --server ee`"
+        );
+    } else if let Ok(workspace) = crate::workspace_trust::workspace_root_for_cli()
+        && let Ok(store) = crate::mcp_trust::McpTrustStore::default_for(&workspace)
+        && store.load().is_ok_and(|trust| trust.grants().iter().any(|grant| grant.server == id))
+    {
+        println!(
+            "note: trust grants for `{id}` remain; revoke them with `ee do trust mcp revoke --server {id}`"
+        );
+    }
+    Ok(())
+}
+
+/// Prompts hidden for each requested secret name, stores it in the encrypted
+/// secrets store, and writes only the `secret://` reference into config.
+fn prompt_secret_values(
+    server_id: &str,
+    names: &[String],
+    table: &str,
+    validate_name: fn(&str) -> bool,
+    values: &mut BTreeMap<String, String>,
+) -> io::Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let store = SecretStore::default().map_err(io::Error::other)?;
+    for name in names {
+        if !validate_name(name) {
+            return Err(invalid(format!("invalid secret {table} name {name:?}")));
+        }
+        let value = read_hidden_value(true)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| invalid(format!("missing secret value for {name:?}")))?;
+        let secret_name = SecretName::new(&format!("mcp.{server_id}.{table}.{name}"))
+            .map_err(io::Error::other)?;
+        store.set(&secret_name, &value).map_err(io::Error::other)?;
+        values.insert(name.clone(), SecretReference::from_name(secret_name).to_string());
+    }
+    println!(
+        "stored {} secret value(s) in the encrypted store; config carries only `secret://` references",
+        names.len()
+    );
     Ok(())
 }
 

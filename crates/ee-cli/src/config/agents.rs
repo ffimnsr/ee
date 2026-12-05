@@ -46,6 +46,7 @@ mod tests {
             env: BTreeMap::new(),
             cwd: None::<PathBuf>,
             protocol: crate::config::AgentProtocol::V1,
+            mcp_servers: None,
         }
     }
 

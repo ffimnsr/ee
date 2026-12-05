@@ -14,10 +14,9 @@ use std::time::Duration;
 use rmcp::ClientHandler;
 use rmcp::model::{
     CancelledNotificationParam, ClientCapabilities, CustomNotification, CustomRequest,
-    CustomResult, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability,
-    ErrorData as McpErrorData, FormElicitationCapability, Implementation, InitializeRequestParams,
-    ProgressNotificationParam, ProtocolVersion, ResourceUpdatedNotificationParam,
-    UrlElicitationCapability,
+    CustomResult, ElicitRequestParams, ElicitResult, ElicitationAction, ErrorData as McpErrorData,
+    Implementation, InitializeRequestParams, ProgressNotificationParam, ProtocolVersion,
+    ResourceUpdatedNotificationParam,
 };
 use rmcp::service::{MaybeSendFuture, NotificationContext, RequestContext, RoleClient};
 use tokio::sync::{mpsc, oneshot};
@@ -82,19 +81,11 @@ impl EeClientHandler {
 
 impl ClientHandler for EeClientHandler {
     fn get_info(&self) -> InitializeRequestParams {
-        let mut capabilities = ClientCapabilities::builder().enable_elicitation().build();
-        // Field mutation is allowed for non-exhaustive structs; advertise both
-        // form and URL elicitation support.
-        capabilities.elicitation = Some(
-            ElicitationCapability::new()
-                .with_form(FormElicitationCapability::new())
-                .with_url(UrlElicitationCapability::new()),
-        );
         InitializeRequestParams::new(
-            capabilities,
+            ClientCapabilities::default(),
             Implementation::new(CLIENT_NAME, CLIENT_VERSION)
                 .with_title("ee agent editor")
-                .with_description("ee MCP client (2026-07-28 only)"),
+                .with_description("ee MCP client (MCP 2024-11-05 through 2026-07-28)"),
         )
         .with_protocol_version(ProtocolVersion::V_2026_07_28)
     }
@@ -297,7 +288,10 @@ mod tests {
 
         assert!(capabilities.get("roots").is_none());
         assert!(capabilities.get("sampling").is_none());
-        assert!(capabilities.get("elicitation").is_some());
+        assert!(
+            capabilities.get("elicitation").is_none(),
+            "elicitation stays unadvertised until a form UI is wired"
+        );
         assert_eq!(
             value.get("protocolVersion").and_then(serde_json::Value::as_str),
             Some("2026-07-28")

@@ -314,10 +314,7 @@ pub(crate) fn read_hidden_value(
 /// Restricted to TOML bare-key-safe characters so dotted-key nesting and
 /// secret-store name breakage are impossible.
 pub(crate) fn validate_server_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    crate::config::validate_server_id(name)
 }
 
 /// Environment variable name rule shared by manifest and wizard validation.

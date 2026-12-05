@@ -6,12 +6,13 @@
 //! asked; `shutdown` stops every connection and kills stdio subprocesses.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, GetPromptRequestParams, GetPromptResult,
-    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
+    CallToolRequestParams, CallToolResult, ClientNotification, ClientRequest, CustomNotification,
+    CustomRequest, GetPromptRequestParams, GetPromptResult, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, ProtocolVersion,
     ReadResourceRequestParams, ReadResourceResult, RequestMetaObject, SubscriptionFilter,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
@@ -28,7 +29,10 @@ use crate::registry::{
     PrimitiveRegistry,
 };
 use crate::transport::{build_http_transport, spawn_stdio};
-use crate::{DEFAULT_REQUEST_TIMEOUT_MS, MCP_PROTOCOL_VERSION, McpError};
+use crate::{
+    DEFAULT_REQUEST_TIMEOUT_MS, HTTP_SSE_GUIDANCE, MCP_PROTOCOL_VERSION, McpError,
+    legacy_fallback_protocol_version, preferred_protocol_versions,
+};
 
 /// A `subscriptions/listen` stream of notifications from one server.
 #[derive(Debug)]
@@ -537,6 +541,72 @@ impl McpClientManager {
         Ok(())
     }
 
+    /// Sends one arbitrary inner MCP request to `server_id` and returns the
+    /// raw JSON result.
+    ///
+    /// This is the host-mediated proxy path for external MCP servers whose
+    /// primitives ee does not model itself (for example future MCP methods).
+    /// Known methods keep their normal wire shapes; the response is returned
+    /// verbatim so the caller can forward it over another transport.
+    ///
+    /// # Errors
+    ///
+    /// Fails for unknown/not-ready servers, protocol errors, and timeouts.
+    pub async fn request_raw(
+        &self,
+        server_id: &str,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, McpError> {
+        let client = self.require_client(server_id).await?;
+        let method = method.to_string();
+        let request = ClientRequest::CustomRequest(CustomRequest::new(method, params));
+        let result = self
+            .with_timeout(client.state.config.request_timeout(), async move {
+                client
+                    .state
+                    .running()
+                    .await
+                    .ok_or_else(|| McpError::ConnectionClosed("connection not ready".into()))?
+                    .peer()
+                    .send_request(request)
+                    .await
+                    .map_err(McpError::from)
+            })
+            .await?;
+        serde_json::to_value(result)
+            .map_err(|error| McpError::Protocol(format!("raw MCP result serialization: {error}")))
+    }
+
+    /// Sends one arbitrary inner MCP notification to `server_id`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for unknown/not-ready servers or transport closure.
+    pub async fn notify_raw(
+        &self,
+        server_id: &str,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<(), McpError> {
+        let client = self.require_client(server_id).await?;
+        let method = method.to_string();
+        let notification =
+            ClientNotification::CustomNotification(CustomNotification::new(method, params));
+        self.with_timeout(client.state.config.request_timeout(), async move {
+            client
+                .state
+                .running()
+                .await
+                .ok_or_else(|| McpError::ConnectionClosed("connection not ready".into()))?
+                .peer()
+                .send_notification(notification)
+                .await
+                .map_err(McpError::from)
+        })
+        .await
+    }
+
     async fn require_client(&self, server_id: &str) -> Result<Arc<McpClientHandle>, McpError> {
         self.clients
             .read()
@@ -579,10 +649,10 @@ async fn test_transport(state: &McpClientState) -> Option<tokio::io::DuplexStrea
 }
 
 /// Builds the request metadata every request carries (protocol version, ee
-/// client info, capabilities).  rmcp attaches this automatically in the
-/// Discover lifecycle; the helper exists for tests and future manual calls.
+/// client info, capabilities). rmcp attaches this automatically in the
+/// modern lifecycle; the helper covers explicit re-discovery and tests.
 #[must_use]
-pub fn request_meta() -> RequestMetaObject {
+pub fn request_meta(version: ProtocolVersion) -> RequestMetaObject {
     let mut capabilities = rmcp::model::ClientCapabilities::builder().enable_elicitation().build();
     // Field mutation is allowed for non-exhaustive structs; advertise both
     // form and URL elicitation support.
@@ -592,7 +662,7 @@ pub fn request_meta() -> RequestMetaObject {
             .with_url(rmcp::model::UrlElicitationCapability::new()),
     );
     RequestMetaObject::with_client_context(
-        rmcp::model::ProtocolVersion::V_2026_07_28,
+        version,
         rmcp::model::Implementation::new(crate::CLIENT_NAME, crate::CLIENT_VERSION)
             .with_title("ee agent editor"),
         capabilities,
@@ -683,24 +753,61 @@ async fn connect_once(
     match &state.config.kind {
         crate::config::McpServerKind::Stdio(_) => {
             let process = spawn_stdio(&state.config)?;
+            let diagnostics = Arc::clone(&process.diagnostics);
             state.emit(McpEvent::Diagnostics {
                 server_id: state.server_id.clone(),
                 message: format!("mcp server {} spawned", state.server_id),
             });
-            let running = Arc::new(establish(handler, process.transport, shutdown.clone()).await?);
-            finish_connect(state, &running, shutdown).await?;
-            Ok(running)
+            let outcome = async {
+                let running =
+                    Arc::new(establish(handler, process.transport, shutdown.clone()).await?);
+                finish_connect(state, &running, shutdown).await?;
+                Ok::<_, McpError>(running)
+            }
+            .await;
+            outcome.map_err(|error| with_stdio_stderr(error, &diagnostics, &state.config))
         }
         crate::config::McpServerKind::StreamableHttp(_) => {
             let http = build_http_transport(&state.config)?;
-            let running = Arc::new(establish(handler, http, shutdown.clone()).await?);
-            finish_connect(state, &running, shutdown).await?;
+            let running = Arc::new(
+                establish(handler, http, shutdown.clone()).await.map_err(with_http_guidance)?,
+            );
+            finish_connect(state, &running, shutdown).await.map_err(with_http_guidance)?;
             Ok(running)
         }
     }
 }
 
-/// Runs the Discover handshake against a transport.
+/// Appends a bounded, redacted stderr tail to a stdio connection failure so
+/// operators see the real server error instead of only the handshake result.
+fn with_stdio_stderr(
+    error: McpError,
+    diagnostics: &Arc<Mutex<crate::transport::BoundedDiagnostics>>,
+    config: &McpServerConfig,
+) -> McpError {
+    let text = diagnostics.lock().expect("diagnostics poisoned").as_string();
+    let mut text = text.trim().to_string();
+    if text.is_empty() {
+        return error;
+    }
+    if let crate::config::McpServerKind::Stdio(stdio) = &config.kind {
+        for value in stdio.env.values().filter(|value| value.len() >= 4) {
+            text = text.replace(value.as_str(), "[redacted]");
+        }
+    }
+    const STDERR_TAIL_BYTES: usize = 2_048;
+    if text.len() > STDERR_TAIL_BYTES {
+        let mut start = text.len() - STDERR_TAIL_BYTES;
+        while start < text.len() && !text.is_char_boundary(start) {
+            start += 1;
+        }
+        text = text[start..].to_string();
+    }
+    McpError::Transport(format!("{error}; stderr: {text}"))
+}
+
+/// Runs the auto-detected handshake against a transport: modern
+/// `server/discover` first, legacy `initialize` fallback for older servers.
 async fn establish<T, E, A>(
     handler: EeClientHandler,
     transport: T,
@@ -713,8 +820,9 @@ where
     tokio::select! {
         result = handler.serve_with_lifecycle(
             transport,
-            ClientLifecycleMode::Discover {
-                preferred_versions: vec![rmcp::model::ProtocolVersion::V_2026_07_28],
+            ClientLifecycleMode::Auto {
+                preferred_versions: preferred_protocol_versions(),
+                legacy_version: Some(legacy_fallback_protocol_version()),
             },
         ) => result.map_err(McpError::from),
         _ = shutdown.cancelled() => Err(McpError::Cancelled),
@@ -728,12 +836,21 @@ async fn finish_connect(
     shutdown: CancellationToken,
 ) -> Result<(), McpError> {
     let peer = running.peer().clone();
-    // Fresh discovery snapshot (the handshake already pinned the version).
-    let result = tokio::select! {
-        result = peer.discover(request_meta()) => result.map_err(McpError::from)?,
-        _ = shutdown.cancelled() => return Err(McpError::Cancelled),
+    let peer_info = peer
+        .peer_info()
+        .ok_or_else(|| McpError::Protocol("missing server peer info after handshake".into()))?;
+    let version = peer_info.protocol_version.clone();
+    // Modern servers re-discover for the cache hints and full snapshot;
+    // legacy servers only expose their initialize result.
+    let snapshot = if version == ProtocolVersion::V_2026_07_28 {
+        let result = tokio::select! {
+            result = peer.discover(request_meta(version.clone())) => result.map_err(McpError::from)?,
+            _ = shutdown.cancelled() => return Err(McpError::Cancelled),
+        };
+        DiscoverySnapshot::parse_with_version(result, version)?
+    } else {
+        DiscoverySnapshot::from_peer_info(&peer_info)?
     };
-    let snapshot = DiscoverySnapshot::parse(result)?;
     *state.running.write().await = Some(Arc::clone(running));
     state.discovery.write().await.store(snapshot.clone());
     state.registry.write().await.invalidate_all();
@@ -742,9 +859,77 @@ async fn finish_connect(
     Ok(())
 }
 
+/// Adds migration guidance to a Streamable HTTP connection failure: a server
+/// that only speaks the retired HTTP+SSE transport rejects the modern client.
+fn with_http_guidance(error: McpError) -> McpError {
+    match error {
+        McpError::Transport(message) => {
+            McpError::Transport(format!("{message}; {HTTP_SSE_GUIDANCE}"))
+        }
+        McpError::Protocol(message) => {
+            McpError::Protocol(format!("{message}; {HTTP_SSE_GUIDANCE}"))
+        }
+        other => other,
+    }
+}
+
 #[allow(dead_code)]
 fn _protocol_const_note() {
-    // The pinned version constant is exported for callers and tests.
+    // The preferred version constant is exported for callers and tests.
     let _ = MCP_PROTOCOL_VERSION;
     let _ = DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferred_versions_cover_the_standard_range() {
+        let versions = preferred_protocol_versions();
+        assert_eq!(versions.len(), 5);
+        assert_eq!(versions.first(), Some(&ProtocolVersion::V_2026_07_28));
+        assert_eq!(versions.last(), Some(&ProtocolVersion::V_2024_11_05));
+        assert_eq!(
+            crate::MCP_PROTOCOL_VERSION_RANGE,
+            format!("{}..{}", crate::MCP_PROTOCOL_VERSIONS[0], crate::MCP_PROTOCOL_VERSIONS[4])
+        );
+    }
+
+    #[test]
+    fn http_guidance_is_appended_to_handshake_errors() {
+        let error = with_http_guidance(McpError::Protocol("boom".into()));
+        assert!(error.to_string().contains("boom"), "{error}");
+        assert!(error.to_string().contains("HTTP+SSE"), "{error}");
+        let untouched = with_http_guidance(McpError::Cancelled);
+        assert!(!untouched.to_string().contains("HTTP+SSE"));
+    }
+
+    #[test]
+    fn stdio_failure_reports_bounded_redacted_stderr() {
+        let mut env = BTreeMap::new();
+        env.insert("API_TOKEN".to_string(), "sekrit-value".to_string());
+        let config = McpServerConfig {
+            id: "srv".to_string(),
+            kind: crate::config::McpServerKind::Stdio(crate::config::StdioMcpConfig {
+                command: "unused".to_string(),
+                args: Vec::new(),
+                env,
+                cwd: None,
+                stderr_cap: 4_096,
+                sandbox: None,
+            }),
+            timeout_ms: 100,
+        };
+        let diagnostics = Arc::new(Mutex::new(crate::transport::BoundedDiagnostics::new(4_096)));
+        diagnostics.lock().expect("diagnostics poisoned").push(b"fatal: bad config sekrit-value\n");
+
+        let error =
+            with_stdio_stderr(McpError::Protocol("handshake failed".into()), &diagnostics, &config);
+        let text = error.to_string();
+        assert!(text.contains("handshake failed"), "{text}");
+        assert!(text.contains("stderr:"), "{text}");
+        assert!(text.contains("fatal: bad config"), "{text}");
+        assert!(!text.contains("sekrit-value"), "env value leaked: {text}");
+    }
 }

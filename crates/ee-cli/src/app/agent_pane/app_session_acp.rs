@@ -36,7 +36,7 @@ impl App {
             return;
         }
         let roots = self.agents_workspace_roots();
-        let mcp_servers = self.mcp_forward_entries();
+        let mcp_servers = self.mcp_forward_entries(&agent_id);
         let ee_proxy_stdio_fallback =
             self.agents.mcp.proxy.as_ref().map(crate::app::agents_mcp::proxy_stdio_fallback_entry);
         let Some(host) = &self.agents.host else {

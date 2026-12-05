@@ -544,6 +544,11 @@ pub(crate) struct AgentServerToml {
     /// and falls back to v1; `v1`/`v2` pin the surface. ACP v2 is Preview and
     /// requires an MCP route for client tools.
     pub protocol: Option<String>,
+    /// Optional allowlist of configured MCP server ids forwarded to this
+    /// agent. Omitted forwards every configured server; an explicit empty
+    /// list forwards none. The built-in `ee` proxy is always attached and is
+    /// not governed by this list.
+    pub mcp_servers: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
@@ -570,6 +575,11 @@ pub(crate) struct McpProxyToml {
 pub(crate) struct McpServerToml {
     /// Transport discriminator: `"stdio"` or `"streamable_http"`.
     pub transport: McpTransportToml,
+    /// Whether the effective server is active. Defaults to `true`; an
+    /// explicit `false` in a higher layer disables a lower-layer definition,
+    /// and a still higher layer can re-enable it. Standard MCP JSON
+    /// `disabled = true` / `enabled = false` imports as this flag.
+    pub enabled: Option<bool>,
     // ── stdio transport fields ─────────────────────────────────────────────
     /// Executable invoked to start the MCP server.
     pub command: Option<String>,

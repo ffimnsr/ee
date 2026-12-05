@@ -162,7 +162,7 @@ impl App {
         let cwd = roots.first().cloned().unwrap_or_else(|| self.working_dir.clone());
         let additional_directories = roots.iter().skip(1).cloned().collect();
         // Resolve MCP entries (and redaction values) before borrowing the host.
-        let mcp_servers = self.mcp_forward_entries();
+        let mcp_servers = self.mcp_forward_entries(&record.agent_id);
         let ee_proxy_stdio_fallback =
             self.agents.mcp.proxy.as_ref().map(crate::app::agents_mcp::proxy_stdio_fallback_entry);
         let Some(host) = &self.agents.host else {

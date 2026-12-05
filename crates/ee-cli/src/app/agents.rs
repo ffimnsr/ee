@@ -39,8 +39,11 @@ impl App {
         if !self.config.agents.enabled {
             return String::from("agents mode disabled (set `agents.enabled = true` to enable)");
         }
-        let (acp, mcp) = ee_agent_host::supported_protocol_versions();
-        let mut message = format!("agents mode enabled (ACP {acp}, MCP {mcp})");
+        let (acp, _mcp) = ee_agent_host::supported_protocol_versions();
+        let mut message = format!(
+            "agents mode enabled (ACP {acp}, MCP {})",
+            ee_agent_host::MCP_PROTOCOL_VERSION_RANGE
+        );
         if !self.config.agents.servers.is_empty() {
             let agents = self
                 .config

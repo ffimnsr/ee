@@ -1,6 +1,22 @@
 //! Connection-scoped MCP-over-ACP registry.
 use super::*;
 
+/// One logical MCP connection: the ee proxy serve loop or a host-mediated
+/// external server.
+pub(super) enum RegistryConnection {
+    Proxy(Arc<LogicalConnection>),
+    External(Arc<ExternalMcpConnection>),
+}
+
+impl RegistryConnection {
+    fn close(&self) {
+        match self {
+            Self::Proxy(connection) => connection.close(),
+            Self::External(connection) => connection.close(),
+        }
+    }
+}
+
 ///
 /// Created for every connection; *armed* (accepting `mcp/connect`) only when
 /// the host was configured with the ee proxy enabled.  All state is
@@ -9,7 +25,9 @@ pub(crate) struct McpOverAcpRegistry {
     /// The ACP `McpServer::Acp` server id this connection advertises, when
     /// the ee proxy is enabled for it.
     server_id: Option<McpServerAcpId>,
-    connections: Mutex<HashMap<McpConnectionId, Arc<LogicalConnection>>>,
+    connections: Mutex<HashMap<McpConnectionId, Arc<RegistryConnection>>>,
+    /// Host-mediated external MCP servers registered by session setup.
+    external_servers: Mutex<HashMap<McpServerAcpId, ExternalMcpConfig>>,
     next_connection_id: AtomicU64,
     /// Proxy tool call executor (runs on the host runtime).
     jobs: mpsc::UnboundedSender<ProxyJob>,
@@ -49,6 +67,7 @@ impl McpOverAcpRegistry {
         Self {
             server_id,
             connections: Mutex::new(HashMap::new()),
+            external_servers: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(0),
             jobs: jobs_tx,
             process,
@@ -70,11 +89,42 @@ impl McpOverAcpRegistry {
         self.server_id.as_ref().is_some_and(|ours| ours == server_id)
     }
 
+    /// Registers (or replaces) one external MCP server for host-mediated
+    /// proxying and returns the ACP server id the agent should be given.
+    pub(crate) fn register_external_server(
+        &self,
+        name: &str,
+        config: ee_mcp::McpServerConfig,
+        trust_meta: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> McpServerAcpId {
+        let server_id = McpServerAcpId::new(format!("ee-external:{}:{}", self.agent_id, name));
+        self.external_servers.lock().expect("external mcp servers poisoned").insert(
+            server_id.clone(),
+            ExternalMcpConfig {
+                name: name.to_string(),
+                config,
+                trust: external::ExternalTrust::from_meta(trust_meta),
+            },
+        );
+        server_id
+    }
+
+    /// Whether an external server id is registered for mediation.
+    fn external_server(&self, server_id: &McpServerAcpId) -> Option<ExternalMcpConfig> {
+        let servers = self.external_servers.lock().expect("external mcp servers poisoned");
+        let config = servers.get(server_id)?;
+        Some(ExternalMcpConfig {
+            name: config.name.clone(),
+            config: config.config.clone(),
+            trust: config.trust.clone(),
+        })
+    }
+
     /// Whether a logical connection with `connection_id` exists.
     pub(super) fn connection(
         &self,
         connection_id: &McpConnectionId,
-    ) -> Option<Arc<LogicalConnection>> {
+    ) -> Option<Arc<RegistryConnection>> {
         self.connections.lock().expect("mcp connections poisoned").get(connection_id).cloned()
     }
 
@@ -96,9 +146,24 @@ impl McpOverAcpRegistry {
             ));
         }
         if !self.is_our_server(&request.server_id) {
-            return responder.respond_with_error(RpcError::invalid_params().data(
-                serde_json::json!({ "reason": "unknown MCP server id", "serverId": request.server_id }),
+            let Some(config) = self.external_server(&request.server_id) else {
+                return responder.respond_with_error(RpcError::invalid_params().data(
+                    serde_json::json!({ "reason": "unknown MCP server id", "serverId": request.server_id }),
+                ));
+            };
+            let connection_id = McpConnectionId::new(format!(
+                "ee-external:{}:{}",
+                config.name,
+                self.next_connection_id.fetch_add(1, Ordering::Relaxed),
             ));
+            let connection = Arc::new(RegistryConnection::External(Arc::new(
+                ExternalMcpConnection::connect(&config),
+            )));
+            self.connections
+                .lock()
+                .expect("mcp connections poisoned")
+                .insert(connection_id.clone(), connection);
+            return responder.respond(ConnectMcpResponse::new(connection_id));
         }
 
         let connection_id = McpConnectionId::new(format!(
@@ -175,7 +240,7 @@ impl McpOverAcpRegistry {
         self.connections
             .lock()
             .expect("mcp connections poisoned")
-            .insert(connection_id.clone(), connection);
+            .insert(connection_id.clone(), Arc::new(RegistryConnection::Proxy(connection)));
         responder.respond(ConnectMcpResponse::new(connection_id))
     }
 
@@ -228,6 +293,34 @@ impl McpOverAcpRegistry {
                 }),
             ));
         }
+
+        if let RegistryConnection::External(external) = connection.as_ref() {
+            let method = request.method.clone();
+            let params = request.params.clone().map(serde_json::Value::Object);
+            let external = Arc::clone(external);
+            let spawned = cx.spawn(async move {
+                let value = match external.request(&method, params).await {
+                    Ok(value) => value,
+                    Err(reason) => {
+                        return responder.respond_with_error(
+                            RpcError::internal_error()
+                                .data(serde_json::json!({ "reason": reason })),
+                        );
+                    }
+                };
+                match MessageMcpResponse::from_value(&method, value) {
+                    Ok(response) => responder.respond(response),
+                    Err(error) => responder.respond_with_error(error),
+                }
+            });
+            if spawned.is_err() {
+                tracing::debug!("external mcp/message responder dropped: connection closing");
+            }
+            return Ok(());
+        }
+        let RegistryConnection::Proxy(connection) = connection.as_ref() else {
+            unreachable!("external connections returned above")
+        };
 
         let inner_id = connection.next_inner_id.fetch_add(1, Ordering::Relaxed) + 1;
         let inner_message = serde_json::json!({
@@ -312,6 +405,20 @@ impl McpOverAcpRegistry {
                 "dropping mcp/message notification for unknown connection"
             );
             return;
+        };
+        if let RegistryConnection::External(external) = connection.as_ref() {
+            let method = notification.method.clone();
+            let params = notification.params.clone().map(serde_json::Value::Object);
+            let external = Arc::clone(external);
+            tokio::spawn(async move {
+                if let Err(reason) = external.notify(&method, params).await {
+                    tracing::warn!(%reason, "external mcp/proxy notification failed");
+                }
+            });
+            return;
+        }
+        let RegistryConnection::Proxy(connection) = connection.as_ref() else {
+            unreachable!("external connections returned above")
         };
         let frame = serde_json::json!({
             "connectionId": notification.connection_id,

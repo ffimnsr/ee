@@ -102,7 +102,13 @@ impl AgentProvider for OpenRouterProvider {
         let cwd = ctx.cwd.to_string_lossy().to_string();
         let session_id = self.ids.lock().expect("provider session ids poisoned").next_id();
         let sessions = self.sessions.clone();
+        let mcp_servers = ctx.mcp_servers.clone();
         Box::pin(async move {
+            if !mcp_servers.is_empty() {
+                return Err(ProviderError::InvalidRequest(
+                    "ee-agent-openrouter simple mode cannot run external MCP servers; enable orchestrated mode (OPENROUTER_ORCHESTRATED=1) or remove session mcpServers".into(),
+                ));
+            }
             sessions.lock().expect("openrouter sessions poisoned").insert(
                 session_id.to_string(),
                 SessionData { cwd: Some(cwd), messages: Vec::new() },
@@ -637,6 +643,22 @@ mod tests {
         let session = provider.sessions.lock().unwrap().get("openrouter-1").cloned().unwrap();
         assert_eq!(session.cwd.as_deref(), Some("/work"));
         assert!(session.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn new_session_rejects_external_mcp_servers_in_simple_mode() {
+        let provider = OpenRouterProvider::new(test_config()).unwrap();
+        let mut ctx = session_ctx("/work");
+        ctx.mcp_servers.push(ee_agent_protocol::McpServer::Stdio(
+            ee_agent_protocol::McpServerStdio::new("tools", "/usr/bin/mcp-tools"),
+        ));
+
+        let error = provider.new_session(ctx).await.unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::InvalidRequest(message)
+                if message.contains("orchestrated mode")),
+            "{error}"
+        );
     }
 
     #[tokio::test]

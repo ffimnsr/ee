@@ -114,7 +114,7 @@ impl App {
         let effort = current_effort(&snapshot.config_options, agent_config.as_ref())
             .unwrap_or_else(|| String::from("—"));
         let summary = format!(
-            "session:{} name:{} agent:{} connection:{} mode:{} mode-class:{} model:{} effort:{} approval:{} context:{}/{} bytes mcp:{} configured provider-commands:{}",
+            "session:{} name:{} agent:{} connection:{} mode:{} mode-class:{} model:{} effort:{} approval:{} context:{}/{} bytes {} provider-commands:{}",
             thread.session_id,
             name,
             thread.agent_id,
@@ -126,7 +126,7 @@ impl App {
             approval,
             thread.context_files.len(),
             context_bytes,
-            self.config.mcp.servers.len(),
+            self.mcp_status_summary(),
             thread.available_commands.len(),
         );
         self.agents.threads[active].push_system(summary.clone());
@@ -358,6 +358,7 @@ impl App {
             agent_id: agent_id.clone(),
             trust: ExternalCriticTrust::HostForwardedReadOnly,
             require_independent_agent: true,
+            mcp_servers: self.mcp_forward_entries(&agent_id),
         };
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let reply =

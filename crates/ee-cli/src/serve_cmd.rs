@@ -167,6 +167,30 @@ pub(crate) fn build_host_inputs(
             None
         }
     };
+    // Forward configured external MCP servers to every remote/harness session.
+    // Workspace-layer entries stay inert until the workspace is trusted, and
+    // agents that support ACP-native MCP-over-ACP receive opaque host-mediated
+    // server ids so resolved env/header values never leave this process.
+    let mut mcp_servers = Vec::new();
+    for (id, server_settings) in &settings.mcp.servers {
+        if settings.mcp.workspace_servers.contains(id) && !workspace_trusted {
+            eprintln!("ee: warning: mcp server `{id}` skipped: workspace is not trusted");
+            continue;
+        }
+        match crate::mcp_resolver::resolve_mcp_values(
+            id,
+            server_settings,
+            store.as_ref(),
+            workspace_policy,
+        ) {
+            Ok(server) => {
+                mcp_servers.push(crate::app::agents_mcp::forward_entry(&server, None));
+            }
+            Err(error) => {
+                eprintln!("ee: warning: mcp server `{id}` skipped: {error}");
+            }
+        }
+    }
     let agent_sandbox = crate::agent_launch::AgentSandboxResolution::from_settings(
         roots.first().map(PathBuf::as_path),
         &settings.agents.sandbox.agent_process,
@@ -210,6 +234,18 @@ pub(crate) fn build_host_inputs(
         allowed_roots: roots,
         terminal_sandbox,
         workspace_memory,
+        mcp_servers,
+        mcp_server_allowlists: settings
+            .agents
+            .servers
+            .iter()
+            .filter_map(|(id, server)| {
+                server
+                    .mcp_servers
+                    .as_ref()
+                    .map(|servers| (id.clone(), servers.iter().cloned().collect()))
+            })
+            .collect(),
         secret_values: launches.secret_values,
         default_agent: settings.agents.default_agent.clone(),
         protocols: settings

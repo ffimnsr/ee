@@ -48,6 +48,53 @@ async fn proxy_disconnect_cancels_pending_network_approval() {
     serving.await.expect("proxy connection task completes");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipelined_proxy_calls_both_complete_without_cancelling() {
+    use tokio::io::AsyncBufReadExt;
+
+    let (server, client) = tokio::net::UnixStream::pair().expect("create proxy socket pair");
+    let (bridge_tx, bridge_rx) = std::sync::mpsc::channel();
+    let serving = tokio::spawn(serve_proxy_connection(server, String::from("token"), bridge_tx));
+    let mut client = tokio::io::BufReader::new(client);
+    client
+        .get_mut()
+        .write_all(
+            b"token\n{\"id\":1,\"params\":{\"method\":\"workspace_roots\"}}\n{\"id\":2,\"params\":{\"method\":\"workspace_roots\"}}\n",
+        )
+        .await
+        .expect("send pipelined calls");
+
+    let mut replies = Vec::new();
+    for _ in 0..2 {
+        let BridgeUiMessage::ProxyTool { call, reply, .. } =
+            bridge_rx.recv_timeout(Duration::from_secs(1)).expect("call reaches bridge")
+        else {
+            panic!("workspace roots call must use proxy bridge");
+        };
+        assert!(matches!(call, ProxyToolCall::WorkspaceRoots));
+        replies.push(reply);
+    }
+    for reply in replies {
+        reply
+            .send(Ok(ClientRequestResponse::ProxyValue(serde_json::json!({ "roots": [] }))))
+            .expect("reply accepted");
+    }
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(1), client.read_line(&mut line))
+            .await
+            .expect("reply arrives")
+            .expect("reply read");
+        let value: serde_json::Value = serde_json::from_str(line.trim_end()).expect("reply json");
+        ids.push(value["id"].as_u64().expect("reply id"));
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, vec![1, 2], "both pipelined calls must reply");
+    drop(client);
+    serving.await.expect("proxy connection task completes");
+}
+
 #[test]
 fn stdio_tool_list_contains_exact_workspace_memory_surface() {
     let names = ee_mcp::tool_names_for_transport(ee_mcp::ToolTransport::Stdio);
@@ -64,6 +111,49 @@ fn stdio_tool_list_contains_exact_workspace_memory_surface() {
         "ee_clear_workspace_memory",
     ] {
         assert!(names.contains(&name), "missing stdio workspace-memory tool {name}");
+    }
+}
+
+#[test]
+fn stdio_terminal_lifecycle_calls_keep_connection_scope_and_terminal_id() {
+    let calls = [
+        ProxyCall::TerminalOutput { terminal_id: String::from("term-1"), since: Some(4) },
+        ProxyCall::TerminalWait { terminal_id: String::from("term-1"), timeout_ms: Some(250) },
+        ProxyCall::TerminalKill { terminal_id: String::from("term-1") },
+        ProxyCall::TerminalRelease { terminal_id: String::from("term-1") },
+    ];
+    for call in calls {
+        let (bridge_tx, bridge_rx) = std::sync::mpsc::channel();
+        let _reply = start_proxy_call_to_bridge(
+            call,
+            "proxy-7",
+            tokio_util::sync::CancellationToken::new(),
+            &bridge_tx,
+        )
+        .expect("terminal lifecycle call reaches bridge");
+        let BridgeUiMessage::ProxyTool { call, .. } =
+            bridge_rx.recv_timeout(Duration::from_secs(1)).unwrap()
+        else {
+            panic!("terminal lifecycle call must use proxy bridge");
+        };
+        match call {
+            ProxyToolCall::TerminalOutput { session_id, terminal_id, since } => {
+                assert_eq!(session_id, "proxy-7");
+                assert_eq!(terminal_id, "term-1");
+                assert_eq!(since, Some(4));
+            }
+            ProxyToolCall::TerminalWait { session_id, terminal_id, timeout_ms } => {
+                assert_eq!(session_id, "proxy-7");
+                assert_eq!(terminal_id, "term-1");
+                assert_eq!(timeout_ms, Some(250));
+            }
+            ProxyToolCall::TerminalKill { session_id, terminal_id }
+            | ProxyToolCall::TerminalRelease { session_id, terminal_id } => {
+                assert_eq!(session_id, "proxy-7");
+                assert_eq!(terminal_id, "term-1");
+            }
+            _ => panic!("unexpected terminal call"),
+        }
     }
 }
 

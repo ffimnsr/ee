@@ -137,7 +137,7 @@ fn mcp_references_deny_until_workspace_is_trusted() {
     assert!(!secrets.iter().any(|secret| secret.contains("secret://")));
 
     // Forwarding builds one ACP entry per resolved server.
-    assert_eq!(app.mcp_forward_entries().len(), 2);
+    assert_eq!(app.mcp_forward_entries("test-agent").len(), 2);
 }
 
 #[test]

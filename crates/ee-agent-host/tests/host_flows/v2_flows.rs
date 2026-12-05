@@ -638,6 +638,10 @@ async fn v2_load_session_maps_to_resume_from_start() {
                 "fs",
                 "/usr/local/bin/mcp-fs",
             ))],
+            Some(
+                ee_agent_protocol::McpServerStdio::new("ee", "/usr/bin/ee")
+                    .args(vec!["--mcp-proxy".into()]),
+            ),
         )
         .await
         .expect("v2 load maps to resume");

@@ -206,6 +206,7 @@ pub(super) fn host_worker(
                                 cwd.clone(),
                                 additional_directories.clone(),
                                 mcp_servers.clone(),
+                                ee_proxy_stdio_fallback.clone(),
                             )
                             .await
                         {

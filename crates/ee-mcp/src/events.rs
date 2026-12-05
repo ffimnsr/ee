@@ -67,7 +67,7 @@ pub enum McpEvent {
     Discovery {
         /// Server id.
         server_id: String,
-        /// The parsed snapshot (protocol version already pinned).
+        /// The parsed snapshot (negotiated protocol version included).
         snapshot: DiscoverySnapshot,
     },
     /// A server asked for user input (`elicitation/create`).  Reply via

@@ -121,12 +121,12 @@ async fn drain_until_state(rx: &mut mpsc::UnboundedReceiver<McpEvent>, wanted: M
 // ── Discovery ────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn discovery_rejects_unsupported_protocol_version() {
+async fn discovery_rejects_unknown_protocol_version() {
     let script = FakeMcpScript::new().respond(
         "server/discover",
         json!({
             "resultType": "complete",
-            "supportedVersions": ["2025-11-25"],
+            "supportedVersions": ["1999-01-01"],
             "capabilities": {},
             "ttlMs": 0,
             "cacheScope": "private",
@@ -138,10 +138,58 @@ async fn discovery_rejects_unsupported_protocol_version() {
     assert!(matches!(
         error,
         McpError::UnsupportedProtocolVersion { ref server_supported }
-            if server_supported == &vec!["2025-11-25".to_string()]
+            if server_supported == &vec!["1999-01-01".to_string()]
     ));
     drain_until_state(&mut events, McpServerState::Failed).await;
     // The server keeps retrying; stop the manager to end the loop.
+    manager.shutdown().await;
+    let _ = fake.server().join(Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
+async fn legacy_initialize_fallback_accepts_older_standard_versions() {
+    let script = FakeMcpScript::new()
+        .respond_error("server/discover", -32601, "Method not found")
+        .respond(
+            "initialize",
+            json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "legacy", "version": "1.0" },
+            }),
+        )
+        .respond("tools/list", tools_result(json!([tool("read")]), 0));
+    let (manager, _events, fake) = manager_with(script).await;
+    manager.start("srv").await.expect("legacy server ready");
+    let snapshot = manager.discovery("srv").await.expect("discovery cached");
+    assert_eq!(snapshot.protocol_version.as_str(), "2024-11-05");
+    assert_eq!(snapshot.supported_versions, vec!["2024-11-05"]);
+    assert!(snapshot.capabilities.tools);
+    assert!(!snapshot.is_modern());
+    assert_eq!(manager.list_tools("srv").await.expect("tools").len(), 1);
+    manager.shutdown().await;
+    let _ = fake.server().join(Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
+async fn modern_discovery_selects_newest_mutual_revision() {
+    let script = FakeMcpScript::new()
+        .respond(
+            "server/discover",
+            json!({
+                "resultType": "complete",
+                "supportedVersions": ["2025-06-18", "2025-11-25"],
+                "capabilities": { "tools": {} },
+                "ttlMs": 0,
+                "cacheScope": "private",
+            }),
+        )
+        .respond("tools/list", tools_result(json!([]), 0));
+    let (manager, _events, fake) = manager_with(script).await;
+    manager.start("srv").await.expect("modern legacy-revision server ready");
+    let snapshot = manager.discovery("srv").await.expect("discovery cached");
+    assert_eq!(snapshot.protocol_version.as_str(), "2025-11-25");
+    assert!(!snapshot.is_modern());
     manager.shutdown().await;
     let _ = fake.server().join(Duration::from_secs(5)).await;
 }
@@ -198,6 +246,26 @@ async fn every_request_carries_2026_07_28_meta() {
 }
 
 // ── Primitives ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn raw_requests_forward_arbitrary_methods_and_notifications() {
+    let script = FakeMcpScript::new()
+        .discover_2026_07_28(capabilities())
+        .respond("tools/list", tools_result(json!([tool("read")]), 0));
+    let (manager, _events, fake) = manager_with(script).await;
+    manager.start("srv").await.expect("ready");
+
+    let value =
+        manager.request_raw("srv", "tools/list", Some(json!({}))).await.expect("raw request");
+    assert_eq!(value["tools"][0]["name"], json!("read"), "{value}");
+    manager
+        .notify_raw("srv", "notifications/cancelled", Some(json!({ "requestId": 1 })))
+        .await
+        .expect("raw notification");
+    assert!(!fake.server().requests_by_method("tools/list").is_empty());
+    manager.shutdown().await;
+    let _ = fake.server().join(Duration::from_secs(5)).await;
+}
 
 #[tokio::test]
 async fn tools_are_namespaced_and_callable() {
@@ -567,7 +635,7 @@ async fn unresponsive_server_hits_configured_request_timeout() {
     let script = FakeMcpScript::new()
         .discover_2026_07_28(capabilities())
         // No tools/list response: the request must time out.
-        .delay(10_000);
+        ;
     let mut configs = BTreeMap::new();
     configs.insert("srv".to_string(), stdio_config("srv", 200));
     let (events_tx, _events_rx) = mpsc::unbounded_channel();

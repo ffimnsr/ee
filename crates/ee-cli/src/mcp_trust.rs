@@ -380,8 +380,8 @@ fn grants_from_raw(
 mod cli;
 mod discovery;
 pub(crate) use cli::{
-    GrantOptions, cmd_mcp_trust_grant, cmd_mcp_trust_revoke, cmd_mcp_trust_status,
-    cmd_mcp_trust_tools,
+    ExternalTrustReport, GrantOptions, cmd_mcp_trust_grant, cmd_mcp_trust_revoke,
+    cmd_mcp_trust_status, cmd_mcp_trust_tools, inspect_external_server, trust_external_server,
 };
 
 #[cfg(test)]

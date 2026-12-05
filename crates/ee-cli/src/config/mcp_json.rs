@@ -20,10 +20,11 @@
 //! entry is reported and skipped instead of failing the whole file.
 //!
 //! Sources are import layers only. ee never rewrites them: `.agents/mcp.json`
-//! in workspace directories joins the ancestor layers, and
-//! `$XDG_CONFIG_HOME/ee/mcp.json` joins the user layer. Explicit
-//! `[mcp.servers.<id>]` TOML entries from the same or a higher layer win on
-//! duplicate ids.
+//! and a repository-root `.mcp.json` in workspace directories join the
+//! ancestor layers, and `$XDG_CONFIG_HOME/ee/mcp.json` joins the user layer.
+//! Explicit `[mcp.servers.<id>]` TOML entries from the same or a higher layer
+//! win on duplicate ids; within one directory `.agents/mcp.json` outranks
+//! `.mcp.json`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -98,10 +99,9 @@ pub(super) fn parse_standard_mcp_config(
             }
         };
         match entry.into_toml(base_dir) {
-            Ok(Some(server)) => {
+            Ok(server) => {
                 servers.insert(id, server);
             }
-            Ok(None) => {}
             Err(error) => {
                 eprintln!(
                     "ee: warning: standard MCP config {source}: server `{id}` skipped: {error}"
@@ -140,13 +140,15 @@ struct StandardMcpServer {
 }
 
 impl StandardMcpServer {
-    /// Converts one entry into ee's resolved TOML shape.
-    ///
-    /// `Ok(None)` means the entry is explicitly disabled and must not start.
-    fn into_toml(self, base_dir: &Path) -> Result<Option<McpServerToml>, String> {
-        if self.disabled == Some(true) || self.enabled == Some(false) {
-            return Ok(None);
-        }
+    /// Converts one entry into ee's resolved TOML shape. An entry marked
+    /// `disabled`/`enabled = false` is retained with `enabled = Some(false)`
+    /// so a higher config layer can re-enable it and `mcp list` can report it.
+    fn into_toml(self, base_dir: &Path) -> Result<McpServerToml, String> {
+        let enabled = if self.disabled == Some(true) || self.enabled == Some(false) {
+            Some(false)
+        } else {
+            self.enabled
+        };
 
         let command = self.command.map(|value| value.trim().to_owned()).filter(|v| !v.is_empty());
         let url = self.url.map(|value| value.trim().to_owned()).filter(|v| !v.is_empty());
@@ -186,8 +188,9 @@ impl StandardMcpServer {
             McpTransportToml::Stdio => {
                 let command =
                     command.ok_or_else(|| String::from("stdio server requires `command`"))?;
-                Ok(Some(McpServerToml {
+                Ok(McpServerToml {
                     transport,
+                    enabled,
                     command: Some(command),
                     args: Some(self.args.unwrap_or_default()),
                     env: self.env.unwrap_or_default(),
@@ -195,13 +198,14 @@ impl StandardMcpServer {
                     url: None,
                     headers: BTreeMap::new(),
                     timeout_ms: None,
-                }))
+                })
             }
             McpTransportToml::StreamableHttp => {
                 let url = url.ok_or_else(|| String::from("http server requires `url`"))?;
                 let url = validate_mcp_url(&url)?;
-                Ok(Some(McpServerToml {
+                Ok(McpServerToml {
                     transport,
+                    enabled,
                     command: None,
                     args: None,
                     env: BTreeMap::new(),
@@ -209,7 +213,7 @@ impl StandardMcpServer {
                     url: Some(url),
                     headers: self.headers.unwrap_or_default(),
                     timeout_ms: self.timeout_ms,
-                }))
+                })
             }
         }
     }
@@ -336,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn disabled_entries_are_skipped() {
+    fn disabled_entries_are_retained_as_disabled() {
         let config = parse(
             r#"{
                 "mcpServers": {
@@ -347,9 +351,9 @@ mod tests {
             }"#,
         );
 
-        assert!(!config.servers.contains_key("off"));
-        assert!(!config.servers.contains_key("off2"));
-        assert!(config.servers.contains_key("on"));
+        assert_eq!(config.servers["off"].enabled, Some(false));
+        assert_eq!(config.servers["off2"].enabled, Some(false));
+        assert_eq!(config.servers["on"].enabled, Some(true));
     }
 
     #[test]

@@ -707,45 +707,81 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
 
     fn terminal_output(
         &self,
-        _terminal_id: String,
+        terminal_id: String,
     ) -> Result<ee_mcp::TerminalOutputResult, ee_mcp::ProxyToolError> {
-        Err(ee_mcp::ProxyToolError {
-            message: String::from("terminal lifecycle tools require ACP-native MCP proxy mode"),
-            is_permission_denied: false,
-        })
+        proxy_value(
+            &self.call_value(ProxyCall::TerminalOutput { terminal_id, since: None }),
+            "terminal_output",
+        )
+    }
+
+    fn terminal_output_since(
+        &self,
+        terminal_id: String,
+        since_seq: u64,
+    ) -> Result<ee_mcp::TerminalOutputResult, ee_mcp::ProxyToolError> {
+        proxy_value(
+            &self.call_value(ProxyCall::TerminalOutput { terminal_id, since: Some(since_seq) }),
+            "terminal_output_since",
+        )
     }
 
     fn terminal_wait(
         &self,
-        _terminal_id: String,
+        terminal_id: String,
     ) -> Result<ee_mcp::TerminalWaitResult, ee_mcp::ProxyToolError> {
-        Err(ee_mcp::ProxyToolError {
-            message: String::from("terminal lifecycle tools require ACP-native MCP proxy mode"),
-            is_permission_denied: false,
-        })
+        proxy_value(
+            &self.call_value(ProxyCall::TerminalWait { terminal_id, timeout_ms: None }),
+            "terminal_wait",
+        )
     }
 
-    fn terminal_kill(&self, _terminal_id: String) -> Result<(), ee_mcp::ProxyToolError> {
-        Err(ee_mcp::ProxyToolError {
-            message: String::from("terminal lifecycle tools require ACP-native MCP proxy mode"),
-            is_permission_denied: false,
-        })
+    fn terminal_wait_long(
+        &self,
+        terminal_id: String,
+        timeout_ms: u64,
+    ) -> Result<ee_mcp::TerminalWaitResult, ee_mcp::ProxyToolError> {
+        proxy_value(
+            &self.call_value(ProxyCall::TerminalWait { terminal_id, timeout_ms: Some(timeout_ms) }),
+            "terminal_wait_long",
+        )
     }
 
-    fn terminal_release(&self, _terminal_id: String) -> Result<(), ee_mcp::ProxyToolError> {
-        Err(ee_mcp::ProxyToolError {
-            message: String::from("terminal lifecycle tools require ACP-native MCP proxy mode"),
-            is_permission_denied: false,
-        })
+    fn terminal_kill(&self, terminal_id: String) -> Result<(), ee_mcp::ProxyToolError> {
+        self.call_text(ProxyCall::TerminalKill { terminal_id })
+            .map(|_| ())
+            .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
+    }
+
+    fn terminal_release(&self, terminal_id: String) -> Result<(), ee_mcp::ProxyToolError> {
+        self.call_text(ProxyCall::TerminalRelease { terminal_id })
+            .map(|_| ())
+            .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
+    }
+
+    fn turn_evidence_summary(
+        &self,
+        session_id: Option<String>,
+        turn_id: Option<u64>,
+    ) -> Result<serde_json::Value, ee_mcp::ProxyToolError> {
+        self.call_value(ProxyCall::TurnEvidenceSummary { session_id, turn_id })
+            .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
+    }
+
+    fn verify_workspace_fact(
+        &self,
+        session_id: String,
+        turn_id: u64,
+        key: String,
+    ) -> Result<ee_mcp::WorkspaceFactMutationResult, ee_mcp::ProxyToolError> {
+        proxy_value(
+            &self.call_value(ProxyCall::VerifyWorkspaceFact { session_id, turn_id, key }),
+            "verify_workspace_fact",
+        )
     }
 
     fn supported_tools(&self) -> Option<Vec<String>> {
-        Some(
-            ee_mcp::tool_names_for_transport(ee_mcp::ToolTransport::Stdio)
-                .into_iter()
-                .map(ToOwned::to_owned)
-                .collect(),
-        )
+        Some(ee_mcp::STABLE_TOOL_NAMES.iter().map(|tool| (*tool).to_string()).collect())
     }
 
     fn diagnostics(&self) -> Vec<String> {

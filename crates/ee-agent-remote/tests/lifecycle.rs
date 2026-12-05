@@ -91,6 +91,35 @@ async fn initialize(host: &RemoteHost) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configured_mcp_servers_forward_to_remote_sessions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "s-1" }));
+    let fake = ScriptedFake::new(script);
+    let mut config = RemoteHostConfig {
+        allowed_roots: vec![dir.path().to_path_buf()],
+        mcp_servers: vec![ee_agent_protocol::McpServer::Stdio(
+            ee_agent_protocol::McpServerStdio::new("tools", "/usr/bin/mcp-tools")
+                .args(vec!["serve".into()]),
+        )],
+        ..RemoteHostConfig::default()
+    };
+    config.agents.insert("fake".into(), AgentProcessConfig::new("unused"));
+    config.fake_transports.insert("fake".into(), Arc::new(fake.clone()));
+    let host = RemoteHost::with_options(config, Arc::new(ee_agent_host::DenyAllHandler), options());
+    host.start().expect("pump");
+    initialize(&host).await;
+
+    let requests = fake.agent().requests_by_method("session/new");
+    let servers = requests[0]["params"]["mcpServers"].as_array().expect("mcpServers");
+    assert!(servers.iter().any(|server| server["name"] == json!("tools")));
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_timeouts_are_typed_and_bounded() {
     let dir = tempfile::tempdir().expect("tempdir");
     let script = FakeAgentScript::new()

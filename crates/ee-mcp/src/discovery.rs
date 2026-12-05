@@ -1,20 +1,33 @@
-//! `server/discover` snapshot parsing, version pinning, and caching.
+//! `server/discover` snapshot parsing, version negotiation, and caching.
 //!
-//! The wire types come from [`rmcp`] (`DiscoverResult`, `ServerCapabilities`,
-//! `CacheScope`); ee-owned code adds the version pin (only `2026-07-28`),
-//! the deprecated-capability analysis, and the TTL cache.
+//! The wire types come from [`rmcp`] (`DiscoverResult`, `ServerPeerInfo`,
+//! `ServerCapabilities`, `CacheScope`); ee-owned code adds standard-version
+//! validation, the deprecated-capability analysis, and the TTL cache.
 
 use std::time::{Duration, Instant};
 
 use rmcp::model::{
-    CacheScope, DiscoverResult, Implementation, ProtocolVersion, ServerCapabilities,
+    CacheScope, DiscoverResult, Implementation, ProtocolVersion, ServerCapabilities, ServerPeerInfo,
 };
 
-use crate::McpError;
+use crate::{McpError, is_supported_protocol_version};
 
-/// The protocol version constant as an `rmcp` value.
+/// The newest standard protocol version constant as an `rmcp` value.
 pub fn pinned_protocol_version() -> ProtocolVersion {
     ProtocolVersion::V_2026_07_28
+}
+
+/// Selects the newest standard revision both ee and `server_supported`
+/// advertise.
+fn negotiated_version(server_supported: &[ProtocolVersion]) -> Result<ProtocolVersion, McpError> {
+    server_supported
+        .iter()
+        .filter(|version| is_supported_protocol_version(version))
+        .max_by(|left, right| left.as_str().cmp(right.as_str()))
+        .cloned()
+        .ok_or_else(|| McpError::UnsupportedProtocolVersion {
+            server_supported: server_supported.iter().map(ToString::to_string).collect(),
+        })
 }
 
 /// Analyzed capability view of one server after `server/discover`.
@@ -85,7 +98,9 @@ pub struct DiscoverySnapshot {
     pub server_info: Option<Implementation>,
     /// Negotiated capability view.
     pub capabilities: CapabilitySnapshot,
-    /// Versions the server advertised (only `2026-07-28` survives pinning).
+    /// The revision selected for this connection.
+    pub protocol_version: ProtocolVersion,
+    /// Versions the server advertised.
     pub supported_versions: Vec<String>,
     /// Server-provided instructions, when provided.
     pub instructions: Option<String>,
@@ -100,21 +115,77 @@ impl DiscoverySnapshot {
     ///
     /// # Errors
     ///
-    /// Rejects servers that do not advertise `2026-07-28`.
+    /// Rejects servers that advertise no standard MCP revision ee accepts.
     pub fn parse(result: DiscoverResult) -> Result<Self, McpError> {
+        let protocol_version = negotiated_version(&result.supported_versions)?;
+        Self::parse_with_version(result, protocol_version)
+    }
+
+    /// Parses a discovery result using the revision rmcp negotiated at the
+    /// handshake.
+    ///
+    /// # Errors
+    ///
+    /// Rejects versions outside the supported standard range.
+    pub fn parse_with_version(
+        result: DiscoverResult,
+        protocol_version: ProtocolVersion,
+    ) -> Result<Self, McpError> {
+        if !is_supported_protocol_version(&protocol_version) {
+            return Err(McpError::UnsupportedProtocolVersion {
+                server_supported: result
+                    .supported_versions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            });
+        }
         let supported: Vec<String> =
             result.supported_versions.iter().map(ToString::to_string).collect();
-        if !result.supported_versions.contains(&ProtocolVersion::V_2026_07_28) {
-            return Err(McpError::UnsupportedProtocolVersion { server_supported: supported });
-        }
         Ok(Self {
             server_info: result.server_info(),
             capabilities: CapabilitySnapshot::from_capabilities(&result.capabilities),
+            protocol_version,
             supported_versions: supported,
             instructions: result.instructions,
             ttl_ms: result.ttl_ms,
             cache_scope: result.cache_scope,
         })
+    }
+
+    /// Builds a snapshot from a legacy `initialize` handshake, where no
+    /// discovery response exists and the server supplied no cache hints.
+    ///
+    /// # Errors
+    ///
+    /// Rejects versions outside the supported standard range.
+    pub fn from_peer_info(info: &ServerPeerInfo) -> Result<Self, McpError> {
+        if !is_supported_protocol_version(&info.protocol_version) {
+            return Err(McpError::UnsupportedProtocolVersion {
+                server_supported: vec![info.protocol_version.to_string()],
+            });
+        }
+        Ok(Self {
+            server_info: info.server_info.clone(),
+            capabilities: CapabilitySnapshot::from_capabilities(&info.capabilities),
+            protocol_version: info.protocol_version.clone(),
+            supported_versions: vec![info.protocol_version.to_string()],
+            instructions: info.instructions.clone(),
+            ttl_ms: 0,
+            cache_scope: CacheScope::Private,
+        })
+    }
+
+    /// The revision this connection negotiated.
+    #[must_use]
+    pub fn protocol_version(&self) -> &ProtocolVersion {
+        &self.protocol_version
+    }
+
+    /// Whether this connection uses the modern `server/discover` lifecycle.
+    #[must_use]
+    pub fn is_modern(&self) -> bool {
+        self.protocol_version == ProtocolVersion::V_2026_07_28
     }
 
     /// Effective freshness window for this discovery result.
@@ -174,7 +245,7 @@ mod tests {
     use super::*;
     use rmcp::model::{
         CacheScope, DiscoverResult, PromptsCapability, ProtocolVersion, ResourcesCapability,
-        ResultType, ServerCapabilities, ToolsCapability,
+        ResultType, ServerCapabilities, ServerPeerInfo, ToolsCapability,
     };
 
     fn discover_result(versions: Vec<ProtocolVersion>) -> DiscoverResult {
@@ -185,19 +256,45 @@ mod tests {
     }
 
     #[test]
-    fn parse_accepts_2026_07_28_only() {
+    fn parse_selects_newest_supported_version() {
         let ok =
-            discover_result(vec![ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28]);
+            discover_result(vec![ProtocolVersion::V_2025_06_18, ProtocolVersion::V_2026_07_28]);
         let snapshot = DiscoverySnapshot::parse(ok).expect("accepted");
-        assert_eq!(snapshot.supported_versions, vec!["2025-11-25", "2026-07-28"]);
+        assert_eq!(snapshot.protocol_version, ProtocolVersion::V_2026_07_28);
+        assert_eq!(snapshot.supported_versions, vec!["2025-06-18", "2026-07-28"]);
         assert!(snapshot.shareable());
+        assert!(snapshot.is_modern());
     }
 
     #[test]
-    fn parse_rejects_missing_2026_07_28() {
-        let bad = discover_result(vec![ProtocolVersion::V_2025_11_25]);
+    fn parse_accepts_legacy_standard_versions() {
+        let ok =
+            discover_result(vec![ProtocolVersion::V_2024_11_05, ProtocolVersion::V_2025_11_25]);
+        let snapshot = DiscoverySnapshot::parse(ok).expect("accepted");
+        assert_eq!(snapshot.protocol_version, ProtocolVersion::V_2025_11_25);
+        assert!(!snapshot.is_modern());
+    }
+
+    #[test]
+    fn parse_rejects_unknown_versions() {
+        let unknown = serde_json::from_value::<ProtocolVersion>(serde_json::json!("1999-01-01"))
+            .expect("protocol version deserializes");
+        let bad = discover_result(vec![unknown]);
         let error = DiscoverySnapshot::parse(bad).expect_err("rejected");
         assert!(error.is_unsupported_version());
+    }
+
+    #[test]
+    fn legacy_peer_info_becomes_a_zero_ttl_snapshot() {
+        let info =
+            ServerPeerInfo::new(ProtocolVersion::V_2024_11_05, ServerCapabilities::default())
+                .with_server_info(Implementation::new("legacy", "1.0"))
+                .with_instructions("old server");
+        let snapshot = DiscoverySnapshot::from_peer_info(&info).expect("legacy accepted");
+        assert_eq!(snapshot.protocol_version, ProtocolVersion::V_2024_11_05);
+        assert_eq!(snapshot.instructions.as_deref(), Some("old server"));
+        assert_eq!(snapshot.ttl_ms, 0);
+        assert!(!snapshot.is_modern());
     }
 
     #[test]

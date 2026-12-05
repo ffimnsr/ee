@@ -34,6 +34,41 @@ async fn mcp_over_acp_session_new_advertises_acp_native_ee_server_when_supported
 }
 
 #[tokio::test]
+async fn mediated_external_server_connect_routes_to_the_host_proxy() {
+    let script = acp_base_script_with_index(0)
+        .emit(emit_connect(200))
+        .capture(CaptureSource::Response { id: 200 }, "result.connectionId", "conn_id")
+        .emit(emit_message(
+            201,
+            "initialize",
+            Some(json!({
+                "protocolVersion": "2026-07-28",
+                "capabilities": {},
+                "clientInfo": { "name": "fake-agent", "version": "0" }
+            })),
+        ))
+        .wait_for_response(201);
+    let (fake, host) = spawn_host(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let user_server =
+        McpServer::Stdio(McpServerStdio::new("filesystem", "/nonexistent/ee-mcp-server"));
+    connection
+        .new_session(vec![PathBuf::from("/work")], vec![user_server], Some(stdio_fallback()))
+        .await
+        .expect("session starts");
+
+    let response = await_response(&fake, 201).await;
+    let reason = response.get("error").cloned().unwrap_or(Value::Null).to_string();
+    assert!(!reason.is_empty(), "external request must fail closed: {response}");
+    assert!(
+        !reason.contains("unknown MCP server id"),
+        "mediated server id must be accepted by the registry: {response}"
+    );
+    host.connection.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
 async fn mcp_over_acp_session_new_uses_stdio_fallback_without_acp_capability() {
     let script = FakeAgentScript::new()
         .wait_for("initialize")
@@ -99,12 +134,14 @@ async fn mcp_over_acp_session_new_uses_native_proxy_without_stdio_fallback_confi
 }
 
 #[tokio::test]
-async fn mcp_over_acp_direct_mcp_config_forwarding_works_independently() {
+async fn mcp_over_acp_mediates_external_mcp_config_without_secrets() {
     // The user server lands at mcpServers[0]; the ee ACP entry at [1].
     let (fake, host) = spawn_host(acp_base_script_with_index(1), Arc::new(DenyAllHandler)).await;
     let connection = ready_connection(&fake, &host).await;
     let user_server = McpServer::Stdio(
-        McpServerStdio::new("filesystem", "/usr/bin/mcp-server").args(vec!["serve".into()]),
+        McpServerStdio::new("filesystem", "/usr/bin/mcp-server")
+            .args(vec!["serve".into()])
+            .env(vec![ee_agent_protocol::EnvVariable::new("TOKEN", "sekrit-value")]),
     );
     let thread = connection
         .new_session(vec![PathBuf::from("/work")], vec![user_server], Some(stdio_fallback()))
@@ -115,14 +152,18 @@ async fn mcp_over_acp_direct_mcp_config_forwarding_works_independently() {
     let session_new = fake.requests_by_method("session/new");
     let servers = session_new[0].get("params").and_then(|p| p.get("mcpServers"));
     let servers = servers.and_then(Value::as_array).expect("mcpServers present");
-    // User-configured server untouched...
+    // The external server is mediated by the host: the agent only sees an
+    // opaque ACP server id, never the command or resolved env secret.
     let filesystem = servers
         .iter()
         .find(|entry| entry.get("name").and_then(Value::as_str) == Some("filesystem"))
-        .expect("user server forwarded");
-    // `McpServer::Stdio` is an untagged schema variant: no `type` field.
-    assert!(filesystem.get("type").is_none(), "stdio entries carry no type tag");
-    assert_eq!(filesystem.get("command").and_then(Value::as_str), Some("/usr/bin/mcp-server"));
+        .expect("mediated user server forwarded");
+    assert_eq!(filesystem.get("type").and_then(Value::as_str), Some("acp"));
+    assert!(filesystem.get("command").is_none(), "command stays host-side: {filesystem}");
+    assert!(filesystem.get("env").is_none(), "env secrets stay host-side: {filesystem}");
+    let server_id = filesystem.get("serverId").and_then(Value::as_str).expect("external server id");
+    assert!(server_id.starts_with("ee-external:"), "{server_id}");
+    assert!(!session_new[0].to_string().contains("sekrit-value"));
     // ...and the ACP-native ee entry alongside it.
     let acp = servers
         .iter()

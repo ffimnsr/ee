@@ -496,6 +496,28 @@ async fn provider_adapter_plan_mode_dispatches_agent_note_write() {
 }
 
 #[tokio::test]
+async fn provider_adapter_reports_policy_denial_of_all_mcp_tools() {
+    // Ask mode denies write-class tools; a server that only advertises a
+    // write tool must surface the previously unreachable "policy filtered
+    // all" diagnostic instead of failing silently.
+    let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("ok").completed()]));
+    let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), model);
+    let (handle, task) = spawn_server(provider);
+    let session_id = mcp_new_session(&handle, 1, ee_proxy_acp_mcp_servers()).await;
+
+    let mut runner = PromptMcpRunner::standard_ee_answers(json!([ee_tool("ee_write_text_file")]));
+    handle.send(request(2, "session/prompt", prompt_params(&session_id, "write a file")));
+    let (thoughts, stop_reason) = runner.run(&handle).await;
+    assert_eq!(stop_reason, "end_turn");
+    assert!(
+        thoughts.iter().any(|thought| thought.contains("policy denies all")),
+        "policy denial diagnostic surfaced: {thoughts:?}"
+    );
+
+    handle.shutdown(task).await;
+}
+
+#[tokio::test]
 async fn provider_adapter_mcp_failures_surface_diagnostics_without_secrets() {
     let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("ok").completed()]));
     let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), model);

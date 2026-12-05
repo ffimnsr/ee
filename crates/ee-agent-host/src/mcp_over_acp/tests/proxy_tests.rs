@@ -52,7 +52,7 @@ fn proxy_terminal_output_uses_structured_proxy_response() {
         let job = received.blocking_recv().expect("proxy terminal output request");
         match job.request {
             ClientRequest::ProxyTerminalOutput(request) => {
-                assert_eq!(request.session_id.0.as_ref(), "proxy");
+                assert_eq!(request.session_id.0.as_ref(), "test");
                 assert_eq!(request.terminal_id.0.as_ref(), "term-1");
             }
             request => panic!("unexpected request: {request:?}"),

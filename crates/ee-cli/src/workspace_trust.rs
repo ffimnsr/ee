@@ -768,6 +768,7 @@ mod tests {
                 env,
                 cwd: None,
                 protocol: crate::config::AgentProtocol::V1,
+                mcp_servers: None,
             },
         );
         config
@@ -806,6 +807,7 @@ mod tests {
                 env: Default::default(),
                 cwd: None,
                 protocol: AgentProtocol::V1,
+                mcp_servers: None,
             },
         );
         config.agents.workspace_servers.insert(String::from("alpha"));

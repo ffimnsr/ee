@@ -121,6 +121,8 @@ pub(super) fn fork_session(
             model_label,
             mode: parent.mode.clone(),
             mcp_servers,
+            mcp_generation: 0,
+            mcp_state: Arc::new(tokio::sync::Mutex::new(None)),
             conversation,
             model_transcript,
             remote_instructions: Arc::new(Mutex::new(None)),

@@ -286,6 +286,7 @@ mod tests {
                 .collect(),
             cwd: None,
             protocol: AgentProtocol::V1,
+            mcp_servers: None,
         }
     }
 

@@ -601,10 +601,17 @@ impl AgentManager {
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
         mcp_servers: Vec<ee_agent_protocol::McpServer>,
+        ee_proxy_stdio_fallback: Option<ee_agent_protocol::McpServerStdio>,
     ) -> Result<AgentThread, AgentError> {
         self.connection(agent_id)
             .await?
-            .load_session(session_id, cwd, additional_directories, mcp_servers)
+            .load_session(
+                session_id,
+                cwd,
+                additional_directories,
+                mcp_servers,
+                ee_proxy_stdio_fallback,
+            )
             .await
     }
 

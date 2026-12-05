@@ -193,6 +193,33 @@ pub(crate) enum ProxyCall {
         #[serde(default)]
         env: Vec<(String, String)>,
     },
+    TerminalOutput {
+        terminal_id: String,
+        #[serde(default)]
+        since: Option<u64>,
+    },
+    TerminalWait {
+        terminal_id: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    TerminalKill {
+        terminal_id: String,
+    },
+    TerminalRelease {
+        terminal_id: String,
+    },
+    VerifyWorkspaceFact {
+        session_id: String,
+        turn_id: u64,
+        key: String,
+    },
+    TurnEvidenceSummary {
+        #[serde(default)]
+        session_id: Option<String>,
+        #[serde(default)]
+        turn_id: Option<u64>,
+    },
     Diagnostics,
 }
 
@@ -453,5 +480,32 @@ pub(crate) enum ProxyToolCall {
     Read(ReadTextFileRequest),
     Write(WriteTextFileRequest),
     Terminal(CreateTerminalRequest),
+    TerminalOutput {
+        session_id: String,
+        terminal_id: String,
+        since: Option<u64>,
+    },
+    TerminalWait {
+        session_id: String,
+        terminal_id: String,
+        timeout_ms: Option<u64>,
+    },
+    TerminalKill {
+        session_id: String,
+        terminal_id: String,
+    },
+    TerminalRelease {
+        session_id: String,
+        terminal_id: String,
+    },
+    VerifyWorkspaceFact {
+        session_id: String,
+        turn_id: u64,
+        key: String,
+    },
+    TurnEvidenceSummary {
+        session_id: Option<String>,
+        turn_id: Option<u64>,
+    },
     Diagnostics,
 }

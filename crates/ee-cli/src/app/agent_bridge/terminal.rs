@@ -650,6 +650,24 @@ impl AgentTerminals {
         }
     }
 
+    /// Test-only: exact session id that owns one tracked terminal.
+    #[cfg(test)]
+    pub(crate) fn owner_session_for_test(&self, terminal_id: &str) -> Option<String> {
+        let registry = self.inner.lock().expect("terminals poisoned");
+        registry
+            .active
+            .get(terminal_id)
+            .or_else(|| registry.released.get(terminal_id))
+            .map(|track| track.owner.session_id.clone())
+    }
+
+    /// Test-only: owner session of the single tracked terminal.
+    #[cfg(test)]
+    pub(crate) fn single_owner_session_for_test(&self) -> Option<String> {
+        let registry = self.inner.lock().expect("terminals poisoned");
+        registry.active.values().next().map(|track| track.owner.session_id.clone())
+    }
+
     /// Lists only active terminals owned by exact agent/session identity.
     /// Output remains byte-bounded and terminal environment is never exposed.
     pub(crate) fn list_owned(

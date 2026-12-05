@@ -1,5 +1,10 @@
-//! Resolved MCP server configuration (mirrors `ee-cli`'s `McpSettings`
-//! TOML contract without depending on it).
+//! Resolved MCP server configuration used by this crate.
+//!
+//! `ee-cli` owns the user-facing TOML shape (`[mcp.servers.<id>]` with a
+//! `transport = "stdio" | "streamable_http"` discriminator and flat
+//! `command`/`args`/`env`/`url`/`headers` fields). It converts each entry into
+//! [`RawMcpServerSettings`] before calling [`resolve_server_configs`], so this
+//! crate never parses user config directly.
 //!
 //! Only stdio and Streamable HTTP transports are supported; HTTP+SSE and any
 //! other transport kind are rejected at validation time.
@@ -118,11 +123,11 @@ impl McpServerConfig {
     }
 }
 
-/// Converts a map of raw settings into validated server configs.
+/// Converts resolved settings into validated server configs.
 ///
-/// `raw` maps server id → settings.  This mirrors the `ee-cli` TOML contract
-/// (`[mcp.servers.<id>]` with `stdio` / `streamableHttp` shapes) so the MCP
-/// crate stays frontend-agnostic.
+/// `raw` maps server id → settings produced by `ee-cli` from its flat
+/// `transport`-tagged `[mcp.servers.<id>]` TOML entries. This crate stays
+/// frontend-agnostic and never parses the TOML shape itself.
 ///
 /// # Errors
 ///
@@ -140,8 +145,9 @@ pub fn resolve_server_configs(
     Ok(resolved)
 }
 
-/// Raw TOML-decoded server settings (kept in this crate so `ee-cli` can
-/// serialize its config into it without depending on `rmcp`).
+/// Raw per-server settings converted from `ee-cli` config (one resolved
+/// transport plus optional timeout). Kept in this crate so `ee-cli` can
+/// serialize into it without depending on `rmcp`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawMcpServerSettings {
@@ -185,7 +191,7 @@ impl RawMcpServerSettings {
     }
 }
 
-/// Raw stdio settings (TOML `[mcp.servers.<id>.stdio]`).
+/// Raw stdio settings (`ee-cli`'s resolved stdio transport).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawStdioSettings {
@@ -205,7 +211,7 @@ pub struct RawStdioSettings {
     pub stderr_cap: Option<usize>,
 }
 
-/// Raw Streamable HTTP settings (TOML `[mcp.servers.<id>.streamableHttp]`).
+/// Raw Streamable HTTP settings (`ee-cli`'s resolved HTTP transport).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawStreamableHttpSettings {
@@ -272,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_ids_fail_on_resolve() {
+    fn resolve_accepts_the_map_contract() {
         let mut raw = BTreeMap::new();
         raw.insert(
             "dup".to_string(),

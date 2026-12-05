@@ -10,10 +10,12 @@
 //!
 //! Later layers override earlier ones for any key that is explicitly set.
 
+use super::agent_references::parse_agent_reference;
+use super::agent_servers::merge_agent_server;
 use super::agents;
 use super::agents_settings::{
     AgentsSettings, MAX_AGENT_MAX_CONCURRENT_PROMPTS, MAX_AGENT_REFERENCES, merge_agent_approval,
-    merge_agent_server, merge_sandbox, parse_agent_reference,
+    merge_sandbox,
 };
 use super::discovery::ConfigLayerKind;
 use super::init::load_config;
@@ -582,6 +584,9 @@ impl EditorSettings {
     }
 
     pub(super) fn finalize_agents(&mut self) {
+        // Disabled servers stay merged until every layer has had a chance to
+        // re-enable them; drop them once the merged view is final.
+        self.mcp.prune_disabled();
         // Server ids that must resolve to a runnable entry; dropping one of
         // these is a real misconfiguration worth warning about.
         let referenced = self
@@ -632,6 +637,15 @@ impl EditorSettings {
         for (id, server) in &patch.servers {
             if !kind.is_host_global() {
                 self.mcp.workspace_servers.insert(id.clone());
+            }
+            match server.enabled {
+                Some(false) => {
+                    self.mcp.disabled.insert(id.clone());
+                }
+                Some(true) => {
+                    self.mcp.disabled.remove(id);
+                }
+                None => {}
             }
             if let Some(existing) = self.mcp.servers.get(id) {
                 let transport_matches = matches!(

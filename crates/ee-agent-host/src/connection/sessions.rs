@@ -42,6 +42,8 @@ impl AgentConnection {
         let mut roots = worktree_roots.into_iter();
         let cwd = roots.next().expect("non-empty roots");
         let additional = roots.collect::<Vec<_>>();
+        let mut mcp_servers = mcp_servers;
+        self.mediate_external_mcp_servers(&mut mcp_servers);
         let mut request =
             NewSessionRequest::new(cwd).additional_directories(additional).mcp_servers(mcp_servers);
         let proxy_mode =
@@ -56,6 +58,76 @@ impl AgentConnection {
             response.config_options,
             proxy_mode,
         ))
+    }
+
+    /// Replaces external stdio/HTTP MCP entries with ACP-native mediated
+    /// entries when the agent supports MCP-over-ACP.
+    ///
+    /// The host registers the resolved transport configuration (including
+    /// env/header secrets) in its connection registry, so the agent only sees
+    /// an opaque `McpServer::Acp` server id and never receives the secret
+    /// values. Agents without ACP MCP support keep the raw entries.
+    fn mediate_external_mcp_servers(&self, mcp_servers: &mut Vec<McpServer>) {
+        if self.inner.mcp.server_id().is_none()
+            || !self.agent_capabilities().is_some_and(|caps| caps.mcp_capabilities.acp)
+        {
+            return;
+        }
+        let mut mediated = Vec::with_capacity(mcp_servers.len());
+        for server in std::mem::take(mcp_servers) {
+            let replacement = match server {
+                McpServer::Stdio(stdio) if stdio.name != "ee" => {
+                    let trust_meta = stdio.meta.clone();
+                    match stdio_proxy_config(&stdio) {
+                        Some(config) => {
+                            let server_id = self.inner.mcp.register_external_server(
+                                &stdio.name,
+                                config,
+                                trust_meta.as_ref(),
+                            );
+                            Some(McpServer::Acp(ee_agent_protocol::McpServerAcp::new(
+                                stdio.name, server_id,
+                            )))
+                        }
+                        None => {
+                            mediated.push(McpServer::Stdio(stdio));
+                            None
+                        }
+                    }
+                }
+                McpServer::Http(http) => {
+                    if http.name == "ee" {
+                        mediated.push(McpServer::Http(http));
+                        continue;
+                    }
+                    let trust_meta = http.meta.clone();
+                    match http_proxy_config(&http) {
+                        Some(config) => {
+                            let server_id = self.inner.mcp.register_external_server(
+                                &http.name,
+                                config,
+                                trust_meta.as_ref(),
+                            );
+                            Some(McpServer::Acp(ee_agent_protocol::McpServerAcp::new(
+                                http.name, server_id,
+                            )))
+                        }
+                        None => {
+                            mediated.push(McpServer::Http(http));
+                            None
+                        }
+                    }
+                }
+                other => {
+                    mediated.push(other);
+                    None
+                }
+            };
+            if let Some(replacement) = replacement {
+                mediated.push(replacement);
+            }
+        }
+        *mcp_servers = mediated;
     }
 
     /// Appends the ee proxy advertisement to a session setup request.
@@ -136,6 +208,7 @@ impl AgentConnection {
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
         mcp_servers: Vec<McpServer>,
+        ee_proxy_stdio_fallback: Option<McpServerStdio>,
     ) -> Result<AgentThread, AgentError> {
         self.wait_ready().await?;
         // v2 removed `session/load`; the driver maps it to `session/resume`
@@ -159,6 +232,10 @@ impl AgentConnection {
                 )));
             }
         }
+        let mut mcp_servers = mcp_servers;
+        self.mediate_external_mcp_servers(&mut mcp_servers);
+        let proxy_mode = self.append_ee_proxy_entry(&mut mcp_servers, ee_proxy_stdio_fallback);
+        self.require_v2_client_tool_route(proxy_mode, "session/load")?;
         let request = LoadSessionRequest::new(session_id.clone(), cwd)
             .mcp_servers(mcp_servers)
             .additional_directories(if self.supports_additional_directories() {
@@ -175,7 +252,7 @@ impl AgentConnection {
             None,
             None,
             self.clone(),
-            EeProxyMode::Disabled,
+            proxy_mode,
         );
         self.inner
             .threads
@@ -274,6 +351,8 @@ impl AgentConnection {
         let mut roots = worktree_roots.into_iter();
         let cwd = roots.next().expect("non-empty roots");
         let additional = roots.collect::<Vec<_>>();
+        let mut mcp_servers = mcp_servers;
+        self.mediate_external_mcp_servers(&mut mcp_servers);
         let mut request = ForkSessionRequest::new(parent_session_id, cwd)
             .additional_directories(additional)
             .mcp_servers(mcp_servers);
@@ -330,6 +409,7 @@ impl AgentConnection {
             }
         }
         let mut mcp_servers = mcp_servers;
+        self.mediate_external_mcp_servers(&mut mcp_servers);
         let proxy_mode = self.append_ee_proxy_entry(&mut mcp_servers, ee_proxy_stdio_fallback);
         self.require_v2_client_tool_route(proxy_mode, "session/resume")?;
         let request = ResumeSessionRequest::new(session_id.clone(), cwd)
@@ -430,4 +510,56 @@ impl AgentConnection {
             .send(AgentEvent::ThreadCreated { agent_id: self.agent_id.clone(), session_id });
         thread
     }
+}
+
+/// Converts a wire stdio MCP entry into the host-side client configuration.
+///
+/// The resolved env values stay in the host process; the agent receives an
+/// opaque ACP server id instead.
+fn stdio_proxy_config(stdio: &McpServerStdio) -> Option<ee_mcp::McpServerConfig> {
+    let command = stdio.command.to_string_lossy().to_string();
+    if command.trim().is_empty() {
+        return None;
+    }
+    let mut env = std::collections::BTreeMap::new();
+    for variable in &stdio.env {
+        env.insert(variable.name.clone(), variable.value.clone());
+    }
+    Some(ee_mcp::McpServerConfig {
+        id: stdio.name.clone(),
+        kind: ee_mcp::McpServerKind::Stdio(ee_mcp::StdioMcpConfig {
+            command,
+            args: stdio.args.clone(),
+            env,
+            cwd: ee_meta_cwd(stdio.meta.as_ref()),
+            stderr_cap: ee_mcp::DEFAULT_STDERR_DIAGNOSTICS_CAP,
+            sandbox: None,
+        }),
+        timeout_ms: ee_mcp::DEFAULT_REQUEST_TIMEOUT_MS,
+    })
+}
+
+/// Converts a wire Streamable HTTP MCP entry into the host-side client config.
+fn http_proxy_config(http: &ee_agent_protocol::McpServerHttp) -> Option<ee_mcp::McpServerConfig> {
+    if http.url.trim().is_empty() {
+        return None;
+    }
+    let mut headers = std::collections::BTreeMap::new();
+    for header in &http.headers {
+        headers.insert(header.name.clone(), header.value.clone());
+    }
+    Some(ee_mcp::McpServerConfig {
+        id: http.name.clone(),
+        kind: ee_mcp::McpServerKind::StreamableHttp(ee_mcp::StreamableHttpConfig {
+            url: http.url.clone(),
+            headers,
+        }),
+        timeout_ms: ee_mcp::DEFAULT_REQUEST_TIMEOUT_MS,
+    })
+}
+
+/// Reads the stdio `_meta.ee.cwd` extension.
+fn ee_meta_cwd(meta: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<PathBuf> {
+    let cwd = meta?.get("ee")?.get("cwd")?.as_str()?;
+    Some(PathBuf::from(cwd))
 }

@@ -982,6 +982,16 @@
             "string",
             "null"
           ]
+        },
+        "mcp_servers": {
+          "description": "Optional allowlist of configured MCP server ids forwarded to this\nagent. Omitted forwards every configured server; an explicit empty\nlist forwards none. The built-in `ee` proxy is always attached and is\nnot governed by this list.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
@@ -1807,6 +1817,13 @@
         "transport": {
           "description": "Transport discriminator: `\"stdio\"` or `\"streamable_http\"`.",
           "$ref": "#/$defs/McpTransportToml"
+        },
+        "enabled": {
+          "description": "Whether the effective server is active. Defaults to `true`; an\nexplicit `false` in a higher layer disables a lower-layer definition,\nand a still higher layer can re-enable it. Standard MCP JSON\n`disabled = true` / `enabled = false` imports as this flag.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "command": {
           "description": "Executable invoked to start the MCP server.",

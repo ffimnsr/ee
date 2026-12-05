@@ -64,7 +64,7 @@ impl ExternalCriticTrust {
 }
 
 /// Fixed external critic route selected by host configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalCriticConfig {
     pub agent_id: String,
@@ -72,6 +72,23 @@ pub struct ExternalCriticConfig {
     /// Reject use of the root agent id when a distinct implementation is required.
     #[serde(default)]
     pub require_independent_agent: bool,
+    /// External MCP servers forwarded to the ephemeral critic session.
+    ///
+    /// Never serialized: entries carry resolved env/header secrets.
+    #[serde(skip)]
+    pub mcp_servers: Vec<ee_agent_protocol::McpServer>,
+}
+
+impl std::fmt::Debug for ExternalCriticConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExternalCriticConfig")
+            .field("agent_id", &self.agent_id)
+            .field("trust", &self.trust)
+            .field("require_independent_agent", &self.require_independent_agent)
+            .field("mcp_server_count", &self.mcp_servers.len())
+            .finish()
+    }
 }
 
 /// One bounded external critique request assembled by root-owned orchestration.
@@ -277,7 +294,12 @@ impl CriticAgentBroker {
 
         let thread = match self
             .manager
-            .new_session(&self.config.agent_id, request.worktree_roots.clone(), Vec::new(), None)
+            .new_session(
+                &self.config.agent_id,
+                request.worktree_roots.clone(),
+                self.config.mcp_servers.clone(),
+                None,
+            )
             .await
         {
             Ok(thread) => thread,
@@ -716,6 +738,7 @@ mod tests {
             agent_id: "critic".into(),
             trust: ExternalCriticTrust::AgentVerifiedReadOnly { mode_id: "readonly".into() },
             require_independent_agent: true,
+            mcp_servers: Vec::new(),
         });
         let json = serde_json::to_string(&selection).unwrap();
         assert!(!json.contains("token"));

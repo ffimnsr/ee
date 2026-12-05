@@ -35,9 +35,12 @@
 //!
 //! Logical MCP connections are per agent connection (the wire protocol has
 //! no session id in `mcp/*`), keyed by connection id, and each records its
-//! server id.  All connections close on turn cancel (`session/cancel`),
-//! session close, agent disconnect, and app shutdown.  A frame cap matching
-//! the stdio proxy cap fails closed (no partial parse).
+//! server id.  The ee proxy is served by the rmcp server loop; configured
+//! external MCP servers are mediated by the host itself so their resolved
+//! env/header secrets never reach the agent process. All connections close on
+//! turn cancel (`session/cancel`), session close, agent disconnect, and app
+//! shutdown. A frame cap matching the stdio proxy cap fails closed (no partial
+//! parse).
 
 pub(crate) use std::collections::HashMap;
 pub(crate) use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -186,10 +189,12 @@ async fn proxy_executor(
 }
 
 pub(crate) use backend::HostProxyBackend;
+use external::{ExternalMcpConfig, ExternalMcpConnection};
 pub(crate) use registry::McpOverAcpRegistry;
 pub(super) use transport::{LogicalConnection, McpOverAcpTransport, PendingReply};
 
 mod backend;
+mod external;
 mod registry;
 mod tools;
 mod transport;

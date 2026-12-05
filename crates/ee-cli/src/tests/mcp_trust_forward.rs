@@ -119,7 +119,7 @@ fn session_new_forwarding_attaches_and_reloads_external_trust() {
         store.add_grant(grant_for(*store.workspace(), server)).unwrap();
     }
 
-    let entries = app.mcp_forward_entries();
+    let entries = app.mcp_forward_entries("test-agent");
     let atlas = trust_meta(entry(&entries, "atlas")).expect("atlas trust manifest");
     assert_eq!(atlas["tools"].as_array().unwrap().len(), 2);
     let remote = trust_meta(entry(&entries, "remote")).expect("remote trust manifest");
@@ -136,7 +136,7 @@ fn session_new_forwarding_attaches_and_reloads_external_trust() {
     std::fs::write(temp.path().join(".ee.toml"), repointed).unwrap();
     let mut repointed_app = App::from_path(None).unwrap();
     repointed_app.agents.test_trust_store_base = Some(state.clone());
-    let entries = repointed_app.mcp_forward_entries();
+    let entries = repointed_app.mcp_forward_entries("test-agent");
     let atlas_entry = entry(&entries, "atlas");
     assert!(trust_meta(atlas_entry).is_none(), "config repoint must drop trust");
     let diagnostic = trust_diagnostic(atlas_entry).expect("fingerprint mismatch diagnostic");
@@ -147,14 +147,14 @@ fn session_new_forwarding_attaches_and_reloads_external_trust() {
 
     // Revocation removes the manifest on the next forward (cache reload).
     store.revoke("atlas", None).unwrap();
-    let entries = app.mcp_forward_entries();
+    let entries = app.mcp_forward_entries("test-agent");
     assert!(trust_meta(entry(&entries, "atlas")).is_none());
     assert!(trust_meta(entry(&entries, "remote")).is_some(), "other grants survive");
 
     // Untrusting the workspace blocks every workspace-defined MCP server, so
     // it is never resolved or forwarded at all.
     workspace_trust.set_decision(WorkspaceTrustDecision::Untrusted).unwrap();
-    let entries = app.mcp_forward_entries();
+    let entries = app.mcp_forward_entries("test-agent");
     assert!(
         entries.iter().all(|entry| match entry {
             McpServer::Stdio(stdio) => stdio.name != "remote",

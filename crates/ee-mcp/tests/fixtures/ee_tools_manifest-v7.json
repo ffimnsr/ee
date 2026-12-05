@@ -2020,6 +2020,7 @@
       "schemaVersion": 7,
       "sideEffect": "read",
       "transportAvailability": [
+        "stdio",
         "acp"
       ]
     },
@@ -2074,6 +2075,7 @@
       "schemaVersion": 7,
       "sideEffect": "read",
       "transportAvailability": [
+        "stdio",
         "acp"
       ]
     },
@@ -2122,6 +2124,7 @@
       "schemaVersion": 7,
       "sideEffect": "read",
       "transportAvailability": [
+        "stdio",
         "acp"
       ]
     },
@@ -2176,6 +2179,7 @@
       "schemaVersion": 7,
       "sideEffect": "read",
       "transportAvailability": [
+        "stdio",
         "acp"
       ]
     },
@@ -2224,6 +2228,7 @@
       "schemaVersion": 7,
       "sideEffect": "execute",
       "transportAvailability": [
+        "stdio",
         "acp"
       ]
     },
@@ -2272,6 +2277,7 @@
       "schemaVersion": 7,
       "sideEffect": "execute",
       "transportAvailability": [
+        "stdio",
         "acp"
       ]
     },
@@ -2552,6 +2558,7 @@
       "schemaVersion": 7,
       "sideEffect": "read",
       "transportAvailability": [
+        "stdio",
         "acp"
       ]
     },
@@ -2981,6 +2988,7 @@
       "schemaVersion": 7,
       "sideEffect": "write",
       "transportAvailability": [
+        "stdio",
         "acp"
       ]
     },

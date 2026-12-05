@@ -68,16 +68,30 @@ impl App {
         resolved
     }
 
-    /// Resolved `session/new` MCP entries for the current config.
+    /// Resolved `session/new` MCP entries for one agent.
     ///
     /// The host-local grant snapshot is reloaded for every call so a revoked
     /// grant or an untrusted workspace drops the forwarded manifest from the
-    /// next session.
-    pub(crate) fn mcp_forward_entries(&mut self) -> Vec<McpServer> {
+    /// next session. A configured per-agent allowlist restricts external
+    /// servers; the built-in `ee` proxy is attached separately.
+    pub(crate) fn mcp_forward_entries(&mut self, agent_id: &str) -> Vec<McpServer> {
         self.refresh_trust_if_changed();
         let trust = self.effective_mcp_server_trust();
-        self.resolve_mcp_servers()
+        let allowed =
+            self.config.agents.servers.get(agent_id).and_then(|server| server.mcp_servers.clone());
+        let resolved = self.resolve_mcp_servers();
+        if let Some(allowed) = &allowed {
+            for id in allowed {
+                if !resolved.iter().any(|server| &server.id == id) {
+                    eprintln!(
+                        "ee: warning: agents.servers.{agent_id}.mcp_servers names `{id}`, but no effective MCP server has that id"
+                    );
+                }
+            }
+        }
+        resolved
             .iter()
+            .filter(|server| allowed.as_ref().is_none_or(|ids| ids.contains(&server.id)))
             .map(|server| forward_entry(server, trust.as_ref()))
             .collect()
     }
@@ -160,8 +174,15 @@ impl App {
             McpEvent::ServerState { server_id, state } => {
                 let server = self.agents.mcp.servers.entry(server_id).or_default();
                 server.state = state;
-                if state == McpServerState::Failed {
-                    server.error = Some(String::from("connection failed; retrying in background"));
+                match state {
+                    McpServerState::Failed => {
+                        if server.error.is_none() {
+                            server.error =
+                                Some(String::from("connection failed; retrying in background"));
+                        }
+                    }
+                    McpServerState::Ready => server.error = None,
+                    _ => {}
                 }
                 // Non-fatal: MCP health never blocks the ACP chat.
             }
@@ -175,9 +196,12 @@ impl App {
                     self.agents.mcp.pending_tools.insert(server_id, reply);
                 }
             }
-            McpEvent::Elicitation(_) => {
-                // MCP elicitation requires host UI; dropping the handle
-                // declines it (the manager resolves the request as declined).
+            McpEvent::Elicitation(handle) => {
+                // No MCP elicitation form UI is wired yet; dropping the handle
+                // resolves the request as declined.
+                drop(handle);
+                self.backend.status_message =
+                    Some(String::from("MCP elicitation declined (no form UI is available)"));
             }
             McpEvent::Diagnostics { server_id, message } => {
                 if let Some(server) = self.agents.mcp.servers.get_mut(&server_id) {
@@ -207,15 +231,67 @@ impl App {
 
     /// Polls pending MCP replies (browse lists, prompt fetches, tool lists).
     pub(in crate::app) fn pump_mcp_replies(&mut self) {
+        // External trust inspect/re-trust results.
+        if let Some((server, grant, reply)) = self.agents.mcp.pending_trust.take() {
+            match reply.try_recv() {
+                Ok(Ok(report)) => {
+                    let lines = report.lines();
+                    if let Some(active) = self.agents.active_thread_index() {
+                        for line in lines {
+                            self.agents.threads[active].push_system(line);
+                        }
+                    }
+                    self.refresh_trust_if_changed();
+                    if grant {
+                        // A re-pin changes the forwarded manifest; a plain
+                        // inspect must not restart live connections.
+                        self.reload_mcp_host();
+                    }
+                    self.backend.status_message = Some(format!(
+                        "mcp {server} {}: trusted={} pins={}",
+                        if grant { "re-trusted" } else { "inspected" },
+                        report.trusted,
+                        report.pinned_tools
+                    ));
+                }
+                Ok(Err(error)) => {
+                    if let Some(active) = self.agents.active_thread_index() {
+                        self.agents.threads[active].push_system(format!("mcp {server}: {error}"));
+                    }
+                    self.backend.status_message = Some(format!("mcp {server}: {error}"));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.backend.status_message =
+                        Some(format!("mcp {server}: trust task ended without a result"));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.agents.mcp.pending_trust = Some((server, grant, reply));
+                }
+            }
+        }
+
         // Per-server tool metadata refreshes.
         let tools = std::mem::take(&mut self.agents.mcp.pending_tools);
         for (server_id, reply) in tools {
-            if let Ok(Ok(keys)) = reply.try_recv() {
-                if let Some(server) = self.agents.mcp.servers.get_mut(&server_id) {
-                    server.tools = keys;
+            match reply.try_recv() {
+                Ok(Ok(keys)) => {
+                    if let Some(server) = self.agents.mcp.servers.get_mut(&server_id) {
+                        server.tools = keys;
+                    }
                 }
-            } else {
-                self.agents.mcp.pending_tools.insert(server_id, reply);
+                Ok(Err(error)) => {
+                    if let Some(server) = self.agents.mcp.servers.get_mut(&server_id) {
+                        server.error = Some(error);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.agents.mcp.pending_tools.insert(server_id, reply);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(server) = self.agents.mcp.servers.get_mut(&server_id) {
+                        server.error = Some(String::from("MCP tool metadata channel closed"));
+                    }
+                }
             }
         }
 
@@ -277,12 +353,24 @@ impl App {
             }
         }
 
-        // Prompt content fetches: insert on success, close the browse state.
-        if let Some(pending) = browse.pending_get.as_ref()
-            && let Ok(Ok(text)) = pending.try_recv()
-        {
-            browse.pending_get = None;
-            self.agents_mcp_insert(&text);
+        // Prompt content fetches: insert on success, report failures, and
+        // never leave a dead receiver attached.
+        if let Some(pending) = browse.pending_get.as_ref() {
+            match pending.try_recv() {
+                Ok(Ok(text)) => {
+                    browse.pending_get = None;
+                    self.agents_mcp_insert(&text);
+                }
+                Ok(Err(error)) => {
+                    browse.pending_get = None;
+                    browse.error = Some(error);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    browse.pending_get = None;
+                    browse.error = Some(String::from("MCP prompt fetch channel closed"));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
         }
     }
 
@@ -304,7 +392,9 @@ impl App {
         }
         self.enter_agent_focus();
         self.start_mcp_servers();
-        let kind = match tail.trim() {
+        let mut parts = tail.split_whitespace();
+        let command = parts.next().unwrap_or_default();
+        let kind = match command {
             "" => {
                 self.mcp_health_notice();
                 return;
@@ -317,9 +407,29 @@ impl App {
                 self.backend.status_message = Some(String::from("mcp browse closed"));
                 return;
             }
+            "reload" => {
+                self.reload_mcp_host();
+                self.mcp_health_notice();
+                self.backend.status_message = Some(String::from("mcp host reloaded from config"));
+                return;
+            }
+            "inspect" | "trust" | "diff" => {
+                let Some(server) = parts.next() else {
+                    self.backend.status_message =
+                        Some(format!("usage: :agents_mcp {command} <server>"));
+                    return;
+                };
+                self.start_external_trust(server, command == "trust");
+                return;
+            }
+            "prompt" => {
+                self.load_mcp_prompt(parts.collect::<Vec<_>>());
+                return;
+            }
             _ => {
-                self.backend.status_message =
-                    Some(String::from("usage: :agents_mcp [tools|prompts|resources|close]"));
+                self.backend.status_message = Some(String::from(
+                    "usage: :agents_mcp [tools|prompts|resources|reload|inspect <server>|trust <server>|diff <server>|prompt <server>/<name> [key=value ...]|close]",
+                ));
                 return;
             }
         };
@@ -373,9 +483,50 @@ impl App {
             if let Some(error) = &server.error {
                 line.push_str(&format!(" · {error}"));
             }
+            if id != "ee" && !self.mcp_server_trusted(id) {
+                line.push_str(&format!(" · UNTRUSTED (run `:agents_mcp trust {id}` to pin tools)"));
+            }
             lines.push(line);
         }
         lines
+    }
+
+    /// Compact MCP state for `/status`: configured and live server states.
+    pub(crate) fn mcp_status_summary(&self) -> String {
+        let configured = self.config.mcp.servers.len();
+        if configured == 0 && !self.config.mcp.proxy.enabled {
+            return String::from("mcp:off");
+        }
+        let live = self
+            .agents
+            .mcp
+            .servers
+            .iter()
+            .map(|(id, server)| format!("{id}:{}", server.state))
+            .collect::<Vec<_>>();
+        if live.is_empty() {
+            format!("mcp:{configured} configured, not started")
+        } else {
+            format!("mcp:{configured} configured [{}]", live.join(","))
+        }
+    }
+
+    fn mcp_server_trusted(&self, server_id: &str) -> bool {
+        self.mcp_trust_store()
+            .and_then(|store| store.load().ok())
+            .is_some_and(|trust| trust.grants().iter().any(|grant| grant.server == server_id))
+    }
+
+    /// Rebuilds the MCP host from the current config and trust state. Used by
+    /// `:config_reload` and `:agents_mcp reload`; live server caches must never
+    /// outlive a config change.
+    pub(in crate::app) fn reload_mcp_host(&mut self) {
+        let active = self.agents.mcp.host.is_some();
+        self.shutdown_mcp();
+        let _ = self.reload_all_trust_state();
+        if active || self.mcp_servers_configured() {
+            self.start_mcp_servers();
+        }
     }
 
     /// Requests the browse list for `kind` from the host.
@@ -402,6 +553,58 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Starts an external server trust inspection or whole-tool re-trust on a
+    /// worker thread; the result is polled by [`Self::pump_mcp_replies`].
+    fn start_external_trust(&mut self, server: &str, grant: bool) {
+        let workspace = self.current_workspace_root();
+        let server = server.to_owned();
+        let task_server = server.clone();
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        let _ = std::thread::Builder::new().name(String::from("ee-mcp-trust")).spawn(move || {
+            let result = if grant {
+                crate::mcp_trust::trust_external_server(&workspace, &task_server)
+            } else {
+                crate::mcp_trust::inspect_external_server(&workspace, &task_server)
+            };
+            let _ = reply_tx.send(result);
+        });
+        self.agents.mcp.pending_trust = Some((server.clone(), grant, reply_rx));
+        self.backend.status_message =
+            Some(format!("mcp {} {server}\u{2026}", if grant { "trusting" } else { "inspecting" }));
+    }
+
+    /// Loads one namespaced prompt with `key=value` arguments into the prompt
+    /// draft. Argument values parse as JSON when possible, else as strings.
+    fn load_mcp_prompt(&mut self, args: Vec<&str>) {
+        let Some(key) = args.first().copied() else {
+            self.backend.status_message =
+                Some(String::from("usage: :agents_mcp prompt <server>/<name> [key=value ...]"));
+            return;
+        };
+        let arguments = match parse_prompt_arguments(&args[1..]) {
+            Ok(arguments) => arguments,
+            Err(message) => {
+                self.backend.status_message = Some(message);
+                return;
+            }
+        };
+        let Some(host) = &self.agents.mcp.host else {
+            self.backend.status_message = Some(String::from("mcp host not started"));
+            return;
+        };
+        let reply = host.get_prompt(key, arguments);
+        self.agents.mcp.browse = Some(McpBrowseState {
+            kind: McpBrowseKind::Prompts,
+            items: Vec::new(),
+            selected: 0,
+            loading: false,
+            error: None,
+            pending_list: None,
+            pending_get: Some(reply),
+        });
+        self.backend.status_message = Some(format!("loading mcp prompt {key}\u{2026}"));
     }
 
     /// Inserts browse text into the active thread's prompt draft.
@@ -448,7 +651,7 @@ impl App {
                 // Prompt content is fetched before insertion; the namespaced
                 // key is the insert text.
                 if let Some(host) = &self.agents.mcp.host {
-                    let reply = host.get_prompt(&item.insert);
+                    let reply = host.get_prompt(&item.insert, None);
                     if let Some(browse) = &mut self.agents.mcp.browse {
                         browse.pending_get = Some(reply);
                     }
@@ -465,5 +668,46 @@ impl App {
         self.agents.mcp.servers.clear();
         self.agents.mcp.browse = None;
         self.agents.mcp.proxy_mode = None;
+    }
+}
+
+/// Parses `key=value` prompt arguments; values parse as JSON when possible
+/// and fall back to plain strings.
+fn parse_prompt_arguments(pairs: &[&str]) -> Result<Option<serde_json::Value>, String> {
+    let mut arguments = serde_json::Map::new();
+    for pair in pairs {
+        let Some((name, raw)) = pair.split_once('=') else {
+            return Err(format!("prompt argument {pair:?} must be key=value"));
+        };
+        let value = serde_json::from_str(raw)
+            .unwrap_or_else(|_| serde_json::Value::String(raw.to_string()));
+        arguments.insert(name.to_string(), value);
+    }
+    Ok((!arguments.is_empty()).then_some(serde_json::Value::Object(arguments)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_arguments_parse_json_values_and_plain_strings() {
+        let parsed = parse_prompt_arguments(&["count=2", "who=ada", "flag=true"])
+            .expect("parses")
+            .expect("object");
+        assert_eq!(parsed["count"], serde_json::json!(2));
+        assert_eq!(parsed["who"], serde_json::json!("ada"));
+        assert_eq!(parsed["flag"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn prompt_arguments_without_pairs_are_none() {
+        assert_eq!(parse_prompt_arguments(&[]).expect("parses"), None);
+    }
+
+    #[test]
+    fn prompt_arguments_reject_pairs_without_equals() {
+        let error = parse_prompt_arguments(&["who"]).expect_err("rejected");
+        assert!(error.contains("key=value"), "{error}");
     }
 }

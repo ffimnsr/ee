@@ -47,7 +47,6 @@ pub struct ToolGovernance {
 }
 
 const ALL_TRANSPORTS: &[ToolTransport] = &[ToolTransport::Stdio, ToolTransport::Acp];
-const ACP_ONLY: &[ToolTransport] = &[ToolTransport::Acp];
 const NO_CAPABILITIES: &[&str] = &[];
 const LSP_CAPABILITY: &[&str] = &["language_server"];
 const TERMINAL_CAPABILITY: &[&str] = &["terminal"];
@@ -164,7 +163,7 @@ const fn turn_evidence_read() -> ToolGovernance {
     ToolGovernance {
         side_effect: SideEffectClass::Read,
         approval: "none",
-        transports: ACP_ONLY,
+        transports: ALL_TRANSPORTS,
         required_capabilities: NO_CAPABILITIES,
         output_cap_kind: "evidence_ids",
         output_cap: 128,
@@ -276,7 +275,7 @@ pub fn governance(tool: &str) -> Option<ToolGovernance> {
         | "ee_terminal_output_since"
         | "ee_terminal_wait"
         | "ee_terminal_wait_long" => {
-            let mut entry = execute(ACP_ONLY);
+            let mut entry = execute(ALL_TRANSPORTS);
             entry.side_effect = SideEffectClass::Read;
             entry.approval = "none";
             entry
@@ -313,12 +312,11 @@ pub fn governance(tool: &str) -> Option<ToolGovernance> {
         }
         "ee_verify_workspace_fact" => {
             let mut entry = write();
-            entry.transports = ACP_ONLY;
             entry.output_cap = 1;
             entry
         }
         "ee_terminal_create" => execute(ALL_TRANSPORTS),
-        "ee_terminal_kill" | "ee_terminal_release" => execute(ACP_ONLY),
+        "ee_terminal_kill" | "ee_terminal_release" => execute(ALL_TRANSPORTS),
         _ => return None,
     };
     Some(entry)
@@ -558,12 +556,18 @@ mod tests {
     }
 
     #[test]
-    fn stdio_does_not_advertise_acp_only_tools() {
+    fn stdio_advertises_terminal_lifecycle_and_evidence_tools() {
         let stdio = tool_names_for_transport(ToolTransport::Stdio);
+        assert_eq!(stdio, STABLE_TOOL_NAMES);
         assert!(stdio.contains(&"ee_terminal_create"));
-        assert!(!stdio.contains(&"ee_terminal_output"));
-        assert!(!stdio.contains(&"ee_terminal_kill"));
-        assert!(!stdio.contains(&"ee_turn_evidence_summary"));
+        assert!(stdio.contains(&"ee_terminal_output"));
+        assert!(stdio.contains(&"ee_terminal_output_since"));
+        assert!(stdio.contains(&"ee_terminal_wait"));
+        assert!(stdio.contains(&"ee_terminal_wait_long"));
+        assert!(stdio.contains(&"ee_terminal_kill"));
+        assert!(stdio.contains(&"ee_terminal_release"));
+        assert!(stdio.contains(&"ee_verify_workspace_fact"));
+        assert!(stdio.contains(&"ee_turn_evidence_summary"));
     }
 
     #[test]
@@ -582,11 +586,11 @@ mod tests {
     }
 
     #[test]
-    fn turn_evidence_summary_is_acp_only_and_redacted() {
+    fn turn_evidence_summary_is_available_on_both_transports_and_redacted() {
         let entry = governance("ee_turn_evidence_summary").expect("evidence governance");
         assert_eq!(entry.side_effect, SideEffectClass::Read);
         assert_eq!(entry.approval, "none");
-        assert_eq!(entry.transports, ACP_ONLY);
+        assert_eq!(entry.transports, ALL_TRANSPORTS);
         assert_eq!(entry.output_cap_kind, "evidence_ids");
         assert_eq!(entry.output_cap, 128);
         assert_eq!(entry.redaction_rules, TURN_EVIDENCE_REDACTION);

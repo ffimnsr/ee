@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::McpServerSettings;
+use crate::config::{ConfigLayerKind, ConfigSecretValue, McpServerSettings};
 use crate::secrets::resolve::WorkspaceRefPolicy;
 
 /// One MCP server with env/headers resolved for use, plus the bare secret
@@ -35,38 +35,49 @@ pub(crate) fn resolve_mcp_values(
     store: Option<&crate::secrets::SecretStore>,
     workspace_refs: WorkspaceRefPolicy,
 ) -> Result<ResolvedMcpServer, String> {
-    use crate::secrets::resolve::{
-        header_value_has_reference, resolve_embedded_reference, resolve_secret_values_collect,
-    };
-
     let mut env = BTreeMap::new();
     let mut headers = BTreeMap::new();
     let mut secrets = Vec::new();
     match settings {
         McpServerSettings::Stdio { env: configured, .. } => {
-            if crate::secrets::resolve::mcp_server_has_references(settings) {
-                // Exact references resolve from the store; a literal that
-                // embeds the prefix fails closed instead of reaching the
-                // server as an unresolved template.
-                let Some(store) = store else {
-                    return Err(String::from("secrets store unavailable"));
-                };
-                (env, secrets) = resolve_secret_values_collect(store, configured, workspace_refs)
-                    .map_err(|error| error.to_string())?;
-            } else {
-                env = configured
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.raw.clone()))
-                    .collect();
+            for (key, value) in configured {
+                if crate::secrets::is_secret_reference_text(&value.raw) {
+                    let Some(store) = store else {
+                        return Err(String::from("secrets store unavailable"));
+                    };
+                    let resolved =
+                        crate::secrets::resolve::resolve_exact_value(store, value, workspace_refs)
+                            .map_err(|error| error.to_string())?;
+                    secrets.extend(resolved.secret);
+                    env.insert(key.clone(), resolved.resolved);
+                } else {
+                    if value.raw.contains(crate::secrets::SECRET_REFERENCE_PREFIX) {
+                        return Err(format!(
+                            "mcp server {id:?} env {key:?} embeds a secret reference; \
+                             stdio env accepts exact references only"
+                        ));
+                    }
+                    env.insert(key.clone(), expand_env_templates(value, workspace_refs)?);
+                }
             }
         }
         McpServerSettings::StreamableHttp { headers: configured, .. } => {
             for (key, value) in configured {
-                if header_value_has_reference(value) {
+                if crate::secrets::resolve::header_value_has_reference(value) {
+                    if value.raw.contains("${") {
+                        return Err(format!(
+                            "mcp server {id:?} header {key:?} mixes a `secret://` reference with \
+                             an `${{VAR}}` template; use one form"
+                        ));
+                    }
                     let Some(store) = store else {
                         return Err(String::from("secrets store unavailable"));
                     };
-                    match resolve_embedded_reference(store, value, workspace_refs) {
+                    match crate::secrets::resolve::resolve_embedded_reference(
+                        store,
+                        value,
+                        workspace_refs,
+                    ) {
                         Ok(resolved) => {
                             headers.insert(key.clone(), resolved.resolved);
                             secrets.extend(resolved.secret);
@@ -74,12 +85,59 @@ pub(crate) fn resolve_mcp_values(
                         Err(error) => return Err(error.to_string()),
                     }
                 } else {
-                    headers.insert(key.clone(), value.raw.clone());
+                    headers.insert(key.clone(), expand_env_templates(value, workspace_refs)?);
                 }
             }
         }
     }
     Ok(ResolvedMcpServer { id: id.to_owned(), settings: settings.clone(), env, headers, secrets })
+}
+
+/// Expands `${ENV_VAR}` references in one MCP env/header value. Workspace
+/// (`Ancestor`) values require a trusted workspace before the process
+/// environment is read; a missing variable fails that server closed. Values
+/// are never logged.
+fn expand_env_templates(
+    value: &ConfigSecretValue,
+    workspace_refs: WorkspaceRefPolicy,
+) -> Result<String, String> {
+    expand_env_templates_with(value, workspace_refs, |name| {
+        std::env::var(name).map_err(|_| {
+            format!("environment variable `{name}` is referenced by config but not set")
+        })
+    })
+}
+
+/// Testable template expansion core: `lookup` resolves one variable name.
+fn expand_env_templates_with(
+    value: &ConfigSecretValue,
+    workspace_refs: WorkspaceRefPolicy,
+    lookup: impl Fn(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    if !value.raw.contains("${") {
+        return Ok(value.raw.clone());
+    }
+    if value.layer == ConfigLayerKind::Ancestor && workspace_refs == WorkspaceRefPolicy::Deny {
+        return Err(String::from(
+            "workspace is not trusted; workspace `${VAR}` templates are blocked \
+             (trust this workspace with `ee do trust workspace grant`)",
+        ));
+    }
+    let mut resolved = String::with_capacity(value.raw.len());
+    let mut rest = value.raw.as_str();
+    while let Some(start) = rest.find("${") {
+        resolved.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            return Err(String::from("unterminated `${...}` environment template"));
+        };
+        let name = &after[..end];
+        crate::config::validate_env_template(&rest[start..start + 2 + end + 1])?;
+        resolved.push_str(&lookup(name)?);
+        rest = &after[end + 1..];
+    }
+    resolved.push_str(rest);
+    Ok(resolved)
 }
 
 /// Canonical external transport fingerprint for one resolved server.
@@ -142,4 +200,66 @@ pub(crate) fn mcp_client_config(
     let mut configs =
         ee_mcp::config::resolve_server_configs(raw).map_err(|error| error.to_string())?;
     configs.remove(&server.id).ok_or_else(|| format!("mcp server {:?} did not resolve", server.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConfigLayerKind;
+
+    fn value(layer: ConfigLayerKind, raw: &str) -> ConfigSecretValue {
+        ConfigSecretValue::new(layer, raw)
+    }
+
+    #[test]
+    fn env_templates_expand_every_reference() {
+        let expanded = expand_env_templates_with(
+            &value(ConfigLayerKind::UserXdg, "https://${HOST}/${PATH}"),
+            WorkspaceRefPolicy::Deny,
+            |name| match name {
+                "HOST" => Ok(String::from("example.test")),
+                "PATH" => Ok(String::from("mcp")),
+                other => panic!("unexpected lookup {other}"),
+            },
+        )
+        .expect("expand");
+        assert_eq!(expanded, "https://example.test/mcp");
+    }
+
+    #[test]
+    fn workspace_env_templates_are_denied_before_lookup() {
+        let error = expand_env_templates_with(
+            &value(ConfigLayerKind::Ancestor, "${TOKEN}"),
+            WorkspaceRefPolicy::Deny,
+            |_| panic!("denied workspace template must not read the environment"),
+        )
+        .expect_err("workspace template denied");
+        assert!(error.contains("workspace is not trusted"), "{error}");
+    }
+
+    #[test]
+    fn missing_env_template_variable_fails_closed_with_its_name() {
+        let error = expand_env_templates_with(
+            &value(ConfigLayerKind::UserXdg, "${MISSING_TOKEN}"),
+            WorkspaceRefPolicy::Resolve,
+            |_| {
+                Err(String::from(
+                    "environment variable `MISSING_TOKEN` is referenced by config but not set",
+                ))
+            },
+        )
+        .expect_err("missing variable rejected");
+        assert!(error.contains("MISSING_TOKEN"), "{error}");
+    }
+
+    #[test]
+    fn invalid_template_grammar_fails_closed() {
+        let error = expand_env_templates_with(
+            &value(ConfigLayerKind::UserXdg, "${BAD-NAME}"),
+            WorkspaceRefPolicy::Resolve,
+            |_| Ok(String::from("unused")),
+        )
+        .expect_err("invalid name rejected");
+        assert!(error.contains("invalid environment template"), "{error}");
+    }
 }

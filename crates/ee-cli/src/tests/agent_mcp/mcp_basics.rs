@@ -122,7 +122,8 @@ fn stdio_proxy_mcp_frames_cover_read_write_and_execute_classes() {
     assert!(names.contains(&"ee_workspace_roots"));
     assert!(names.contains(&"ee_write_text_file"));
     assert!(names.contains(&"ee_terminal_create"));
-    assert!(!names.contains(&"ee_terminal_output"), "ACP-only tool hidden on stdio");
+    assert!(names.contains(&"ee_terminal_output"));
+    assert!(names.contains(&"ee_turn_evidence_summary"));
     assert_eq!(manifest["result"]["isError"], json!(false));
     assert_eq!(read["result"]["isError"], json!(false));
     assert_eq!(write["result"]["isError"], json!(false));
@@ -233,7 +234,7 @@ fn mcp_health_failure_is_non_fatal_and_shows_failed_state() {
         "server/discover",
         json!({
             "resultType": "complete",
-            "supportedVersions": ["2025-11-25"],
+            "supportedVersions": ["1999-01-01"],
             "capabilities": {},
             "ttlMs": 0,
             "cacheScope": "private",
@@ -252,6 +253,87 @@ fn mcp_health_failure_is_non_fatal_and_shows_failed_state() {
     });
     // The ACP chat still works despite the failed MCP server.
     assert_eq!(app.agents.threads[0].state, ThreadUiState::Ready);
+}
+
+#[test]
+fn mcp_status_summary_tracks_configured_and_live_servers() {
+    let script = FakeMcpScript::new().discover_2026_07_28(json!({ "tools": {} })).respond(
+        "tools/list",
+        json!({ "tools": [], "resultType": "complete", "ttlMs": 0, "cacheScope": "private" }),
+    );
+    let (mut app, _temp, _fake) = mcp_app(base_agent_script(), true, false);
+    assert_eq!(app.mcp_status_summary(), "mcp:1 configured, not started");
+
+    install_mcp_fake(&mut app, script);
+    open_pane_and_wait_ready(&mut app);
+    wait_until(&mut app, "mcp server ready", |app| {
+        app.agents
+            .mcp
+            .servers
+            .get("tools")
+            .is_some_and(|server| server.state == ee_mcp::McpServerState::Ready)
+    });
+    let summary = app.mcp_status_summary();
+    assert!(summary.contains("mcp:1 configured"), "{summary}");
+    assert!(summary.contains("tools:ready"), "{summary}");
+}
+
+#[test]
+fn mcp_status_summary_is_off_without_servers_or_proxy() {
+    let (app, _temp, _fake) = mcp_app(base_agent_script(), false, false);
+    assert_eq!(app.mcp_status_summary(), "mcp:off");
+}
+
+#[test]
+fn agents_mcp_reload_rebuilds_the_host() {
+    let script = FakeMcpScript::new().discover_2026_07_28(json!({ "tools": {} })).respond(
+        "tools/list",
+        json!({ "tools": [], "resultType": "complete", "ttlMs": 0, "cacheScope": "private" }),
+    );
+    let (mut app, _temp, _fake) = mcp_app(base_agent_script(), true, false);
+    install_mcp_fake(&mut app, script);
+    open_pane_and_wait_ready(&mut app);
+    wait_until(&mut app, "mcp server ready", |app| {
+        app.agents
+            .mcp
+            .servers
+            .get("tools")
+            .is_some_and(|server| server.state == ee_mcp::McpServerState::Ready)
+    });
+
+    run_ex(&mut app, "agents_mcp reload");
+    assert_eq!(app.backend.status_message.as_deref(), Some("mcp host reloaded from config"));
+    wait_until(&mut app, "mcp server ready after reload", |app| {
+        app.agents
+            .mcp
+            .servers
+            .get("tools")
+            .is_some_and(|server| server.state == ee_mcp::McpServerState::Ready)
+    });
+    assert_eq!(app.agents.threads[0].state, ThreadUiState::Ready);
+}
+
+#[test]
+fn config_reload_drops_removed_mcp_servers() {
+    let (mut app, temp, _fake) = mcp_app(base_agent_script(), true, false);
+    open_pane_and_wait_ready(&mut app);
+    assert!(app.agents.mcp.host.is_some(), "configured servers start the host");
+
+    fs::write(
+        temp.path().join(".ee.toml"),
+        "[agents]\nenabled = true\ndefault_agent = \"fake\"\n\n[agents.servers.fake]\ncommand = \"unused\"\n\n[agents.workspace_memory]\nenabled = false\n\n[mcp.proxy]\nenabled = false\n",
+    )
+    .unwrap();
+    let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+    let _cwd_restore = CurrentDirGuard::capture();
+    std::env::set_current_dir(temp.path()).unwrap();
+    run_ex(&mut app, "config_reload");
+    drop(_cwd_restore);
+    drop(_cwd_lock);
+
+    assert_eq!(app.backend.status_message.as_deref(), Some("config reloaded"));
+    assert!(app.agents.mcp.host.is_none(), "removed servers must drop the host");
+    assert_eq!(app.mcp_status_summary(), "mcp:off");
 }
 
 #[test]

@@ -364,6 +364,7 @@ fn classifier_meta_auto_approves_only_for_builtin_orchestrator_agents() {
             .collect(),
             cwd: None,
             protocol: crate::config::AgentProtocol::V1,
+            mcp_servers: None,
         },
     );
 

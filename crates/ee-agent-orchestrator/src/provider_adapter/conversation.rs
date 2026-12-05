@@ -31,7 +31,9 @@ pub(super) fn emit_mcp_diagnostics(
             sink.agent_thought_chunk(format!("mcp-discovery-{}", index + 1), &diagnostic.message);
     }
     let definitions = manager.tool_definitions();
-    if !definitions.is_empty() {
+    let policy_denies_all =
+        !definitions.is_empty() && crate::mcp::policy_filters_all(policy, &definitions);
+    if !definitions.is_empty() && !policy_denies_all {
         return;
     }
     if !manager.has_servers() {
@@ -41,7 +43,7 @@ pub(super) fn emit_mcp_diagnostics(
         );
         return;
     }
-    let reason = if crate::mcp::policy_filters_all(policy, &definitions) {
+    let reason = if policy_denies_all {
         "MCP tools were discovered but the active policy denies all of them; allow the relevant side-effect classes to use them"
     } else if diagnostics.is_empty() {
         "MCP servers were configured but no tools were registered"
@@ -51,12 +53,13 @@ pub(super) fn emit_mcp_diagnostics(
     let _ = sink.agent_thought_chunk("mcp-diagnostics", reason);
 }
 
-/// Per-prompt cleanup: deregisters MCP tools and shuts the MCP connections
-/// down.  Runs explicitly after the turn and again from [`Drop`] on panic
-/// paths (deregistration is synchronous; connection shutdown is spawned).
+/// Per-prompt cleanup: deregisters MCP tools. The session-scoped MCP
+/// manager and its connections stay alive for the next turn.
+///
+/// Runs explicitly after the turn and again from [`Drop`] on panic paths
+/// (deregistration is synchronous).
 pub(super) struct McpTurnCleanup {
     pub(super) runtime: Arc<OrchestratorRuntime>,
-    pub(super) manager: Option<Arc<McpSessionManager>>,
     pub(super) registered: Vec<String>,
 }
 
@@ -69,9 +72,6 @@ impl McpTurnCleanup {
         for name in self.registered.drain(..) {
             self.runtime.remove_tool(&name);
         }
-        if let Some(manager) = self.manager.take() {
-            manager.shutdown().await;
-        }
     }
 }
 
@@ -79,11 +79,6 @@ impl Drop for McpTurnCleanup {
     fn drop(&mut self) {
         for name in self.registered.drain(..) {
             self.runtime.remove_tool(&name);
-        }
-        if let Some(manager) = self.manager.take() {
-            // Best-effort: a running prompt always has a runtime; without
-            // one the manager's connections cancel on drop anyway.
-            drop(tokio::spawn(async move { manager.shutdown().await }));
         }
     }
 }

@@ -652,7 +652,11 @@ mod e2e {
         assert_eq!(*entry.1, TrustCategory::Execute);
         assert_eq!(*entry.2, DecisionReason::GlobalDefaultConfirm);
         assert_eq!(entry.3, &None, "no remaining use without a matched rule");
-        assert_eq!(entry.4, "proxy");
+        assert!(
+            entry.4.starts_with("proxy-"),
+            "per-connection proxy scope recorded, got {}",
+            entry.4
+        );
         let rendered = format!("{log:?}");
         assert!(!rendered.contains("-m"), "command argv leaked into audit: {rendered}");
     }

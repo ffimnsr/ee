@@ -2,31 +2,35 @@
 //!
 //! Repository policy: prefer the official [`rmcp`] SDK crate over handrolled
 //! wire/protocol/transport code.  This crate is a thin adapter around `rmcp`
-//! for MCP `2026-07-28`; custom MCP code is allowed only where `rmcp` lacks
-//! required 2026-07-28 behavior, isolated behind thin adapters with tests
-//! proving why SDK coverage was insufficient.
+//! for the standard MCP revisions `2024-11-05` through `2026-07-28`; custom
+//! MCP code is allowed only where `rmcp` lacks required behavior, isolated
+//! behind thin adapters with tests proving why SDK coverage was insufficient.
 //!
-//! Protocol boundary: `2026-07-28` is the single supported server protocol
-//! version; anything else fails closed at the handshake.  Deprecated MCP
-//! features are intentionally not implemented as client features: `roots`,
-//! `sampling`, protocol `logging`, dynamic client registration, sampling
-//! `includeContext: "thisServer"` / `"allServers"`, and HTTP+SSE transport.
-//! Transports are stdio and Streamable HTTP only.  Migration paths:
-//! workspace files/directories pass through tool parameters, resource URIs,
-//! or server config; direct LLM provider APIs replace sampling; stderr or
-//! OpenTelemetry replace MCP logging; Client ID Metadata Documents replace
-//! dynamic registration.
+//! Protocol boundary: the client negotiates the newest mutually supported
+//! standard revision (`2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`,
+//! `2026-07-28`). Revision `2026-07-28` uses the `server/discover` lifecycle;
+//! older servers fall back to a legacy `initialize` handshake. Unknown
+//! versions fail closed. Deprecated MCP features are intentionally not
+//! implemented as client features: `roots`, `sampling`, protocol `logging`,
+//! dynamic client registration, and sampling `includeContext:
+//! "thisServer"` / `"allServers"`. Transports are stdio and Streamable HTTP
+//! only; legacy HTTP+SSE has no fallback and reports [HTTP_SSE_GUIDANCE].
+//! Migration paths: workspace files/directories pass through tool parameters,
+//! resource URIs, or server config; direct LLM provider APIs replace sampling;
+//! stderr or OpenTelemetry replace MCP logging; Client ID Metadata Documents
+//! replace dynamic registration.
 //!
 //! # SDK coverage
 //!
-//! `rmcp` 3.1 models the full 2026-07-28 protocol: `server/discover`
+//! `rmcp` 3.4 models the full 2026-07-28 protocol: `server/discover`
 //! ([`ClientLifecycleMode::Discover`]), per-request `_meta` client context,
 //! `ttlMs`/`cacheScope` response caching, MRTR `input_required` rounds with
-//! `elicitation/create`, `subscriptions/listen`, and Streamable HTTP.  This
-//! crate therefore contains no handrolled JSON-RPC plumbing; ee-owned code is
-//! limited to configuration, version pinning, deprecated-capability policy,
-//! secret rejection, primitive namespacing/validation, host events, and
-//! lifecycle orchestration.
+//! `elicitation/create`, `subscriptions/listen`, Streamable HTTP, and the
+//! legacy `initialize` handshake used by older revisions. This crate
+//! therefore contains no handrolled JSON-RPC plumbing; ee-owned code is
+//! limited to configuration, version negotiation, deprecated-capability
+//! policy, secret rejection, primitive namespacing/validation, host events,
+//! and lifecycle orchestration.
 //!
 //! # ee proxy contract
 //!
@@ -100,11 +104,61 @@ pub use tool_governance::{
     supports_transport, tool_names_for_transport,
 };
 
-/// The MCP protocol version implemented by the ee MCP client.
-///
-/// Servers advertising any other protocol version are rejected at the
-/// handshake boundary (fail closed).
+/// The newest MCP protocol version implemented by the ee MCP client.
 pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// Every standard MCP revision the ee client and servers accept, oldest
+/// first.
+pub const MCP_PROTOCOL_VERSIONS: &[&str] =
+    &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"];
+
+/// Human-readable supported revision range.
+pub const MCP_PROTOCOL_VERSION_RANGE: &str = "2024-11-05..2026-07-28";
+
+/// Revision used for the legacy `initialize` fallback when a server has no
+/// `server/discover` endpoint. The server may negotiate down from here.
+pub const MCP_LEGACY_FALLBACK_VERSION: &str = "2025-11-25";
+
+/// Operator guidance for servers that only speak the retired HTTP+SSE
+/// transport.
+pub const HTTP_SSE_GUIDANCE: &str = "legacy HTTP+SSE transport is not supported; use a Streamable HTTP endpoint or a stdio bridge (for example an npx/uvx MCP wrapper) instead";
+
+/// Newest-first negotiation order for the ee MCP client.
+#[must_use]
+pub fn preferred_protocol_versions() -> Vec<rmcp::model::ProtocolVersion> {
+    rmcp::model::ProtocolVersion::known_up_to(&rmcp::model::ProtocolVersion::V_2026_07_28)
+        .iter()
+        .rev()
+        .cloned()
+        .collect()
+}
+
+/// The revision used for a legacy `initialize` fallback.
+#[must_use]
+pub fn legacy_fallback_protocol_version() -> rmcp::model::ProtocolVersion {
+    rmcp::model::ProtocolVersion::V_2025_11_25
+}
+
+/// Whether `version` is one of the standard revisions ee accepts.
+#[must_use]
+pub fn is_supported_protocol_version(version: &rmcp::model::ProtocolVersion) -> bool {
+    rmcp::model::ProtocolVersion::known_up_to(&rmcp::model::ProtocolVersion::V_2026_07_28)
+        .contains(version)
+}
+
+/// Selects the server's initialize response version: echo a supported
+/// request, otherwise offer the newest supported revision so rmcp can
+/// negotiate down to the newest legacy revision.
+#[must_use]
+pub fn negotiate_server_protocol_version(
+    requested: &rmcp::model::ProtocolVersion,
+) -> rmcp::model::ProtocolVersion {
+    if is_supported_protocol_version(requested) {
+        requested.clone()
+    } else {
+        rmcp::model::ProtocolVersion::V_2026_07_28
+    }
+}
 
 /// Client implementation identity sent in `initialize` and `_meta`.
 pub const CLIENT_NAME: &str = "ee";

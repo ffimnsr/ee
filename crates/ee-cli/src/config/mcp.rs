@@ -10,7 +10,7 @@
 //!
 //! Later layers override earlier ones for any key that is explicitly set.
 
-use super::agents_settings::validate_agent_server;
+use super::agent_servers::validate_agent_server;
 use super::discovery::ConfigLayerKind;
 #[cfg(feature = "agents")]
 use super::discovery::{ConfigEnvironment, ConfigScope, config_path_for_scope_with_env};
@@ -24,8 +24,7 @@ use super::value::{ensure_named_table, mutate_config_at_scope};
 use super::web_context::validate_agent_web_context_config;
 use super::workspace_memory::validate_workspace_memory_toml;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(feature = "agents")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Default request timeout for Streamable HTTP MCP servers, in milliseconds.
 pub(super) const DEFAULT_MCP_HTTP_TIMEOUT_MS: u64 = 30_000;
@@ -49,6 +48,34 @@ pub(crate) struct McpSettings {
     /// applies to exactly the values a workspace layer supplied. Unresolved
     /// entries stay inert and never reach effective config.
     pub(crate) partial: BTreeMap<String, McpPartialServer>,
+    /// Server ids a higher-priority layer disabled with `enabled = false`.
+    /// Definitions stay merged so a still higher layer can re-enable them;
+    /// disabled ids are removed from `servers` at the end of config load.
+    pub(crate) disabled: BTreeSet<String>,
+    /// Path of the last config source that supplied each effective server id,
+    /// for `ee do agent mcp list` and diagnostics.
+    pub(crate) origins: BTreeMap<String, PathBuf>,
+}
+
+impl McpSettings {
+    /// Records the config path that most recently supplied each server id.
+    /// Later layers overwrite earlier ones, so the origin always names the
+    /// winning source.
+    pub(super) fn record_origins(&mut self, patch: &McpToml, path: &Path) {
+        for id in patch.servers.keys() {
+            self.origins.insert(id.clone(), path.to_path_buf());
+        }
+    }
+
+    /// Drops every server a higher-priority layer disabled. Definitions stay
+    /// in the merge buffers until here so a still higher layer can re-enable
+    /// a lower-layer definition.
+    pub(super) fn prune_disabled(&mut self) {
+        for id in &self.disabled {
+            self.servers.remove(id);
+            self.partial.remove(id);
+        }
+    }
 }
 
 /// Resolved ee MCP proxy runtime settings.
@@ -83,7 +110,41 @@ pub(crate) enum McpServerSettings {
     },
 }
 
-/// Accumulated split-layer MCP entry with per-field layer provenance.
+/// One raw MCP entry discovered in one config layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct McpConfigEntry {
+    pub(crate) id: String,
+    pub(crate) transport: String,
+    pub(crate) enabled: bool,
+    pub(crate) source: PathBuf,
+    pub(crate) format: McpConfigFormat,
+}
+
+/// Source format of one raw MCP entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpConfigFormat {
+    Toml,
+    StandardJson,
+}
+
+impl McpConfigFormat {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Toml => "toml",
+            Self::StandardJson => "standard mcp json",
+        }
+    }
+}
+
+impl McpTransportToml {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Stdio => "stdio",
+            Self::StreamableHttp => "streamable_http",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct McpPartialServer {
     transport: McpTransportToml,
@@ -215,8 +276,55 @@ fn validate_reference_values(
         crate::secrets::resolve::validate_secret_value(&value.raw, allow_embedded).map_err(
             |error| format!("invalid secret reference in mcp.servers.{id}.{table}.{key}: {error}"),
         )?;
+        validate_env_template(&value.raw).map_err(|error| {
+            format!("invalid template in mcp.servers.{id}.{table}.{key}: {error}")
+        })?;
     }
     Ok(())
+}
+
+/// Validates the `${ENV_VAR}` template grammar in one MCP env/header value.
+/// Only the shape is checked here; expansion happens at server start under the
+/// workspace trust policy.
+pub(crate) fn validate_env_template(raw: &str) -> Result<(), String> {
+    if raw.contains("${") && raw.contains(crate::secrets::SECRET_REFERENCE_PREFIX) {
+        return Err(String::from(
+            "a value must not mix `${VAR}` templates with `secret://` references",
+        ));
+    }
+    let mut rest = raw;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            return Err(String::from("unterminated `${...}` environment template"));
+        };
+        let name = &after[..end];
+        if !is_valid_env_template_name(name) {
+            return Err(format!(
+                "invalid environment template `${{{name}}}`; expected ${{NAME}} with an ASCII letter or `_` first"
+            ));
+        }
+        rest = &after[end + 1..];
+    }
+    Ok(())
+}
+
+fn is_valid_env_template_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    match characters.next() {
+        Some(character) if character.is_ascii_alphabetic() || character == '_' => {}
+        _ => return false,
+    }
+    characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// Server ids are restricted to TOML bare-key-safe characters so dotted-key
+/// nesting and secret-store name breakage are impossible.
+pub(crate) fn validate_server_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// Parses and validates an `http(s)` MCP endpoint URL.
@@ -247,10 +355,15 @@ pub(crate) fn validate_mcp_server_shape(id: &str, server: &McpServerToml) -> Res
         crate::secrets::resolve::validate_secret_value(value, false).map_err(|error| {
             format!("invalid secret reference in mcp.servers.{id}.env.{key}: {error}")
         })?;
+        validate_env_template(value)
+            .map_err(|error| format!("invalid template in mcp.servers.{id}.env.{key}: {error}"))?;
     }
     for (key, value) in &server.headers {
         crate::secrets::resolve::validate_secret_value(value, true).map_err(|error| {
             format!("invalid secret reference in mcp.servers.{id}.headers.{key}: {error}")
+        })?;
+        validate_env_template(value).map_err(|error| {
+            format!("invalid template in mcp.servers.{id}.headers.{key}: {error}")
         })?;
     }
     Ok(())
@@ -312,6 +425,7 @@ pub(super) fn mcp_settings_to_toml(mcp: &McpSettings) -> Option<McpToml> {
                 let toml = match server {
                     McpServerSettings::Stdio { command, args, env, cwd } => McpServerToml {
                         transport: McpTransportToml::Stdio,
+                        enabled: None,
                         command: Some(command.clone()),
                         args: Some(args.clone()),
                         env: env
@@ -326,6 +440,7 @@ pub(super) fn mcp_settings_to_toml(mcp: &McpSettings) -> Option<McpToml> {
                     McpServerSettings::StreamableHttp { url, headers, timeout_ms } => {
                         McpServerToml {
                             transport: McpTransportToml::StreamableHttp,
+                            enabled: None,
                             command: None,
                             args: None,
                             env: BTreeMap::new(),
@@ -347,7 +462,6 @@ pub(super) fn mcp_settings_to_toml(mcp: &McpSettings) -> Option<McpToml> {
 }
 
 pub(super) fn validate_agents_mcp_config(parsed: &EeToml) -> Result<(), String> {
-    let mut effective_ids = BTreeSet::new();
     if let Some(agents) = &parsed.agents {
         if let Some(workspace_memory) = &agents.workspace_memory {
             validate_workspace_memory_toml(workspace_memory)?;
@@ -364,18 +478,14 @@ pub(super) fn validate_agents_mcp_config(parsed: &EeToml) -> Result<(), String> 
             // the merge, because this file may contain only a server patch.
             validate_agent_server(id, server)
                 .map_err(|err| format!("agents server `{id}`: {err}"))?;
-            effective_ids.insert(id.clone());
         }
     }
     if let Some(mcp) = &parsed.mcp {
         for (id, server) in &mcp.servers {
+            // `[agents.servers]` and `[mcp.servers]` are independent
+            // namespaces; the same id may name an ACP agent and an MCP server.
             validate_mcp_server_shape(id, server)
                 .map_err(|err| format!("mcp server `{id}`: {err}"))?;
-            if !effective_ids.insert(id.clone()) {
-                return Err(format!(
-                    "duplicate effective server id `{id}` in agents.servers and mcp.servers"
-                ));
-            }
         }
     }
     Ok(())
@@ -398,9 +508,11 @@ pub(super) fn mcp_config_path_with_env(
 }
 
 #[cfg(feature = "agents")]
-/// `(id, transport)` pairs for servers present in the chosen scope's own
-/// config layer. Used by the wizard for listing and removal.
-pub(crate) fn list_mcp_servers(scope: ConfigScope) -> Result<Vec<(String, String)>, String> {
+/// Effective raw entries for the chosen scope's own config layer, including
+/// standard MCP JSON files imported beside it. TOML entries win on duplicate
+/// ids, and each entry names its source path and format so callers can show
+/// where a server came from.
+pub(crate) fn list_mcp_servers(scope: ConfigScope) -> Result<Vec<McpConfigEntry>, String> {
     list_mcp_servers_with_env(scope, &ConfigEnvironment::from_process())
 }
 
@@ -408,20 +520,78 @@ pub(crate) fn list_mcp_servers(scope: ConfigScope) -> Result<Vec<(String, String
 pub(super) fn list_mcp_servers_with_env(
     scope: ConfigScope,
     env: &ConfigEnvironment,
-) -> Result<Vec<(String, String)>, String> {
-    let path = mcp_config_path_with_env(scope, env)?;
+) -> Result<Vec<McpConfigEntry>, String> {
+    let mut entries = BTreeMap::new();
+    match scope {
+        ConfigScope::Global => {
+            let Some(directory) = env.config_dir.as_ref().map(|dir| dir.join("ee")) else {
+                return Ok(Vec::new());
+            };
+            merge_standard_json_entries(&mut entries, directory.join("mcp.json"), &directory);
+            merge_toml_entries(&mut entries, mcp_config_path_with_env(scope, env)?)?;
+        }
+        ConfigScope::Local => {
+            merge_standard_json_entries(&mut entries, env.cwd.join(".mcp.json"), &env.cwd);
+            merge_standard_json_entries(
+                &mut entries,
+                env.cwd.join(".agents").join("mcp.json"),
+                &env.cwd,
+            );
+            merge_toml_entries(&mut entries, mcp_config_path_with_env(scope, env)?)?;
+        }
+    }
+    Ok(entries.into_values().collect())
+}
+
+#[cfg(feature = "agents")]
+fn merge_standard_json_entries(
+    entries: &mut BTreeMap<String, McpConfigEntry>,
+    path: PathBuf,
+    base_dir: &Path,
+) {
+    let Some(mcp) = super::mcp_json::load_standard_mcp_config(&path, base_dir) else {
+        return;
+    };
+    for (id, server) in mcp.servers {
+        entries.insert(
+            id.clone(),
+            McpConfigEntry {
+                id,
+                transport: server.transport.label().to_owned(),
+                enabled: server.enabled.unwrap_or(true),
+                source: path.clone(),
+                format: McpConfigFormat::StandardJson,
+            },
+        );
+    }
+}
+
+#[cfg(feature = "agents")]
+fn merge_toml_entries(
+    entries: &mut BTreeMap<String, McpConfigEntry>,
+    path: PathBuf,
+) -> Result<(), String> {
     let document = parse_config_document(&path)?;
-    let mut servers = Vec::new();
     if let Some(toml::Value::Table(mcp)) = document.get("mcp")
         && let Some(toml::Value::Table(server_table)) = mcp.get("servers")
     {
         for (id, value) in server_table {
             let transport =
                 value.get("transport").and_then(toml::Value::as_str).unwrap_or("?").to_owned();
-            servers.push((id.clone(), transport));
+            let enabled = value.get("enabled").and_then(toml::Value::as_bool).unwrap_or(true);
+            entries.insert(
+                id.clone(),
+                McpConfigEntry {
+                    id: id.clone(),
+                    transport,
+                    enabled,
+                    source: path.clone(),
+                    format: McpConfigFormat::Toml,
+                },
+            );
         }
     }
-    Ok(servers)
+    Ok(())
 }
 
 #[cfg(feature = "agents")]

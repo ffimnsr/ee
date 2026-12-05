@@ -13,7 +13,7 @@ use std::future::Future;
 
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, DiscoverResult, ErrorCode, ErrorData, Implementation,
+    CallToolRequestParams, CallToolResponse, DiscoverResult, ErrorData, Implementation,
     InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
     ProtocolVersion, ServerCapabilities, Tool,
 };
@@ -24,8 +24,14 @@ use crate::host::RemoteHost;
 
 pub use args::{MAX_TOOL_RESULT_BYTES, complete_json, require_arguments, require_no_arguments};
 
-/// The single MCP protocol version this server implements.
-const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[ProtocolVersion::V_2026_07_28];
+/// Every standard MCP revision this server accepts, oldest first.
+const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
+    ProtocolVersion::V_2024_11_05,
+    ProtocolVersion::V_2025_03_26,
+    ProtocolVersion::V_2025_06_18,
+    ProtocolVersion::V_2025_11_25,
+    ProtocolVersion::V_2026_07_28,
+];
 
 /// MCP server identity sent on `initialize`.
 pub const MCP_SERVER_NAME: &str = "ee-agent";
@@ -82,15 +88,14 @@ impl ServerHandler for RemoteMcpServer {
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<InitializeResult, ErrorData>> + MaybeSendFuture + '_ {
         context.peer.set_peer_info(request.clone());
-        if request.protocol_version != ProtocolVersion::V_2026_07_28 {
-            return std::future::ready(Err(ErrorData::new(
-                ErrorCode::INVALID_PARAMS,
-                format!("unsupported protocol version: {}", request.protocol_version),
-                None,
-            )));
-        }
+        // rmcp negotiates the final version against supported_protocol_versions.
+        let protocol_version = if SUPPORTED_PROTOCOL_VERSIONS.contains(&request.protocol_version) {
+            request.protocol_version.clone()
+        } else {
+            ProtocolVersion::V_2026_07_28
+        };
         std::future::ready(Ok(InitializeResult::new(Self::capabilities())
-            .with_protocol_version(ProtocolVersion::V_2026_07_28)
+            .with_protocol_version(protocol_version)
             .with_server_info(Self::server_info())))
     }
 
@@ -156,4 +161,23 @@ pub async fn serve_stdio(host: RemoteHost) -> Result<(), RemoteError> {
     host.shutdown().await;
     result.map_err(|error| RemoteError::internal(format!("MCP server task failed: {error}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_every_standard_mcp_revision() {
+        let host = RemoteHost::deny_all(crate::config::RemoteHostConfig::default());
+        let server = RemoteMcpServer::new(host);
+        let supported = <RemoteMcpServer as ServerHandler>::supported_protocol_versions(&server);
+        for version in SUPPORTED_PROTOCOL_VERSIONS {
+            assert!(
+                supported.contains(version),
+                "remote MCP server must accept {version}: {supported:?}"
+            );
+        }
+        assert_eq!(supported.len(), 5);
+    }
 }

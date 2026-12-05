@@ -386,6 +386,16 @@ pub(crate) enum AgentMcpCommands {
     List(AgentMcpListArgs),
     /// Remove one MCP server entry
     Rm(AgentMcpRemoveArgs),
+    /// Open the interactive MCP setup wizard
+    Setup(AgentMcpSetupArgs),
+}
+
+/// `ee do agent mcp setup` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMcpSetupArgs {
+    /// Manage the user config layer instead of the workspace layer
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub(crate) user: bool,
 }
 
 /// `ee do agent mcp add` options.
@@ -415,6 +425,9 @@ pub(crate) struct AgentMcpAddArgs {
     /// Streamable HTTP request timeout in milliseconds
     #[arg(long = "timeout-ms", value_name = "MS")]
     pub(crate) timeout_ms: Option<u64>,
+    /// Prompt hidden for this env/header value and store it as a secret:// reference; repeat
+    #[arg(long = "prompt-secret", value_name = "NAME")]
+    pub(crate) prompt_secret: Vec<String>,
     /// Write to the user config layer instead of the workspace layer
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub(crate) user: bool,
@@ -455,8 +468,8 @@ pub(crate) enum McpTrustCommands {
         /// MCP server id to trust; required, no implicit default
         #[arg(long, value_name = "SERVER")]
         server: String,
-        /// Transport to grant; defaults to both stdio and ACP for the built-in
-        /// ee server. External servers infer their transport from config.
+        /// Transport to grant; defaults to all. External servers must match
+        /// their configured transport; ACP applies to the built-in ee server.
         #[arg(long, value_enum, default_value = "all")]
         transport: McpTrustTransport,
         /// External server only: pin every tool the server advertises now as
@@ -487,7 +500,8 @@ pub(crate) enum McpTrustCommands {
         /// MCP server id to revoke; required, no implicit default
         #[arg(long, value_name = "SERVER")]
         server: String,
-        /// Transport to revoke; defaults to both stdio and ACP for this server
+        /// Transport to revoke; defaults to all. External servers filter by
+        /// their stdio or streamable-http fingerprint.
         #[arg(long, value_enum, default_value = "all")]
         transport: McpTrustTransport,
     },
@@ -504,6 +518,7 @@ pub(crate) enum McpTrustCommands {
 pub(crate) enum McpTrustTransport {
     Stdio,
     Acp,
+    StreamableHttp,
     All,
 }
 

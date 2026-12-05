@@ -19,6 +19,7 @@ impl App {
         self.backend
             .reload_editor_config()
             .map_err(|err| format!("config reload failed: {err}"))?;
+        self.reload_mcp_host();
         Ok(String::from("config reloaded"))
     }
     pub(super) fn resolve_workspace_path(&self, target: &str) -> Result<PathBuf, String> {

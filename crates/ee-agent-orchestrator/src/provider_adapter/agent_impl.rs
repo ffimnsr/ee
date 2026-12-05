@@ -129,8 +129,9 @@ impl AgentProvider for OrchestratorProvider {
             // A live session (same process, e.g. reconnect) is reused
             // as-is, including its recorded conversation.
             if let Some(entry) =
-                sessions.lock().expect("adapter sessions poisoned").get(&session_id.to_string())
+                sessions.lock().expect("adapter sessions poisoned").get_mut(&session_id.to_string())
             {
+                entry.set_mcp_servers(mcp_servers.clone());
                 replay_conversation(
                     ctx.replay_sink.as_ref(),
                     &entry.conversation.lock().expect("conversation poisoned"),
@@ -356,7 +357,7 @@ impl AgentProvider for OrchestratorProvider {
             let live_mode = {
                 let mut sessions = sessions.lock().expect("adapter sessions poisoned");
                 if let Some(entry) = sessions.get_mut(&session_id.to_string()) {
-                    entry.mcp_servers = mcp_servers.clone();
+                    entry.set_mcp_servers(mcp_servers.clone());
                     Some(entry.mode.clone())
                 } else {
                     None
@@ -452,7 +453,6 @@ impl AgentProvider for OrchestratorProvider {
         let session_id = ctx.session_id.clone();
         let sessions = self.sessions.clone();
         let session_store = self.session_store.clone();
-        let mcp_policy = self.config.mcp.clone();
         let implementation_name = self.config.implementation.name.clone();
         let next_final_response = self.next_final_response.clone();
         let validation_workspace = self.config.validation_workspace.clone();
@@ -477,6 +477,8 @@ impl AgentProvider for OrchestratorProvider {
                         session.model_label.clone(),
                         session.mode.clone(),
                         session.mcp_servers.clone(),
+                        session.mcp_generation(),
+                        session.mcp_state(),
                         session.conversation.clone(),
                         session.model_transcript.clone(),
                         session.remote_instructions.clone(),
@@ -491,6 +493,8 @@ impl AgentProvider for OrchestratorProvider {
                 model_label,
                 mode,
                 mcp_servers,
+                mcp_generation,
+                mcp_state,
                 conversation,
                 model_transcript,
                 remote_cache,
@@ -1085,16 +1089,20 @@ impl AgentProvider for OrchestratorProvider {
             }));
             let plan_sink = sink.clone();
             let final_sink = sink.clone();
-            // Phase 12: bridge the session's MCP servers into the tool
-            // registry for this prompt.  The manager is per prompt (the
-            // `ClientBridge` is per prompt), while the validated descriptors
-            // stay per session.
+            // Session-scoped MCP: keep one long-lived manager and its server
+            // processes across prompt turns. A descriptor change rebuilds it.
             let has_mcp_servers = !mcp_servers.is_empty();
-            let mut manager =
-                McpSessionManager::new(mcp_servers, client.clone(), cancel.clone(), mcp_policy);
+            let manager = super::session_mcp::manager_for_session(
+                &mcp_state,
+                mcp_generation,
+                &mcp_servers,
+                client.clone(),
+                cancel.clone(),
+                &crate::McpToolPolicy::default(),
+            )
+            .await;
             let mut diagnostics = manager.discover_all().await;
             let mcp_instructions = manager.server_instructions();
-            let manager = Arc::new(manager);
             let mut registered = Vec::new();
             // Mirror prompt-scoped MCP tools through `agent.tools` so scope
             // ownership and disposal are observable by plugins. The runtime
@@ -1171,8 +1179,7 @@ impl AgentProvider for OrchestratorProvider {
                 },
             )?;
             bundle.mcp = crate::prompt::mcp::instruction_messages(&mcp_instructions);
-            let cleanup =
-                McpTurnCleanup { runtime: runtime.clone(), manager: Some(manager), registered };
+            let cleanup = McpTurnCleanup { runtime: runtime.clone(), registered };
             // The framework's cancellation watch flips on `session/cancel`
             // and `session/close`; run_turn observes it and stops promptly.
             let provider_name = implementation_name.clone();
@@ -1569,6 +1576,7 @@ impl AgentProvider for OrchestratorProvider {
             runtime.runtime.clear_background_jobs();
             runtime.runtime.prune_worktrees();
             runtime.runtime.clear_subagent_transcripts();
+            runtime.shutdown_mcp().await;
             // Retained tool-output overflow bodies are large and are never
             // re-read after the session ends; the record log stays.
             runtime.runtime.purge_session_artifacts(&session_id.to_string());

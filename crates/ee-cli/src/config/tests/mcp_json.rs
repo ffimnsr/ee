@@ -12,6 +12,11 @@ fn write_user_mcp_json(env: &ConfigEnvironment, contents: &str) {
     std::fs::write(path, contents).unwrap();
 }
 
+fn write_root_mcp_json(env: &ConfigEnvironment, contents: &str) {
+    std::fs::create_dir_all(&env.cwd).unwrap();
+    std::fs::write(env.cwd.join(".mcp.json"), contents).unwrap();
+}
+
 #[test]
 fn workspace_agents_mcp_json_is_imported() {
     let temp = tempfile::tempdir().unwrap();
@@ -296,4 +301,77 @@ fn config_search_report_marks_standard_mcp_files() {
     assert!(standard.iter().all(|layer| layer.loaded && layer.exists));
     assert!(standard.iter().any(|layer| layer.path.ends_with(".agents/mcp.json")));
     assert!(standard.iter().any(|layer| layer.path.ends_with("ee/mcp.json")));
+}
+
+#[test]
+fn repo_root_mcp_json_is_imported() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    write_root_mcp_json(&env, r#"{ "mcpServers": { "root": { "command": "root-server" } } }"#);
+
+    let settings = load_config_with_env(None, &env);
+
+    assert!(
+        matches!(
+            settings.mcp.servers.get("root"),
+            Some(McpServerSettings::Stdio { command, .. }) if command == "root-server"
+        ),
+        "repository-root .mcp.json joins the workspace layers"
+    );
+    assert_eq!(
+        settings.mcp.origins.get("root"),
+        Some(&env.cwd.join(".mcp.json")),
+        "origin reports the imported file"
+    );
+}
+
+#[test]
+fn agents_mcp_json_outranks_root_mcp_json_and_toml_outranks_both() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    write_root_mcp_json(&env, r#"{ "mcpServers": { "srv": { "command": "root-server" } } }"#);
+    write_workspace_mcp_json(
+        &env,
+        r#"{ "mcpServers": { "srv": { "command": "agents-server" } } }"#,
+    );
+
+    let settings = load_config_with_env(None, &env);
+    assert!(
+        matches!(
+            settings.mcp.servers.get("srv"),
+            Some(McpServerSettings::Stdio { command, .. }) if command == "agents-server"
+        ),
+        ".agents/mcp.json outranks the repository-root .mcp.json"
+    );
+
+    write_config_layer(
+        &env,
+        ConfigLayerKind::Ancestor,
+        "[mcp.servers.srv]\ntransport = \"stdio\"\ncommand = \"toml-server\"\n",
+    );
+    let settings = load_config_with_env(None, &env);
+    assert!(
+        matches!(
+            settings.mcp.servers.get("srv"),
+            Some(McpServerSettings::Stdio { command, .. }) if command == "toml-server"
+        ),
+        ".ee.toml outranks both standard JSON files in the same directory"
+    );
+}
+
+#[test]
+fn config_search_report_marks_repo_root_mcp_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    write_root_mcp_json(&env, r#"{ "mcpServers": { "root": { "command": "server" } } }"#);
+
+    let report = config_search_report_with_env(&env, None);
+
+    assert!(
+        report.layers.iter().any(|layer| {
+            layer.note.as_deref() == Some("standard MCP JSON")
+                && layer.path == env.cwd.join(".mcp.json")
+        }),
+        "doctor/search report lists the imported root file"
+    );
 }

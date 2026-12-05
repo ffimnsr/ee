@@ -306,6 +306,33 @@ fn agents_mcp_command_disabled_path_reports_message() {
     assert!(app.agents.mcp.host.is_none());
 }
 
+#[test]
+fn agents_mcp_subcommands_dispatch_inspect_trust_prompt_and_usage() {
+    let (mut app, _temp, _fake) = mcp_app(base_agent_script(), true, false);
+
+    run_ex(&mut app, "agents_mcp prompt");
+    assert_eq!(
+        app.backend.status_message.as_deref(),
+        Some("usage: :agents_mcp prompt <server>/<name> [key=value ...]")
+    );
+
+    run_ex(&mut app, "agents_mcp prompt tools/greet who=ada count=2");
+    let status = app.backend.status_message.clone().unwrap_or_default();
+    assert!(status.contains("loading mcp prompt tools/greet"), "status: {status}");
+    assert!(
+        app.agents.mcp.browse.as_ref().is_some_and(|browse| browse.pending_get.is_some()),
+        "prompt arguments dispatch to the host"
+    );
+
+    run_ex(&mut app, "agents_mcp inspect atlas");
+    assert_eq!(app.backend.status_message.as_deref(), Some("mcp inspecting atlas\u{2026}"));
+    assert!(app.agents.mcp.pending_trust.is_some(), "inspect runs on the background trust worker");
+
+    run_ex(&mut app, "agents_mcp bogus");
+    let status = app.backend.status_message.clone().unwrap_or_default();
+    assert!(status.contains("usage: :agents_mcp"), "status: {status}");
+}
+
 // ── Secret redaction wiring (Phase 7) ────────────────────────────────────────
 
 #[test]

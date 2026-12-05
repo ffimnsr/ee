@@ -444,7 +444,7 @@ args = ["--stdio"]
 lsp = ["typescript", "eslint"]
 ```
 
-Config precedence, from lowest to highest, is `/etc/ee/config.toml`, `$XDG_CONFIG_HOME/ee/config.toml` (plus `$XDG_CONFIG_HOME/ee/mcp.json`), legacy `~/.ee.toml` only when XDG config is missing, then ancestor `.ee.toml` files from outermost to innermost, with `.agents/mcp.json` from the same directory merged immediately before that directory's `.ee.toml`. `root = true` stops discovery above that config file. Later layers replace scalar fields, replace arrays, shallow-merge `env`, replace `initialization_options`, and `enabled = false` disables that server id. Standard MCP JSON never overrides an explicit `[mcp.servers.<id>]` entry in the same or a higher layer.
+Config precedence, from lowest to highest, is `/etc/ee/config.toml`, `$XDG_CONFIG_HOME/ee/config.toml` (plus `$XDG_CONFIG_HOME/ee/mcp.json`), legacy `~/.ee.toml` only when XDG config is missing, then ancestor `.ee.toml` files from outermost to innermost, with `.mcp.json` and `.agents/mcp.json` from the same directory merged immediately before that directory's `.ee.toml` (`.agents/mcp.json` outranks `.mcp.json`). `root = true` stops discovery above that config file. Later layers replace scalar fields, replace arrays, shallow-merge `env`, replace `initialization_options`, and `enabled = false` disables that server id (a still higher layer can re-enable it). Standard MCP JSON never overrides an explicit `[mcp.servers.<id>]` entry in the same or a higher layer.
 
 Routing now resolves runtime language id first, then maps `[languages.<id>].lsp` attachments to candidate servers. Exact `filenames` matches such as `Dockerfile`, `Containerfile`, `Justfile`, or `CMakeLists.txt` win before extension fallback. Legacy extension matching remains as fallback when a language has no explicit `lsp` attachment list. Multiple attached servers are allowed. First attached server is primary for interactive pull-style features such as completion, hover, go-to-definition, references, symbols, formatting, and rename. All attached servers still receive document lifecycle sync and can publish diagnostics. Missing executables, disabled attached servers, and workspace-root-only servers opened outside a matching root fail closed with status items instead of blocking editing.
 
@@ -472,9 +472,11 @@ v2 streaming maps onto the same reduced session state: structured diffs become v
 
 The MCP tools route through the same host handlers as the v1 client methods, so workspace containment, write policy, command approval, and safeguards stay shared.
 
-Agent subprocesses are defined under `[agents.servers.<id>]`; `command` is required, while frontend-only `label`, `args`, `env`, `cwd`, and `protocol` (case-insensitive `"auto"` default, or explicit `"v1"`/`"v2"`) are optional. Configure any number of server entries and set `agents.default_agent` for unambiguous no-argument startup. MCP servers are shared configuration under `[mcp.servers.<id>]` with a required `transport` of `"stdio"` (requires `command`) or `"streamable_http"` (requires an `http(s)` `url`; optional `headers` and `timeout_ms`, default 30 000). Server ids must be non-empty and unique across `agents.servers` and `mcp.servers`.
+Agent subprocesses are defined under `[agents.servers.<id>]`; `command` is required, while frontend-only `label`, `args`, `env`, `cwd`, `protocol` (case-insensitive `"auto"` default, or explicit `"v1"`/`"v2"`), and `mcp_servers` are optional. `mcp_servers` is a per-agent allowlist of configured MCP server ids: omitted forwards every configured server, an explicit empty list forwards none, and the built-in `ee` proxy is always attached. Configure any number of server entries and set `agents.default_agent` for unambiguous no-argument startup. MCP servers are shared configuration under `[mcp.servers.<id>]` with a required `transport` of `"stdio"` (requires `command`) or `"streamable_http"` (requires an `http(s)` `url`; optional `headers` and `timeout_ms`, default 30 000) and an optional `enabled` flag. `[agents.servers]` and `[mcp.servers]` are independent namespaces, so the same id may name an agent and an MCP server.
 
-Standard MCP JSON is also imported from `.agents/mcp.json` in workspace directories and from `$XDG_CONFIG_HOME/ee/mcp.json`, using the ecosystem-standard `mcpServers` shape (`command`/`args`/`env` for local servers, `url`/`headers` for remote servers, optional `transport` or `type`). The files are read-only import layers: explicit `[mcp.servers.<id>]` entries win on duplicate ids, `disabled = true` skips an entry, and HTTP+SSE entries are reported and skipped because ee only implements stdio and streamable HTTP.
+Standard MCP JSON is also imported from a repository-root `.mcp.json` and `.agents/mcp.json` in workspace directories and from `$XDG_CONFIG_HOME/ee/mcp.json`, using the ecosystem-standard `mcpServers` shape (`command`/`args`/`env` for local servers, `url`/`headers` for remote servers, optional `transport` or `type`). The files are read-only import layers: explicit `[mcp.servers.<id>]` entries win on duplicate ids, `disabled = true` / `enabled = false` marks an entry inactive (a higher layer may re-enable it and `ee do agent mcp list` reports it), and HTTP+SSE entries are reported and skipped because ee only implements stdio and streamable HTTP. Stdio `env` and HTTP `headers` values may expand `${ENV_VAR}` from the process environment; workspace-layer templates require a trusted workspace and a missing variable fails that server closed. The MCP client negotiates any standard revision from `2024-11-05` through `2026-07-28` (modern `server/discover` first, legacy `initialize` fallback for older servers). A remote endpoint that only offers the retired HTTP+SSE transport fails with migration guidance instead of silently downgrading; point it at a streamable-HTTP endpoint or a stdio bridge. When an ACP agent advertises `mcp_capabilities.acp`, ee hosts configured external stdio/HTTP MCP servers itself and advertises opaque ACP server ids, so resolved env/header secrets stay in the editor process; granted servers additionally enforce their pinned tool names and schema digests.
+
+In the agent pane, `:agents_mcp` opens the MCP health and browse surface. `tools`, `prompts`, `resources`, and `close` drive the pickers; `reload` rebuilds every MCP host from current config and trust state (`:config_reload` does the same); `inspect <server>`, `diff <server>`, and `trust <server>` compare or re-pin an external server without leaving the TUI; and `prompt <server>/<name> [key=value ...]` loads a namespaced MCP prompt with JSON-or-string arguments into the draft. Health lines mark external servers that have no stored grant as `UNTRUSTED`. The model's `list_mcp_resources`, `read_mcp_resource`, `watch_mcp_event`, `list_mcp_prompts`, and `get_mcp_prompt` tools share the same gate: the built-in `ee` server is always allowed, external servers only while their live trust grant matches. Stdio connection failures carry a bounded, redacted `stderr:` tail instead of discarding the server's startup error.
 
 ```toml
 [agents]
@@ -796,7 +798,6 @@ ee do trust mcp grant --server atlas \
 # Execute needs an explicit per-tool opt-in unless --all-tools is used
 ee do trust mcp grant --server atlas --execute-tool run_command
 
-```sh
 # Status and revoke variants
 ee do trust mcp status --server atlas
 ee do trust mcp revoke --server atlas
@@ -804,6 +805,11 @@ ee do trust mcp revoke --server atlas
 
 Execute tiers are granted with `--execute-tool <name>` on an external server
 grant; revoking the server grant removes every pinned tool including execute
+pins. External grants infer the configured transport; pass
+`--transport stdio` or `--transport streamable-http` to select one explicitly
+(`ee do trust mcp status` reports the canonical `streamable_http` spelling),
+and `revoke --transport ...` filters the same way. Review `tools`/`diff` before
+re-running `grant --all-tools` (or `:agents_mcp trust <id>`) to replace stale
 pins. Terminal execution is not an MCP server grant: the workspace terminal
 authority (`ee do trust terminal grant`) covers the built-in
 `ee_terminal_create` tool and external MCP servers can never inherit it.

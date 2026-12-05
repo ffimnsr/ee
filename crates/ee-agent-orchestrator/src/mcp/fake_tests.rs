@@ -280,7 +280,7 @@ async fn lists_and_reads_mcp_resources() {
     );
     let log = host.log.clone();
     let (host_task, stop) = spawn_host(host).await;
-    let mut manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
     let diagnostics = manager.discover_all().await;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
@@ -295,6 +295,65 @@ async fn lists_and_reads_mcp_resources() {
 }
 
 #[tokio::test]
+async fn lists_and_gets_mcp_prompts_with_arguments() {
+    let (descriptors, cancel) = ee_entries();
+    let (host, bridge) = acp_host(
+        &[
+            ("server/discover", discover_result()),
+            ("tools/list", tools_result(json!([]))),
+            (
+                "prompts/list",
+                json!({
+                    "prompts": [{
+                        "name": "greet",
+                        "description": "greeting prompt",
+                        "arguments": [{ "name": "who", "required": true }],
+                    }],
+                    "resultType": "complete",
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                }),
+            ),
+            (
+                "prompts/get",
+                json!({
+                    "description": "greeting prompt",
+                    "messages": [{
+                        "role": "user",
+                        "content": { "type": "text", "text": "hello ada" },
+                    }],
+                    "resultType": "complete",
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                }),
+            ),
+        ],
+        &[],
+    );
+    let log = host.log.clone();
+    let (host_task, stop) = spawn_host(host).await;
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
+    let diagnostics = manager.discover_all().await;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let listed = manager.list_mcp_prompts(None).await.expect("prompts list");
+    assert_eq!(listed["prompts"][0]["name"], "greet", "{listed}");
+    let server = listed["prompts"][0]["server"].as_str().expect("server name").to_string();
+    let fetched = manager
+        .get_mcp_prompt(&server, "greet", Some(json!({ "who": "ada" })))
+        .await
+        .expect("prompt get");
+    assert!(fetched.to_string().contains("hello ada"), "{fetched}");
+
+    manager.shutdown().await;
+    let log = stop_host(host_task, stop, log).await;
+    assert!(
+        log.iter().any(|line| line.contains("prompts/get") && line.contains("\"who\":\"ada\"")),
+        "prompt arguments must reach the server: {log:?}"
+    );
+}
+
+#[tokio::test]
 async fn acp_host_discover_list_and_call_round_trip() {
     let (descriptors, cancel) = ee_entries();
     let (mut host, bridge) = standard_acp_host(json!([tool("ee_workspace_roots")]));
@@ -304,7 +363,7 @@ async fn acp_host_discover_list_and_call_round_trip() {
     );
     let log = host.log.clone();
     let (host_task, stop) = spawn_host(host).await;
-    let mut manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
 
     let diagnostics = manager.discover_all().await;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -348,7 +407,7 @@ async fn stdio_fake_discover_list_and_call_round_trip() {
     let (_cancel_tx, cancel) = watch::channel(false);
     let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
     let bridge = ClientBridge::new_for_test(Duration::from_secs(60), outbound_tx);
-    let mut manager =
+    let manager =
         McpSessionManager::new(vec![descriptor], bridge, cancel, McpToolPolicy::default());
     manager.install_fake_stdio("ee", Arc::new(fake.clone())).await;
 
@@ -360,6 +419,52 @@ async fn stdio_fake_discover_list_and_call_round_trip() {
     assert!(result.success, "{result:?}");
     assert_eq!(result.text_output, "/work");
     assert!(fake.server().log_contains("tools/call"));
+
+    manager.shutdown().await;
+    fake.server().join(Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
+async fn discover_all_reuses_live_stdio_connections_across_turns() {
+    let script = FakeMcpScript::new()
+        .discover_2026_07_28(json!({ "tools": {} }))
+        .respond("tools/list", tools_result(json!([tool("ee_workspace_roots")])));
+    let fake = ScriptedFake::new(script);
+    let descriptor = McpServerDescriptor::from_wire(ee_agent_protocol::McpServer::Stdio(
+        McpServerStdio::new("ee", PathBuf::from("/usr/bin/ee")).args(vec!["--mcp-proxy".into()]),
+    ))
+    .expect("descriptor");
+    let (_cancel_tx, cancel) = watch::channel(false);
+    let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
+    let bridge = ClientBridge::new_for_test(Duration::from_secs(60), outbound_tx);
+    let manager =
+        McpSessionManager::new(vec![descriptor], bridge.clone(), cancel, McpToolPolicy::default());
+    manager.install_fake_stdio("ee", Arc::new(fake.clone())).await;
+
+    let first = manager.discover_all().await;
+    assert!(first.is_empty(), "{first:?}");
+    let discovers = fake.server().requests_by_method("server/discover").len();
+    let lists = fake.server().requests_by_method("tools/list").len();
+    assert!(discovers >= 1, "first discovery must handshake");
+    assert_eq!(lists, 1);
+
+    // A second prompt turn gets a fresh bridge/cancellation watch but must
+    // reuse the live stdio connection instead of spawning a new process.
+    let (_next_cancel_tx, next_cancel) = watch::channel(false);
+    manager.set_turn(bridge, next_cancel);
+    let second = manager.discover_all().await;
+    assert!(second.is_empty(), "{second:?}");
+    assert_eq!(
+        fake.server().requests_by_method("server/discover").len(),
+        discovers,
+        "a ready connection must not re-handshake"
+    );
+    assert_eq!(
+        fake.server().requests_by_method("tools/list").len(),
+        lists + 1,
+        "each turn refreshes tools without reconnecting"
+    );
+    assert_eq!(manager.tool_definitions().len(), 1);
 
     manager.shutdown().await;
     fake.server().join(Duration::from_secs(5)).await;
@@ -384,7 +489,7 @@ async fn external_tool_dispatch_uses_the_reversible_original_name() {
     let (_cancel_tx, cancel) = watch::channel(false);
     let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
     let bridge = ClientBridge::new_for_test(Duration::from_secs(60), outbound_tx);
-    let mut manager =
+    let manager =
         McpSessionManager::new(vec![descriptor], bridge, cancel, McpToolPolicy::default());
     manager.install_fake_stdio("ext.server", Arc::new(fake.clone())).await;
 
@@ -413,7 +518,7 @@ async fn acp_connect_rejected_fails_closed() {
     host.fail_connect = true;
     let log = host.log.clone();
     let (host_task, stop) = spawn_host(host).await;
-    let mut manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
 
     let diagnostics = manager.discover_all().await;
     assert_eq!(diagnostics.len(), 1);
@@ -434,7 +539,7 @@ async fn acp_tools_list_failure_fails_closed_and_disconnects() {
     // tools/list answer that is not a valid ListToolsResult fails closed.
     let log = host.log.clone();
     let (host_task, stop) = spawn_host(host).await;
-    let mut manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
 
     let diagnostics = manager.discover_all().await;
     assert_eq!(diagnostics.len(), 1);
@@ -458,7 +563,7 @@ async fn acp_connect_timeout_fails_closed() {
     let log = host.log.clone();
     let (host_task, stop) = spawn_host(host).await;
     let policy = McpToolPolicy { request_timeout_ms: 100, ..McpToolPolicy::default() };
-    let mut manager = McpSessionManager::new(descriptors, bridge, cancel, policy);
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, policy);
 
     let diagnostics = manager.discover_all().await;
     assert_eq!(diagnostics.len(), 1);
@@ -478,7 +583,7 @@ async fn call_tool_is_error_maps_to_failed_result_without_crashing() {
     );
     let log = host.log.clone();
     let (host_task, stop) = spawn_host(host).await;
-    let mut manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
     manager.discover_all().await;
 
     let result = manager.call_tool("ee_workspace_roots", json!({})).await;
@@ -501,7 +606,7 @@ async fn call_tool_protocol_error_fails_closed_without_crashing() {
     );
     let log = host.log.clone();
     let (host_task, stop) = spawn_host(host).await;
-    let mut manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
     manager.discover_all().await;
 
     let result = manager.call_tool("ee_workspace_roots", json!({})).await;
@@ -521,7 +626,7 @@ async fn call_tool_timeout_fails_closed() {
     let log = host.log.clone();
     let (host_task, stop) = spawn_host(host).await;
     let policy = McpToolPolicy { request_timeout_ms: 100, ..McpToolPolicy::default() };
-    let mut manager = McpSessionManager::new(descriptors, bridge, cancel, policy);
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, policy);
     manager.discover_all().await;
 
     let result = manager.call_tool("ee_workspace_roots", json!({})).await;
@@ -539,7 +644,7 @@ async fn call_tool_cancellation_returns_cancelled_result() {
     let log = host.log.clone();
     let (host_task, stop) = spawn_host(host).await;
     let (cancel_tx, cancel) = watch::channel(false);
-    let mut manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, McpToolPolicy::default());
     manager.discover_all().await;
     // Flip the cancellation watch before the call: it must fail closed.
     cancel_tx.send(true).expect("watch open");
@@ -562,7 +667,7 @@ async fn sanitized_name_collision_skips_second_tool_fail_closed() {
     let (_cancel_tx, cancel) = watch::channel(false);
     let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
     let bridge = ClientBridge::new_for_test(Duration::from_secs(60), outbound_tx);
-    let mut manager = McpSessionManager::new(
+    let manager = McpSessionManager::new(
         vec![
             McpServerDescriptor::from_wire(ee_agent_protocol::McpServer::Stdio(
                 McpServerStdio::new("a.b", PathBuf::from("/bin/a")),
@@ -600,7 +705,7 @@ async fn discovery_diagnostics_never_contain_stdio_secrets() {
     let (_cancel_tx, cancel) = watch::channel(false);
     let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
     let bridge = ClientBridge::new_for_test(Duration::from_secs(60), outbound_tx);
-    let mut manager = McpSessionManager::new(
+    let manager = McpSessionManager::new(
         vec![
             McpServerDescriptor::from_wire(ee_agent_protocol::McpServer::Stdio(
                 McpServerStdio::new("filesystem", PathBuf::from("/bin/server"))
@@ -671,7 +776,7 @@ async fn http_fake_discover_list_and_call_round_trip() {
     let (_cancel_tx, cancel) = watch::channel(false);
     let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
     let bridge = ClientBridge::new_for_test(Duration::from_secs(60), outbound_tx);
-    let mut manager =
+    let manager =
         McpSessionManager::new(vec![descriptor], bridge, cancel, McpToolPolicy::default());
     manager.install_fake_stdio("remote", Arc::new(fake.clone())).await;
 
@@ -711,7 +816,7 @@ async fn rejected_manifest_diagnostic_is_secret_free() {
     let (_cancel_tx, cancel) = watch::channel(false);
     let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
     let bridge = ClientBridge::new_for_test(Duration::from_secs(60), outbound_tx);
-    let mut manager =
+    let manager =
         McpSessionManager::new(vec![descriptor], bridge, cancel, McpToolPolicy::default());
     manager.install_fake_stdio("remote", Arc::new(fake.clone())).await;
     let diagnostics = manager.discover_all().await;
@@ -747,7 +852,7 @@ async fn forwarded_manifest_trusts_exact_tools_only() {
     let (_cancel_tx, cancel) = watch::channel(false);
     let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
     let bridge = ClientBridge::new_for_test(Duration::from_secs(60), outbound_tx);
-    let mut manager =
+    let manager =
         McpSessionManager::new(vec![descriptor], bridge, cancel, McpToolPolicy::default());
     manager.install_fake_stdio("atlas", Arc::new(fake.clone())).await;
 

@@ -6,7 +6,7 @@ use super::proxy_calls::read_bounded_line;
 use super::*;
 
 pub(super) async fn serve_proxy_connection(
-    mut stream: tokio::net::UnixStream,
+    stream: tokio::net::UnixStream,
     token: String,
     bridge_tx: std_mpsc::Sender<BridgeUiMessage>,
 ) {
@@ -24,65 +24,92 @@ pub(super) async fn serve_proxy_connection(
                 .send(BridgeUiMessage::ProxyConnectionClosed { scope: self.scope.clone() });
         }
     }
-    let (read_half, mut write_half) = stream.split();
+    let (read_half, write_half) = tokio::io::split(stream);
+    let writer = Arc::new(tokio::sync::Mutex::new(write_half));
     let mut reader = tokio::io::BufReader::new(read_half);
     let Ok(Some(first)) = read_bounded_line(&mut reader, PROXY_TOKEN_MAX_BYTES).await else {
         return;
     };
     if first != token {
-        let _ = write_half.write_all(b"{\"error\":\"bad token\"}\n").await;
+        let _ = writer.lock().await.write_all(b"{\"error\":\"bad token\"}\n").await;
         return;
     }
     static NEXT_PROXY_SESSION: AtomicU64 = AtomicU64::new(0);
     let scope = format!("proxy-{}", NEXT_PROXY_SESSION.fetch_add(1, Ordering::Relaxed));
-    let _connection_scope =
-        ConnectionScopeGuard { scope: scope.clone(), bridge_tx: bridge_tx.clone() };
+    let connection_scope =
+        Arc::new(ConnectionScopeGuard { scope: scope.clone(), bridge_tx: bridge_tx.clone() });
+    // Pipelined calls run concurrently: reading the next frame must never
+    // cancel an in-flight tool call. The writer mutex keeps reply frames
+    // whole, and the connection scope lives until the last task finishes.
+    struct CancelOnDrop(tokio_util::sync::CancellationToken);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+    let mut calls = tokio::task::JoinSet::new();
     loop {
         let Ok(Some(line)) = read_bounded_line(&mut reader, PROXY_MAX_FRAME_BYTES).await else {
-            return;
+            break;
         };
         if line.is_empty() {
             continue;
         }
         let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else {
-            let _ = write_half.write_all(b"{\"error\":\"invalid frame\"}\n").await;
-            return;
+            let _ = writer.lock().await.write_all(b"{\"error\":\"invalid frame\"}\n").await;
+            break;
         };
         let Some(id) = request.get("id").cloned() else {
             continue; // notification frames are ignored
         };
         let params = request.get("params").cloned().unwrap_or_else(|| serde_json::json!({}));
-        let reply = match serde_json::from_value::<ProxyCall>(params) {
-            Ok(call) => {
-                let cancellation = tokio_util::sync::CancellationToken::new();
-                match start_proxy_call_to_bridge(call, &scope, cancellation.clone(), &bridge_tx) {
-                    Ok(mut reply_rx) => {
-                        tokio::select! {
-                            biased;
-                            // Socket EOF or a pipelined frame cancels the pending call.
-                            // Dropping `reply_rx` lets the approval path fail closed.
-                            _ = read_bounded_line(&mut reader, PROXY_MAX_FRAME_BYTES) => {
-                                cancellation.cancel();
-                                return;
-                            }
-                            result = &mut reply_rx => proxy_reply_from_bridge(result),
-                        }
-                    }
-                    Err(reply) => reply,
-                }
+        let call = match serde_json::from_value::<ProxyCall>(params) {
+            Ok(call) => call,
+            Err(_) => {
+                let frame = serde_json::json!({
+                    "id": id,
+                    "result": ProxyReply::Err {
+                        error: ProxyErrorBody {
+                            message: String::from("invalid proxy call"),
+                            denied: false,
+                        },
+                    },
+                });
+                let mut writer = writer.lock().await;
+                let _ = writer.write_all(frame.to_string().as_bytes()).await;
+                let _ = writer.write_all(b"\n").await;
+                continue;
             }
-            Err(_) => ProxyReply::Err {
-                error: ProxyErrorBody {
-                    message: String::from("invalid proxy call"),
-                    denied: false,
-                },
-            },
         };
-        let frame = serde_json::json!({ "id": id, "result": reply });
-        let _ = write_half.write_all(frame.to_string().as_bytes()).await;
-        let _ = write_half.write_all(b"\n").await;
-        let _ = write_half.flush().await;
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let reply_rx =
+            match start_proxy_call_to_bridge(call, &scope, cancellation.clone(), &bridge_tx) {
+                Ok(reply_rx) => reply_rx,
+                Err(reply) => {
+                    let frame = serde_json::json!({ "id": id, "result": reply });
+                    let mut writer = writer.lock().await;
+                    let _ = writer.write_all(frame.to_string().as_bytes()).await;
+                    let _ = writer.write_all(b"\n").await;
+                    continue;
+                }
+            };
+        let writer = Arc::clone(&writer);
+        let connection_scope = Arc::clone(&connection_scope);
+        let cancel_guard = CancelOnDrop(cancellation);
+        calls.spawn(async move {
+            let _connection_scope = connection_scope;
+            let _cancel = cancel_guard;
+            let reply = proxy_reply_from_bridge(reply_rx.await);
+            let frame = serde_json::json!({ "id": id, "result": reply });
+            let mut writer = writer.lock().await;
+            let _ = writer.write_all(frame.to_string().as_bytes()).await;
+            let _ = writer.write_all(b"\n").await;
+            let _ = writer.flush().await;
+        });
     }
+    // The peer is gone; drop pending approvals instead of letting them run.
+    calls.abort_all();
+    while calls.join_next().await.is_some() {}
 }
 
 pub(super) fn start_proxy_call_to_bridge(
@@ -91,7 +118,7 @@ pub(super) fn start_proxy_call_to_bridge(
     cancellation: tokio_util::sync::CancellationToken,
     bridge_tx: &std_mpsc::Sender<BridgeUiMessage>,
 ) -> Result<oneshot::Receiver<ClientRequestResult>, ProxyReply> {
-    let session_id = SessionId::new("proxy");
+    let session_id = SessionId::new(scope.to_owned());
     let call = match call {
         ProxyCall::RememberWorkspaceFact { key, value } => {
             ProxyToolCall::RememberWorkspaceFact { key, value }
@@ -221,6 +248,28 @@ pub(super) fn start_proxy_call_to_bridge(
             request.env =
                 env.into_iter().map(|(name, value)| EnvVariable::new(name, value)).collect();
             ProxyToolCall::Terminal(request)
+        }
+        ProxyCall::TerminalOutput { terminal_id, since } => ProxyToolCall::TerminalOutput {
+            session_id: session_id.0.to_string(),
+            terminal_id,
+            since,
+        },
+        ProxyCall::TerminalWait { terminal_id, timeout_ms } => ProxyToolCall::TerminalWait {
+            session_id: session_id.0.to_string(),
+            terminal_id,
+            timeout_ms,
+        },
+        ProxyCall::TerminalKill { terminal_id } => {
+            ProxyToolCall::TerminalKill { session_id: session_id.0.to_string(), terminal_id }
+        }
+        ProxyCall::TerminalRelease { terminal_id } => {
+            ProxyToolCall::TerminalRelease { session_id: session_id.0.to_string(), terminal_id }
+        }
+        ProxyCall::VerifyWorkspaceFact { session_id, turn_id, key } => {
+            ProxyToolCall::VerifyWorkspaceFact { session_id, turn_id, key }
+        }
+        ProxyCall::TurnEvidenceSummary { session_id, turn_id } => {
+            ProxyToolCall::TurnEvidenceSummary { session_id, turn_id }
         }
         ProxyCall::Diagnostics => ProxyToolCall::Diagnostics,
     };

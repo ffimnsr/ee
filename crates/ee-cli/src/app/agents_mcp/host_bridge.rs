@@ -27,10 +27,10 @@ pub(super) fn mcp_host_worker(
                     let result = list_prompts_values(&manager).await;
                     let _ = reply.send(result.map_err(|error| error.to_string()));
                 }
-                McpHostCommand::GetPrompt { key, reply } => {
+                McpHostCommand::GetPrompt { key, arguments, reply } => {
                     let result: Result<String, ee_mcp::McpError> = async {
                         let server = namespaced_server(&key)?;
-                        let result = manager.get_prompt(&server, &key, None).await?;
+                        let result = manager.get_prompt(&server, &key, arguments).await?;
                         Ok(ee_mcp::prompt_text(&result))
                     }
                     .await;
@@ -200,11 +200,18 @@ impl McpHostBridge {
         reply_rx
     }
 
-    /// Fetches one prompt's content (namespaced key).
-    pub(super) fn get_prompt(&self, key: &str) -> std_mpsc::Receiver<Result<String, String>> {
+    /// Fetches one prompt's content (namespaced key) with optional arguments.
+    pub(super) fn get_prompt(
+        &self,
+        key: &str,
+        arguments: Option<serde_json::Value>,
+    ) -> std_mpsc::Receiver<Result<String, String>> {
         let (reply_tx, reply_rx) = std_mpsc::channel();
-        let _ =
-            self.commands.send(McpHostCommand::GetPrompt { key: key.to_string(), reply: reply_tx });
+        let _ = self.commands.send(McpHostCommand::GetPrompt {
+            key: key.to_string(),
+            arguments,
+            reply: reply_tx,
+        });
         reply_rx
     }
 

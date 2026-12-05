@@ -738,7 +738,7 @@ impl EeProxyBackend for HostProxyBackend {
         limit: Option<u32>,
     ) -> Result<String, ProxyToolError> {
         let mut request =
-            ee_agent_protocol::ReadTextFileRequest::new(SessionId::new("proxy"), path);
+            ee_agent_protocol::ReadTextFileRequest::new(SessionId::new(self.scope.clone()), path);
         request.line = line;
         request.limit = limit;
         match self.call(ClientRequest::ReadTextFile(request))? {
@@ -751,8 +751,11 @@ impl EeProxyBackend for HostProxyBackend {
     }
 
     fn write_text_file(&self, path: String, content: String) -> Result<(), ProxyToolError> {
-        let request =
-            ee_agent_protocol::WriteTextFileRequest::new(SessionId::new("proxy"), path, content);
+        let request = ee_agent_protocol::WriteTextFileRequest::new(
+            SessionId::new(self.scope.clone()),
+            path,
+            content,
+        );
         match self.call(ClientRequest::WriteTextFile(request))? {
             ClientRequestResponse::WriteTextFile(_) => Ok(()),
             _ => Err(ProxyToolError {
@@ -769,8 +772,10 @@ impl EeProxyBackend for HostProxyBackend {
         cwd: Option<String>,
         env: Vec<(String, String)>,
     ) -> Result<String, ProxyToolError> {
-        let mut request =
-            ee_agent_protocol::CreateTerminalRequest::new(SessionId::new("proxy"), command);
+        let mut request = ee_agent_protocol::CreateTerminalRequest::new(
+            SessionId::new(self.scope.clone()),
+            command,
+        );
         request.args = args;
         if let Some(cwd) = cwd {
             request.cwd = Some(std::path::PathBuf::from(cwd));
@@ -791,8 +796,10 @@ impl EeProxyBackend for HostProxyBackend {
     }
 
     fn terminal_output(&self, terminal_id: String) -> Result<TerminalOutputResult, ProxyToolError> {
-        let request =
-            TerminalOutputRequest::new(SessionId::new("proxy"), TerminalId::new(terminal_id));
+        let request = TerminalOutputRequest::new(
+            SessionId::new(self.scope.clone()),
+            TerminalId::new(terminal_id),
+        );
         match self.call(ClientRequest::ProxyTerminalOutput(request))? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
@@ -819,8 +826,10 @@ impl EeProxyBackend for HostProxyBackend {
     }
 
     fn terminal_wait(&self, terminal_id: String) -> Result<TerminalWaitResult, ProxyToolError> {
-        let request =
-            WaitForTerminalExitRequest::new(SessionId::new("proxy"), TerminalId::new(terminal_id));
+        let request = WaitForTerminalExitRequest::new(
+            SessionId::new(self.scope.clone()),
+            TerminalId::new(terminal_id),
+        );
         match self.call_with_timeout(
             ClientRequest::WaitForTerminalExit(request),
             MCP_OVER_ACP_APPROVAL_TIMEOUT,
@@ -849,8 +858,10 @@ impl EeProxyBackend for HostProxyBackend {
         timeout_ms: u64,
     ) -> Result<TerminalWaitResult, ProxyToolError> {
         let timeout = Duration::from_millis(timeout_ms.min(5 * 60 * 1_000));
-        let request =
-            WaitForTerminalExitRequest::new(SessionId::new("proxy"), TerminalId::new(terminal_id));
+        let request = WaitForTerminalExitRequest::new(
+            SessionId::new(self.scope.clone()),
+            TerminalId::new(terminal_id),
+        );
         match self.call_with_timeout(ClientRequest::WaitForTerminalExit(request), timeout)? {
             Some(ClientRequestResponse::WaitForTerminalExit(response)) => {
                 let exit_status =
@@ -871,8 +882,10 @@ impl EeProxyBackend for HostProxyBackend {
     }
 
     fn terminal_kill(&self, terminal_id: String) -> Result<(), ProxyToolError> {
-        let request =
-            KillTerminalRequest::new(SessionId::new("proxy"), TerminalId::new(terminal_id));
+        let request = KillTerminalRequest::new(
+            SessionId::new(self.scope.clone()),
+            TerminalId::new(terminal_id),
+        );
         match self.call(ClientRequest::KillTerminal(request))? {
             ClientRequestResponse::KillTerminal(_) => Ok(()),
             _ => Err(ProxyToolError {
@@ -883,8 +896,10 @@ impl EeProxyBackend for HostProxyBackend {
     }
 
     fn terminal_release(&self, terminal_id: String) -> Result<(), ProxyToolError> {
-        let request =
-            ReleaseTerminalRequest::new(SessionId::new("proxy"), TerminalId::new(terminal_id));
+        let request = ReleaseTerminalRequest::new(
+            SessionId::new(self.scope.clone()),
+            TerminalId::new(terminal_id),
+        );
         match self.call(ClientRequest::ReleaseTerminal(request))? {
             ClientRequestResponse::ReleaseTerminal(_) => Ok(()),
             _ => Err(ProxyToolError {

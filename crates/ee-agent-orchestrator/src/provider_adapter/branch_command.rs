@@ -124,6 +124,8 @@ pub(super) fn handle_branch_command(ctx: BranchCommand<'_>) -> Result<PromptResu
         model_label: ctx.model_label.to_string(),
         mode: ctx.mode.clone(),
         mcp_servers: ctx.mcp_servers.to_vec(),
+        mcp_generation: 0,
+        mcp_state: Arc::new(tokio::sync::Mutex::new(None)),
         conversation: Arc::new(Mutex::new(branch_conversation)),
         model_transcript: Arc::new(Mutex::new(branch_transcript)),
         remote_instructions: Arc::new(Mutex::new(None)),

@@ -65,7 +65,7 @@ where
 /// serves the [`ee_mcp::EeMcpProxy`] surface over this process's stdio.
 ///
 /// The editor's listener verifies the token; the agent (which spawned this
-/// process) speaks MCP 2026-07-28 over stdin/stdout.
+/// process) speaks the standard MCP revisions over stdin/stdout.
 pub(crate) fn run_proxy_stdio(socket: PathBuf, token: String) -> std::io::Result<()> {
     run_proxy_stdio_with_transport(socket, token, StdioProxyTransport::stdio())
 }

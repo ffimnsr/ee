@@ -245,13 +245,20 @@ pub(super) fn discover_config_layers_with_env(
             high_to_low_layers.push(layer.clone());
             high_to_low_sources.push(ConfigSource::Toml(layer));
         }
-        // Push the standard file after its directory's TOML layer; the final
+        // Push the standard files after its directory's TOML layer; the final
         // reversal then makes TOML win on duplicate ids in the same directory.
+        // `.agents/mcp.json` outranks the ecosystem-standard root `.mcp.json`
+        // in the same directory.
         if let Some(source) = standard_mcp_source(
             directory.join(".agents").join("mcp.json"),
-            directory,
+            directory.clone(),
             ConfigLayerKind::Ancestor,
         ) {
+            high_to_low_sources.push(source);
+        }
+        if let Some(source) =
+            standard_mcp_source(directory.join(".mcp.json"), directory, ConfigLayerKind::Ancestor)
+        {
             high_to_low_sources.push(source);
         }
         if probe.root == Some(true) {
@@ -331,6 +338,9 @@ pub(super) fn load_config_with_env(
             ConfigSource::Toml(layer) => {
                 if let Some(patch) = parse_ee_toml(&layer.path) {
                     settings.merge_toml(&patch, layer.kind);
+                    if let Some(mcp) = &patch.mcp {
+                        settings.mcp.record_origins(mcp, &layer.path);
+                    }
                     if let Some(lsp_patch) = &patch.lsp {
                         lsp.merge_toml(lsp_patch);
                     }
@@ -343,6 +353,7 @@ pub(super) fn load_config_with_env(
             ConfigSource::StandardMcp { kind, path, base_dir } => {
                 if let Some(mcp) = load_standard_mcp_config(&path, &base_dir) {
                     settings.merge_mcp_toml(&mcp, kind);
+                    settings.mcp.record_origins(&mcp, &path);
                 }
             }
         }

@@ -23,7 +23,153 @@ use super::discovery::{self, DiscoveredTool};
 /// digest is the authority; the numeric version keeps the shared stored shape.
 const EXTERNAL_TOOL_SCHEMA_VERSION: u64 = 1;
 
-/// One external grant request assembled from CLI flags.
+/// One external server's trust state compared against its live tool list.
+pub(crate) struct ExternalTrustReport {
+    pub server: String,
+    pub transport: String,
+    pub fingerprint: String,
+    pub trusted: bool,
+    pub transport_matches: bool,
+    pub pinned_manifest: Option<String>,
+    pub pinned_tools: usize,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+}
+
+impl ExternalTrustReport {
+    /// Secret-free display lines for the TUI and CLI.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let manifest = self
+            .pinned_manifest
+            .as_ref()
+            .map(|digest| format!(" manifest={digest}"))
+            .unwrap_or_default();
+        let mut lines = vec![format!(
+            "mcp {}: transport={} fingerprint={} trusted={} transport-matches={} pins={}{}",
+            self.server,
+            self.transport,
+            self.fingerprint,
+            self.trusted,
+            self.transport_matches,
+            self.pinned_tools,
+            manifest,
+        )];
+        if !self.added.is_empty() {
+            lines
+                .push(format!("  new tools (untrusted until re-grant): {}", self.added.join(", ")));
+        }
+        if !self.removed.is_empty() {
+            lines.push(format!("  removed tools (pins become inert): {}", self.removed.join(", ")));
+        }
+        if !self.changed.is_empty() {
+            lines.push(format!("  schema drift (pins become inert): {}", self.changed.join(", ")));
+        }
+        if !self.removed.is_empty() || !self.changed.is_empty() || !self.transport_matches {
+            lines.push(String::from(
+                "  re-trust to replace the pins: `ee do trust mcp grant --server <SERVER> --all-tools` or `:agents_mcp trust <SERVER>`",
+            ));
+        }
+        lines
+    }
+}
+
+/// Compares the pinned tool digests with the live advertised list.
+fn external_tool_diff(
+    pinned: &BTreeMap<&str, &str>,
+    live: &BTreeMap<&str, &str>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let added = live
+        .keys()
+        .filter(|name| !pinned.contains_key(**name))
+        .map(|name| (*name).to_string())
+        .collect();
+    let removed = pinned
+        .keys()
+        .filter(|name| !live.contains_key(**name))
+        .map(|name| (*name).to_string())
+        .collect();
+    let changed = live
+        .iter()
+        .filter(|(name, digest)| pinned.get(**name).is_some_and(|pinned| pinned != *digest))
+        .map(|(name, _)| (*name).to_string())
+        .collect();
+    (added, removed, changed)
+}
+
+/// Inspects one configured external server against its stored grant.
+pub(crate) fn inspect_external_server(
+    workspace: &Path,
+    server: &str,
+) -> Result<ExternalTrustReport, String> {
+    let discovered = discovery::discover_server(workspace, server)?;
+    let store = McpTrustStore::default_for(workspace).map_err(|error| error.to_string())?;
+    let trust = store.load().map_err(|error| error.to_string())?;
+    let grant = trust.grants().iter().find(|grant| grant.server == server);
+    let pinned: BTreeMap<&str, &str> = grant
+        .map(|grant| {
+            grant
+                .tools
+                .iter()
+                .map(|pin| (pin.tool.as_str(), pin.schema_digest.as_deref().unwrap_or("")))
+                .collect()
+        })
+        .unwrap_or_default();
+    let live: BTreeMap<&str, &str> = discovered
+        .tools
+        .iter()
+        .map(|tool| (tool.name.as_str(), tool.schema_digest.as_str()))
+        .collect();
+    let (added, removed, changed) = external_tool_diff(&pinned, &live);
+    Ok(ExternalTrustReport {
+        server: discovered.id,
+        transport: discovered.transport.as_str().to_string(),
+        fingerprint: discovered.transport_identity.clone(),
+        trusted: grant.is_some(),
+        transport_matches: grant
+            .is_some_and(|grant| grant.transport_identity == discovered.transport_identity),
+        pinned_manifest: grant.and_then(|grant| grant.manifest_digest.clone()),
+        pinned_tools: grant.map_or(0, McpServerGrant::tool_count),
+        added,
+        removed,
+        changed,
+    })
+}
+
+/// Re-pins every currently advertised tool of one trusted external server.
+pub(crate) fn trust_external_server(
+    workspace: &Path,
+    server: &str,
+) -> Result<ExternalTrustReport, String> {
+    require_trusted_workspace(workspace).map_err(|error| error.to_string())?;
+    let discovered = discovery::discover_server(workspace, server)?;
+    let tiers = TierSelections { read: &[], create: &[], write: &[], delete: &[], execute: &[] };
+    let mut pins = build_external_pins(&discovered.tools, true, &tiers)?;
+    let manifest = manifest_digest(&pins)?;
+    let store = McpTrustStore::default_for(workspace).map_err(|error| error.to_string())?;
+    let existing = store.load().map_err(|error| error.to_string())?;
+    let id = existing
+        .find(server, &discovered.transport_identity)
+        .map(|grant| grant.id.clone())
+        .unwrap_or_else(generate_mcp_server_grant_id);
+    let mut grant = McpServerGrant::new_external(
+        id,
+        *store.workspace(),
+        server.to_string(),
+        discovered.transport_identity.clone(),
+        crate::policy::mcp_server_trust::granted_at_now(),
+        std::mem::take(&mut pins),
+        manifest,
+    )?;
+    if let Some(existing) = existing.find(server, &discovered.transport_identity) {
+        grant.preserve_execute_pins(existing);
+    }
+    grant.refresh_manifest_digest()?;
+    store.add_grant(grant).map_err(|error| error.to_string())?;
+    inspect_external_server(workspace, server)
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct GrantOptions<'a> {
     pub server: &'a str,
     pub transport: McpTrustTransport,
@@ -45,6 +191,11 @@ pub(crate) fn cmd_mcp_trust_grant(options: &GrantOptions<'_>) -> io::Result<()> 
 }
 
 fn grant_builtin(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()> {
+    if options.transport == McpTrustTransport::StreamableHttp {
+        return Err(io::Error::other(
+            "the built-in ee MCP server is not streamable HTTP; use --transport stdio, acp, or all",
+        ));
+    }
     if !options.read.is_empty()
         || !options.create.is_empty()
         || !options.write.is_empty()
@@ -94,8 +245,8 @@ fn grant_builtin(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()>
 
 fn grant_external(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()> {
     let server = options.server;
-    check_external_flags(options).map_err(io::Error::other)?;
     let discovered = discovery::discover_server(workspace, server).map_err(io::Error::other)?;
+    check_external_flags(options, discovered.transport).map_err(io::Error::other)?;
     let tiers = TierSelections {
         read: options.read,
         create: options.create,
@@ -127,11 +278,12 @@ fn grant_external(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()
     if let Some(existing) = existing.find(server, &discovered.transport_identity) {
         grant.preserve_execute_pins(existing);
     }
+    grant.refresh_manifest_digest().map_err(io::Error::other)?;
+    let manifest = grant.manifest_digest.clone().unwrap_or_default();
 
     println!("external mcp server: {server}");
     println!("transport: {}", discovered.transport.as_str());
     println!("fingerprint: {}", discovered.transport_identity);
-    println!("manifest: {manifest}");
     for pin in &grant.tools {
         println!(
             "pin: {} category={} schema={}",
@@ -141,6 +293,7 @@ fn grant_external(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()
         );
     }
     store.add_grant(grant.clone()).map_err(io::Error::other)?;
+    println!("manifest: {manifest}");
     println!(
         "mcp server trust granted: server={server} origin=external transport={} tools={}",
         discovered.transport_identity,
@@ -215,7 +368,33 @@ pub(crate) fn cmd_mcp_trust_revoke(server: &str, transport: McpTrustTransport) -
     let workspace = crate::workspace_trust::workspace_root_for_cli()?;
     let store = McpTrustStore::default_for(&workspace).map_err(io::Error::other)?;
     if server != "ee" {
-        let removed = store.revoke(server, None).map_err(io::Error::other)?;
+        let removed = if transport == McpTrustTransport::All {
+            store.revoke(server, None).map_err(io::Error::other)?
+        } else {
+            let prefix = match transport {
+                McpTrustTransport::Stdio => "external-stdio:",
+                McpTrustTransport::StreamableHttp => "external-http:",
+                McpTrustTransport::Acp | McpTrustTransport::All => {
+                    println!("mcp server trust revoked: server={server} grants=0");
+                    return Ok(());
+                }
+            };
+            let identities = store
+                .load()
+                .map_err(io::Error::other)?
+                .grants()
+                .iter()
+                .filter(|grant| {
+                    grant.server == server && grant.transport_identity.starts_with(prefix)
+                })
+                .map(|grant| grant.transport_identity.clone())
+                .collect::<Vec<_>>();
+            let mut removed = 0;
+            for identity in identities {
+                removed += store.revoke(server, Some(&identity)).map_err(io::Error::other)?;
+            }
+            removed
+        };
         println!("mcp server trust revoked: server={server} grants={removed}");
         return Ok(());
     }
@@ -281,12 +460,26 @@ struct TierSelections<'a> {
     execute: &'a [String],
 }
 
-fn check_external_flags(options: &GrantOptions<'_>) -> Result<(), String> {
-    if options.transport != McpTrustTransport::All {
-        return Err(
-            "external MCP server transport is inferred from config; --transport applies to the built-in ee server only"
-                .to_string(),
-        );
+fn check_external_flags(
+    options: &GrantOptions<'_>,
+    discovered: discovery::ExternalTransportKind,
+) -> Result<(), String> {
+    let requested = match options.transport {
+        McpTrustTransport::All => return Ok(()),
+        McpTrustTransport::Stdio => discovery::ExternalTransportKind::Stdio,
+        McpTrustTransport::StreamableHttp => discovery::ExternalTransportKind::StreamableHttp,
+        McpTrustTransport::Acp => {
+            return Err(String::from(
+                "external MCP servers are stdio or streamable HTTP; ACP trust applies to the built-in ee server",
+            ));
+        }
+    };
+    if requested != discovered {
+        return Err(format!(
+            "configured transport is {}; use --transport {} or --transport all",
+            discovered.as_str(),
+            discovered.as_str()
+        ));
     }
     Ok(())
 }
@@ -496,6 +689,7 @@ impl McpTrustTransport {
             Self::Stdio => vec![ee_mcp::ToolTransport::Stdio],
             Self::Acp => vec![ee_mcp::ToolTransport::Acp],
             Self::All => vec![ee_mcp::ToolTransport::Stdio, ee_mcp::ToolTransport::Acp],
+            Self::StreamableHttp => Vec::new(),
         }
     }
 }
@@ -520,6 +714,55 @@ mod tests {
 
     fn names(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn external_tool_diff_reports_additions_removals_and_schema_changes() {
+        let pinned: BTreeMap<&str, &str> =
+            [("keep", "sha256:a"), ("gone", "sha256:b"), ("drift", "sha256:c")]
+                .into_iter()
+                .collect();
+        let live: BTreeMap<&str, &str> =
+            [("keep", "sha256:a"), ("drift", "sha256:d"), ("new", "sha256:e")]
+                .into_iter()
+                .collect();
+        let (added, removed, changed) = external_tool_diff(&pinned, &live);
+        assert_eq!(added, vec!["new"]);
+        assert_eq!(removed, vec!["gone"]);
+        assert_eq!(changed, vec!["drift"]);
+    }
+
+    #[test]
+    fn external_trust_report_lines_name_drift_and_retrust_command() {
+        let report = ExternalTrustReport {
+            server: "atlas".to_string(),
+            transport: "stdio".to_string(),
+            fingerprint: "external-stdio:sha256:aa".to_string(),
+            trusted: true,
+            transport_matches: false,
+            pinned_manifest: Some("sha256:manifest".to_string()),
+            pinned_tools: 2,
+            added: vec!["new".to_string()],
+            removed: vec!["gone".to_string()],
+            changed: vec!["drift".to_string()],
+        };
+        let lines = report.lines();
+        assert!(lines[0].contains("mcp atlas:"), "{lines:?}");
+        assert!(lines[0].contains("pins=2"), "{lines:?}");
+        assert!(lines[0].contains("manifest=sha256:manifest"), "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line.contains("new tools") && line.contains("new")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("removed tools") && line.contains("gone")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("schema drift") && line.contains("drift")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|line| line.contains("re-trust")), "{lines:?}");
     }
 
     #[test]
@@ -669,10 +912,21 @@ mod tests {
             delete: &empty,
             execute_tool: &empty,
         };
-        assert!(check_external_flags(&options).unwrap_err().contains("inferred from config"));
+        assert!(
+            check_external_flags(&options, discovery::ExternalTransportKind::Stdio)
+                .unwrap_err()
+                .contains("ACP")
+        );
 
         let options = GrantOptions { transport: McpTrustTransport::All, ..options };
-        assert!(check_external_flags(&options).is_ok());
+        assert!(check_external_flags(&options, discovery::ExternalTransportKind::Stdio).is_ok());
+        let stdio = GrantOptions { transport: McpTrustTransport::Stdio, ..options };
+        assert!(check_external_flags(&stdio, discovery::ExternalTransportKind::Stdio).is_ok());
+        let http = GrantOptions { transport: McpTrustTransport::StreamableHttp, ..options };
+        assert!(
+            check_external_flags(&http, discovery::ExternalTransportKind::StreamableHttp).is_ok()
+        );
+        assert!(check_external_flags(&http, discovery::ExternalTransportKind::Stdio).is_err());
     }
 
     #[test]

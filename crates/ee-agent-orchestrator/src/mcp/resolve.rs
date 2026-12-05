@@ -204,9 +204,9 @@ pub(crate) fn policy_filters_all(policy: &PolicyEngine, definitions: &[ToolDefin
 /// A [`ServerTool`](crate::tools::ServerTool) executing one MCP tool through
 /// the session manager.
 ///
-/// The manager outlives the tool: it is owned by the per-prompt session
-/// guard, so a call racing prompt shutdown resolves as a failed result
-/// instead of touching a dropped connection.
+/// The manager outlives the tool: it is owned by the session and stays alive
+/// across turns, so a call racing session shutdown resolves as a failed
+/// result instead of touching a dropped connection.
 pub(crate) struct McpBackedTool {
     definition: ToolDefinition,
     manager: Arc<McpSessionManager>,

@@ -7,8 +7,13 @@
 //! values always resolve).
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
-use crate::config::{self, ConfigScope, McpServerToml, McpTransportToml};
+use crate::args::McpTrustTransport;
+use crate::config::{
+    self, ConfigScope, McpConfigEntry, McpConfigFormat, McpServerToml, McpTransportToml,
+};
+use crate::mcp_trust::{GrantOptions, cmd_mcp_trust_grant};
 use crate::secrets::{SecretName, SecretReference, SecretStore};
 use crate::setup_prompt::{
     confirm, prompt_line, prompt_value, read_hidden_value, validate_env_name, validate_header_name,
@@ -16,10 +21,12 @@ use crate::setup_prompt::{
 };
 use zeroize::Zeroizing;
 
-/// One prompted key/value pair with its secret flag.
+/// One prompted key/value pair with its secret flag and optional prefix.
 struct PromptedValue {
     value: String,
     secret: bool,
+    /// Text prepended to the emitted reference (for example `Bearer `).
+    prefix: Option<String>,
 }
 
 pub(crate) fn run(user: bool) -> Result<(), String> {
@@ -31,8 +38,15 @@ pub(crate) fn run(user: bool) -> Result<(), String> {
         if configured.is_empty() {
             println!("  (none)");
         } else {
-            for (index, (id, transport)) in configured.iter().enumerate() {
-                println!("  {}) {} ({transport})", index + 1, id);
+            for (index, entry) in configured.iter().enumerate() {
+                println!(
+                    "  {}) {} ({}) [{}] {}",
+                    index + 1,
+                    entry.id,
+                    entry.transport,
+                    entry.format.label(),
+                    entry.source.display()
+                );
             }
         }
         println!("Options:");
@@ -49,7 +63,7 @@ pub(crate) fn run(user: bool) -> Result<(), String> {
         .as_str()
         {
             "1" => add_server(scope)?,
-            "2" => remove_server(scope, &path, &configured)?,
+            "2" => remove_server(scope, &configured)?,
             _ => return Ok(()),
         }
     }
@@ -85,18 +99,30 @@ fn add_server(scope: ConfigScope) -> Result<(), String> {
         McpTransportToml::Stdio => {
             let command = prompt_value("Command", None, true)?
                 .ok_or_else(|| String::from("missing command"))?;
-            let args = prompt_value("Args (space-separated, empty to skip)", Some(""), false)?
+            let args = loop {
+                let raw = prompt_value(
+                    "Args (quoted arguments allowed, empty to skip)",
+                    Some(""),
+                    false,
+                )?
                 .unwrap_or_default();
-            let args = args.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-            let env = prompt_pairs("Env var name", validate_env_name, "environment variable")?;
+                match split_args(&raw) {
+                    Ok(args) => break args,
+                    Err(error) => eprintln!("{error}"),
+                }
+            };
+            let cwd = prompt_cwd()?;
+            let env =
+                prompt_pairs("Env var name", validate_env_name, "environment variable", false)?;
             let (env, stored) = store_secret_values(&id, "env", env)?;
             (
                 McpServerToml {
                     transport: McpTransportToml::Stdio,
+                    enabled: None,
                     command: Some(command),
                     args: Some(args),
                     env,
-                    cwd: None,
+                    cwd,
                     url: None,
                     headers: BTreeMap::new(),
                     timeout_ms: None,
@@ -111,11 +137,12 @@ fn add_server(scope: ConfigScope) -> Result<(), String> {
                 .unwrap_or_else(|| String::from("30000"))
                 .parse::<u64>()
                 .map_err(|_| String::from("timeout must be a number of milliseconds"))?;
-            let headers = prompt_pairs("Header name", validate_header_name, "header")?;
+            let headers = prompt_pairs("Header name", validate_header_name, "header", true)?;
             let (headers, stored) = store_secret_values(&id, "headers", headers)?;
             (
                 McpServerToml {
                     transport: McpTransportToml::StreamableHttp,
+                    enabled: None,
                     command: None,
                     args: None,
                     env: BTreeMap::new(),
@@ -129,6 +156,7 @@ fn add_server(scope: ConfigScope) -> Result<(), String> {
         }
     };
 
+    config::validate_mcp_server_shape(&id, &server)?;
     let written = config::write_mcp_server(scope, &id, &server)?;
     println!("Added mcp server `{id}` to {}.", written.display());
     if stored_secrets != 0 && scope == ConfigScope::Local {
@@ -137,7 +165,106 @@ fn add_server(scope: ConfigScope) -> Result<(), String> {
              carries only `secret://` references, which resolve after the workspace is trusted."
         );
     }
+    if id != "ee" && confirm("Discover tools and grant trust for this server now? [y/N]: ")? {
+        offer_trust(&id);
+    }
     Ok(())
+}
+
+/// Offers whole-server external trust after a successful add. Failure keeps the
+/// config written and prints the manual command instead of rolling back.
+fn offer_trust(server: &str) {
+    let options = GrantOptions {
+        server,
+        transport: McpTrustTransport::All,
+        all_tools: true,
+        read: &[],
+        create: &[],
+        write: &[],
+        delete: &[],
+        execute_tool: &[],
+    };
+    if let Err(error) = cmd_mcp_trust_grant(&options) {
+        eprintln!("ee: trust not granted: {error}");
+        eprintln!(
+            "run `ee do trust mcp grant --server {server} --all-tools` from a trusted workspace"
+        );
+    }
+}
+
+/// Prompts for an optional stdio working directory. Relative input resolves
+/// against the process cwd so config never carries an ambiguous path.
+fn prompt_cwd() -> Result<Option<PathBuf>, String> {
+    let raw =
+        prompt_value("Working directory (empty to inherit)", Some(""), false)?.unwrap_or_default();
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        return Ok(Some(path));
+    }
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("cannot resolve current directory: {error}"))?;
+    Ok(Some(cwd.join(path)))
+}
+
+/// Splits an argument line like a shell would for quoting purposes: whitespace
+/// separates, single and double quotes group, and backslash escapes the next
+/// character. No expansion or globbing is performed.
+fn split_args(raw: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut quote = None;
+    let mut characters = raw.chars();
+    while let Some(character) = characters.next() {
+        match quote {
+            Some(quote_character) => match character {
+                '\\' if quote_character == '"' => {
+                    current.push(escape_argument_character(&mut characters)?);
+                    started = true;
+                }
+                character if character == quote_character => quote = None,
+                character => {
+                    current.push(character);
+                    started = true;
+                }
+            },
+            None => match character {
+                '\'' | '"' => {
+                    quote = Some(character);
+                    started = true;
+                }
+                '\\' => {
+                    current.push(escape_argument_character(&mut characters)?);
+                    started = true;
+                }
+                character if character.is_whitespace() => {
+                    if started {
+                        args.push(std::mem::take(&mut current));
+                        started = false;
+                    }
+                }
+                character => {
+                    current.push(character);
+                    started = true;
+                }
+            },
+        }
+    }
+    if quote.is_some() {
+        return Err(String::from("unterminated quote in arguments"));
+    }
+    if started {
+        args.push(current);
+    }
+    Ok(args)
+}
+
+fn escape_argument_character(characters: &mut std::str::Chars<'_>) -> Result<char, String> {
+    characters.next().ok_or_else(|| String::from("dangling backslash in arguments"))
 }
 
 /// Stores secret-flagged values in the encrypted secrets store and returns
@@ -169,7 +296,12 @@ fn store_secret_values(
         store
             .set(&secret_name, &Zeroizing::new(value.value))
             .map_err(|error| format!("cannot store secret `{name}`: {error}"))?;
-        values.insert(name, SecretReference::from_name(secret_name).to_string());
+        let reference = SecretReference::from_name(secret_name).to_string();
+        let reference = match value.prefix {
+            Some(prefix) => format!("{prefix}{reference}"),
+            None => reference,
+        };
+        values.insert(name, reference);
         stored += 1;
     }
     Ok((values, stored))
@@ -180,6 +312,7 @@ fn prompt_pairs(
     name_label: &str,
     validate_name: fn(&str) -> bool,
     kind: &str,
+    header: bool,
 ) -> Result<BTreeMap<String, PromptedValue>, String> {
     let mut pairs = BTreeMap::new();
     loop {
@@ -197,21 +330,33 @@ fn prompt_pairs(
         } else {
             prompt_value("Value", None, true)?.ok_or_else(|| format!("missing {kind} value"))?
         };
-        pairs.insert(name, PromptedValue { value, secret });
+        let prefix = if secret
+            && header
+            && name.eq_ignore_ascii_case("authorization")
+            && confirm("Prefix the stored reference with `Bearer `? [y/N]: ")?
+        {
+            Some(String::from("Bearer "))
+        } else {
+            None
+        };
+        pairs.insert(name, PromptedValue { value, secret, prefix });
     }
 }
 
-fn remove_server(
-    scope: ConfigScope,
-    path: &std::path::Path,
-    configured: &[(String, String)],
-) -> Result<(), String> {
+fn remove_server(scope: ConfigScope, configured: &[McpConfigEntry]) -> Result<(), String> {
     if configured.is_empty() {
         eprintln!("No MCP servers configured in this scope.");
         return Ok(());
     }
-    for (index, (id, transport)) in configured.iter().enumerate() {
-        println!("  {}) {} ({transport})", index + 1, id);
+    for (index, entry) in configured.iter().enumerate() {
+        println!(
+            "  {}) {} ({}) [{}] {}",
+            index + 1,
+            entry.id,
+            entry.transport,
+            entry.format.label(),
+            entry.source.display()
+        );
     }
     let selected = loop {
         let value = prompt_line(&format!("Select server [1-{}]: ", configured.len()))?;
@@ -225,17 +370,46 @@ fn remove_server(
         }
         eprintln!("Enter a number from 1 through {}.", configured.len());
     };
-    let id = &configured[selected].0;
-    if !confirm(&format!("Remove mcp server `{id}` from {}? [y/N]: ", path.display()))? {
+    let entry = &configured[selected];
+    let id = &entry.id;
+    if entry.format == McpConfigFormat::StandardJson {
+        println!(
+            "mcp server `{id}` is defined in {} (standard MCP JSON import).",
+            entry.source.display()
+        );
+        println!(
+            "ee never rewrites standard MCP JSON; edit that file, or add a higher-priority \
+             `[mcp.servers.{id}]` entry with `enabled = false`."
+        );
+        return Ok(());
+    }
+    if !confirm(&format!("Remove mcp server `{id}` from {}? [y/N]: ", entry.source.display()))? {
         return Ok(());
     }
     let removed = config::remove_mcp_server(scope, id)?;
     println!("Removed mcp server `{id}` from {}.", removed.display());
+    if let Some(remaining) = config::list_mcp_servers(scope)?.iter().find(|entry| entry.id == *id) {
+        println!(
+            "Note: mcp server `{id}` is still defined in {} ({}); it becomes effective.",
+            remaining.source.display(),
+            remaining.format.label()
+        );
+    }
     if scope == ConfigScope::Local
-        && config::list_mcp_servers(ConfigScope::Global)?.iter().any(|(other, _)| other == id)
+        && let Some(global) =
+            config::list_mcp_servers(ConfigScope::Global)?.into_iter().find(|entry| entry.id == *id)
     {
-        let user_path = config::remove_mcp_server(ConfigScope::Global, id)?;
-        println!("Removed user-layer mcp entries for `{id}` from {}.", user_path.display());
+        if global.format == McpConfigFormat::Toml {
+            let user_path = config::remove_mcp_server(ConfigScope::Global, id)?;
+            println!("Removed user-layer mcp entries for `{id}` from {}.", user_path.display());
+        } else {
+            println!(
+                "Note: a user-layer entry for `{id}` remains in {} ({}) and cannot be removed by \
+                 this wizard.",
+                global.source.display(),
+                global.format.label()
+            );
+        }
     }
     report_orphaned_secrets(id);
     Ok(())
@@ -248,7 +422,7 @@ fn remove_server(
 fn report_orphaned_secrets(server_id: &str) {
     let still_configured = [ConfigScope::Local, ConfigScope::Global].iter().any(|scope| {
         config::list_mcp_servers(*scope)
-            .map(|servers| servers.iter().any(|(id, _)| id == server_id))
+            .map(|servers| servers.iter().any(|entry| entry.id == server_id))
             // On a config read error stay quiet instead of claiming orphaned.
             .unwrap_or(true)
     });
@@ -288,6 +462,19 @@ fn orphaned_secret_names(store: &SecretStore, server_id: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::secrets::test_support::{StoredKeychain, test_binding};
+
+    #[test]
+    fn argument_splitting_honors_quotes_and_escapes() {
+        assert_eq!(
+            split_args(r#"npx -y "@scope/pkg with space" 'single quoted' plain"#).unwrap(),
+            ["npx", "-y", "@scope/pkg with space", "single quoted", "plain"]
+        );
+        assert_eq!(split_args(r#"one\ two three"#).unwrap(), ["one two", "three"]);
+        assert_eq!(split_args("\"\"").unwrap(), [String::new()]);
+        assert_eq!(split_args("   ").unwrap(), Vec::<String>::new());
+        assert!(split_args("\"unterminated").is_err());
+        assert!(split_args("dangling\\").is_err());
+    }
 
     #[test]
     fn prompted_env_names_use_env_rule_and_headers_use_token_rule() {

@@ -179,7 +179,7 @@ impl RemoteHost {
         }
         let thread = self
             .manager()
-            .new_session(&agent_id, roots, Vec::new(), None)
+            .new_session(&agent_id, roots, self.config().mcp_servers_for(&agent_id), None)
             .await
             .map_err(RemoteError::from)?;
         if let Some(mode) = params.mode {
@@ -212,7 +212,7 @@ impl RemoteHost {
                 SessionId::new(params.session_id),
                 cwd.clone(),
                 additional,
-                Vec::new(),
+                self.config().mcp_servers_for(&agent_id),
                 None,
             )
             .await

@@ -305,6 +305,7 @@ mod tests {
             env,
             cwd: None,
             protocol: crate::config::AgentProtocol::V1,
+            mcp_servers: None,
         }
     }
 

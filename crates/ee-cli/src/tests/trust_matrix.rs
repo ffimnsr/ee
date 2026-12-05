@@ -755,10 +755,15 @@ mod e2e {
         wait_until(&mut proxy_app, "stdio proxy terminal spawned", |app| {
             app.agents.terminals.tracked_count() == 1 && app.agents.approvals.is_empty()
         });
+        let proxy_session = proxy_app
+            .agents
+            .terminals
+            .single_owner_session_for_test()
+            .expect("proxy terminal owner");
         assert_eq!(
             proxy_app.agents.usage_ledger.used(
                 ledger_workspace(&proxy_state, proxy_temp.path()),
-                "proxy",
+                &proxy_session,
                 "cmd_transport"
             ),
             1,
@@ -781,6 +786,11 @@ mod e2e {
         wait_until(&mut native_app, "ACP-native terminal spawned", |app| {
             app.agents.terminals.tracked_count() == 1 && app.agents.approvals.is_empty()
         });
+        let native_session = native_app
+            .agents
+            .terminals
+            .single_owner_session_for_test()
+            .expect("ACP-native terminal owner");
         let reply = fake_response(&fake.agent(), 202);
         assert_eq!(
             reply["result"]["isError"],
@@ -790,7 +800,7 @@ mod e2e {
         assert_eq!(
             native_app.agents.usage_ledger.used(
                 ledger_workspace(&acp_state, acp_temp.path()),
-                "proxy",
+                &native_session,
                 "cmd_transport"
             ),
             1,

@@ -101,7 +101,7 @@ fn validate_config_file_rejects_empty_server_ids() {
     assert!(error.contains("mcp server id must not be empty"));
 }
 #[test]
-fn validate_config_file_rejects_duplicate_effective_server_ids() {
+fn validate_config_file_allows_matching_agent_and_mcp_server_ids() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join(".ee.toml");
     std::fs::write(
@@ -110,10 +110,7 @@ fn validate_config_file_rejects_duplicate_effective_server_ids() {
         )
         .unwrap();
 
-    let error = validate_config_file(&path).unwrap_err();
-
-    assert!(error.contains("Config validation error"));
-    assert!(error.contains("duplicate effective server id `dup`"));
+    validate_config_file(&path).expect("independent namespaces allow the same id");
 }
 #[test]
 fn config_schema_includes_agents_and_mcp_fields() {
@@ -150,11 +147,19 @@ fn config_schema_includes_agents_and_mcp_fields() {
     assert!(mcp.get("proxy").is_some());
     let proxy = defs.get("McpProxyToml").unwrap().get("properties").unwrap();
     assert!(proxy.get("enabled").is_some());
+    let mcp_server = defs.get("McpServerToml").unwrap().get("properties").unwrap();
+    assert!(mcp_server.get("enabled").is_some());
 
     // Agent `env` documentation exposes the `secret://<name>` reference
     // syntax and its workspace trust resolution boundary without changing
     // the config shape.
     let agent_server = defs.get("AgentServerToml").unwrap();
+    assert!(
+        agent_server
+            .get("properties")
+            .is_some_and(|properties| properties.get("mcp_servers").is_some()),
+        "per-agent MCP allowlist is schema-visible"
+    );
     let env_schema =
         agent_server.get("properties").and_then(|p| p.get("env")).expect("env property");
     let description = env_schema.get("description").and_then(Value::as_str).expect("description");
@@ -439,6 +444,7 @@ fn mcp_setup_writes_references_into_workspace_config() {
     std::fs::create_dir_all(env.config_dir.as_ref().unwrap().join("ee")).unwrap();
     let server = McpServerToml {
         transport: McpTransportToml::Stdio,
+        enabled: None,
         command: Some(String::from("npx")),
         args: Some(vec![String::from("-y"), String::from("@modelcontextprotocol/server-github")]),
         env: BTreeMap::from([(
@@ -479,4 +485,160 @@ fn mcp_setup_writes_references_into_workspace_config() {
 
     remove_mcp_server_with_env(ConfigScope::Local, "github", &env).expect("remove local");
     assert!(list_mcp_servers_with_env(ConfigScope::Local, &env).expect("list").is_empty());
+}
+
+#[test]
+fn mcp_enabled_false_disables_a_lower_layer_and_true_reenables_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    let project = env.cwd.join("project");
+    let folder = project.join("folder");
+    let file = folder.join("main.rs");
+    std::fs::create_dir_all(&folder).unwrap();
+    write_config_layer(
+        &env,
+        ConfigLayerKind::UserXdg,
+        "[mcp.servers.srv]\ntransport = \"stdio\"\ncommand = \"user-server\"\n",
+    );
+    std::fs::write(
+        project.join(".ee.toml"),
+        "[mcp.servers.srv]\ntransport = \"stdio\"\nenabled = false\n",
+    )
+    .unwrap();
+
+    let disabled = load_config_with_env(Some(&file), &env);
+    assert!(
+        !disabled.mcp.servers.contains_key("srv"),
+        "a workspace layer disables the user-layer definition"
+    );
+
+    std::fs::write(
+        folder.join(".ee.toml"),
+        "[mcp.servers.srv]\ntransport = \"stdio\"\ncommand = \"inner-server\"\nenabled = true\n",
+    )
+    .unwrap();
+    let enabled = load_config_with_env(Some(&file), &env);
+    assert!(
+        matches!(
+            enabled.mcp.servers.get("srv"),
+            Some(McpServerSettings::Stdio { command, .. }) if command == "inner-server"
+        ),
+        "a still higher layer re-enables the server"
+    );
+}
+
+#[test]
+fn standard_json_disabled_entry_stays_inert_and_is_listed_as_disabled() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    std::fs::create_dir_all(&env.cwd).unwrap();
+    let path = env.cwd.join(".agents").join("mcp.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{ "mcpServers": { "off": { "command": "server", "disabled": true } } }"#,
+    )
+    .unwrap();
+
+    let settings = load_config_with_env(None, &env);
+    assert!(!settings.mcp.servers.contains_key("off"));
+
+    let entries = list_mcp_servers_with_env(ConfigScope::Local, &env).expect("list");
+    let entry = entries.iter().find(|entry| entry.id == "off").expect("disabled entry listed");
+    assert!(!entry.enabled);
+    assert_eq!(entry.format, McpConfigFormat::StandardJson);
+    assert_eq!(entry.source, path);
+}
+
+#[test]
+fn list_mcp_servers_reads_standard_json_and_prefers_toml_within_a_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    std::fs::create_dir_all(&env.cwd).unwrap();
+    let json_path = env.cwd.join(".mcp.json");
+    std::fs::write(
+        &json_path,
+        r#"{ "mcpServers": { "json-only": { "command": "json-server" }, "shared": { "command": "json-shared" } } }"#,
+    )
+    .unwrap();
+    write_config_layer(
+        &env,
+        ConfigLayerKind::Ancestor,
+        "[mcp.servers.shared]\ntransport = \"stdio\"\ncommand = \"toml-shared\"\n",
+    );
+
+    let entries = list_mcp_servers_with_env(ConfigScope::Local, &env).expect("list");
+    let json_only = entries.iter().find(|entry| entry.id == "json-only").expect("json entry");
+    assert_eq!(json_only.format, McpConfigFormat::StandardJson);
+    let shared = entries.iter().find(|entry| entry.id == "shared").expect("shared entry");
+    assert_eq!(shared.format, McpConfigFormat::Toml, "TOML wins on a duplicate id");
+    assert!(shared.source.ends_with(".ee.toml"));
+}
+
+#[test]
+fn config_validation_rejects_malformed_env_templates() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(".ee.toml");
+    std::fs::write(
+        &path,
+        "[mcp.servers.srv]\ntransport = \"stdio\"\ncommand = \"server\"\nenv = { TOKEN = \"${BAD-NAME}\" }\n",
+    )
+    .unwrap();
+
+    let error = validate_config_file(&path).unwrap_err();
+    assert!(error.contains("invalid template"), "{error}");
+    assert!(error.contains("BAD-NAME"), "{error}");
+
+    std::fs::write(
+        &path,
+        "[mcp.servers.srv]\ntransport = \"streamable_http\"\nurl = \"https://example.test/mcp\"\nheaders = { Authorization = \"Bearer ${TOKEN} secret://mcp-token\" }\n",
+    )
+    .unwrap();
+    let error = validate_config_file(&path).unwrap_err();
+    assert!(error.contains("must not mix"), "{error}");
+}
+
+#[test]
+fn agent_mcp_allowlist_is_validated_and_serialized() {
+    let server = AgentServerToml {
+        command: Some(String::from("agent-bin")),
+        mcp_servers: Some(vec![String::from("atlas"), String::from("remote")]),
+        ..Default::default()
+    };
+    let merged =
+        merge_agent_server("gh", &server, None, ConfigLayerKind::UserXdg).expect("valid allowlist");
+    assert_eq!(
+        merged.mcp_servers.as_ref().map(|servers| servers.len()),
+        Some(2),
+        "allowlist preserved"
+    );
+    let mut settings = AgentsSettings::default();
+    settings.servers.insert(String::from("gh"), merged);
+    let serialized = agents_settings_to_toml(&settings).expect("serialize");
+    assert_eq!(
+        serialized.servers["gh"].mcp_servers.as_ref().map(Vec::len),
+        Some(2),
+        "allowlist is written to config"
+    );
+
+    let duplicate = AgentServerToml {
+        command: Some(String::from("agent-bin")),
+        mcp_servers: Some(vec![String::from("atlas"), String::from("atlas")]),
+        ..Default::default()
+    };
+    assert!(merge_agent_server("gh", &duplicate, None, ConfigLayerKind::UserXdg).is_err());
+
+    let invalid = AgentServerToml {
+        command: Some(String::from("agent-bin")),
+        mcp_servers: Some(vec![String::from("bad id")]),
+        ..Default::default()
+    };
+    assert!(merge_agent_server("gh", &invalid, None, ConfigLayerKind::UserXdg).is_err());
+}
+
+#[test]
+fn matching_agent_and_mcp_ids_stay_independent() {
+    let toml = "[agents.servers.same]\ncommand = \"agent\"\n\n[mcp.servers.same]\ntransport = \"stdio\"\ncommand = \"mcp-server\"\n";
+    let raw: EeToml = toml::from_str(toml).unwrap();
+    validate_agents_mcp_config(&raw).expect("namespaces are independent");
 }

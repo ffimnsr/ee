@@ -12,7 +12,7 @@ async fn load_session_requires_advertised_capability() {
     connection.wait_ready().await.expect("ready");
 
     let error = connection
-        .load_session(SessionId::new("old"), PathBuf::from("/work"), Vec::new(), Vec::new())
+        .load_session(SessionId::new("old"), PathBuf::from("/work"), Vec::new(), Vec::new(), None)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -64,6 +64,7 @@ async fn load_session_routes_with_absolute_cwd_mcp_servers_and_optional_addition
                 "tools",
                 "agent-proxy",
             ))],
+            None,
         )
         .await
         .expect("load_session");
@@ -81,6 +82,70 @@ async fn load_session_routes_with_absolute_cwd_mcp_servers_and_optional_addition
         1,
         "streamed updates before load response must apply"
     );
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
+async fn load_session_attaches_the_ee_proxy_like_new_and_resume() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "loadSession": true,
+                "mcpCapabilities": { "acp": true }
+            }
+        }))
+        .wait_for("session/load")
+        .respond(json!({}));
+    let (fake, host) = spawn_host(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+
+    let thread = connection
+        .load_session(SessionId::new("old"), PathBuf::from("/work"), Vec::new(), Vec::new(), None)
+        .await
+        .expect("load_session");
+    assert_eq!(thread.proxy_mode(), ee_agent_host::EeProxyMode::AcpNative);
+    let request = &fake.requests_by_method("session/load")[0];
+    assert_eq!(request["params"]["mcpServers"][0]["name"], json!("ee"));
+    assert_eq!(request["params"]["mcpServers"][0]["type"], json!("acp"));
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
+async fn load_session_attaches_the_stdio_ee_proxy_fallback() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": { "loadSession": true }
+        }))
+        .wait_for("session/load")
+        .respond(json!({}));
+    let (fake, host) = spawn_host(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+
+    let thread = connection
+        .load_session(
+            SessionId::new("old"),
+            PathBuf::from("/work"),
+            Vec::new(),
+            Vec::new(),
+            Some(
+                ee_agent_protocol::McpServerStdio::new("ee", "/usr/bin/ee")
+                    .args(vec!["--mcp-proxy".into()]),
+            ),
+        )
+        .await
+        .expect("load_session");
+    assert_eq!(thread.proxy_mode(), ee_agent_host::EeProxyMode::StdioFallback);
+    let request = &fake.requests_by_method("session/load")[0];
+    assert_eq!(request["params"]["mcpServers"][0]["name"], json!("ee"));
+    assert_eq!(request["params"]["mcpServers"][0]["command"], json!("/usr/bin/ee"));
 
     host.close().await;
     fake.join(TEST_TIMEOUT).await;
@@ -105,6 +170,7 @@ async fn load_session_omits_additional_directories_when_unadvertised() {
             PathBuf::from("/work"),
             vec![PathBuf::from("/extra")],
             Vec::new(),
+            None,
         )
         .await
         .expect("load_session");
@@ -128,7 +194,13 @@ async fn load_session_rejects_relative_or_missing_roots() {
     let connection = ready_connection(&fake, &host).await;
 
     let error = connection
-        .load_session(SessionId::new("old"), PathBuf::from("relative"), Vec::new(), Vec::new())
+        .load_session(
+            SessionId::new("old"),
+            PathBuf::from("relative"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
         .await
         .unwrap_err();
     assert!(matches!(error, AgentError::InvalidParams(_)));
@@ -139,6 +211,7 @@ async fn load_session_rejects_relative_or_missing_roots() {
             PathBuf::from("/work"),
             vec![PathBuf::from("relative")],
             Vec::new(),
+            None,
         )
         .await
         .unwrap_err();

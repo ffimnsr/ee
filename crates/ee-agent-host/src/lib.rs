@@ -114,8 +114,11 @@ pub use workspace_verified_facts::{
 /// ACP version label the host speaks.
 pub const ACP_VERSION: &str = ee_agent_protocol::SUPPORTED_ACP_VERSION;
 
-/// MCP protocol version the host speaks.
+/// MCP protocol version the host speaks (newest standard revision).
 pub const MCP_PROTOCOL_VERSION: &str = ee_mcp::MCP_PROTOCOL_VERSION;
+
+/// Standard MCP revision range the host negotiates.
+pub const MCP_PROTOCOL_VERSION_RANGE: &str = ee_mcp::MCP_PROTOCOL_VERSION_RANGE;
 
 /// Returns `(ACP version, MCP protocol version)` supported by this host build.
 pub fn supported_protocol_versions() -> (&'static str, &'static str) {

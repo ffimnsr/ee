@@ -466,6 +466,7 @@ fn validate_agent_server_rejects_malformed_secret_reference_with_field_path() {
         )]),
         cwd: None,
         protocol: None,
+        mcp_servers: None,
     };
     let err = validate_agent_server("gh", &server).expect_err("rejected");
     assert!(err.contains("agents.servers.gh.env.OPENROUTER_API_KEY"), "field path: {err}");
@@ -484,6 +485,7 @@ fn agent_env_embedded_secret_reference_is_rejected_in_every_layer() {
             env: BTreeMap::from([(String::from("ENDPOINT"), String::from(raw))]),
             cwd: None,
             protocol: None,
+            mcp_servers: None,
         };
         let err = validate_agent_server("gh", &server).expect_err("embedded token rejected");
         assert!(err.contains("agents.servers.gh.env.ENDPOINT"), "field path: {err}");
@@ -509,6 +511,7 @@ fn agent_env_literals_without_the_prefix_stay_literal() {
         ]),
         cwd: None,
         protocol: None,
+        mcp_servers: None,
     };
     let resolved =
         merge_agent_server("gh", &server, None, ConfigLayerKind::Ancestor).expect("literals");

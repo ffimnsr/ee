@@ -95,6 +95,15 @@ pub struct RemoteHostConfig {
     pub protocols: BTreeMap<String, ee_agent_host::ProtocolPreference>,
     /// Whether the ee MCP proxy is armed on agent connections.
     pub ee_proxy_enabled: bool,
+    /// External MCP servers forwarded to every new/resumed session.
+    ///
+    /// Resolved env/header values stay inside this host when the agent
+    /// supports ACP-native MCP-over-ACP; otherwise they are forwarded as the
+    /// standard `mcpServers` wire shape.
+    pub mcp_servers: Vec<ee_agent_protocol::McpServer>,
+    /// Per-agent MCP server allowlists. A missing agent entry forwards every
+    /// configured server; an explicit empty list forwards none.
+    pub mcp_server_allowlists: BTreeMap<String, Vec<String>>,
     /// Resolved workspace-memory settings.
     pub workspace_memory: WorkspaceMemoryHostConfig,
     /// Declarative permission rules evaluated before any approval round-trip.
@@ -137,12 +146,40 @@ pub struct RemoteHostConfig {
     pub fake_transports: BTreeMap<String, Arc<dyn ee_agent_host::FakeTransportFactory>>,
 }
 
+impl RemoteHostConfig {
+    /// External MCP servers forwarded to one agent, honoring the configured
+    /// per-agent allowlist. A missing allowlist forwards every server.
+    #[must_use]
+    pub fn mcp_servers_for(&self, agent_id: &str) -> Vec<ee_agent_protocol::McpServer> {
+        let Some(allowed) = self.mcp_server_allowlists.get(agent_id) else {
+            return self.mcp_servers.clone();
+        };
+        self.mcp_servers
+            .iter()
+            .filter(|server| allowed.iter().any(|id| id == mcp_server_name(server)))
+            .cloned()
+            .collect()
+    }
+}
+
+fn mcp_server_name(server: &ee_agent_protocol::McpServer) -> &str {
+    match server {
+        ee_agent_protocol::McpServer::Stdio(server) => &server.name,
+        ee_agent_protocol::McpServer::Http(server) => &server.name,
+        ee_agent_protocol::McpServer::Sse(server) => &server.name,
+        ee_agent_protocol::McpServer::Acp(server) => &server.name,
+        _ => "",
+    }
+}
+
 impl Default for RemoteHostConfig {
     fn default() -> Self {
         Self {
             agents: BTreeMap::new(),
             protocols: BTreeMap::new(),
             ee_proxy_enabled: true,
+            mcp_servers: Vec::new(),
+            mcp_server_allowlists: BTreeMap::new(),
             workspace_memory: WorkspaceMemoryHostConfig::default(),
             permission_rules: Arc::new(PermissionRules::new(PermissionRuleset::empty())),
             acp_permission_decider: None,
@@ -308,5 +345,30 @@ mod tests {
         let error = RemoteHostConfig::default().validate().expect_err("no agents");
         assert_eq!(error.code(), crate::error::RemoteErrorCode::InvalidParams);
         assert!(error.message().contains("[agents.servers"));
+    }
+
+    #[test]
+    fn per_agent_allowlist_filters_forwarded_mcp_servers() {
+        let server = |name: &str| {
+            ee_agent_protocol::McpServer::Stdio(ee_agent_protocol::McpServerStdio::new(
+                name,
+                PathBuf::from("/bin/true"),
+            ))
+        };
+        let config = RemoteHostConfig {
+            mcp_servers: vec![server("atlas"), server("remote")],
+            mcp_server_allowlists: BTreeMap::from([(
+                String::from("restricted"),
+                vec![String::from("atlas")],
+            )]),
+            ..RemoteHostConfig::default()
+        };
+
+        assert_eq!(config.mcp_servers_for("unrestricted").len(), 2);
+        let forwarded = config.mcp_servers_for("restricted");
+        assert_eq!(forwarded.len(), 1);
+        assert!(
+            matches!(&forwarded[0], ee_agent_protocol::McpServer::Stdio(stdio) if stdio.name == "atlas")
+        );
     }
 }

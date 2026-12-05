@@ -114,6 +114,21 @@ fn canonical_json(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
+#[test]
+fn proxy_accepts_every_standard_mcp_revision() {
+    let proxy = EeMcpProxy::new(Arc::new(DenyWriteBackend));
+    let supported = <EeMcpProxy as rmcp::ServerHandler>::supported_protocol_versions(&proxy);
+    for version in [
+        ProtocolVersion::V_2024_11_05,
+        ProtocolVersion::V_2025_03_26,
+        ProtocolVersion::V_2025_06_18,
+        ProtocolVersion::V_2025_11_25,
+        ProtocolVersion::V_2026_07_28,
+    ] {
+        assert!(supported.contains(&version), "proxy must accept {version}: {supported:?}");
+    }
+}
+
 fn assert_schema_example_is_valid(schema: &serde_json::Value, example: &serde_json::Value) {
     let example = example.as_object().expect("example is an object");
     for name in schema

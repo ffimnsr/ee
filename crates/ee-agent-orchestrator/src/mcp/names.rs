@@ -79,10 +79,11 @@ pub(crate) fn resolve_tool_name(server_name: &str, tool_name: &str) -> Option<Re
 /// Fail-closed display-name allocation across all MCP servers of a session.
 ///
 /// The first tool claiming a display name keeps it; later duplicates are
-/// rejected with a diagnostic and never advertised to the model.
+/// rejected with a diagnostic naming both original tools and never advertised
+/// to the model.
 #[derive(Debug, Default)]
 pub(crate) struct DisplayNameAllocator {
-    taken: HashMap<String, ()>,
+    taken: HashMap<String, (String, String)>,
 }
 
 impl DisplayNameAllocator {
@@ -92,18 +93,30 @@ impl DisplayNameAllocator {
         Self::default()
     }
 
-    /// Reserves `display_name`; fails closed on a duplicate.
+    /// Reserves `display_name`; fails closed on a duplicate and names both
+    /// colliding server/tool pairs.
     ///
     /// # Errors
     ///
     /// Returns a diagnostic when the name was already claimed.
-    pub(crate) fn try_reserve(&mut self, display_name: &str) -> Result<(), String> {
-        if self.taken.insert(display_name.to_string(), ()).is_some() {
-            return Err(format!(
-                "MCP tool name collision after sanitization: {display_name} is already advertised"
-            ));
+    pub(crate) fn try_reserve(
+        &mut self,
+        display_name: &str,
+        server_id: &str,
+        original_name: &str,
+    ) -> Result<(), String> {
+        match self.taken.entry(display_name.to_string()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert((server_id.to_string(), original_name.to_string()));
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                let (existing_server, existing_tool) = slot.get();
+                Err(format!(
+                    "MCP tool name collision after sanitization: {existing_server}/{existing_tool} and {server_id}/{original_name} both map to {display_name}; rename one tool or server"
+                ))
+            }
         }
-        Ok(())
     }
 }
 
@@ -176,9 +189,11 @@ mod tests {
     #[test]
     fn allocator_rejects_duplicates_fail_closed() {
         let mut allocator = DisplayNameAllocator::new();
-        assert!(allocator.try_reserve("mcp_a_tool").is_ok());
-        let error = allocator.try_reserve("mcp_a_tool").expect_err("duplicate rejected");
+        assert!(allocator.try_reserve("mcp_a_tool", "a", "tool").is_ok());
+        let error =
+            allocator.try_reserve("mcp_a_tool", "b", "tool").expect_err("duplicate rejected");
         assert!(error.contains("collision"), "{error}");
-        assert!(allocator.try_reserve("mcp_a_other").is_ok());
+        assert!(error.contains("a/tool"), "{error}");
+        assert!(error.contains("b/tool"), "{error}");
     }
 }

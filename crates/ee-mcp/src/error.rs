@@ -11,9 +11,10 @@ use rmcp::service::{ClientInitializeError, ServiceError};
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum McpError {
-    /// The server did not offer `2026-07-28` during `server/discover`.
+    /// The server offered no standard MCP revision ee accepts during
+    /// `server/discover` or the legacy `initialize` handshake.
     #[error(
-        "unsupported MCP protocol version; server supports {server_supported:?}, ee requires {MCP_PROTOCOL_VERSION}"
+        "unsupported MCP protocol version; server supports {server_supported:?}, ee supports {MCP_PROTOCOL_VERSIONS:?}"
     )]
     UnsupportedProtocolVersion {
         /// Versions the server advertised.
@@ -60,7 +61,7 @@ pub enum McpError {
 }
 
 impl McpError {
-    /// The server rejected the `2026-07-28` handshake.
+    /// The server rejected every standard MCP revision ee accepts.
     pub fn is_unsupported_version(&self) -> bool {
         matches!(self, McpError::UnsupportedProtocolVersion { .. })
     }
@@ -76,6 +77,11 @@ impl From<ClientInitializeError> for McpError {
                 server_supported: server_supported.iter().map(ToString::to_string).collect(),
             }
             .into_protocol_note(client_supported),
+            ClientInitializeError::LegacyFallbackFailed { discover, fallback } => {
+                McpError::Protocol(format!(
+                    "discover handshake failed: {discover}; legacy initialize fallback failed: {fallback}"
+                ))
+            }
             other => McpError::Protocol(other.to_string()),
         }
     }
@@ -108,9 +114,9 @@ impl From<std::io::Error> for McpError {
     }
 }
 
-/// Protocol version constant used in error messages (kept in sync with
-/// `crate::MCP_PROTOCOL_VERSION`).
-const MCP_PROTOCOL_VERSION: &str = crate::MCP_PROTOCOL_VERSION;
+/// Protocol version range used in error messages (kept in sync with
+/// `crate::MCP_PROTOCOL_VERSIONS`).
+const MCP_PROTOCOL_VERSIONS: &[&str] = crate::MCP_PROTOCOL_VERSIONS;
 
 #[cfg(test)]
 mod tests {
@@ -123,6 +129,7 @@ mod tests {
         };
         assert!(error.is_unsupported_version());
         assert!(error.to_string().contains("2025-11-25"));
+        assert!(error.to_string().contains("2024-11-05"));
         assert!(error.to_string().contains("2026-07-28"));
     }
 

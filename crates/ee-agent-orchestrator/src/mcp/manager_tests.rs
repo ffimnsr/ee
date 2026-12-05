@@ -146,6 +146,25 @@ fn policy_filters_all_detects_full_policy_denial() {
 }
 
 #[test]
+fn stdio_discovery_failure_appends_redacted_stderr_tail() {
+    let stdio = McpServerStdio::new("srv", PathBuf::from("/bin/server"))
+        .env(vec![ee_agent_protocol::EnvVariable::new("API_TOKEN", "sekrit-value")]);
+    let diagnostics = Arc::new(StdMutex::new(ee_mcp::transport::BoundedDiagnostics::new(4_096)));
+    diagnostics.lock().expect("diagnostics poisoned").push(b"fatal: bad config sekrit-value\n");
+
+    let error = with_stdio_stderr(
+        McpDiscoveryError::Protocol("handshake failed".into()),
+        &diagnostics,
+        &stdio,
+    );
+    let text = error.to_string();
+    assert!(text.contains("handshake failed"), "{text}");
+    assert!(text.contains("stderr:"), "{text}");
+    assert!(text.contains("fatal: bad config"), "{text}");
+    assert!(!text.contains("sekrit-value"), "env value leaked: {text}");
+}
+
+#[test]
 fn stdio_cwd_comes_from_meta_extension() {
     let mut stdio = McpServerStdio::new("srv", PathBuf::from("/bin/server"));
     stdio.meta = Some(
@@ -169,7 +188,7 @@ async fn unknown_tool_call_fails_closed_without_transport() {
 async fn cancelled_turn_aborts_discovery_with_diagnostic() {
     let (cancel_tx, cancel) = watch::channel(true);
     let _ = cancel_tx;
-    let mut manager = McpSessionManager::new(
+    let manager = McpSessionManager::new(
         vec![acp_descriptor()],
         test_bridge(),
         cancel,

@@ -143,7 +143,12 @@ fn request(automatic: bool) -> ExternalCritiqueRequest {
 }
 
 fn config(trust: ExternalCriticTrust) -> ExternalCriticConfig {
-    ExternalCriticConfig { agent_id: "critic".into(), trust, require_independent_agent: true }
+    ExternalCriticConfig {
+        agent_id: "critic".into(),
+        trust,
+        require_independent_agent: true,
+        mcp_servers: Vec::new(),
+    }
 }
 
 #[tokio::test]

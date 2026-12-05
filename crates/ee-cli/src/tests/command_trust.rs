@@ -743,10 +743,11 @@ mod e2e {
         wait_until(&mut app, "first use spawned", |app| {
             app.agents.terminals.tracked_count() == 1 && app.agents.approvals.is_empty()
         });
+        let owner = app.agents.terminals.single_owner_session_for_test().expect("terminal owner");
         assert_eq!(
             app.agents.usage_ledger.used(
                 ledger_workspace(&state_dir, temp.path()),
-                "proxy",
+                &owner,
                 &rule_id
             ),
             1
@@ -804,23 +805,25 @@ mod e2e {
         });
         let reply = proxy_recv(&mut stream);
         let terminal_id = reply["result"]["value"].as_str().expect("terminal id").to_string();
+        let owner =
+            app.agents.terminals.owner_session_for_test(&terminal_id).expect("terminal owner");
 
         // The trusted path registers through the same session-owned pipeline:
         // the proxy session can query, other sessions cannot.
         let output = crate::app::AgentTerminals::default();
         let _ = output;
         let denied = app.agents.terminals.output(&ee_agent_protocol::TerminalOutputRequest::new(
-            ee_agent_protocol::SessionId::new("s2"),
+            ee_agent_protocol::SessionId::new(format!("{owner}-other")),
             terminal_id.clone(),
         ));
         assert!(denied.is_err(), "other sessions must not observe trusted terminal output");
         let owned = app.agents.terminals.output(&ee_agent_protocol::TerminalOutputRequest::new(
-            ee_agent_protocol::SessionId::new("proxy"),
+            ee_agent_protocol::SessionId::new(owner.clone()),
             terminal_id.clone(),
         ));
         assert!(owned.is_ok(), "owner session observes output through the same pipeline");
         let killed = app.agents.terminals.kill(&ee_agent_protocol::KillTerminalRequest::new(
-            ee_agent_protocol::SessionId::new("proxy"),
+            ee_agent_protocol::SessionId::new(owner),
             ee_agent_protocol::TerminalId::new(terminal_id),
         ));
         assert!(killed.is_ok(), "cancellation works through the trusted path");

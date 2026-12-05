@@ -2,18 +2,21 @@
 //!
 //! The official `rmcp` SDK is the only MCP wire implementation.  ACP-native
 //! servers are adapted by [`super::acp_transport`]; stdio servers spawn a
-//! child process here.  Both paths share the same client handler, lifecycle
-//! (2026-07-28 only), timeout, and cancellation behavior.
+//! child process here.  Both paths share the same client handler, standard
+//! MCP revision negotiation (`2024-11-05` through `2026-07-28`), timeout, and
+//! cancellation behavior.
+
+use std::sync::{Arc, Mutex};
 
 use ee_agent_protocol::McpServerStdio;
-use rmcp::model::{ClientCapabilities, Implementation, InitializeRequestParams, ProtocolVersion};
+use rmcp::model::{ClientCapabilities, Implementation, InitializeRequestParams};
 use rmcp::service::{ClientLifecycleMode, RoleClient, RunningService};
 use rmcp::{ClientHandler, ClientServiceExt};
 use serde_json::Value;
 use tokio::sync::watch;
 
-/// Minimal rmcp client handler: pins the ee identity and the 2026-07-28
-/// protocol version; every other handler behavior stays at rmcp's fail-closed
+/// Minimal rmcp client handler: pins the ee identity and the legacy fallback
+/// revision; every other handler behavior stays at rmcp's fail-closed
 /// defaults (sampling and elicitation requests are rejected).
 ///
 /// `ee-mcp`'s `EeClientHandler` is deliberately not reused here: it is bound
@@ -28,11 +31,12 @@ impl ClientHandler for OrchestratorClientHandler {
             ClientCapabilities::default(),
             Implementation::new("ee-agent-orchestrator", env!("CARGO_PKG_VERSION")),
         )
-        .with_protocol_version(ProtocolVersion::V_2026_07_28)
+        .with_protocol_version(ee_mcp::legacy_fallback_protocol_version())
     }
 }
 
-/// Serves the rmcp client lifecycle (Discover, 2026-07-28 only).
+/// Serves the rmcp client lifecycle: modern discover with a legacy
+/// `initialize` fallback for standard MCP servers.
 pub(super) async fn serve_client<T, E, A>(
     transport: T,
 ) -> Result<
@@ -46,19 +50,27 @@ where
     OrchestratorClientHandler
         .serve_with_lifecycle(
             transport,
-            ClientLifecycleMode::Discover {
-                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            ClientLifecycleMode::Auto {
+                preferred_versions: ee_mcp::preferred_protocol_versions(),
+                legacy_version: Some(ee_mcp::legacy_fallback_protocol_version()),
             },
         )
         .await
         .map_err(Box::new)
 }
 
-/// Spawns the stdio MCP server child process (rmcp child-process transport).
+/// Spawns the stdio MCP server child process (rmcp child-process transport)
+/// plus its bounded stderr diagnostics handle.
 pub(super) fn spawn_stdio(
     stdio: &McpServerStdio,
     name: &str,
-) -> Result<rmcp::transport::child_process::TokioChildProcess, String> {
+) -> Result<
+    (
+        rmcp::transport::child_process::TokioChildProcess,
+        Arc<Mutex<ee_mcp::transport::BoundedDiagnostics>>,
+    ),
+    String,
+> {
     use rmcp::transport::child_process::TokioChildProcess;
     use std::process::Stdio;
 
@@ -70,11 +82,28 @@ pub(super) fn spawn_stdio(
     if let Some(cwd) = stdio_cwd(stdio) {
         command.current_dir(cwd);
     }
-    let (transport, _stderr) = TokioChildProcess::builder(command)
-        .stderr(Stdio::null())
+    let (transport, stderr) = TokioChildProcess::builder(command)
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("cannot spawn mcp server {name:?}: {error}"))?;
-    Ok(transport)
+    let diagnostics = Arc::new(Mutex::new(ee_mcp::transport::BoundedDiagnostics::new(
+        ee_mcp::DEFAULT_STDERR_DIAGNOSTICS_CAP,
+    )));
+    if let Some(stderr) = stderr {
+        let diagnostics = Arc::clone(&diagnostics);
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut stderr = stderr;
+            let mut buffer = [0u8; 4096];
+            loop {
+                match stderr.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => diagnostics.lock().expect("diagnostics poisoned").push(&buffer[..n]),
+                }
+            }
+        });
+    }
+    Ok((transport, diagnostics))
 }
 
 /// The stdio working directory carried in the `_meta.ee.cwd` extension.

@@ -10,6 +10,9 @@
 //!
 //! Later layers override earlier ones for any key that is explicitly set.
 
+mod agent_mcp_allowlist;
+mod agent_references;
+mod agent_servers;
 mod agents;
 mod agents_settings;
 mod constants;
@@ -35,9 +38,10 @@ mod workspace_memory;
 
 #[allow(unused_imports)]
 pub(super) use {
-    agents::*, agents_settings::*, constants::*, discovery::*, editor_settings::*, editorconfig::*,
-    init::*, lsp::*, mcp::*, mcp_json::*, raw::*, rubber_duck::*, runtime_languages::*,
-    secret_value::*, value::*, web_context::*, web_context_merge::*, workspace_memory::*,
+    agent_references::*, agent_servers::*, agents::*, agents_settings::*, constants::*,
+    discovery::*, editor_settings::*, editorconfig::*, init::*, lsp::*, mcp::*, mcp_json::*,
+    raw::*, rubber_duck::*, runtime_languages::*, secret_value::*, value::*, web_context::*,
+    web_context_merge::*, workspace_memory::*,
 };
 
 #[cfg(test)]

@@ -1,10 +1,10 @@
 //! In-process MCP server surface ("ee MCP proxy").
 //!
-//! The proxy exposes ee editor operations as MCP tools over protocol
-//! `2026-07-28` only. Tool execution is delegated to a caller-provided
-//! [`EeProxyBackend`] (the editor host implements it; this crate stays
-//! UI-free). Tools are namespaced under the server id `ee`, so every tool
-//! name literally starts with `ee.`.
+//! The proxy exposes ee editor operations as MCP tools over every standard
+//! protocol revision from `2024-11-05` through `2026-07-28`. Tool execution is
+//! delegated to a caller-provided [`EeProxyBackend`] (the editor host
+//! implements it; this crate stays UI-free). Tools are namespaced under the
+//! server id `ee`, so every tool name literally starts with `ee`.
 //!
 //! Wire handling is entirely rmcp's ([`rmcp::ServerHandler`]); ee-owned code
 //! here is limited to the tool surface, argument validation, and the
@@ -17,15 +17,21 @@ use std::sync::Arc;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult,
-    ErrorCode, ErrorData, Implementation, InitializeRequestParams, InitializeResult, JsonObject,
+    ErrorData, Implementation, InitializeRequestParams, InitializeResult, JsonObject,
     ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, Tool,
     ToolAnnotations,
 };
 use rmcp::service::{MaybeSendFuture, RequestContext, RoleServer};
 use serde_json::json;
 
-/// The single protocol version this server implements.
-const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[ProtocolVersion::V_2026_07_28];
+/// The standard MCP revisions this server accepts, oldest first.
+const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
+    ProtocolVersion::V_2024_11_05,
+    ProtocolVersion::V_2025_03_26,
+    ProtocolVersion::V_2025_06_18,
+    ProtocolVersion::V_2025_11_25,
+    ProtocolVersion::V_2026_07_28,
+];
 
 // Internal module layout:
 // - `backend`: the [`EeProxyBackend`] trait (host contract).
@@ -66,8 +72,9 @@ pub use types::{
 
 /// An in-process MCP server exposing ee editor operations as MCP tools.
 ///
-/// The server speaks MCP `2026-07-28` only. Stable names start with `ee_`.
-/// Tool execution is delegated to the [`EeProxyBackend`] supplied at construction.
+/// The server accepts every standard MCP revision from `2024-11-05` through
+/// `2026-07-28`. Stable names start with `ee_`. Tool execution is delegated to
+/// the [`EeProxyBackend`] supplied at construction.
 pub struct EeMcpProxy {
     backend: Arc<dyn EeProxyBackend>,
     supported_tools: Option<BTreeSet<String>>,
@@ -126,22 +133,18 @@ impl EeMcpProxy {
 }
 
 impl rmcp::ServerHandler for EeMcpProxy {
-    /// Accepts `2026-07-28` only; anything else fails closed.
+    /// Accepts every standard MCP revision from `2024-11-05` through
+    /// `2026-07-28`; unknown versions fail closed or negotiate down through
+    /// rmcp's server handshake.
     fn initialize(
         &self,
         request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<InitializeResult, ErrorData>> + MaybeSendFuture + '_ {
         context.peer.set_peer_info(request.clone());
-        if request.protocol_version != ProtocolVersion::V_2026_07_28 {
-            return std::future::ready(Err(ErrorData::new(
-                ErrorCode::INVALID_PARAMS,
-                format!("unsupported protocol version: {}", request.protocol_version),
-                None,
-            )));
-        }
+        let protocol_version = crate::negotiate_server_protocol_version(&request.protocol_version);
         std::future::ready(Ok(InitializeResult::new(Self::capabilities())
-            .with_protocol_version(ProtocolVersion::V_2026_07_28)
+            .with_protocol_version(protocol_version)
             .with_server_info(Self::server_info())))
     }
 
@@ -149,7 +152,7 @@ impl rmcp::ServerHandler for EeMcpProxy {
         Cow::Borrowed(SUPPORTED_PROTOCOL_VERSIONS)
     }
 
-    /// Advertises `2026-07-28` with the tools capability.
+    /// Advertises every supported revision with the tools capability.
     fn discover(
         &self,
         _context: RequestContext<RoleServer>,

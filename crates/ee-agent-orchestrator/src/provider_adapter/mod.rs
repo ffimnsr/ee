@@ -15,12 +15,12 @@
 //!   session (Phase 12).
 //! - `session/load` restores a previously persisted (serialized) task graph
 //!   and memory store when the adapter still holds them.
-//! - `session/prompt` bridges the session's MCP servers for the turn
-//!   (connect, `tools/list`, registration, dispatch, disconnect — see
-//!   [`crate::mcp`]), then delegates to
-//!   [`OrchestratorRuntime::run_turn`]; the framework's cancellation watch is
-//!   passed through unchanged, so `session/cancel` and `session/close` stop
-//!   the active turn.
+//! - `session/prompt` registers the session's MCP tools from the one
+//!   long-lived [`McpSessionManager`] (connect once, refresh tools per turn,
+//!   keep server state, close on `session/close` — see [`crate::mcp`]), then
+//!   delegates to [`OrchestratorRuntime::run_turn`]; the framework's
+//!   cancellation watch is passed through unchanged, so `session/cancel` and
+//!   `session/close` stop the active turn.
 //! - `session/close` serializes the session's task/memory state (for a later
 //!   `session/load`) and drops the runtime.
 
@@ -36,6 +36,7 @@ mod command_template;
 mod reasoning_config;
 mod session_fork;
 mod session_identity;
+mod session_mcp;
 mod session_transfer_command;
 
 pub use reasoning_config::ReasoningEffortControl;
@@ -65,9 +66,7 @@ use tokio::sync::watch;
 use crate::checkpoint_store::CheckpointStore;
 use crate::config::OrchestratorConfig;
 use crate::final_response::FinalResponse;
-use crate::mcp::{
-    McpBackedTool, McpDiscoveryDiagnostic, McpServerDescriptor, McpSessionManager, McpToolPolicy,
-};
+use crate::mcp::{McpBackedTool, McpDiscoveryDiagnostic, McpServerDescriptor, McpSessionManager};
 #[cfg(test)]
 use crate::memory::MemoryStore;
 use crate::model::{ModelAdapter, ModelMessage, ModelRole};
@@ -105,10 +104,6 @@ pub struct OrchestratorProviderConfig {
     pub orchestrator: OrchestratorConfig,
     /// ACP implementation metadata returned by [`AgentProvider::info`].
     pub implementation: Implementation,
-    /// MCP tool bridging knobs (Phase 12): per-request timeouts and
-    /// side-effect classification overrides for session-advertised MCP
-    /// servers.
-    pub mcp: McpToolPolicy,
     /// Optional root for durable normal-session snapshots. This is separate
     /// from recovery checkpoints, which represent interrupted turns only.
     pub session_state_dir: Option<std::path::PathBuf>,
@@ -152,7 +147,6 @@ impl Default for OrchestratorProviderConfig {
                 env!("CARGO_PKG_VERSION"),
             )
             .title(DEFAULT_IMPLEMENTATION_TITLE),
-            mcp: McpToolPolicy::default(),
             session_state_dir: None,
             session_log_dir: None,
             max_session_state_bytes: crate::config::DEFAULT_MAX_CHECKPOINT_BYTES,
@@ -182,6 +176,11 @@ struct SessionRuntime {
     mode: SessionModeId,
     /// Validated, secret-redacted MCP server descriptors from `session/new`.
     mcp_servers: Vec<McpServerDescriptor>,
+    /// Bumped whenever `mcp_servers` is replaced so the long-lived MCP
+    /// manager is rebuilt only when the session's server set changes.
+    mcp_generation: u64,
+    /// The session's long-lived MCP manager (shared across prompt turns).
+    mcp_state: Arc<tokio::sync::Mutex<Option<session_mcp::SessionMcp>>>,
     /// Memory-bounded conversation log (user prompts + agent text chunks as
     /// the client saw them), persisted on close and replayed by
     /// `session/load` (ACP v1 conversation replay).
@@ -218,9 +217,36 @@ impl SessionRuntime {
             model_label,
             mode,
             mcp_servers,
+            mcp_generation: 0,
+            mcp_state: Arc::new(tokio::sync::Mutex::new(None)),
             conversation: Arc::new(Mutex::new(Vec::new())),
             model_transcript: Arc::new(Mutex::new(Vec::new())),
             remote_instructions: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Replaces the session's MCP server set and invalidates the long-lived
+    /// manager so the next prompt reconnects with the new configuration.
+    pub(super) fn set_mcp_servers(&mut self, mcp_servers: Vec<McpServerDescriptor>) {
+        self.mcp_servers = mcp_servers;
+        self.mcp_generation = self.mcp_generation.wrapping_add(1);
+    }
+
+    /// The current MCP descriptor generation.
+    pub(super) fn mcp_generation(&self) -> u64 {
+        self.mcp_generation
+    }
+
+    /// The session-scoped MCP manager slot.
+    pub(super) fn mcp_state(&self) -> Arc<tokio::sync::Mutex<Option<session_mcp::SessionMcp>>> {
+        Arc::clone(&self.mcp_state)
+    }
+
+    /// Closes the session's long-lived MCP connections, if any.
+    pub(super) async fn shutdown_mcp(&self) {
+        let current = self.mcp_state.lock().await.take();
+        if let Some(current) = current {
+            current.manager.shutdown().await;
         }
     }
 }

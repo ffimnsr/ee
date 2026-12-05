@@ -29,6 +29,8 @@ pub(crate) use std::path::PathBuf;
 pub(crate) use std::sync::Arc;
 pub(crate) use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::mcp_trust::ExternalTrustReport;
+
 /// Which transport delivered a proxy tool call (Phase 3 MCP trust).
 ///
 /// Exact MCP rules match the transport identity, so a grant created through
@@ -196,6 +198,9 @@ pub(crate) struct ProxyInfo {
 
 // ── Pane MCP state ───────────────────────────────────────────────────────────
 
+/// Pending external trust inspect/re-trust reply.
+pub(crate) type ExternalTrustReply = std_mpsc::Receiver<Result<ExternalTrustReport, String>>;
+
 /// All MCP pane state; `Default` is the inert startup state (no manager, no
 /// processes, no servers).
 #[derive(Default)]
@@ -209,6 +214,8 @@ pub(crate) struct McpPaneState {
     pub(crate) pending_tools: BTreeMap<String, std_mpsc::Receiver<Result<Vec<String>, String>>>,
     /// Pending tools browse list (tools kind only).
     pub(crate) pending_browse_tools: Option<std_mpsc::Receiver<Result<Vec<String>, String>>>,
+    /// Pending external trust inspect/re-trust result.
+    pub(crate) pending_trust: Option<(String, bool, ExternalTrustReply)>,
     /// Proxy listener info when proxy mode is active.
     pub(crate) proxy: Option<ProxyInfo>,
     /// How the ee proxy was exposed to the latest session: `acp-native`,
@@ -244,6 +251,7 @@ enum McpHostCommand {
     },
     GetPrompt {
         key: String,
+        arguments: Option<serde_json::Value>,
         reply: std_mpsc::Sender<Result<String, String>>,
     },
     ListResources {
@@ -272,7 +280,7 @@ pub(crate) use crate::mcp_resolver::{raw_server_settings, resolve_mcp_values};
 /// External trust metadata is merged into the same `_meta.ee` object as the
 /// stdio `cwd` extension; the manifest never contains env/header values, URL
 /// credentials, or secrets.
-fn forward_entry(
+pub(crate) fn forward_entry(
     server: &ResolvedMcpServer,
     trust: Option<&crate::policy::McpServerTrust>,
 ) -> McpServer {

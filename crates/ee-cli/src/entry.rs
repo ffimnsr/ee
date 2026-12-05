@@ -159,9 +159,10 @@ pub fn run_cli() -> io::Result<()> {
         })?;
     }
 
-    // Hidden proxy mode: `ee --mcp-proxy` speaks MCP 2026-07-28 over stdio
-    // on behalf of the editor's proxy listener (agents feature).  The socket
-    // path and token arrive through the environment set by the forwarded
+    // Hidden proxy mode: `ee --mcp-proxy` speaks the standard MCP revisions
+    // over stdio on behalf of the editor's proxy listener (agents feature).
+    // The socket path and token arrive through the environment set by the
+    // forwarded
     // `mcpServers` config.
     #[cfg(feature = "agents")]
     if cli.mcp_proxy {

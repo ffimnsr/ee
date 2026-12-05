@@ -899,6 +899,8 @@ mod tests {
                 "resume",
                 "discard",
                 "reconnect",
+                "login",
+                "logout",
                 "next",
                 "prev",
                 "clear",

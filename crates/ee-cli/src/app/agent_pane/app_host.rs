@@ -398,7 +398,7 @@ impl App {
         }
         let roots = self.agents_workspace_roots();
         // Resolve MCP entries (and redaction values) before borrowing the host.
-        let mcp_servers = self.mcp_forward_entries();
+        let mcp_servers = self.mcp_forward_entries(&agent_id);
         let Some(host) = &self.agents.host else {
             return;
         };
