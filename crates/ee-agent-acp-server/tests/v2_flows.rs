@@ -45,6 +45,36 @@ async fn v2_handshake_and_session(handle: &common::Harness) -> String {
     "provider-session-1".to_string()
 }
 
+/// v2 `session/fork` creates a child session from a known parent and
+/// registers it for later requests.
+#[tokio::test(flavor = "current_thread")]
+async fn v2_session_fork_creates_and_registers_child() {
+    let (provider, log) = FakeProvider::new(&["provider-session-1", "provider-session-2"]);
+    let (handle, task) = spawn_server(provider).await;
+    let session_id = v2_handshake_and_session(&handle).await;
+
+    handle.send(request(
+        3,
+        "session/fork",
+        json!({
+            "sessionId": session_id,
+            "cwd": "/work",
+            "additionalDirectories": [],
+            "mcpServers": [],
+        }),
+    ));
+    let result = request_result(handle.next_frame().await);
+    assert_eq!(result["sessionId"], "provider-session-2");
+    assert!(log.calls().iter().any(|call| call.starts_with("fork_session:provider-session-1:")));
+
+    // The forked session is registered and addressable.
+    handle.send(request(4, "session/close", json!({ "sessionId": "provider-session-2" })));
+    let result = request_result(handle.next_frame().await);
+    assert!(result.is_object(), "the forked session closes cleanly");
+
+    handle.shutdown(task).await;
+}
+
 /// The v1 client fs/terminal request surface is removed in v2 (guide): a
 /// provider calling `client.read_text_file` on a v2 connection fails closed
 /// before anything reaches the transport — no `fs/*` request may appear on
@@ -195,6 +225,56 @@ async fn v2_prompt_lifecycle_acknowledges_then_reports_state() {
 
     // The prompt response was the ack; nothing else follows the lifecycle.
     assert!(handle.outbound().is_empty(), "no stray frames: {:?}", handle.outbound());
+
+    handle.shutdown(task).await;
+}
+
+/// A steered v2 prompt is accepted with a user_message echo but must not emit
+/// a second `running` state, and the joined turn emits exactly one idle.
+#[tokio::test(flavor = "current_thread")]
+async fn v2_steered_prompt_emits_one_idle_and_no_duplicate_running() {
+    let (provider, log) = FakeProvider::new(&["provider-session-1"]);
+    provider.set_prompt_behavior("provider-session-1", PromptBehavior::AwaitSteerThenReturn);
+    let (handle, task) = spawn_server(provider).await;
+    let session_id = v2_handshake_and_session(&handle).await;
+
+    handle.send(request(5, "session/prompt", prompt_params(&session_id)));
+    request_result(handle.next_frame().await); // first ack
+    expect_v2_update(handle.next_frame().await, &session_id); // first user_message
+    expect_v2_update(handle.next_frame().await, &session_id); // running
+
+    let mut steer = prompt_params(&session_id);
+    steer["delivery"] = json!("steer");
+    handle.send(request(6, "session/prompt", steer));
+
+    common::wait_for_log(&log, |calls| calls.iter().any(|call| call.contains(":steer:"))).await;
+
+    let mut acks = 0;
+    let mut user_messages = 0;
+    let mut running = 0;
+    let mut idle = 0;
+    while idle == 0 {
+        match handle.next_frame().await {
+            RawJsonRpcMessage::Response(_) => acks += 1,
+            RawJsonRpcMessage::Notification(notification) => {
+                let params = raw_params_to_value(notification.params);
+                let update = &params["update"];
+                match update["sessionUpdate"].as_str() {
+                    Some("user_message") => user_messages += 1,
+                    Some("state_update") if update["state"] == "running" => running += 1,
+                    Some("state_update") if update["state"] == "idle" => idle += 1,
+                    _ => {}
+                }
+            }
+            RawJsonRpcMessage::Request(request) => {
+                panic!("no client request expected: {}", request.method)
+            }
+        }
+    }
+    assert_eq!(acks, 1, "the steer prompt gets its own acknowledgment");
+    assert_eq!(user_messages, 1, "the steer prompt is echoed once");
+    assert_eq!(running, 0, "steering into a running turn emits no second running state");
+    assert_eq!(idle, 1, "the joined turn emits exactly one idle");
 
     handle.shutdown(task).await;
 }
@@ -354,7 +434,7 @@ async fn v1_connection_rejects_auth_login_as_unknown_method() {
 /// `session/load` ordering guarantee.
 #[tokio::test(flavor = "current_thread")]
 async fn v2_resume_with_replay_from_replays_history_before_response() {
-    let (provider, _log) = FakeProvider::new(&["provider-session-1"]);
+    let (provider, log) = FakeProvider::new(&["provider-session-1"]);
     let provider = provider.with_replay(vec![("user", "first message"), ("assistant", "echo")]);
     let (handle, task) = spawn_server(provider).await;
     let session_id = v2_handshake_and_session(&handle).await;
@@ -365,6 +445,7 @@ async fn v2_resume_with_replay_from_replays_history_before_response() {
         json!({
             "sessionId": session_id,
             "cwd": "/work",
+            "mcpServers": [{ "type": "acp", "name": "ee", "serverId": "ee-proxy" }],
             "replayFrom": { "type": "start" },
         }),
     ));
@@ -383,6 +464,11 @@ async fn v2_resume_with_replay_from_replays_history_before_response() {
     // Then the deferred resume response.
     request_result(handle.next_frame().await);
     assert!(handle.outbound().is_empty(), "no frames left after the resume response");
+    assert!(
+        log.has_call("load_mcp:ee"),
+        "v2 replay resume must preserve mcpServers: {:?}",
+        log.calls()
+    );
 
     handle.shutdown(task).await;
 }

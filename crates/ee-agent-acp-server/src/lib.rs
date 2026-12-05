@@ -187,9 +187,9 @@ pub use error::{AcpServerError, Delivery, ProviderError, RateLimitInfo, Recovery
 pub use ids::{RequestIdGenerator, SessionIdGenerator};
 pub use inbox::{SteerInbox, SteerSendError, SteerSender};
 pub use provider::{
-    AgentProvider, LoadSessionContext, LoginContext, NewSessionContext, PromptContext,
-    PromptResult, ProviderFuture, SessionInit, SetConfigOptionContext, SetModeContext,
-    SetModelContext,
+    AgentProvider, ForkSessionContext, LoadSessionContext, LoginContext, NewSessionContext,
+    PromptContext, PromptResult, ProviderFuture, SessionInit, SetConfigOptionContext,
+    SetModeContext, SetModelContext,
 };
 pub use server::AcpAgentServer;
 pub use session::{ServerSession, SessionStore, SessionStoreError};

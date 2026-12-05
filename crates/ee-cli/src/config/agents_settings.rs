@@ -690,36 +690,52 @@ pub(crate) struct AgentServerSettings {
     pub args: Vec<String>,
     pub env: BTreeMap<String, AgentEnvValue>,
     pub cwd: Option<PathBuf>,
-    /// ACP protocol version for this agent. Defaults to v1; v2 is opt-in
-    /// while the spec is Preview.
+    /// ACP protocol preference for this agent. `auto` probes v2 and falls
+    /// back to v1; `v1`/`v2` pin one surface.
     pub protocol: AgentProtocol,
 }
 
-/// Selected ACP protocol version for one configured agent.
+/// Selected ACP protocol preference for one configured agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum AgentProtocol {
-    /// Stable ACP v1 (default).
+    /// Probe v2 and reconnect with v1 when the agent rejects the v2
+    /// handshake (default).
     #[default]
+    Auto,
+    /// Stable ACP v1; never probes v2.
     V1,
-    /// ACP v2 Preview; needs an MCP route for client tools.
+    /// ACP v2 Preview; needs an MCP route for client tools and surfaces
+    /// negotiation failures instead of falling back.
     V2,
 }
 
 impl AgentProtocol {
-    /// Parses the config value; only exact `v1`/`v2` are accepted.
+    /// Parses the config value case-insensitively.
     pub(crate) fn parse(value: &str) -> Result<Self, String> {
-        match value.trim() {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
             "v1" => Ok(Self::V1),
             "v2" => Ok(Self::V2),
-            other => Err(format!("protocol must be \"v1\" or \"v2\", got {other:?}")),
+            other => Err(format!("protocol must be \"auto\", \"v1\", or \"v2\", got {other:?}")),
         }
     }
 
     /// Stable config label.
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::V1 => "v1",
             Self::V2 => "v2",
+        }
+    }
+
+    /// Host-side connection preference.
+    #[cfg(feature = "agents")]
+    pub(crate) fn preference(self) -> ee_agent_host::ProtocolPreference {
+        match self {
+            Self::Auto => ee_agent_host::ProtocolPreference::Auto,
+            Self::V1 => ee_agent_host::ProtocolPreference::V1,
+            Self::V2 => ee_agent_host::ProtocolPreference::V2,
         }
     }
 }
@@ -791,7 +807,7 @@ pub(super) fn merge_agent_server(
         cwd: server.cwd.clone().or_else(|| existing.and_then(|server| server.cwd.clone())),
         protocol: match &server.protocol {
             Some(protocol) => AgentProtocol::parse(protocol)?,
-            None => existing.map_or(AgentProtocol::V1, |server| server.protocol),
+            None => existing.map_or(AgentProtocol::Auto, |server| server.protocol),
         },
     })
 }
@@ -951,7 +967,7 @@ pub(super) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
                             .map(|(key, value)| (key.clone(), value.raw.clone()))
                             .collect(),
                         cwd: server.cwd.clone(),
-                        protocol: (server.protocol == AgentProtocol::V2)
+                        protocol: (server.protocol != AgentProtocol::Auto)
                             .then(|| server.protocol.label().to_string()),
                     },
                 )
@@ -1044,8 +1060,18 @@ pub(super) fn configure_agent_server_with_env(
             agents.insert(String::from("default_agent"), toml::Value::String(agent_id.to_owned()));
         }
         let servers = ensure_named_table(agents, "servers", "agents.servers")?;
+        let existing_protocol = servers
+            .get(agent_id)
+            .and_then(toml::Value::as_table)
+            .and_then(|server| server.get("protocol"))
+            .cloned();
         let mut server = toml::map::Map::new();
         server.insert(String::from("command"), toml::Value::String(command.to_owned()));
+        server.insert(
+            String::from("protocol"),
+            existing_protocol
+                .unwrap_or_else(|| toml::Value::String(String::from(AgentProtocol::Auto.label()))),
+        );
         server.insert(
             String::from("args"),
             toml::Value::Array(args.iter().cloned().map(toml::Value::String).collect()),

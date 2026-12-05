@@ -129,7 +129,15 @@ pub(super) fn handle_permission_request_v2(
     let options: Vec<ee_agent_protocol::PermissionOption> = request
         .options
         .iter()
-        .filter_map(|option| serde_json::from_value(serde_json::to_value(option).ok()?).ok())
+        .filter_map(|option| {
+            let parsed = serde_json::to_value(option)
+                .ok()
+                .and_then(|value| serde_json::from_value(value).ok());
+            if parsed.is_none() {
+                tracing::warn!(agent_id = %inner.agent_id, "dropping v2 permission option with no v1 representation");
+            }
+            parsed
+        })
         .collect();
     if let Some(outcome) = inner.broker.preflight_with_context(
         Some(&session_id),
@@ -144,9 +152,10 @@ pub(super) fn handle_permission_request_v2(
             outcome: outcome.clone(),
             option_kind,
         });
-        let v2_outcome: v2::RequestPermissionOutcome =
-            serde_json::from_value(serde_json::to_value(outcome).expect("outcome"))
-                .expect("permission outcome maps between versions");
+        let v2_outcome: v2::RequestPermissionOutcome = serde_json::to_value(&outcome)
+            .ok()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or(v2::RequestPermissionOutcome::Cancelled);
         let _ = responder.respond(v2::RequestPermissionResponse::new(v2_outcome));
         return Ok(());
     }
@@ -159,8 +168,10 @@ pub(super) fn handle_permission_request_v2(
     let events = inner.events.clone();
     let spawned = cx.spawn(async move {
         let outcome = match rx.await {
-            Ok(outcome) => serde_json::from_value(serde_json::to_value(outcome).expect("outcome"))
-                .expect("permission outcome maps between versions"),
+            Ok(outcome) => serde_json::to_value(&outcome)
+                .ok()
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or(ee_agent_protocol::RequestPermissionOutcome::Cancelled),
             // Broker dropped the sender (cancel or connection close): answer
             // cancelled so the agent never hangs on an unanswered approval.
             Err(_) => ee_agent_protocol::RequestPermissionOutcome::Cancelled,
@@ -171,9 +182,10 @@ pub(super) fn handle_permission_request_v2(
             outcome: outcome.clone(),
         });
         // The v1-typed broker outcome must be serialized back onto the v2 wire.
-        let v2_outcome: v2::RequestPermissionOutcome =
-            serde_json::from_value(serde_json::to_value(outcome).expect("outcome"))
-                .expect("permission outcome maps between versions");
+        let v2_outcome: v2::RequestPermissionOutcome = serde_json::to_value(&outcome)
+            .ok()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or(v2::RequestPermissionOutcome::Cancelled);
         responder.respond(v2::RequestPermissionResponse::new(v2_outcome))
     });
     if spawned.is_err() {
@@ -197,7 +209,12 @@ pub(super) fn handle_v2_session_notification(
         {
             let stop_reason =
                 idle.stop_reason.clone().map(stop_reason_to_v1).unwrap_or(StopReason::EndTurn);
-            let _ = end_tx.send(stop_reason);
+            let usage = idle
+                .usage
+                .as_ref()
+                .and_then(|usage| serde_json::from_value(serde_json::to_value(usage).ok()?).ok());
+            let recoverable = idle.meta.as_ref().and_then(|meta| meta.get("recoverable").cloned());
+            let _ = end_tx.send(crate::connection::V2TurnEnd { stop_reason, usage, recoverable });
         }
         // Idle without a pending turn (background work, or a turn the host
         // already resolved locally) is expected and ignored.

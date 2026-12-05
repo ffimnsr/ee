@@ -134,11 +134,12 @@ pub(super) const CONFIG_TEMPLATE: &str = r#"# ee configuration
 # max_concurrent_prompts = 4 # per configured agent connection; valid 1..32
 # read_only_modes = ["ask", "plan"] # built-in ask/plan are read-only; add provider-specific read-only ids; unclassified ids fail closed; an empty list opts every mode into trusted auto-approval
 #
-# # Per-agent ACP protocol. `v1` is the stable default; `v2` is Preview and
-# # requires an MCP route for client tools (ACP-native session.mcp.acp or the
-# # stdio `ee --mcp-proxy` fallback from [mcp.proxy]).
+# # Per-agent ACP protocol. `auto` (default) probes v2 and falls back to v1;
+# # `v1`/`v2` pin the surface. ACP v2 is Preview and requires an MCP route for
+# # client tools (ACP-native session.mcp.acp or the stdio `ee --mcp-proxy`
+# # fallback from [mcp.proxy]).
 # # [agents.servers.local]
-# # protocol = "v1"
+# # protocol = "auto"
 #
 # # Optional rubber duck. Select at most one backend.
 # # [agents.rubber_duck]

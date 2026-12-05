@@ -119,7 +119,10 @@ impl App {
                     .map_or("not started", agent_connection_state_label);
                 crate::picker::PickerItem {
                     label: if label == id { id.clone() } else { format!("{label} ({id})") },
-                    detail: Some(format!("{state}{default_marker}")),
+                    detail: Some(format!(
+                        "{} · {state}{default_marker}",
+                        self.agent_protocol_detail(id)
+                    )),
                     path: None,
                     buf_id: None,
                     line: None,
@@ -403,6 +406,7 @@ impl App {
         }
         let parent = &self.agents.threads[active];
         let parent_session_id = parent.session_id.clone();
+        let parent_agent_id = parent.agent_id.clone();
         let seed = fork_seed(parent, &self.agents_secret_values(), cutoff_group);
         let agent_id = if requested_agent_id.is_empty() {
             parent.agent_id.clone()
@@ -423,9 +427,24 @@ impl App {
             ));
             return;
         }
+        // A provider-side fork copies the whole parent context, so it is only
+        // used when no local response cutoff or cross-agent switch was asked
+        // for and the parent's agent advertises `session/fork`.
+        if requested_agent_id.is_empty()
+            && cutoff_group.is_none()
+            && self.agent_supports_fork(&parent_agent_id)
+        {
+            self.start_session_acp_fork(agent_id, parent_session_id, activate_child);
+            self.backend.status_message = Some(String::from(if activate_child {
+                "starting provider forked session…"
+            } else {
+                "starting provider forked session in background…"
+            }));
+            return;
+        }
         self.start_session_with_fork(
             agent_id.clone(),
-            Some(PendingFork { parent_session_id, seed, activate_child }),
+            Some(PendingFork { parent_session_id, seed, activate_child, provider_side: false }),
         );
         self.backend.status_message = Some(if requested_agent_id.is_empty() {
             String::from(if activate_child {
@@ -738,6 +757,8 @@ impl App {
             return;
         }
         self.agents.clear_session_interactions(&confirmation.session_id);
+        let provider_delete =
+            self.request_provider_session_delete(&confirmation.agent_id, &confirmation.session_id);
         let removed = self.agents.threads.remove(confirmation.thread_index);
         // Service cache is pane-owned today; clear all entries when any session
         // closes rather than retain cross-session external content.
@@ -771,10 +792,17 @@ impl App {
             Some(confirmation.thread_index.min(self.agents.threads.len() - 1))
         };
         self.persist_agent_workspace();
-        self.backend.status_message = Some(format!(
-            "local transcript deleted for {} ({}); provider session unchanged",
-            confirmation.session_name, confirmation.session_id
-        ));
+        self.backend.status_message = Some(if provider_delete {
+            format!(
+                "deleted {} ({}) locally and requested provider deletion",
+                confirmation.session_name, confirmation.session_id
+            )
+        } else {
+            format!(
+                "local transcript deleted for {} ({}); provider session unchanged",
+                confirmation.session_name, confirmation.session_id
+            )
+        });
     }
     /// Registers a fresh session thread from a new-session reply.
     pub(super) fn register_session_thread(&mut self, agent_id: &str, thread: AgentThread) {

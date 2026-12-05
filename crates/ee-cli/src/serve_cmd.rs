@@ -212,6 +212,12 @@ pub(crate) fn build_host_inputs(
         workspace_memory,
         secret_values: launches.secret_values,
         default_agent: settings.agents.default_agent.clone(),
+        protocols: settings
+            .agents
+            .servers
+            .iter()
+            .map(|(id, server)| (id.clone(), server.protocol.preference()))
+            .collect(),
         audit_path: audit_log.or_else(default_audit_path),
         session_log_dir,
         ..RemoteHostConfig::default()

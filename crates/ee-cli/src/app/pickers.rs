@@ -222,7 +222,13 @@ impl App {
             #[cfg(feature = "agents")]
             crate::picker::PickerKind::AgentThreads => {
                 let Some(index) = item.choice_index else { return };
-                self.focus_thread(index);
+                if index & crate::picker::AGENT_REMOTE_SESSION_CHOICE_TAG != 0 {
+                    self.open_remote_agent_session(
+                        index & !crate::picker::AGENT_REMOTE_SESSION_CHOICE_TAG,
+                    );
+                } else {
+                    self.focus_thread(index);
+                }
             }
             #[cfg(feature = "agents")]
             crate::picker::PickerKind::AgentArchive => {

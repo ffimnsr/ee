@@ -163,6 +163,61 @@ fn acp_base_script_with_index(server_index: usize) -> FakeAgentScript {
         .respond(json!({ "sessionId": "s1" }))
 }
 
+/// ACP v2 initialize + session/new script.  The ACP-native MCP route is
+/// advertised under `session.mcp.acp` and every v2 MCP server carries the
+/// transport discriminator.
+fn acp_base_script_v2() -> FakeAgentScript {
+    FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 2,
+            "info": { "name": "fake-agent-v2", "version": "1.0.0" },
+            "capabilities": { "session": { "mcp": { "stdio": {}, "acp": {} } } },
+            "authMethods": [],
+        }))
+        .capture(
+            CaptureSource::Request { method: "session/new".into() },
+            "params.mcpServers[0].serverId",
+            "server_id",
+        )
+        .respond(json!({ "sessionId": "s1", "configOptions": [] }))
+}
+
+/// Spawns a v2 host connection over the in-process fake transport.
+async fn spawn_host_v2(
+    script: FakeAgentScript,
+    handler: Arc<dyn ee_agent_host::ClientRequestHandler>,
+) -> (FakeAgent, TestHost) {
+    let (fake, transport) = FakeAgent::spawn(script);
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let options = AgentConnectionOptions {
+        handshake_timeout: TEST_TIMEOUT,
+        request_timeout: TEST_TIMEOUT,
+        protocol: ee_agent_host::ProtocolPreference::V2,
+        ee_proxy_enabled: true,
+        ..AgentConnectionOptions::default()
+    };
+    let connection = AgentConnection::connect_with_transport(
+        "fake-v2".into(),
+        handler,
+        events_tx,
+        options,
+        transport,
+    )
+    .expect("connect over fake v2 transport");
+    (fake, TestHost { connection, events: events_rx })
+}
+
+/// An `mcp/disconnect` request for the captured connection id.
+fn emit_disconnect(id: i64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "mcp/disconnect",
+        "params": { "connectionId": { "$capture": "conn_id" } }
+    })
+}
+
 async fn spawn_host(
     script: FakeAgentScript,
     handler: Arc<dyn ee_agent_host::ClientRequestHandler>,
@@ -256,6 +311,8 @@ async fn spawn_manager_host_with_memory_at(
         AgentConnectionOptions {
             handshake_timeout: TEST_TIMEOUT,
             request_timeout: TEST_TIMEOUT,
+            // One-shot fake transport cannot be reopened for an auto v2 probe.
+            protocol: ee_agent_host::ProtocolPreference::V1,
             ..Default::default()
         },
     );

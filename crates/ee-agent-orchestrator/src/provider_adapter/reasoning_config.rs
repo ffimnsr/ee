@@ -136,6 +136,7 @@ pub(super) fn set_config_option(
     ctx: SetConfigOptionContext,
 ) -> ProviderFuture<Result<Vec<SessionConfigOption>, ProviderError>> {
     let control = provider.config.reasoning_effort.clone();
+    let models = provider.models.clone();
     let sessions = provider.sessions.clone();
     let session_store = provider.session_store.clone();
     let implementation_name = provider.config.implementation.name.clone();
@@ -157,7 +158,7 @@ pub(super) fn set_config_option(
             ));
         };
         let effort = control.normalize(value.0.as_ref())?;
-        {
+        let (mode, current_model) = {
             let mut sessions = sessions.lock().expect("adapter sessions poisoned");
             let Some(session) = sessions.get_mut(&ctx.session_id.to_string()) else {
                 return Err(ProviderError::InvalidRequest(format!(
@@ -166,7 +167,14 @@ pub(super) fn set_config_option(
                 )));
             };
             session.runtime.set_reasoning_effort(effort.clone());
-        }
+            (
+                session.mode.clone(),
+                session
+                    .runtime
+                    .selected_model()
+                    .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string()),
+            )
+        };
         super::conversation::persist_session_snapshot(
             &session_store,
             &implementation_name,
@@ -174,7 +182,13 @@ pub(super) fn set_config_option(
             &sessions,
         )?;
         let updated = control.with_current(effort);
-        Ok(updated.config_options())
+        Ok(super::config_options_with_session(
+            Some(updated.config_options()),
+            &mode,
+            &models.advertised(),
+            &current_model,
+        )
+        .unwrap_or_default())
     })
 }
 

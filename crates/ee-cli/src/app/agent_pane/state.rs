@@ -130,12 +130,26 @@ pub(crate) struct PendingSession {
     pub(super) fork: Option<PendingFork>,
 }
 
-/// One fresh ACP session seeded from redacted visible parent messages.
+/// One fresh ACP session seeded from redacted visible parent messages, or a
+/// provider-side fork whose context the agent copied itself.
 #[derive(Debug)]
 pub(super) struct PendingFork {
     pub(super) parent_session_id: String,
     pub(super) seed: Vec<ContentBlock>,
     pub(super) activate_child: bool,
+    /// True for `session/fork`: the provider copied the parent context, so no
+    /// seed prompt is sent to the child.
+    pub(super) provider_side: bool,
+}
+
+/// One ACP session returned by `session/list` that is not open locally.
+#[derive(Debug, Clone)]
+pub(crate) struct RemoteAgentSession {
+    pub(crate) agent_id: String,
+    pub(crate) session_id: String,
+    pub(crate) cwd: PathBuf,
+    pub(crate) title: Option<String>,
+    pub(crate) updated_at: Option<String>,
 }
 
 /// One client-persisted session within a workspace thread list.
@@ -259,6 +273,17 @@ pub(crate) struct AgentPaneState {
     pub(super) pending_external_editor: Option<ExternalEditorRequest>,
     /// In-flight cancellation replies, keyed by originating session id.
     pub(crate) pending_cancels: BTreeMap<String, std_mpsc::Receiver<Result<(), String>>>,
+    /// In-flight `session/list` replies keyed by agent id.
+    pub(crate) pending_session_lists: BTreeMap<
+        String,
+        std_mpsc::Receiver<Result<ee_agent_protocol::ListSessionsResponse, String>>,
+    >,
+    /// In-flight `session/delete` replies keyed by session id.
+    pub(crate) pending_session_deletes: BTreeMap<String, std_mpsc::Receiver<Result<(), String>>>,
+    /// In-flight login/logout replies keyed by agent id.
+    pub(crate) pending_auth: BTreeMap<String, std_mpsc::Receiver<Result<(), String>>>,
+    /// Latest ACP-listed sessions available for remote reconnection.
+    pub(crate) remote_sessions: Vec<RemoteAgentSession>,
 
     pub(crate) pending_thread_action: Option<PendingThreadAction>,
     pub(super) pending_external_critic: Option<PendingExternalCritic>,
@@ -399,6 +424,10 @@ impl Default for AgentPaneState {
             pending_draft: String::new(),
             pending_external_editor: None,
             pending_cancels: BTreeMap::new(),
+            pending_session_lists: BTreeMap::new(),
+            pending_session_deletes: BTreeMap::new(),
+            pending_auth: BTreeMap::new(),
+            remote_sessions: Vec::new(),
 
             pending_thread_action: None,
             pending_external_critic: None,

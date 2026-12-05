@@ -34,15 +34,16 @@ mod auto_compact;
 mod bootstrap;
 mod command_template;
 mod reasoning_config;
+mod session_fork;
 mod session_identity;
 mod session_transfer_command;
 
 pub use reasoning_config::ReasoningEffortControl;
 
 use ee_agent_acp_server::{
-    AgentProvider, ClientBridge, LoadSessionContext, NewSessionContext, PromptContext,
-    PromptResult, ProviderError, ProviderFuture, SessionInit, SetConfigOptionContext,
-    SetModeContext, SetModelContext, UpdateSink,
+    AgentProvider, ClientBridge, ForkSessionContext, LoadSessionContext, NewSessionContext,
+    PromptContext, PromptResult, ProviderError, ProviderFuture, SessionInit,
+    SetConfigOptionContext, SetModeContext, SetModelContext, UpdateSink,
 };
 use ee_agent_protocol::{
     ADOPT_COMMAND_NAME, AgentCapabilities, AvailableCommand, BRANCH_COMMAND_NAME,
@@ -50,12 +51,13 @@ use ee_agent_protocol::{
     EXPORT_SESSION_COMMAND_NAME, FINAL_RESPONSE_MESSAGE_ID_PREFIX, HARNESS_COMMAND_NAME,
     IMPORT_SESSION_COMMAND_NAME, Implementation, MessageId, PRIMARY_AGENT_COMMAND_NAME,
     REFLECT_COMMAND_NAME, REVERT_COMMAND_NAME, RUBBER_DUCK_COMMAND_NAME, SessionConfigOption,
-    SessionId, SessionMode, SessionModeId, SessionModeState, SessionUpdate, StopReason,
-    TextContent, adopt_available_command, branch_available_command, compact_available_command,
-    diff_available_command, discard_available_command, export_session_available_command,
-    harness_available_command, import_session_available_command, is_resume_command,
-    parse_slash_command, primary_agent_available_command, reflect_available_command,
-    resume_available_command, revert_available_command, rubber_duck_available_command,
+    SessionConfigOptionCategory, SessionConfigSelectOption, SessionId, SessionMode, SessionModeId,
+    SessionModeState, SessionUpdate, StopReason, TextContent, adopt_available_command,
+    branch_available_command, compact_available_command, diff_available_command,
+    discard_available_command, export_session_available_command, harness_available_command,
+    import_session_available_command, is_resume_command, parse_slash_command,
+    primary_agent_available_command, reflect_available_command, resume_available_command,
+    revert_available_command, rubber_duck_available_command,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -499,6 +501,77 @@ fn session_modes(current_mode: SessionModeId) -> SessionModeState {
     );
     modes.current_mode_id = current_mode;
     modes
+}
+
+/// Standard ACP `mode` config option id.
+pub(super) const MODE_CONFIG_ID: &str = "mode";
+
+/// Standard ACP `model` config option id.
+pub(super) const MODEL_CONFIG_ID: &str = "model";
+
+/// Standard ACP `mode` config option for one current mode.
+///
+/// Advertised alongside the legacy v1 `modes` state so built-in and external
+/// agents share one `/mode` path on v1 and v2.  ACP v2 dropped `session/set_mode`
+/// and carries modes as an ordinary config option instead.
+pub(super) fn mode_config_option(current_mode: &SessionModeId) -> SessionConfigOption {
+    let choices = session_modes(current_mode.clone())
+        .available_modes
+        .into_iter()
+        .map(|mode| SessionConfigSelectOption::new(mode.id.0.to_string(), mode.name))
+        .collect::<Vec<_>>();
+    SessionConfigOption::select(MODE_CONFIG_ID, "Mode", current_mode.0.to_string(), choices)
+        .category(SessionConfigOptionCategory::Mode)
+}
+
+/// Appends the standard `mode` and `model` config options to any existing
+/// options.
+///
+/// `current_model` is the registry route id; an unknown route falls back to
+/// the first enabled model so the advertised current value is always valid.
+pub(super) fn config_options_with_session(
+    options: Option<Vec<SessionConfigOption>>,
+    current_mode: &SessionModeId,
+    models: &[crate::model_registry::ModelInfo],
+    current_model: &str,
+) -> Option<Vec<SessionConfigOption>> {
+    let mut options = options.unwrap_or_default();
+    options.push(mode_config_option(current_mode));
+    if let Some(model) = model_config_option(models, current_model) {
+        options.push(model);
+    }
+    Some(options)
+}
+
+/// Standard ACP `model` config option for the enabled registry routes.
+///
+/// Returns `None` when the provider advertises no enabled model, so an agent
+/// without a model surface never shows an empty picker.
+pub(super) fn model_config_option(
+    models: &[crate::model_registry::ModelInfo],
+    current_model: &str,
+) -> Option<SessionConfigOption> {
+    let enabled = models.iter().filter(|model| model.enabled).collect::<Vec<_>>();
+    if enabled.is_empty() {
+        return None;
+    }
+    let choices = enabled
+        .iter()
+        .map(|model| {
+            SessionConfigSelectOption::new(
+                model.id.clone(),
+                model.display_name.clone().unwrap_or_else(|| model.identity.display_name.clone()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let current = enabled
+        .iter()
+        .find(|model| model.id == current_model)
+        .map_or_else(|| enabled[0].id.clone(), |model| model.id.clone());
+    Some(
+        SessionConfigOption::select("model", "Model", current, choices)
+            .category(SessionConfigOptionCategory::Model),
+    )
 }
 
 /// Effective tool policy for one advertised session mode.

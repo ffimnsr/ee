@@ -260,6 +260,32 @@ impl App {
                     buffer.push(*update);
                 }
             }
+            AgentEvent::MessageSynced { session_id, kind, message_id, blocks } => {
+                if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
+                    let nick = self.agents.threads[index].nick.clone();
+                    let render_kind = match kind {
+                        ee_agent_host::MessageKind::User => MessageRenderKind::User,
+                        ee_agent_host::MessageKind::Assistant => MessageRenderKind::Assistant,
+                        ee_agent_host::MessageKind::Thought => MessageRenderKind::Thought,
+                    };
+                    let response_group = if render_kind == MessageRenderKind::User {
+                        None
+                    } else {
+                        Some(self.agents.threads[index].ensure_response_group())
+                    };
+                    let text = blocks
+                        .map(|blocks| blocks.iter().map(content_block_text).collect::<String>());
+                    self.agents.threads[index].sync_whole_message(
+                        &nick,
+                        render_kind,
+                        &message_id,
+                        text,
+                        response_group,
+                    );
+                    self.notify_unread(index);
+                }
+            }
+            AgentEvent::ForegroundStateChanged { .. } => {}
             AgentEvent::TurnCompleted { session_id, stop_reason, metrics } => {
                 if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
                     self.agents.threads[index].state = ThreadUiState::Ready;
@@ -527,7 +553,7 @@ impl App {
             SessionUpdate::UsageUpdate(usage) => {
                 let mut text = format!("{}k/{}k tokens", usage.used / 1000, usage.size / 1000);
                 if let Some(cost) = &usage.cost {
-                    text.push_str(&format!(" · cost: {cost:?}"));
+                    text.push_str(&format!(" · cost: {:.4} {}", cost.amount, cost.currency));
                 }
                 self.agents.threads[thread_index].usage = Some(text);
             }

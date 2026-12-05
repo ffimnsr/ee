@@ -1,6 +1,7 @@
 //! Provider-adapter tests: session.
 use super::conversation::initial_commands_with;
 use super::conversation::record_agent_message;
+use super::conversation::record_model_transcript;
 use super::conversation::record_user_message;
 use super::*;
 use ee_agent_acp_server::server::OutboundEvent;
@@ -19,8 +20,18 @@ async fn reasoning_effort_config_option_round_trips_through_the_provider() {
 
     let init = provider.new_session(NewSessionContext::new("/work")).await.expect("session starts");
     let advertised = init.config_options.expect("effort is advertised");
-    assert_eq!(advertised.len(), 1);
-    assert_eq!(advertised[0].id.0.as_ref(), "effort");
+    assert_eq!(advertised.iter().filter(|option| option.id.0.as_ref() == "effort").count(), 1);
+    assert_eq!(
+        advertised
+            .iter()
+            .filter(|option| matches!(
+                option.category,
+                Some(ee_agent_protocol::SessionConfigOptionCategory::Mode)
+            ))
+            .count(),
+        1,
+        "the standard mode config option is advertised"
+    );
 
     let updated = provider
         .set_config_option(SetConfigOptionContext::new(
@@ -30,10 +41,21 @@ async fn reasoning_effort_config_option_round_trips_through_the_provider() {
         ))
         .await
         .expect("declared effort applies");
-    let ee_agent_protocol::SessionConfigKind::Select(select) = &updated[0].kind else {
+    let updated_effort = updated
+        .iter()
+        .find(|option| option.id.0.as_ref() == "effort")
+        .expect("effort option remains advertised");
+    let ee_agent_protocol::SessionConfigKind::Select(select) = &updated_effort.kind else {
         panic!("effort stays a select option");
     };
     assert_eq!(select.current_value.0.as_ref(), "high");
+    assert!(
+        updated.iter().any(|option| matches!(
+            option.category,
+            Some(ee_agent_protocol::SessionConfigOptionCategory::Mode)
+        )),
+        "a config update keeps the mode option"
+    );
 
     let error = provider
         .set_config_option(SetConfigOptionContext::new(
@@ -44,6 +66,59 @@ async fn reasoning_effort_config_option_round_trips_through_the_provider() {
         .await
         .expect_err("undeclared effort is rejected");
     assert!(error.to_string().contains("unsupported reasoning effort"), "{error}");
+}
+
+#[tokio::test]
+async fn mode_config_option_round_trips_through_the_provider() {
+    let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("done").completed()]));
+    let provider = OrchestratorProvider::with_policy(
+        OrchestratorProviderConfig::default(),
+        model,
+        PolicyEngine::default(),
+    );
+
+    let init = provider.new_session(NewSessionContext::new("/work")).await.expect("session starts");
+    let advertised = init.config_options.expect("config options are advertised");
+    let mode = advertised
+        .iter()
+        .find(|option| {
+            matches!(option.category, Some(ee_agent_protocol::SessionConfigOptionCategory::Mode))
+        })
+        .expect("mode config option advertised");
+    assert_eq!(mode.id.0.as_ref(), "mode");
+    let ee_agent_protocol::SessionConfigKind::Select(select) = &mode.kind else {
+        panic!("mode is a select option");
+    };
+    assert_eq!(select.current_value.0.as_ref(), ASK_MODE_ID);
+
+    let updated = provider
+        .set_config_option(SetConfigOptionContext::new(
+            init.session_id.clone(),
+            "mode",
+            ee_agent_protocol::SessionConfigOptionValue::value_id(WRITE_MODE_ID),
+        ))
+        .await
+        .expect("write mode applies");
+    let mode = updated
+        .iter()
+        .find(|option| {
+            matches!(option.category, Some(ee_agent_protocol::SessionConfigOptionCategory::Mode))
+        })
+        .expect("mode option remains advertised");
+    let ee_agent_protocol::SessionConfigKind::Select(select) = &mode.kind else {
+        panic!("mode is a select option");
+    };
+    assert_eq!(select.current_value.0.as_ref(), WRITE_MODE_ID);
+
+    let error = provider
+        .set_config_option(SetConfigOptionContext::new(
+            init.session_id,
+            "mode",
+            ee_agent_protocol::SessionConfigOptionValue::value_id("read"),
+        ))
+        .await
+        .expect_err("unknown mode is rejected");
+    assert!(error.to_string().contains("unsupported session mode"), "{error}");
 }
 
 #[test]
@@ -103,6 +178,79 @@ fn orchestrated_sessions_advertise_rubber_duck_without_starting_models() {
             DISCARD_COMMAND_NAME,
             ee_agent_protocol::RESUME_COMMAND_NAME,
         ]
+    );
+}
+
+#[tokio::test]
+async fn model_config_option_round_trips_through_the_provider() {
+    let default = Arc::new(FakeModel::new(vec![ModelResponse::new().text("done").completed()]));
+    let alternate = Arc::new(FakeModel::new(vec![ModelResponse::new().text("done").completed()]));
+    let mut registry = crate::model_registry::ModelRegistry::new();
+    registry
+        .register(crate::model_registry::DEFAULT_MODEL_ID, default)
+        .expect("default registered");
+    registry.register("model-b", alternate).expect("model-b registered");
+    let provider = OrchestratorProvider::with_model_registry(
+        OrchestratorProviderConfig::default(),
+        registry,
+        PolicyEngine::default(),
+    )
+    .expect("provider builds");
+
+    let init = provider.new_session(NewSessionContext::new("/work")).await.expect("session starts");
+    let advertised = init.config_options.expect("config options are advertised");
+    let model = advertised
+        .iter()
+        .find(|option| {
+            matches!(option.category, Some(ee_agent_protocol::SessionConfigOptionCategory::Model))
+        })
+        .expect("model config option advertised");
+    assert_eq!(model.id.0.as_ref(), "model");
+    let ee_agent_protocol::SessionConfigKind::Select(select) = &model.kind else {
+        panic!("model is a select option");
+    };
+    assert_eq!(select.current_value.0.as_ref(), crate::model_registry::DEFAULT_MODEL_ID);
+    let ee_agent_protocol::SessionConfigSelectOptions::Ungrouped(choices) = &select.options else {
+        panic!("model values are ungrouped");
+    };
+    assert_eq!(choices.len(), 2, "all enabled routes are offered");
+
+    let updated = provider
+        .set_config_option(SetConfigOptionContext::new(
+            init.session_id,
+            "model",
+            ee_agent_protocol::SessionConfigOptionValue::value_id("model-b"),
+        ))
+        .await
+        .expect("model switch applies");
+    let model = updated
+        .iter()
+        .find(|option| {
+            matches!(option.category, Some(ee_agent_protocol::SessionConfigOptionCategory::Model))
+        })
+        .expect("model option remains advertised");
+    let ee_agent_protocol::SessionConfigKind::Select(select) = &model.kind else {
+        panic!("model is a select option");
+    };
+    assert_eq!(select.current_value.0.as_ref(), "model-b");
+}
+
+#[tokio::test]
+async fn replay_resume_uses_the_load_path_without_a_checkpoint_dir() {
+    let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("done").completed()]));
+    let provider = OrchestratorProvider::with_policy(
+        OrchestratorProviderConfig::default(),
+        model,
+        PolicyEngine::default(),
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let sink = UpdateSink::new_for_test(SessionId::new("missing"), tx);
+    let ctx = LoadSessionContext::new(SessionId::new("missing"), "/work").with_replay_sink(sink);
+
+    let error = provider.resume_session(ctx).await.expect_err("missing session cannot resume");
+    assert!(
+        !error.to_string().contains("EE_CHECKPOINT_DIR"),
+        "replay resume must not require a checkpoint dir: {error}"
     );
 }
 
@@ -1140,4 +1288,48 @@ async fn provider_turn_diff_reports_exactly_the_files_the_turn_changed() {
             .iter()
             .all(|file| file.change == crate::workspace_snapshot::DiffChange::Modified)
     );
+}
+
+#[tokio::test]
+async fn fork_session_copies_parent_conversation_into_a_new_session() {
+    let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("done").completed()]));
+    let provider = OrchestratorProvider::with_policy(
+        OrchestratorProviderConfig::default(),
+        model,
+        PolicyEngine::default(),
+    );
+
+    assert!(
+        provider.capabilities().session_capabilities.fork.is_some(),
+        "the provider advertises session/fork"
+    );
+    let parent =
+        provider.new_session(NewSessionContext::new("/work")).await.expect("session starts");
+    {
+        let sessions = provider.sessions.lock().expect("adapter sessions poisoned");
+        let entry = sessions.get(&parent.session_id.to_string()).expect("parent runtime");
+        record_user_message(&entry.conversation, "hello");
+        record_agent_message(&entry.conversation, "hi");
+        record_model_transcript(
+            &entry.model_transcript,
+            vec![ModelMessage::text(ModelRole::User, "hello")],
+        );
+    }
+
+    let child = provider
+        .fork_session(ForkSessionContext::new(parent.session_id.clone(), "/work"))
+        .await
+        .expect("fork succeeds");
+    assert_ne!(child.session_id, parent.session_id, "fork gets its own session id");
+    assert!(child.modes.is_some(), "modes are advertised to the child");
+    assert!(child.config_options.is_some(), "config options are advertised to the child");
+
+    let sessions = provider.sessions.lock().expect("adapter sessions poisoned");
+    let child_entry = sessions.get(&child.session_id.to_string()).expect("child runtime");
+    let conversation = child_entry.conversation.lock().expect("conversation poisoned");
+    let texts: Vec<&str> = conversation.iter().map(|message| message.text.as_str()).collect();
+    assert_eq!(texts, ["hello", "hi"], "fork copies the client-visible conversation");
+    drop(conversation);
+    let transcript = child_entry.model_transcript.lock().expect("model transcript poisoned");
+    assert!(!transcript.is_empty(), "the model-visible transcript is copied, not just text");
 }

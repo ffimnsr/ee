@@ -112,7 +112,43 @@ impl LoadSessionContext {
     }
 }
 
-/// Input for [`AgentProvider::prompt`] (prompt dispatch lands in a later
+/// Input for [`AgentProvider::fork_session`].
+///
+/// Constructed by the framework; providers only read it.  Non-exhaustive so
+/// future fork metadata can be added without breaking providers.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ForkSessionContext {
+    /// The existing session whose context is copied.
+    pub parent_session_id: SessionId,
+    /// The working directory for the forked session.  Always absolute.
+    pub cwd: std::path::PathBuf,
+    /// Additional workspace roots.  Always absolute.
+    pub additional_directories: Vec<std::path::PathBuf>,
+    /// MCP servers the client asked the forked session to connect to.
+    pub mcp_servers: Vec<McpServer>,
+    /// Raw `_meta` from the `session/fork` request, if present.
+    pub metadata: Option<Meta>,
+}
+
+impl ForkSessionContext {
+    /// Creates a context with the parent session id and working directory.
+    #[must_use]
+    pub fn new(
+        parent_session_id: impl Into<SessionId>,
+        cwd: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            parent_session_id: parent_session_id.into(),
+            cwd: cwd.into(),
+            additional_directories: Vec::new(),
+            mcp_servers: Vec::new(),
+            metadata: None,
+        }
+    }
+}
+
+/// Validated input for [`AgentProvider::prompt`] (prompt dispatch lands in a later
 /// phase).
 ///
 /// Constructed by the framework; providers only read it.  Non-exhaustive so
@@ -346,6 +382,20 @@ pub trait AgentProvider: Send + Sync + 'static {
         ctx: LoadSessionContext,
     ) -> ProviderFuture<Result<SessionInit, ProviderError>> {
         self.load_session(ctx)
+    }
+
+    /// Forks an existing session into a new one (`session/fork`).  Providers
+    /// that advertise `session.fork` must implement this; the default rejects
+    /// the request.
+    fn fork_session(
+        &self,
+        _ctx: ForkSessionContext,
+    ) -> ProviderFuture<Result<SessionInit, ProviderError>> {
+        Box::pin(async {
+            Err(ProviderError::InvalidRequest(
+                "session/fork is not supported by this provider".to_string(),
+            ))
+        })
     }
 
     /// Processes one prompt turn, streaming updates through `sink` and

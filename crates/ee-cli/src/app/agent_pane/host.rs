@@ -46,9 +46,38 @@ pub(super) enum HostCommand {
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
         mcp_servers: Vec<McpServer>,
-        /// Stdio `ee --mcp-proxy` fallback for the resume path (proxy mode on).
+        /// Stdio ee-proxy entry used when the agent has no ACP-native MCP
+        /// route. Never added to `mcp_servers` directly.
         ee_proxy_stdio_fallback: Option<McpServerStdio>,
         reply: std_mpsc::Sender<Result<AgentThread, String>>,
+    },
+    ForkSession {
+        agent_id: String,
+        parent_session_id: String,
+        roots: Vec<PathBuf>,
+        mcp_servers: Vec<McpServer>,
+        ee_proxy_stdio_fallback: Option<McpServerStdio>,
+        reply: std_mpsc::Sender<Result<AgentThread, String>>,
+    },
+    ListSessions {
+        agent_id: String,
+        cwd: Option<PathBuf>,
+        cursor: Option<String>,
+        reply: std_mpsc::Sender<Result<ee_agent_protocol::ListSessionsResponse, String>>,
+    },
+    DeleteSession {
+        agent_id: String,
+        session_id: String,
+        reply: std_mpsc::Sender<Result<(), String>>,
+    },
+    Authenticate {
+        agent_id: String,
+        method_id: ee_agent_protocol::AuthMethodId,
+        reply: std_mpsc::Sender<Result<(), String>>,
+    },
+    Logout {
+        agent_id: String,
+        reply: std_mpsc::Sender<Result<(), String>>,
     },
     SendPrompt {
         thread: AgentThread,
@@ -201,6 +230,92 @@ pub(super) fn host_worker(
                         let _ = reply.send(result.map_err(|error| error.to_string()));
                     });
                 }
+                HostCommand::ForkSession {
+                    agent_id,
+                    parent_session_id,
+                    roots,
+                    mcp_servers,
+                    ee_proxy_stdio_fallback,
+                    reply,
+                } => {
+                    let manager = manager.clone();
+                    let lifecycle_slots = lifecycle_slots.clone();
+                    lifecycle_tasks.spawn(async move {
+                        let Ok(_slot) = lifecycle_slots.acquire_owned().await else {
+                            let _ =
+                                reply.send(Err(String::from("agent lifecycle scheduler stopped")));
+                            return;
+                        };
+                        let result = manager
+                            .fork_session(
+                                &agent_id,
+                                ee_agent_protocol::SessionId::new(parent_session_id),
+                                roots,
+                                mcp_servers,
+                                ee_proxy_stdio_fallback,
+                            )
+                            .await;
+                        let result = ensure_default_agent_mode(result).await;
+                        let _ = reply.send(result.map_err(|error| error.to_string()));
+                    });
+                }
+                HostCommand::ListSessions { agent_id, cwd, cursor, reply } => {
+                    let manager = manager.clone();
+                    let lifecycle_slots = lifecycle_slots.clone();
+                    lifecycle_tasks.spawn(async move {
+                        let Ok(_slot) = lifecycle_slots.acquire_owned().await else {
+                            let _ =
+                                reply.send(Err(String::from("agent lifecycle scheduler stopped")));
+                            return;
+                        };
+                        let result = manager.list_sessions(&agent_id, cwd, cursor).await;
+                        let _ = reply.send(result.map_err(|error| error.to_string()));
+                    });
+                }
+                HostCommand::DeleteSession { agent_id, session_id, reply } => {
+                    let manager = manager.clone();
+                    let lifecycle_slots = lifecycle_slots.clone();
+                    lifecycle_tasks.spawn(async move {
+                        let Ok(_slot) = lifecycle_slots.acquire_owned().await else {
+                            let _ =
+                                reply.send(Err(String::from("agent lifecycle scheduler stopped")));
+                            return;
+                        };
+                        let result = manager
+                            .delete_session(
+                                &agent_id,
+                                ee_agent_protocol::SessionId::new(session_id),
+                            )
+                            .await;
+                        let _ = reply.send(result.map(|_| ()).map_err(|error| error.to_string()));
+                    });
+                }
+                HostCommand::Authenticate { agent_id, method_id, reply } => {
+                    let manager = manager.clone();
+                    let lifecycle_slots = lifecycle_slots.clone();
+                    lifecycle_tasks.spawn(async move {
+                        let Ok(_slot) = lifecycle_slots.acquire_owned().await else {
+                            let _ =
+                                reply.send(Err(String::from("agent lifecycle scheduler stopped")));
+                            return;
+                        };
+                        let result = manager.authenticate(&agent_id, method_id).await;
+                        let _ = reply.send(result.map(|_| ()).map_err(|error| error.to_string()));
+                    });
+                }
+                HostCommand::Logout { agent_id, reply } => {
+                    let manager = manager.clone();
+                    let lifecycle_slots = lifecycle_slots.clone();
+                    lifecycle_tasks.spawn(async move {
+                        let Ok(_slot) = lifecycle_slots.acquire_owned().await else {
+                            let _ =
+                                reply.send(Err(String::from("agent lifecycle scheduler stopped")));
+                            return;
+                        };
+                        let result = manager.logout(&agent_id).await;
+                        let _ = reply.send(result.map(|_| ()).map_err(|error| error.to_string()));
+                    });
+                }
                 HostCommand::SendPrompt { thread, blocks, baseline } => {
                     // Detached: the turn streams through host events, and a
                     // later `Cancel` command must be able to run while the
@@ -341,6 +456,81 @@ impl AgentHostBridge {
             ee_proxy_stdio_fallback,
             reply: reply_tx,
         });
+        reply_rx
+    }
+
+    /// Enqueues a provider-side session fork request.
+    pub(super) fn request_fork_session(
+        &self,
+        agent_id: String,
+        parent_session_id: String,
+        roots: Vec<PathBuf>,
+        mcp_servers: Vec<McpServer>,
+        ee_proxy_stdio_fallback: Option<McpServerStdio>,
+    ) -> std_mpsc::Receiver<Result<AgentThread, String>> {
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        let _ = self.commands.send(HostCommand::ForkSession {
+            agent_id,
+            parent_session_id,
+            roots,
+            mcp_servers,
+            ee_proxy_stdio_fallback,
+            reply: reply_tx,
+        });
+        reply_rx
+    }
+
+    /// Enqueues a `session/list` request.
+    pub(super) fn request_list_sessions(
+        &self,
+        agent_id: String,
+        cwd: Option<PathBuf>,
+        cursor: Option<String>,
+    ) -> std_mpsc::Receiver<Result<ee_agent_protocol::ListSessionsResponse, String>> {
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        let _ = self.commands.send(HostCommand::ListSessions {
+            agent_id,
+            cwd,
+            cursor,
+            reply: reply_tx,
+        });
+        reply_rx
+    }
+
+    /// Enqueues a `session/delete` request.
+    pub(super) fn request_delete_session(
+        &self,
+        agent_id: String,
+        session_id: String,
+    ) -> std_mpsc::Receiver<Result<(), String>> {
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        let _ = self.commands.send(HostCommand::DeleteSession {
+            agent_id,
+            session_id,
+            reply: reply_tx,
+        });
+        reply_rx
+    }
+
+    /// Enqueues an `authenticate` / `auth/login` request.
+    pub(super) fn request_authenticate(
+        &self,
+        agent_id: String,
+        method_id: ee_agent_protocol::AuthMethodId,
+    ) -> std_mpsc::Receiver<Result<(), String>> {
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        let _ =
+            self.commands.send(HostCommand::Authenticate { agent_id, method_id, reply: reply_tx });
+        reply_rx
+    }
+
+    /// Enqueues a `logout` / `auth/logout` request.
+    pub(super) fn request_logout(
+        &self,
+        agent_id: String,
+    ) -> std_mpsc::Receiver<Result<(), String>> {
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        let _ = self.commands.send(HostCommand::Logout { agent_id, reply: reply_tx });
         reply_rx
     }
 

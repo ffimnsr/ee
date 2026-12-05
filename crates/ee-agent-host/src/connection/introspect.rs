@@ -57,13 +57,16 @@ impl AgentConnection {
         *self.inner.negotiated_protocol_version.lock().expect("negotiated version poisoned")
     }
 
-    /// Whether the agent advertises `session/list` (v2 baseline: `session`
-    /// support commits the agent to list, resume, and close).
+    /// Whether the agent advertises `session/list`.
+    ///
+    /// v2 has no explicit marker; [`agent_capabilities_from_v2`] materializes
+    /// the baseline list/resume/close markers only when the agent advertised
+    /// the `session` capability, so the same check is accurate on both
+    /// surfaces.
+    ///
+    /// [`agent_capabilities_from_v2`]: ee_agent_protocol::agent_capabilities_from_v2
     #[must_use]
     pub fn supports_session_list(&self) -> bool {
-        if self.negotiated_protocol_version() == Some(ProtocolVersion::V2) {
-            return true;
-        }
         self.agent_capabilities()
             .is_some_and(|capabilities| capabilities.session_capabilities.list.is_some())
     }
@@ -75,24 +78,29 @@ impl AgentConnection {
             .is_some_and(|capabilities| capabilities.session_capabilities.delete.is_some())
     }
 
-    /// Whether the agent advertises `session/resume` (v2 baseline: `session`
-    /// support commits the agent to list, resume, and close).
+    /// Whether the agent advertises `session/fork`.
+    #[must_use]
+    pub fn supports_session_fork(&self) -> bool {
+        self.agent_capabilities()
+            .is_some_and(|capabilities| capabilities.session_capabilities.fork.is_some())
+    }
+
+    /// Whether the agent advertises `session/resume` (v2 baseline materialized
+    /// by [`agent_capabilities_from_v2`]).
+    ///
+    /// [`agent_capabilities_from_v2`]: ee_agent_protocol::agent_capabilities_from_v2
     #[must_use]
     pub fn supports_session_resume(&self) -> bool {
-        if self.negotiated_protocol_version() == Some(ProtocolVersion::V2) {
-            return true;
-        }
         self.agent_capabilities()
             .is_some_and(|capabilities| capabilities.session_capabilities.resume.is_some())
     }
 
-    /// Whether the agent advertises `session/close` (v2 baseline: `session`
-    /// support commits the agent to list, resume, and close).
+    /// Whether the agent advertises `session/close` (v2 baseline materialized
+    /// by [`agent_capabilities_from_v2`]).
+    ///
+    /// [`agent_capabilities_from_v2`]: ee_agent_protocol::agent_capabilities_from_v2
     #[must_use]
     pub fn supports_session_close(&self) -> bool {
-        if self.negotiated_protocol_version() == Some(ProtocolVersion::V2) {
-            return true;
-        }
         self.agent_capabilities()
             .is_some_and(|capabilities| capabilities.session_capabilities.close.is_some())
     }

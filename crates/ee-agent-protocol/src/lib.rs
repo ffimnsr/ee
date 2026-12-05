@@ -117,11 +117,11 @@ pub use agent_client_protocol::{on_receive_notification, on_receive_request};
 /// summary as chat content.
 pub const FINAL_RESPONSE_MESSAGE_ID_PREFIX: &str = "ee-final-response-";
 
-/// String form of the legacy ACP version the host speaks, used for
+/// Human-readable list of ACP versions this build implements, for
 /// user-facing status.
 ///
 /// The wire representation is the numeric [`ProtocolVersion`]; this string
-/// form exists for messages like the `:agents` status line.  The agent-side
-/// server framework negotiates v1 *and* v2 (see [`version`]); the host still
-/// opens connections as v1 until its v2 client path lands.
-pub const SUPPORTED_ACP_VERSION: &str = "1";
+/// form exists for messages like the `:agents` status line and doctor reports.
+/// The host auto-negotiates v2 and falls back to v1 (see [`version`]); both
+/// versions remain supported end to end.
+pub const SUPPORTED_ACP_VERSION: &str = "v1/v2";

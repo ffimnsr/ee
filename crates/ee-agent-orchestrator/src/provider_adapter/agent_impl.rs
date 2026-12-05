@@ -56,6 +56,7 @@ impl AgentProvider for OrchestratorProvider {
             let session_id = SessionId::new(format!("{SESSION_ID_PREFIX}-{number}"));
             let workspace_roots = normalize_workspace_roots(&ctx.cwd, &ctx.additional_directories);
             let (provider_label, model_label) = default_model_labels(&models);
+            let advertised_models = models.advertised();
             let mode = default_session_mode();
             let mcp_servers = validate_mcp_servers(&ctx.mcp_servers)?;
             let runtime = OrchestratorRuntime::with_shared_model_registry(
@@ -95,8 +96,13 @@ impl AgentProvider for OrchestratorProvider {
                 .insert(session_id.to_string(), entry);
             Ok(SessionInit::new(session_id)
                 .commands(initial_commands_with(recovery_enabled, &additional_commands))
-                .modes(session_modes(mode))
-                .config_options(config_options))
+                .modes(session_modes(mode.clone()))
+                .config_options(super::config_options_with_session(
+                    config_options,
+                    &mode,
+                    &advertised_models,
+                    crate::model_registry::DEFAULT_MODEL_ID,
+                )))
         })
     }
 
@@ -133,10 +139,19 @@ impl AgentProvider for OrchestratorProvider {
                     reasoning_control.as_ref(),
                     entry.runtime.selected_reasoning_effort(),
                 );
+                let live_model = entry
+                    .runtime
+                    .selected_model()
+                    .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
                 return Ok(SessionInit::new(session_id)
                     .commands(initial_commands_with(recovery_enabled, &additional_commands))
                     .modes(session_modes(entry.mode.clone()))
-                    .config_options(live_options));
+                    .config_options(super::config_options_with_session(
+                        live_options,
+                        &entry.mode,
+                        &models.advertised(),
+                        &live_model,
+                    )));
             }
             let state = persisted
                 .lock()
@@ -284,10 +299,22 @@ impl AgentProvider for OrchestratorProvider {
                 reasoning_control.as_ref(),
                 selected_effort,
             );
+            let advertised_models = models.advertised();
+            let current_model = sessions
+                .lock()
+                .expect("adapter sessions poisoned")
+                .get(&session_id.to_string())
+                .and_then(|session| session.runtime.selected_model())
+                .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
             Ok(SessionInit::new(session_id)
                 .commands(initial_commands_with(recovery_enabled, &additional_commands))
-                .modes(session_modes(mode))
-                .config_options(config_options))
+                .modes(session_modes(mode.clone()))
+                .config_options(super::config_options_with_session(
+                    config_options,
+                    &mode,
+                    &advertised_models,
+                    &current_model,
+                )))
         })
     }
 
@@ -295,6 +322,12 @@ impl AgentProvider for OrchestratorProvider {
         &self,
         ctx: LoadSessionContext,
     ) -> ProviderFuture<Result<SessionInit, ProviderError>> {
+        // A replay resume (v2 `replayFrom: start`) is the load contract: it
+        // restores durable history and replays it without requiring a pending
+        // interrupted-turn checkpoint.
+        if ctx.replay_sink.is_some() {
+            return self.load_session(ctx);
+        }
         let config = self.config.orchestrator.clone();
         let implementation = self.config.implementation.clone();
         let models = self.models.clone();
@@ -383,11 +416,30 @@ impl AgentProvider for OrchestratorProvider {
                 reasoning_control.as_ref(),
                 selected_effort,
             );
+            let advertised_models = models.advertised();
+            let current_model = sessions
+                .lock()
+                .expect("adapter sessions poisoned")
+                .get(&session_id.to_string())
+                .and_then(|session| session.runtime.selected_model())
+                .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
             Ok(SessionInit::new(session_id)
                 .commands(initial_commands_with(recovery_enabled, &additional_commands))
-                .modes(session_modes(mode))
-                .config_options(config_options))
+                .modes(session_modes(mode.clone()))
+                .config_options(super::config_options_with_session(
+                    config_options,
+                    &mode,
+                    &advertised_models,
+                    &current_model,
+                )))
         })
+    }
+
+    fn fork_session(
+        &self,
+        ctx: ForkSessionContext,
+    ) -> ProviderFuture<Result<SessionInit, ProviderError>> {
+        super::session_fork::fork_session(self, ctx)
     }
 
     fn prompt(
@@ -1361,40 +1413,84 @@ impl AgentProvider for OrchestratorProvider {
     }
 
     fn set_model(&self, ctx: SetModelContext) -> ProviderFuture<Result<(), ProviderError>> {
+        apply_model_switch(
+            self.sessions.clone(),
+            self.models.clone(),
+            self.session_store.clone(),
+            self.config.implementation.name.clone(),
+            ctx,
+        )
+    }
+
+    fn set_config_option(
+        &self,
+        ctx: SetConfigOptionContext,
+    ) -> ProviderFuture<Result<Vec<SessionConfigOption>, ProviderError>> {
+        if ctx.config_id.0.as_ref() == super::MODEL_CONFIG_ID {
+            let sessions = self.sessions.clone();
+            let models = self.models.clone();
+            let session_store = self.session_store.clone();
+            let implementation_name = self.config.implementation.name.clone();
+            let reasoning_control = self.config.reasoning_effort.clone();
+            return Box::pin(async move {
+                let Some(value) = ctx.value.as_value_id() else {
+                    return Err(ProviderError::InvalidRequest(
+                        "model expects one of its advertised id values".into(),
+                    ));
+                };
+                apply_model_switch(
+                    sessions.clone(),
+                    models.clone(),
+                    session_store,
+                    implementation_name,
+                    SetModelContext::new(ctx.session_id.clone(), value.0.to_string()),
+                )
+                .await?;
+                let options = {
+                    let sessions = sessions.lock().expect("adapter sessions poisoned");
+                    let Some(session) = sessions.get(&ctx.session_id.to_string()) else {
+                        return Err(ProviderError::InvalidRequest(format!(
+                            "unknown orchestrator session: {}",
+                            ctx.session_id
+                        )));
+                    };
+                    let effort = super::reasoning_config::config_options_for(
+                        reasoning_control.as_ref(),
+                        session.runtime.selected_reasoning_effort(),
+                    );
+                    let current_model = session
+                        .runtime
+                        .selected_model()
+                        .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
+                    super::config_options_with_session(
+                        effort,
+                        &session.mode,
+                        &models.advertised(),
+                        &current_model,
+                    )
+                };
+                Ok(options.unwrap_or_default())
+            });
+        }
+        if ctx.config_id.0.as_ref() != super::MODE_CONFIG_ID {
+            return super::reasoning_config::set_config_option(self, ctx);
+        }
         let sessions = self.sessions.clone();
-        let models = self.models.clone();
         let session_store = self.session_store.clone();
         let implementation_name = self.config.implementation.name.clone();
+        let base_policy = self.policy.clone();
+        let plugins = self.plugins.clone();
+        let reasoning_control = self.config.reasoning_effort.clone();
+        let models = self.models.clone();
         Box::pin(async move {
-            let info = models.info(&ctx.model_id).ok_or_else(|| {
-                let available = models
-                    .advertised()
-                    .into_iter()
-                    .map(|model| model.id)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                ProviderError::InvalidRequest(format!(
-                    "unknown model modelId={:?}; available models: {available}",
-                    ctx.model_id
-                ))
-            })?;
-            if !info.enabled {
-                return Err(ProviderError::InvalidRequest(format!(
-                    "model modelId={:?} is disabled; enable it in provider config before switching",
-                    ctx.model_id
-                )));
-            }
-            if !info
-                .identity
-                .capabilities
-                .contains(&crate::model_registry::ModelCapability::ChatCompletion)
-            {
-                return Err(ProviderError::InvalidRequest(format!(
-                    "model modelId={:?} does not advertise chat-completion support",
-                    ctx.model_id
-                )));
-            }
-            {
+            let Some(value) = ctx.value.as_value_id() else {
+                return Err(ProviderError::InvalidRequest(
+                    "mode expects one of its advertised id values".into(),
+                ));
+            };
+            let mode = SessionModeId::new(value.0.to_string());
+            let policy = plugins.gate_policy(mode_policy(&base_policy, &mode)?);
+            let options = {
                 let mut sessions = sessions.lock().expect("adapter sessions poisoned");
                 let Some(session) = sessions.get_mut(&ctx.session_id.to_string()) else {
                     return Err(ProviderError::InvalidRequest(format!(
@@ -1402,27 +1498,31 @@ impl AgentProvider for OrchestratorProvider {
                         ctx.session_id
                     )));
                 };
-                // The transcript is provider-agnostic; provider-native state
-                // stays producer-gated by each codec's `replayable_for`, so a
-                // cross-provider switch simply stops replaying old state.
-                session.runtime.set_selected_model(Some(ctx.model_id.clone()));
-                session.provider_label = info.identity.provider_id.clone();
-                session.model_label = ctx.model_id.clone();
-            }
+                session.runtime.set_policy(policy);
+                session.mode = mode.clone();
+                let effort = super::reasoning_config::config_options_for(
+                    reasoning_control.as_ref(),
+                    session.runtime.selected_reasoning_effort(),
+                );
+                let current_model = session
+                    .runtime
+                    .selected_model()
+                    .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
+                super::config_options_with_session(
+                    effort,
+                    &session.mode,
+                    &models.advertised(),
+                    &current_model,
+                )
+            };
             persist_session_snapshot(
                 &session_store,
                 &implementation_name,
                 &ctx.session_id,
                 &sessions,
-            )
+            )?;
+            Ok(options.unwrap_or_default())
         })
-    }
-
-    fn set_config_option(
-        &self,
-        ctx: SetConfigOptionContext,
-    ) -> ProviderFuture<Result<Vec<SessionConfigOption>, ProviderError>> {
-        super::reasoning_config::set_config_option(self, ctx)
     }
 
     fn cancel_session(&self, session_id: SessionId) -> ProviderFuture<Result<(), ProviderError>> {
@@ -1488,6 +1588,63 @@ impl AgentProvider for OrchestratorProvider {
                 .map_err(ProviderError::from)
         })
     }
+}
+
+/// Applies one explicit model switch (legacy `session/set_model` and the
+/// standard `model` config option share this path).
+fn apply_model_switch(
+    sessions: Arc<Mutex<HashMap<String, SessionRuntime>>>,
+    models: Arc<crate::model_registry::ModelRegistry>,
+    session_store: Arc<crate::session_store::SessionStateStore>,
+    implementation_name: String,
+    ctx: SetModelContext,
+) -> ProviderFuture<Result<(), ProviderError>> {
+    Box::pin(async move {
+        let info = models.info(&ctx.model_id).ok_or_else(|| {
+            let available = models
+                .advertised()
+                .into_iter()
+                .map(|model| model.id)
+                .collect::<Vec<_>>()
+                .join(", ");
+            ProviderError::InvalidRequest(format!(
+                "unknown model modelId={:?}; available models: {available}",
+                ctx.model_id
+            ))
+        })?;
+        if !info.enabled {
+            return Err(ProviderError::InvalidRequest(format!(
+                "model modelId={:?} is disabled; enable it in provider config before switching",
+                ctx.model_id
+            )));
+        }
+        if !info
+            .identity
+            .capabilities
+            .contains(&crate::model_registry::ModelCapability::ChatCompletion)
+        {
+            return Err(ProviderError::InvalidRequest(format!(
+                "model modelId={:?} does not advertise chat-completion support",
+                ctx.model_id
+            )));
+        }
+        {
+            let mut sessions = sessions.lock().expect("adapter sessions poisoned");
+            let Some(session) = sessions.get_mut(&ctx.session_id.to_string()) else {
+                return Err(ProviderError::InvalidRequest(format!(
+                    "unknown orchestrator session: {}",
+                    ctx.session_id
+                )));
+            };
+            // The transcript is provider-agnostic; provider-native state
+            // stays producer-gated by each codec's `replayable_for`, so a
+            // cross-provider switch simply stops replaying old state.
+            session.runtime.set_selected_model(Some(ctx.model_id.clone()));
+            session.provider_label = info.identity.provider_id.clone();
+            session.model_label = ctx.model_id.clone();
+        }
+        persist_session_snapshot(&session_store, &implementation_name, &ctx.session_id, &sessions)
+    })
 }
 
 /// Tags the turn's user and final assistant messages with the snapshot ids

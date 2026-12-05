@@ -78,13 +78,20 @@ impl App {
                         let child = self.agents.threads.len() - 1;
                         self.agents.threads[child].fork_parent_session_id =
                             Some(fork.parent_session_id.clone());
-                        self.agents.threads[child].push_system(format!(
-                            "seeded local fork from session {}",
-                            fork.parent_session_id
-                        ));
-                        let child_thread = self.agents.threads[child].host.clone();
-                        if let Some(host) = &self.agents.host {
-                            host.send_prompt(child_thread, fork.seed, None);
+                        if fork.provider_side {
+                            self.agents.threads[child].push_system(format!(
+                                "forked provider session from session {}",
+                                fork.parent_session_id
+                            ));
+                        } else {
+                            self.agents.threads[child].push_system(format!(
+                                "seeded local fork from session {}",
+                                fork.parent_session_id
+                            ));
+                            let child_thread = self.agents.threads[child].host.clone();
+                            if let Some(host) = &self.agents.host {
+                                host.send_prompt(child_thread, fork.seed, None);
+                            }
                         }
                         if !fork.activate_child
                             && let Some(parent) = self.agents.thread_index(&fork.parent_session_id)

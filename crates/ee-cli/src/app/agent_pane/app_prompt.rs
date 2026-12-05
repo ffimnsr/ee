@@ -115,6 +115,18 @@ impl App {
                 self.agents_reconnect();
                 true
             }
+            "login" => {
+                self.agents_login_command(args);
+                true
+            }
+            "logout" if args.is_empty() => {
+                self.agents_logout_command();
+                true
+            }
+            "logout" => {
+                self.backend.status_message = Some(String::from("usage: /logout"));
+                true
+            }
             "next" if args.is_empty() => {
                 self.agents_switch_thread(1);
                 true

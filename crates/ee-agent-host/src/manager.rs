@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 
-use crate::connection::{AgentConnection, AgentConnectionOptions};
+use crate::connection::{AgentConnection, AgentConnectionOptions, ProtocolPreference};
 use crate::error::AgentError;
 use crate::events::AgentEvent;
 use crate::inbound::ClientRequestHandler;
@@ -55,9 +55,9 @@ pub trait FakeTransportFactory: Send + Sync + 'static {
 pub struct AgentManagerConfig {
     /// Agent id → launch config.
     pub agents: BTreeMap<String, AgentProcessConfig>,
-    /// Agent id → ACP protocol version override. Missing entries use the
-    /// caller's/default version (v1).
-    pub protocols: BTreeMap<String, ee_agent_protocol::ProtocolVersion>,
+    /// Agent id → ACP protocol preference. Missing entries use the caller's
+    /// default (auto-negotiation).
+    pub protocols: BTreeMap<String, ProtocolPreference>,
     /// Whether the ee MCP proxy is configured (arms ACP-native MCP-over-ACP
     /// hosting on every connection; the agent still has to advertise
     /// `mcp_capabilities.acp`). Enabled by default.
@@ -401,14 +401,69 @@ impl AgentManager {
         }
     }
 
-    /// Resolves the per-agent ACP protocol version, falling back to the
+    /// Resolves the per-agent ACP protocol preference, falling back to the
     /// caller default when the agent has no explicit override.
-    fn protocol_version_for(
+    fn protocol_preference_for(
         &self,
         agent_id: &str,
-        fallback: ee_agent_protocol::ProtocolVersion,
-    ) -> ee_agent_protocol::ProtocolVersion {
+        fallback: ProtocolPreference,
+    ) -> ProtocolPreference {
         self.config.protocols.get(agent_id).copied().unwrap_or(fallback)
+    }
+
+    /// The configured ACP protocol preference for `agent_id`.
+    ///
+    /// This never starts the connection; pickers and status reports use it to
+    /// show the configured value next to the negotiated wire version.
+    #[must_use]
+    pub fn protocol_preference(&self, agent_id: &str) -> ProtocolPreference {
+        self.protocol_preference_for(agent_id, self.options.protocol)
+    }
+
+    /// The ACP version negotiated by an already-live connection.
+    ///
+    /// Returns `None` without starting the agent when no connection exists yet
+    /// or the handshake has not completed.
+    #[must_use]
+    pub fn negotiated_protocol_version(
+        &self,
+        agent_id: &str,
+    ) -> Option<ee_agent_protocol::ProtocolVersion> {
+        self.connections
+            .lock()
+            .expect("connections poisoned")
+            .get(agent_id)
+            .and_then(AgentConnection::negotiated_protocol_version)
+    }
+
+    /// Capabilities advertised by an already-live connection.
+    ///
+    /// Returns `None` without starting the agent when no connection exists yet
+    /// or the handshake has not completed.
+    #[must_use]
+    pub fn negotiated_agent_capabilities(
+        &self,
+        agent_id: &str,
+    ) -> Option<ee_agent_protocol::AgentCapabilities> {
+        self.connections
+            .lock()
+            .expect("connections poisoned")
+            .get(agent_id)
+            .and_then(AgentConnection::agent_capabilities)
+    }
+
+    /// Authentication methods advertised by an already-live connection.
+    ///
+    /// Returns an empty list without starting the agent when no connection
+    /// exists yet or the handshake has not completed.
+    #[must_use]
+    pub fn auth_methods(&self, agent_id: &str) -> Vec<ee_agent_protocol::AuthMethod> {
+        self.connections
+            .lock()
+            .expect("connections poisoned")
+            .get(agent_id)
+            .map(AgentConnection::auth_methods)
+            .unwrap_or_default()
     }
 
     /// Returns the live connection for `agent_id`, starting it lazily when
@@ -433,7 +488,7 @@ impl AgentManager {
     ) -> Result<AgentConnection, AgentError> {
         let mut options = options;
         options.ee_proxy_enabled = self.config.ee_proxy_enabled;
-        options.protocol_version = self.protocol_version_for(agent_id, options.protocol_version);
+        options.protocol = self.protocol_preference_for(agent_id, options.protocol);
         if let Some(connection) =
             self.connections.lock().expect("connections poisoned").get(agent_id)
         {
@@ -447,7 +502,8 @@ impl AgentManager {
             .ok_or_else(|| AgentError::UnknownAgent(agent_id.to_string()))?;
         #[cfg(feature = "test-utils")]
         if let Some(factory) = self.config.fake_transports.get(agent_id) {
-            let connection = AgentConnection::connect_with_transport_and_workspace_memory(
+            let factory = factory.clone();
+            let connection = AgentConnection::connect_with_transport_factory(
                 ee_agent_host_bootstrap(
                     self,
                     agent_id,
@@ -455,8 +511,9 @@ impl AgentManager {
                     self.permission_rules(),
                     self.acp_permission_decider(),
                 ),
-                factory.build(),
-            )?;
+                move || factory.build(),
+            )
+            .await?;
             self.connections
                 .lock()
                 .expect("connections poisoned")
@@ -509,6 +566,27 @@ impl AgentManager {
             .await
     }
 
+    /// Forks an existing session into a new one; only when the agent advertises
+    /// `sessionCapabilities.fork`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the capability is missing, roots are invalid, or the agent
+    /// rejects the fork.
+    pub async fn fork_session(
+        &self,
+        agent_id: &str,
+        parent_session_id: ee_agent_protocol::SessionId,
+        worktree_roots: Vec<PathBuf>,
+        mcp_servers: Vec<ee_agent_protocol::McpServer>,
+        ee_proxy_stdio_fallback: Option<ee_agent_protocol::McpServerStdio>,
+    ) -> Result<AgentThread, AgentError> {
+        self.connection(agent_id)
+            .await?
+            .fork_session(parent_session_id, worktree_roots, mcp_servers, ee_proxy_stdio_fallback)
+            .await
+    }
+
     /// Loads an existing session; only when the agent advertises the
     /// `load_session` capability.
     ///
@@ -549,6 +627,24 @@ impl AgentManager {
         session_id: ee_agent_protocol::SessionId,
     ) -> Result<ee_agent_protocol::DeleteSessionResponse, AgentError> {
         self.connection(agent_id).await?.delete_session(session_id).await
+    }
+
+    /// Authenticates one advertised auth method on `agent_id`.
+    pub async fn authenticate(
+        &self,
+        agent_id: &str,
+        method_id: ee_agent_protocol::AuthMethodId,
+    ) -> Result<ee_agent_protocol::AuthenticateResponse, AgentError> {
+        self.connection(agent_id).await?.authenticate(method_id).await
+    }
+
+    /// Logs out the current authentication on `agent_id`; only when the agent
+    /// advertises `auth.logout` (v1) or auth methods (v2).
+    pub async fn logout(
+        &self,
+        agent_id: &str,
+    ) -> Result<ee_agent_protocol::LogoutResponse, AgentError> {
+        self.connection(agent_id).await?.logout().await
     }
 
     /// Resumes one existing session on `agent_id`; only when the agent

@@ -5,15 +5,16 @@
 //! silently fall back to a different wire format.  One connection speaks
 //! exactly one negotiated version after `initialize`; this module only answers
 //! which versions are supported, the per-connection surface selection happens
-//! in the server framework (`ee-agent-acp-server`) and the host.
+//! in the server framework (`ee-agent-acp-server`) and the host.  The host
+//! probes v2 first by default and reconnects with v1 when the agent rejects or
+//! downgrades that handshake.
 
 use agent_client_protocol::schema::ProtocolVersion;
 
 use crate::Error;
 
-/// The legacy protocol version this crate speaks on the client side
-/// (`ee-agent-host` still negotiates v1; v2 inbound support lives in the
-/// agent-side framework).
+/// The legacy protocol version retained as the stable baseline
+/// (`ee-agent-host` auto-negotiation falls back to it).
 pub const ACP_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
 
 /// The newest protocol version implemented by this crate: the value a

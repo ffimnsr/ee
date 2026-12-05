@@ -222,6 +222,19 @@ pub fn apply_whole_message(
 ) {
     let index =
         state.messages.iter().position(|message| message.message_id.as_deref() == Some(message_id));
+    // The v2 `user_message` echo carries the id for the prompt the host
+    // already reduced optimistically; adopt that row instead of appending a
+    // duplicate.
+    let index = index.or_else(|| {
+        if kind != MessageKind::User {
+            return None;
+        }
+        let position = state.messages.iter().rposition(|message| {
+            message.kind == MessageKind::User && message.message_id.is_none()
+        })?;
+        state.messages[position].message_id = Some(message_id.to_string());
+        Some(position)
+    });
     // `null` and `[]` both clear the message content (guide).
     let Some(blocks) = blocks.filter(|blocks| !blocks.is_empty()) else {
         if let Some(index) = index {

@@ -138,7 +138,11 @@ impl AgentConnection {
         mcp_servers: Vec<McpServer>,
     ) -> Result<AgentThread, AgentError> {
         self.wait_ready().await?;
-        if !self.supports_load_session() {
+        // v2 removed `session/load`; the driver maps it to `session/resume`
+        // with `replayFrom: start`, so the v1 load capability is not required.
+        if !self.supports_load_session()
+            && self.negotiated_protocol_version() != Some(ProtocolVersion::V2)
+        {
             return Err(AgentError::CapabilityUnsupported { method: "session/load".into() });
         }
         if !cwd.is_absolute() {
@@ -233,6 +237,58 @@ impl AgentConnection {
         }
         let request = DeleteSessionRequest::new(session_id);
         self.send_command(|tx| ConnectionCommand::DeleteSession { request, tx }).await
+    }
+
+    /// Forks an existing session into a new one; only allowed when the agent
+    /// advertises `sessionCapabilities.fork`.
+    ///
+    /// `worktree_roots` follow the same rules as [`Self::new_session`]: the
+    /// first root becomes `cwd` and the rest become `additionalDirectories`.
+    /// The ee proxy entry follows the same ACP-native-or-stdio rule as
+    /// `session/new`. The fork copies provider-side context; no conversation
+    /// replay is requested.
+    pub async fn fork_session(
+        &self,
+        parent_session_id: SessionId,
+        worktree_roots: Vec<PathBuf>,
+        mcp_servers: Vec<ee_agent_protocol::McpServer>,
+        ee_proxy_stdio_fallback: Option<McpServerStdio>,
+    ) -> Result<AgentThread, AgentError> {
+        self.wait_ready().await?;
+        if !self.supports_session_fork() {
+            return Err(AgentError::CapabilityUnsupported { method: "session/fork".into() });
+        }
+        if worktree_roots.is_empty() {
+            return Err(AgentError::invalid_params(
+                "session/fork requires at least one absolute worktree root (cwd)",
+            ));
+        }
+        for root in &worktree_roots {
+            if !root.is_absolute() {
+                return Err(AgentError::invalid_params(format!(
+                    "worktree root must be absolute, got {}",
+                    root.display()
+                )));
+            }
+        }
+        let mut roots = worktree_roots.into_iter();
+        let cwd = roots.next().expect("non-empty roots");
+        let additional = roots.collect::<Vec<_>>();
+        let mut request = ForkSessionRequest::new(parent_session_id, cwd)
+            .additional_directories(additional)
+            .mcp_servers(mcp_servers);
+        let proxy_mode =
+            self.append_ee_proxy_entry(&mut request.mcp_servers, ee_proxy_stdio_fallback);
+        self.require_v2_client_tool_route(proxy_mode, "session/fork")?;
+
+        let response =
+            self.send_command(|tx| ConnectionCommand::ForkSession { request, tx }).await?;
+        Ok(self.spawn_thread(
+            response.session_id,
+            response.modes,
+            response.config_options,
+            proxy_mode,
+        ))
     }
 
     /// Resumes an existing session; only allowed when the agent advertises

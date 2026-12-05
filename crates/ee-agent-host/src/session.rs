@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use ee_agent_orchestrator::{ContextPackBuilder, WorkspaceRecallContext};
 use ee_agent_protocol::{
-    ContentBlock, PromptDelivery, PromptResponse, RequestPermissionOutcome, SessionConfigId,
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
-    SessionConfigSelectOptions, SessionConfigValueId, SessionId, SessionModeId, SessionModeState,
-    SessionUpdate,
+    ContentBlock, PromptDelivery, PromptResponse, ProtocolVersion, RequestPermissionOutcome,
+    SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigOptionValue, SessionConfigSelectOptions, SessionConfigValueId, SessionId,
+    SessionModeId, SessionModeState, SessionUpdate, ToolCallContent, ToolCallId, ToolCallUpdate,
+    ToolCallUpdateFields,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -83,12 +84,8 @@ impl ThreadShared {
     }
 
     /// Applies one v2 whole-message upsert (replace/clear by `messageId`):
-    /// the reducer state is authoritative, and the blocks also stream as
-    /// same-id chunk events so v1 transcript consumers keep rendering.  The
-    /// append-only v1 pipeline cannot express a replace, so the pane may show
-    /// stale text for the rare same-id correction case; the snapshot is
-    /// always correct.  The chunk events are emit-only — re-reducing them
-    /// would double the blocks the state just replaced.
+    /// the reducer state is authoritative and the UI receives one
+    /// [`AgentEvent::MessageSynced`] carrying the complete replacement.
     pub fn apply_whole_message(
         &self,
         kind: MessageKind,
@@ -99,20 +96,41 @@ impl ThreadShared {
             let mut state = self.state.lock().expect("session state poisoned");
             crate::reducer::apply_whole_message(&mut state, kind, message_id, blocks.clone());
         }
-        let Some(blocks) = blocks else { return };
-        let make = match kind {
-            MessageKind::Assistant => SessionUpdate::AgentMessageChunk,
-            MessageKind::Thought => SessionUpdate::AgentThoughtChunk,
-            // The host renders its submitted prompt optimistically and skips
-            // the v2 `user_message` echo entirely.
-            MessageKind::User => return,
+        let _ = self.events.send(AgentEvent::MessageSynced {
+            session_id: self.session_id.clone(),
+            kind,
+            message_id: message_id.to_string(),
+            blocks,
+        });
+    }
+
+    /// Appends one streamed v2 tool-call content item and emits the full
+    /// content list so transcript consumers replace rather than re-append.
+    pub(crate) fn append_tool_call_content(&self, tool_call_id: &str, content: ToolCallContent) {
+        let update = {
+            let mut state = self.state.lock().expect("session state poisoned");
+            let id = tool_call_id.to_string();
+            let entry = state.tool_calls.entry(id.clone()).or_insert_with(|| {
+                crate::reducer::ToolCallState {
+                    tool_call_id: id.clone(),
+                    name: None,
+                    title: String::from("Tool call"),
+                    kind: ee_agent_protocol::ToolKind::Other,
+                    status: ee_agent_protocol::ToolCallStatus::Pending,
+                    content: Vec::new(),
+                    locations: Vec::new(),
+                    raw_input: None,
+                    raw_output: None,
+                }
+            });
+            entry.content.push(content);
+            let content = entry.content.clone();
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                ToolCallId::new(id),
+                ToolCallUpdateFields::new().content(content),
+            ))
         };
-        for block in blocks {
-            self.emit_update(make(
-                ee_agent_protocol::ContentChunk::new(block)
-                    .message_id(ee_agent_protocol::MessageId::new(message_id)),
-            ));
-        }
+        self.emit_update(update);
     }
 
     /// Emits one deterministic `session/update` event without re-reducing it
@@ -750,6 +768,13 @@ impl AgentThread {
         }
         if self.mode_config_option().is_some() || self.advertised_modes().is_some() {
             return self.set_mode(mode_id).await;
+        }
+        // ACP v2 removed `session/set_mode`; when the agent advertises no mode
+        // surface at all, the agent's default mode is authoritative. Forcing
+        // the legacy request here would fail every v2 session before its first
+        // prompt (the provider mode bridge lands with the config-option work).
+        if self.connection.negotiated_protocol_version() == Some(ProtocolVersion::V2) {
+            return Ok(());
         }
         self.connection.set_mode(self.session_id.clone(), mode_id.clone()).await?;
         self.shared.state.lock().expect("session state poisoned").current_mode = Some(mode_id);

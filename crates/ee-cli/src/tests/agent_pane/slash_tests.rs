@@ -232,6 +232,98 @@ fn phase_two_session_lifecycle_commands_keep_local_and_provider_state_distinct()
 }
 
 #[test]
+fn login_command_uses_the_advertised_auth_method() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {},
+            "authMethods": [{ "id": "device", "name": "Device auth" }],
+        }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "s1" }))
+        .wait_for("session/set_mode")
+        .respond(json!({}))
+        .wait_for("authenticate")
+        .respond(json!({}));
+    let (mut app, _temp, fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/login");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "login request sent", |_| {
+        fake.agent().requests_by_method("authenticate").len() == 1
+    });
+
+    let requests = fake.agent().requests_by_method("authenticate");
+    assert_eq!(requests[0]["params"]["methodId"], "device");
+}
+
+#[test]
+fn sessions_command_lists_acp_sessions_when_advertised() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": { "sessionCapabilities": { "list": {} } },
+        }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "s1" }))
+        .wait_for("session/set_mode")
+        .respond(json!({}))
+        .wait_for("session/list")
+        .respond(json!({
+            "sessions": [{
+                "sessionId": "s9",
+                "cwd": "/work",
+                "title": "Remote session",
+            }],
+        }));
+    let (mut app, _temp, fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/sessions");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "ACP session list lands in the picker", |app| {
+        fake.agent().requests_by_method("session/list").len() == 1
+            && app.picker.as_ref().is_some_and(|picker| picker.visible_count() == 2)
+    });
+
+    let picker = app.picker.as_ref().expect("session picker stays open");
+    let labels = picker.visible_items_range(0, 2);
+    assert!(labels.iter().any(|label| label == "Remote session"), "labels: {labels:?}");
+}
+
+#[test]
+fn delete_calls_provider_session_delete_when_advertised() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": { "sessionCapabilities": { "delete": {} } },
+        }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "s1" }))
+        .wait_for("session/set_mode")
+        .respond(json!({}))
+        .wait_for("session/delete")
+        .respond(json!({}));
+    let (mut app, _temp, fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/delete");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "provider delete sent", |_| {
+        fake.agent().requests_by_method("session/delete").len() == 1
+    });
+
+    assert!(app.agents.threads.is_empty(), "the local transcript is removed");
+    let deletes = fake.agent().requests_by_method("session/delete");
+    assert_eq!(deletes[0]["params"]["sessionId"], "s1");
+}
+
+#[test]
 fn fork_and_branch_create_redacted_seeded_sessions_without_mutating_parent() {
     let script = base_script()
         .wait_for("session/new")
@@ -277,6 +369,43 @@ fn fork_and_branch_create_redacted_seeded_sessions_without_mutating_parent() {
     assert_eq!(app.agents.active_thread, Some(2), "branch switches to child");
     assert_eq!(app.agents.threads[2].fork_parent_session_id.as_deref(), Some("s1"));
     assert!(app.agents.threads[2].context_files.is_empty());
+}
+
+#[test]
+fn fork_uses_provider_session_fork_when_advertised() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": { "sessionCapabilities": { "fork": {} } },
+        }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "s1" }))
+        .wait_for("session/set_mode")
+        .respond(json!({}))
+        .wait_for("session/fork")
+        .respond(json!({ "sessionId": "s2" }))
+        .wait_for("session/set_mode")
+        .respond(json!({}));
+    let (mut app, _temp, fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/fork");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "provider fork ready", |app| {
+        app.agents.threads.len() == 2 && app.agents.threads[1].state == ThreadUiState::Ready
+    });
+
+    assert_eq!(app.agents.active_thread, Some(0), "fork keeps parent active");
+    assert_eq!(app.agents.threads[1].session_id, "s2");
+    assert_eq!(app.agents.threads[1].fork_parent_session_id.as_deref(), Some("s1"));
+    let forks = fake.agent().requests_by_method("session/fork");
+    assert_eq!(forks.len(), 1, "the provider fork method is used instead of a seed prompt");
+    assert_eq!(forks[0]["params"]["sessionId"], "s1");
+    assert!(
+        fake.agent().requests_by_method("session/prompt").is_empty(),
+        "provider-side fork sends no seeded prompt"
+    );
 }
 
 #[test]

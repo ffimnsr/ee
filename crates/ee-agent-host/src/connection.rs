@@ -35,15 +35,15 @@ use ee_agent_protocol::{
     CloseSessionResponse, CompleteElicitationNotification, ConnectMcpRequest, ConnectionTo,
     CreateElicitationRequest, CreateTerminalRequest, DeleteSessionRequest, DeleteSessionResponse,
     DisconnectMcpRequest, ElicitationCapabilities, ElicitationFormCapabilities,
-    ElicitationUrlCapabilities, Error as RpcError, FileSystemCapabilities, Implementation,
-    InitializeRequest, InitializeResponse, KillTerminalRequest, ListSessionsRequest,
-    ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, LogoutRequest, LogoutResponse,
-    McpServer, McpServerAcpId, McpServerStdio, MessageMcpNotification, MessageMcpRequest,
-    NewSessionRequest, NewSessionResponse, PromptDelivery, PromptRequest, PromptResponse,
-    ProtocolVersion, ReadTextFileRequest, ReleaseTerminalRequest, RequestId,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    ResumeSessionRequest, ResumeSessionResponse, SessionConfigOption, SessionConfigOptionValue,
-    SessionConfigOptionsCapabilities, SessionId, SessionNotification,
+    ElicitationUrlCapabilities, Error as RpcError, FileSystemCapabilities, ForkSessionRequest,
+    ForkSessionResponse, Implementation, InitializeRequest, InitializeResponse,
+    KillTerminalRequest, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
+    LoadSessionResponse, LogoutRequest, LogoutResponse, McpServer, McpServerAcpId, McpServerStdio,
+    MessageMcpNotification, MessageMcpRequest, NewSessionRequest, NewSessionResponse,
+    PromptDelivery, PromptRequest, PromptResponse, ProtocolVersion, ReadTextFileRequest,
+    ReleaseTerminalRequest, RequestId, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResumeSessionRequest, ResumeSessionResponse, SessionConfigOption,
+    SessionConfigOptionValue, SessionConfigOptionsCapabilities, SessionId, SessionNotification,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
     SetSessionModeResponse, StopReason, TerminalOutputRequest, WaitForTerminalExitRequest,
     WriteTextFileRequest, agent_capabilities_from_v2, on_receive_notification, on_receive_request,
@@ -70,6 +70,59 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default simultaneous prompt limit for sessions sharing one connection.
 pub const DEFAULT_MAX_CONCURRENT_PROMPTS: usize = 4;
 
+/// ACP protocol selection for one connection.
+///
+/// The host probes v2 first under [`Self::Auto`]; an agent that rejects or
+/// downgrades that handshake is reconnected on v1.  Explicit `V1`/`V2`
+/// requests never probe the other surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProtocolPreference {
+    /// Negotiate v2 with graceful fallback to v1 (default).
+    #[default]
+    Auto,
+    /// Require the stable v1 surface.
+    V1,
+    /// Require the v2 Preview surface.
+    V2,
+}
+
+impl ProtocolPreference {
+    /// A single wire version to request, or `None` when the connection should
+    /// probe v2 and fall back to v1.
+    #[must_use]
+    pub const fn requested(self) -> Option<ProtocolVersion> {
+        match self {
+            Self::Auto => None,
+            Self::V1 => Some(ProtocolVersion::V1),
+            Self::V2 => Some(ProtocolVersion::V2),
+        }
+    }
+
+    /// Stable config label (`auto`, `v1`, or `v2`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::V1 => "v1",
+            Self::V2 => "v2",
+        }
+    }
+
+    /// Parses a config value case-insensitively.
+    ///
+    /// # Errors
+    ///
+    /// Returns the rejected value when it is not `auto`, `v1`, or `v2`.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "v1" => Ok(Self::V1),
+            "v2" => Ok(Self::V2),
+            other => Err(format!("protocol must be \"auto\", \"v1\", or \"v2\", got {other:?}")),
+        }
+    }
+}
+
 /// Connection tuning knobs (tests use tiny timeouts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentConnectionOptions {
@@ -78,15 +131,13 @@ pub struct AgentConnectionOptions {
     /// Timeout for `session/new`, `session/load`, `session/set_mode`,
     /// `authenticate`, and `logout` requests.
     pub request_timeout: Duration,
-    /// The ACP protocol version this connection attempts in `initialize`.
+    /// ACP protocol selection for `initialize`.
     ///
-    /// `V2` is the draft v2 surface: the SDK pins one wire surface per
-    /// connection, so a v2-mode connection requires a v2-answering agent;
-    /// agents that answer v1 fail the handshake with a clear error (the
-    /// sdk's `ClientProtocolConnector` — a future migration phase — can fall
-    /// back to a fresh v1 connection instead).  Defaults to `V1`, which
-    /// matches every pre-existing agent.
-    pub protocol_version: ProtocolVersion,
+    /// `Auto` (the default) probes v2 and reconnects with v1 when the agent
+    /// rejects or answers the v2 handshake with v1.  Explicit `V1`/`V2`
+    /// pin one surface and surface negotiation failures instead of falling
+    /// back.
+    pub protocol: ProtocolPreference,
     /// Whether the ee MCP proxy is configured (arms ACP-native MCP-over-ACP
     /// hosting for this connection; the agent still has to advertise
     /// `mcp_capabilities.acp` before anything is served). Enabled by default;
@@ -104,7 +155,7 @@ impl Default for AgentConnectionOptions {
         Self {
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
-            protocol_version: ProtocolVersion::V1,
+            protocol: ProtocolPreference::Auto,
             ee_proxy_enabled: true,
             max_concurrent_prompts: DEFAULT_MAX_CONCURRENT_PROMPTS,
             ee_proxy_tool_profile: EeProxyToolProfile::Full,
@@ -129,6 +180,10 @@ pub(crate) enum ConnectionCommand {
     DeleteSession {
         request: DeleteSessionRequest,
         tx: oneshot::Sender<Result<DeleteSessionResponse, AgentError>>,
+    },
+    ForkSession {
+        request: ForkSessionRequest,
+        tx: oneshot::Sender<Result<ForkSessionResponse, AgentError>>,
     },
     ResumeSession {
         request: ResumeSessionRequest,
@@ -175,6 +230,15 @@ pub(crate) enum ConnectionCommand {
     Close,
 }
 
+/// Resolved v2 turn end carried by the idle `state_update`.
+#[derive(Debug, Clone)]
+pub(crate) struct V2TurnEnd {
+    pub stop_reason: StopReason,
+    pub usage: Option<ee_agent_protocol::Usage>,
+    /// Structured `recoverable` payload from the server's `_meta`.
+    pub recoverable: Option<serde_json::Value>,
+}
+
 /// Default read-only mode ids (`agents.read_only_modes` defaults).
 pub(crate) fn default_read_only_modes() -> BTreeSet<String> {
     [ee_agent_protocol::ASK_MODE_ID, ee_agent_protocol::PLAN_MODE_ID]
@@ -203,8 +267,9 @@ pub(crate) struct AgentConnectionInner {
     pub negotiated_protocol_version: Mutex<Option<ProtocolVersion>>,
     /// Pending v2 turn-end waiters keyed by session: the driver registers a
     /// oneshot after the prompt acknowledgment, and the idle `state_update`
-    /// resolves it with the agent's stop reason.
-    pub v2_turn_ends: Mutex<HashMap<SessionId, oneshot::Sender<StopReason>>>,
+    /// resolves it with the agent's stop reason, end-turn usage, and optional
+    /// recoverable-pause metadata.
+    pub v2_turn_ends: Mutex<HashMap<SessionId, oneshot::Sender<V2TurnEnd>>>,
     active_url_elicitations: Mutex<HashMap<String, Option<SessionId>>>,
     completed_url_elicitations: Mutex<HashSet<String>>,
     pending_client_requests: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -377,11 +442,21 @@ mod tests {
         assert_eq!(options.request_timeout, DEFAULT_REQUEST_TIMEOUT);
     }
 
-    /// ACP v2 stays Preview: the global default must remain v1 until the
-    /// per-agent opt-in and the full v2 gate are proven.
+    /// Default connections probe the newest surface first and fall back.
     #[test]
-    fn default_protocol_version_is_v1() {
-        assert_eq!(AgentConnectionOptions::default().protocol_version, ProtocolVersion::V1);
+    fn default_protocol_preference_is_auto() {
+        assert_eq!(AgentConnectionOptions::default().protocol, ProtocolPreference::Auto);
+    }
+
+    #[test]
+    fn protocol_preference_parses_case_insensitively() {
+        assert_eq!(ProtocolPreference::parse("AUTO"), Ok(ProtocolPreference::Auto));
+        assert_eq!(ProtocolPreference::parse(" v1 "), Ok(ProtocolPreference::V1));
+        assert_eq!(ProtocolPreference::parse("V2"), Ok(ProtocolPreference::V2));
+        assert!(ProtocolPreference::parse("v3").is_err());
+        assert_eq!(ProtocolPreference::Auto.requested(), None);
+        assert_eq!(ProtocolPreference::V1.requested(), Some(ProtocolVersion::V1));
+        assert_eq!(ProtocolPreference::V2.requested(), Some(ProtocolVersion::V2));
     }
 
     #[test]

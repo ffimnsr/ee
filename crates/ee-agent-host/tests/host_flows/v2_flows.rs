@@ -55,7 +55,7 @@ pub(super) async fn spawn_host_v2_with_proxy(
     let options = AgentConnectionOptions {
         handshake_timeout: TEST_TIMEOUT,
         request_timeout: TEST_TIMEOUT,
-        protocol_version: ProtocolVersion::V2,
+        protocol: ee_agent_host::ProtocolPreference::V2,
         ee_proxy_enabled,
         ..Default::default()
     };
@@ -150,6 +150,12 @@ async fn v2_handshake_with_v2_agent_succeeds() {
         initialize["params"].get("clientCapabilities").is_none(),
         "v1 clientCapabilities must not be sent on v2: {initialize}"
     );
+    let capabilities =
+        initialize["params"].get("capabilities").expect("v2 client capabilities are sent");
+    assert!(
+        capabilities.get("fs").is_none() && capabilities.get("terminal").is_none(),
+        "v2 removed fs/terminal client capabilities: {capabilities}"
+    );
 
     assert_eq!(connection.negotiated_protocol_version(), Some(ProtocolVersion::V2));
     let capabilities = connection.agent_capabilities().expect("capabilities stored");
@@ -162,6 +168,37 @@ async fn v2_handshake_with_v2_agent_succeeds() {
     assert!(connection.supports_session_resume());
     assert!(connection.supports_session_close());
     assert!(connection.agent_info().is_some_and(|info| info.name == "fake-agent-v2"));
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// v2 capabilities and auth: elicitation modes the handler registers are
+/// advertised, while fs/terminal stay absent; a non-empty agent
+/// `authMethods` list maps to the v1-shaped logout capability.
+#[tokio::test]
+async fn v2_advertises_elicitation_and_maps_auth_logout() {
+    let script = FakeAgentScript::new().wait_for("initialize").respond(json!({
+        "protocolVersion": 2,
+        "info": { "name": "fake-agent-v2", "version": "1.0.0" },
+        "capabilities": { "session": {} },
+        "authMethods": [{ "type": "agent", "methodId": "device", "name": "Device auth" }],
+    }));
+    let handler = Arc::new(RecordingHandler::new(HandlerCapabilities::all()));
+    let (fake, host) = spawn_host_v2(script, handler).await;
+    host.connection.wait_ready().await.expect("v2 handshake succeeds");
+
+    let initialize = fake.requests_by_method("initialize").pop().expect("initialize sent");
+    let capabilities = &initialize["params"]["capabilities"];
+    assert!(capabilities["elicitation"]["form"].is_object());
+    assert!(capabilities["elicitation"]["url"].is_object());
+    assert!(capabilities.get("fs").is_none());
+    assert!(capabilities.get("terminal").is_none());
+
+    assert!(host.connection.supports_logout(), "v2 authMethods imply logout");
+    assert!(host.connection.supports_session_list());
+    assert!(host.connection.supports_session_resume());
+    assert!(host.connection.supports_session_close());
 
     host.close().await;
     fake.join(TEST_TIMEOUT).await;
@@ -447,6 +484,42 @@ async fn v2_idle_cancelled_resolves_turn_with_cancelled_stop_reason() {
     fake.join(TEST_TIMEOUT).await;
 }
 
+/// A v2 agent with no mode surface must not receive the removed
+/// `session/set_mode`; the agent default is authoritative.
+#[tokio::test]
+async fn v2_ensure_mode_skips_when_no_mode_surface_is_advertised() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 2,
+            "info": { "name": "fake-agent-v2", "version": "1.0.0" },
+            "capabilities": { "session": {} },
+            "authMethods": [],
+        }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "s1", "configOptions": [] }));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let thread = connection
+        .new_session(
+            vec![PathBuf::from("/work")],
+            Vec::new(),
+            Some(ee_agent_protocol::McpServerStdio::new("ee", "/usr/local/bin/ee")),
+        )
+        .await
+        .expect("v2 session/new succeeds");
+
+    thread
+        .ensure_mode(SessionModeId::new("ask"))
+        .await
+        .expect("mode-less v2 session skips set_mode");
+    assert!(fake.requests_by_method("session/set_mode").is_empty());
+    assert!(fake.requests_by_method("session/set_config_option").is_empty());
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
 /// v2 keeps `session/set_config_option`; the request goes out with the v2
 /// typed value (`type: "id"`) and the response returns to the host API.
 #[tokio::test]
@@ -525,28 +598,207 @@ async fn v2_set_config_option_sends_config_id_and_value_on_v2_wire() {
     assert_eq!(request["params"]["configId"], "model");
     assert_eq!(request["params"]["type"], "id");
     assert_eq!(request["params"]["value"], "slow");
+    let ee_agent_protocol::SessionConfigKind::Select(select) = &thread.config_options()[0].kind
+    else {
+        panic!("model stays a select option");
+    };
+    assert_eq!(
+        select.current_value.0.as_ref(),
+        "slow",
+        "v2 response config options must convert back to the v1 state"
+    );
 
     host.close().await;
     fake.join(TEST_TIMEOUT).await;
 }
 
-/// The removed v1 methods fail closed on v2 connections before any wire
-/// traffic.
+/// v2 `load_session` maps to `session/resume` with `replayFrom: start` and
+/// preserves the requested MCP servers.
 #[tokio::test]
-async fn v2_removed_v1_methods_fail_closed() {
+async fn v2_load_session_maps_to_resume_from_start() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 2,
+            "info": { "name": "fake-agent-v2", "version": "1.0.0" },
+            "capabilities": { "session": {} },
+            "authMethods": [],
+        }))
+        .wait_for("session/resume")
+        .respond(json!({ "configOptions": [] }));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+
+    let thread = connection
+        .load_session(
+            SessionId::new("s1"),
+            PathBuf::from("/work"),
+            Vec::new(),
+            vec![ee_agent_protocol::McpServer::Stdio(ee_agent_protocol::McpServerStdio::new(
+                "fs",
+                "/usr/local/bin/mcp-fs",
+            ))],
+        )
+        .await
+        .expect("v2 load maps to resume");
+    assert_eq!(thread.session_id(), &SessionId::new("s1"));
+
+    let request = fake.requests_by_method("session/resume").pop().expect("resume sent");
+    assert_eq!(request["params"]["replayFrom"]["type"], "start");
+    assert_eq!(request["params"]["mcpServers"][0]["type"], "stdio");
+    assert_eq!(request["params"]["mcpServers"][0]["name"], "fs");
+    assert!(fake.requests_by_method("session/load").is_empty());
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// v2 list/delete/lifecycle requests use the v2 typed wire shapes and map
+/// back into the v1 host API.
+#[tokio::test]
+async fn v2_session_list_and_delete_use_v2_wire() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 2,
+            "info": { "name": "fake-agent-v2", "version": "1.0.0" },
+            "capabilities": { "session": { "delete": {} } },
+            "authMethods": [],
+        }))
+        .wait_for("session/list")
+        .respond(json!({
+            "sessions": [{
+                "sessionId": "s1",
+                "cwd": "/work",
+                "title": "Session one",
+                "updatedAt": "2026-01-01T00:00:00Z",
+            }],
+            "nextCursor": "page-2",
+        }))
+        .wait_for("session/delete")
+        .respond(json!({}))
+        .wait_for("session/close")
+        .respond(json!({}));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+
+    let listed = connection
+        .list_sessions(Some(PathBuf::from("/work")), Some(String::from("page-1")))
+        .await
+        .expect("v2 list succeeds");
+    assert_eq!(listed.sessions.len(), 1);
+    assert_eq!(listed.sessions[0].session_id, SessionId::new("s1"));
+    assert_eq!(listed.sessions[0].title.as_deref(), Some("Session one"));
+    assert_eq!(listed.next_cursor.as_deref(), Some("page-2"));
+    let list_request = fake.requests_by_method("session/list").pop().expect("list sent");
+    assert_eq!(list_request["params"]["cwd"], "/work");
+    assert_eq!(list_request["params"]["cursor"], "page-1");
+
+    connection.delete_session(SessionId::new("s1")).await.expect("v2 delete succeeds");
+    let delete_request = fake.requests_by_method("session/delete").pop().expect("delete sent");
+    assert_eq!(delete_request["params"]["sessionId"], "s1");
+
+    connection.close_session(SessionId::new("s1")).await.expect("v2 close succeeds");
+    let close_request = fake.requests_by_method("session/close").pop().expect("close sent");
+    assert_eq!(close_request["params"]["sessionId"], "s1");
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// v2 `session/fork` carries the parent id, roots, and MCP entries on the v2
+/// wire and registers the returned child session as a thread.
+#[tokio::test]
+async fn v2_session_fork_uses_v2_wire_and_registers_child_thread() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 2,
+            "info": { "name": "fake-agent-v2", "version": "1.0.0" },
+            "capabilities": { "session": { "fork": {} } },
+            "authMethods": [],
+        }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "s1", "configOptions": [] }))
+        .wait_for("session/fork")
+        .respond(json!({ "sessionId": "s2", "configOptions": [] }));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let fallback = ee_agent_protocol::McpServerStdio::new("ee", "/usr/local/bin/ee");
+    connection
+        .new_session(vec![PathBuf::from("/work")], Vec::new(), Some(fallback.clone()))
+        .await
+        .expect("parent session starts");
+
+    assert!(connection.supports_session_fork(), "v2 session.fork marker maps to v1 state");
+    let child = connection
+        .fork_session(
+            SessionId::new("s1"),
+            vec![PathBuf::from("/work")],
+            Vec::new(),
+            Some(fallback),
+        )
+        .await
+        .expect("v2 fork succeeds");
+    assert_eq!(child.session_id(), &SessionId::new("s2"));
+
+    let fork_request = fake.requests_by_method("session/fork").pop().expect("fork sent");
+    assert_eq!(fork_request["params"]["sessionId"], "s1");
+    assert_eq!(fork_request["params"]["cwd"], "/work");
+    assert_eq!(
+        fork_request["params"]["mcpServers"][0]["name"], "ee",
+        "the stdio fallback is forwarded with the v2 transport discriminator"
+    );
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// v2 authentication uses `auth/login` and `auth/logout`, not the v1
+/// `authenticate`/`logout` methods.
+#[tokio::test]
+async fn v2_auth_uses_login_and_logout_methods() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 2,
+            "info": { "name": "fake-agent-v2", "version": "1.0.0" },
+            "capabilities": { "session": {} },
+            "authMethods": [{ "type": "agent", "methodId": "device", "name": "Device" }],
+        }))
+        .wait_for("auth/login")
+        .respond(json!({}))
+        .wait_for("auth/logout")
+        .respond(json!({}));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+
+    connection
+        .authenticate(ee_agent_protocol::AuthMethodId::new("device"))
+        .await
+        .expect("v2 login succeeds");
+    assert_eq!(fake.requests_by_method("auth/login")[0]["params"]["methodId"], "device");
+    assert!(fake.requests_by_method("authenticate").is_empty());
+
+    connection.logout().await.expect("v2 logout succeeds");
+    assert!(fake.requests_by_method("authenticate").is_empty());
+    assert_eq!(fake.requests_by_method("auth/logout").len(), 1);
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// v2 removed the v1 `session/set_mode` surface; the thread fails closed.
+/// (`session/load` is mapped to `session/resume` and covered above.)
+#[tokio::test]
+async fn v2_set_mode_fails_closed_and_load_capability_is_absent() {
     let script = v2_base_script();
     let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
     let connection = ready_connection(&fake, &host).await;
     let thread =
         connection.new_session(vec![PathBuf::from("/work")], Vec::new(), None).await.unwrap();
 
-    // session/load is removed in v2.
     assert!(!connection.supports_load_session());
-    let error = connection
-        .load_session(SessionId::new("s1"), PathBuf::from("/work"), Vec::new(), Vec::new())
-        .await
-        .expect_err("load must fail closed on v2");
-    assert!(matches!(error, AgentError::CapabilityUnsupported { .. }));
 
     // session/set_mode is removed in v2; the thread falls back to the error.
     let error = thread.set_mode(SessionModeId::new("ask")).await.expect_err("set_mode must fail");
@@ -653,9 +905,10 @@ async fn v2_command_permission_carries_typed_command() {
 
 // ── Phase 2 gap closure: whole-message + terminal transcript fallback ─────
 
-/// A v2 whole `agent_message` (no chunk streaming) renders as same-id chunks:
-/// the reducer merges them into one message and the transcript appends, so
-/// non-streaming agents stay visible.
+/// A v2 whole `agent_message` (no chunk streaming) reaches the transcript as
+/// one authoritative `MessageSynced` replacement: the reducer stores one
+/// message and the UI can render the complete block list without duplicating
+/// already-streamed text.
 #[tokio::test]
 async fn v2_whole_agent_message_renders_as_same_id_chunks() {
     let script = v2_base_script()
@@ -698,6 +951,16 @@ async fn v2_whole_agent_message_renders_as_same_id_chunks() {
                         panic!("expected text block");
                     };
                     texts.push(text.text.clone());
+                }
+            }
+            AgentEvent::MessageSynced { kind, message_id, blocks, .. } => {
+                assert_eq!(kind, ee_agent_host::MessageKind::Assistant);
+                assert_eq!(message_id, "m-final");
+                for block in blocks.unwrap_or_default() {
+                    let ee_agent_protocol::ContentBlock::Text(text) = block else {
+                        panic!("expected text block");
+                    };
+                    texts.push(text.text);
                 }
             }
             AgentEvent::TurnCompleted { .. } => break,
@@ -841,6 +1104,7 @@ async fn v2_user_message_echo_does_not_duplicate_transcript() {
             AgentEvent::TurnStarted { .. }
             | AgentEvent::ThreadCreated { .. }
             | AgentEvent::ConnectionStateChanged { .. }
+            | AgentEvent::MessageSynced { .. }
             | AgentEvent::TurnEvidenceUpdated { .. } => continue,
             other => panic!("unexpected event: {other:?}"),
         }
@@ -921,6 +1185,226 @@ async fn v2_terminal_output_renders_sanitized_transcript_fallback() {
         "printable output survives: {rendered:?}"
     );
     assert!(!rendered.contains('\u{1b}'), "ANSI escape noise is stripped: {rendered:?}");
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// Streamed `tool_call_content_chunk` items append to the reduced tool call
+/// and surface as one cumulative content update.
+#[tokio::test]
+async fn v2_tool_call_content_chunk_appends_to_the_reduced_tool_call() {
+    let script = v2_base_script()
+        .wait_for("session/prompt")
+        .respond(json!({ "messageId": "msg_user-1" }))
+        .emit(v2_session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-1",
+                "title": "Edit file",
+                "content": [{ "type": "content", "content": { "type": "text", "text": "first" } }],
+            }),
+        ))
+        .emit(v2_session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "tool_call_content_chunk",
+                "toolCallId": "tc-1",
+                "content": { "type": "content", "content": { "type": "text", "text": " second" } },
+            }),
+        ))
+        .emit(v2_session_update(
+            "s1",
+            json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }),
+        ));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let thread =
+        connection.new_session(vec![PathBuf::from("/work")], Vec::new(), None).await.unwrap();
+
+    thread
+        .send_prompt(vec![ContentBlock::Text(TextContent::new("hi"))])
+        .await
+        .expect("turn completes");
+    let snapshot = thread.snapshot();
+    let tool_call = snapshot.tool_calls.get("tc-1").expect("tool call reduced");
+    assert_eq!(tool_call.content.len(), 2, "streamed content appends, never replaces");
+    let ee_agent_protocol::ToolCallContent::Content(content) = &tool_call.content[1] else {
+        panic!("expected content item");
+    };
+    let ee_agent_protocol::ContentBlock::Text(text) = &content.content else {
+        panic!("expected text block");
+    };
+    assert_eq!(text.text, " second");
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// A v2 tool call may be created by a title-less `tool_call_update`; the host
+/// injects a deterministic placeholder instead of rejecting the update.
+#[tokio::test]
+async fn v2_titleless_initial_tool_call_update_is_accepted() {
+    let script = v2_base_script()
+        .wait_for("session/prompt")
+        .respond(json!({ "messageId": "msg_user-1" }))
+        .emit(v2_session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-new",
+                "status": "in_progress",
+            }),
+        ))
+        .emit(v2_session_update(
+            "s1",
+            json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }),
+        ));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let thread =
+        connection.new_session(vec![PathBuf::from("/work")], Vec::new(), None).await.unwrap();
+
+    thread
+        .send_prompt(vec![ContentBlock::Text(TextContent::new("hi"))])
+        .await
+        .expect("turn completes");
+    let snapshot = thread.snapshot();
+    let tool_call = snapshot.tool_calls.get("tc-new").expect("title-less tool call created");
+    assert_eq!(tool_call.title, "Tool call");
+    assert_eq!(tool_call.status, ee_agent_protocol::ToolCallStatus::InProgress);
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// A v2 terminal output snapshot replaces the per-terminal transcript entry.
+#[tokio::test]
+async fn v2_terminal_update_replaces_output_snapshot() {
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode("$ ls\nfile.txt\n");
+    let script = v2_base_script()
+        .wait_for("session/prompt")
+        .respond(json!({ "messageId": "msg_user-1" }))
+        .emit(v2_session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "terminal_update",
+                "terminalId": "term-1",
+                "output": { "data": encoded },
+            }),
+        ))
+        .emit(v2_session_update(
+            "s1",
+            json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }),
+        ));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let thread =
+        connection.new_session(vec![PathBuf::from("/work")], Vec::new(), None).await.unwrap();
+
+    thread
+        .send_prompt(vec![ContentBlock::Text(TextContent::new("hi"))])
+        .await
+        .expect("turn completes");
+    let snapshot = thread.snapshot();
+    let terminal = snapshot
+        .messages
+        .iter()
+        .find(|message| message.message_id.as_deref() == Some("terminal-term-1"))
+        .expect("terminal snapshot surfaced");
+    let ee_agent_protocol::ContentBlock::Text(text) = &terminal.blocks[0] else {
+        panic!("expected text block");
+    };
+    assert!(text.text.contains("file.txt"), "snapshot text carried: {}", text.text);
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// End-turn usage rides the v2 idle state update into the v1-shaped
+/// `PromptResponse`.
+#[tokio::test]
+async fn v2_idle_usage_reaches_the_prompt_response() {
+    let script = v2_base_script()
+        .wait_for("session/prompt")
+        .respond(json!({ "messageId": "msg_user-1" }))
+        .emit(v2_session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "state_update",
+                "state": "idle",
+                "stopReason": "end_turn",
+                "usage": {
+                    "totalTokens": 120,
+                    "inputTokens": 80,
+                    "outputTokens": 40,
+                },
+            }),
+        ));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let thread =
+        connection.new_session(vec![PathBuf::from("/work")], Vec::new(), None).await.unwrap();
+
+    let response = thread
+        .send_prompt(vec![ContentBlock::Text(TextContent::new("hi"))])
+        .await
+        .expect("turn completes");
+    let usage = response.usage.expect("usage carried");
+    assert_eq!(usage.total_tokens, 120);
+    assert_eq!(usage.input_tokens, 80);
+    assert_eq!(usage.output_tokens, 40);
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+/// A recoverable pause carried in the v2 idle `_meta` surfaces as the same
+/// structured RPC error the v1 path uses.
+#[tokio::test]
+async fn v2_idle_recoverable_metadata_pauses_the_turn() {
+    let script = v2_base_script()
+        .wait_for("session/prompt")
+        .respond(json!({ "messageId": "msg_user-1" }))
+        .emit(v2_session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "state_update",
+                "state": "idle",
+                "stopReason": "refusal",
+                "_meta": {
+                    "recoverable": {
+                        "fault": "deadline",
+                        "detail": "turn paused",
+                        "safe_resume": true,
+                        "completed_tool_calls": 1,
+                        "resumed_count": 0,
+                    },
+                },
+            }),
+        ));
+    let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let thread =
+        connection.new_session(vec![PathBuf::from("/work")], Vec::new(), None).await.unwrap();
+
+    let error = thread
+        .send_prompt(vec![ContentBlock::Text(TextContent::new("hi"))])
+        .await
+        .expect_err("recoverable pause is not success");
+    let AgentError::Rpc(rpc) = error else {
+        panic!("expected structured recoverable error, got {error:?}");
+    };
+    assert!(
+        rpc.data
+            .as_ref()
+            .and_then(|data| data.get("recoverable"))
+            .is_some_and(|recoverable| recoverable["fault"] == "deadline"),
+        "recoverable payload carried: {:?}",
+        rpc.data
+    );
 
     host.close().await;
     fake.join(TEST_TIMEOUT).await;

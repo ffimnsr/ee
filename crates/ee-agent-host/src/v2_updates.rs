@@ -13,19 +13,22 @@
 //!   `agent_thought`) replace or clear by `messageId` directly through
 //!   `apply_v2_update` — the v1 wire has no whole-message or clear form;
 //! - `tool_call_update` maps field-for-field (v2 `name`); structured v2
-//!   diffs have no mechanical v1 oldText/newText mapping and are dropped per
-//!   item; v2 terminal references map to the v1 reference (display state is
-//!   v2-only and dropped);
-//! - `plan_update` items become the v1 plan replacement;
+//!   diffs map onto v1 diff items (one per changed file); v2 terminal
+//!   references map to the v1 reference (display state is v2-only);
+//! - `tool_call_content_chunk` appends to the reduced tool call and emits the
+//!   full accumulated content list;
+//! - `terminal_update` output snapshots and `terminal_output_chunk` bytes map
+//!   to sanitized transcript text under a per-terminal message id;
+//! - `plan_update` items become the v1 plan replacement (the last update wins;
+//!   v1 has one plan per session);
 //! - `available_commands_update` inputs (tagged) become the v1 untagged
 //!   input shape;
 //! - config option updates rename `configId`/`groupId` back to the v1 keys;
-//! - v2-only variants (`state_update`, terminal updates, tool-call content
-//!   chunks, unknown extensions) are handled by the caller or dropped.
+//! - `state_update` running/requires-action surface as foreground-state events;
+//!   idle resolves the pending turn's stop reason (see `connection.rs`).
 //!
-//! `state_update` never reaches this module: idle resolves the pending turn's
-//! stop reason (see `connection.rs`), running/requires_action are pure
-//! foreground signals the v1 reducers cannot represent.
+//! `state_update` idle never reaches this module: it resolves the pending
+//! turn's stop reason in `inbound_dispatch`.
 
 use ee_agent_protocol::v2;
 use ee_agent_protocol::{
@@ -90,13 +93,14 @@ pub fn translate_v2_update(update: &v2::SessionUpdate) -> Vec<V1SessionUpdate> {
         v2::SessionUpdate::TerminalOutputChunk(chunk) => {
             terminal_output_to_v1_chunk(chunk).into_iter().collect()
         }
-        // v2-only surfaces without a v1 reducer form.
+        // Applied directly by `apply_v2_update` (chunk append / terminal
+        // snapshot replacement / foreground state).
         v2::SessionUpdate::StateUpdate(_)
         | v2::SessionUpdate::ToolCallContentChunk(_)
         | v2::SessionUpdate::TerminalUpdate(_)
         | v2::SessionUpdate::Other(_)
         | _ => {
-            tracing::debug!("dropping v2-only session update variant");
+            tracing::debug!("v2-only session update needs direct application");
             Vec::new()
         }
     }
@@ -151,32 +155,113 @@ pub fn whole_message_of(update: &v2::SessionUpdate) -> Option<WholeMessage<'_>> 
 }
 
 /// Applies one v2 `session/update` to the thread with v2 semantics: whole
-/// messages replace or clear by `messageId` (their blocks still stream as
-/// same-id chunk events so v1 transcript consumers keep rendering), every
-/// other representable variant translates to the v1-typed updates the reducer
-/// handles.
+/// messages replace or clear by `messageId`, tool-call content chunks append,
+/// terminal snapshots replace their per-terminal transcript entry, foreground
+/// state changes surface as events, and every other representable variant
+/// translates to the v1-typed updates the reducer handles.
 pub(crate) fn apply_v2_update(thread: &crate::session::ThreadShared, update: &v2::SessionUpdate) {
+    use crate::events::ForegroundState;
     use crate::reducer::MessageKind;
-    match whole_message_of(update) {
-        // The host renders its submitted prompt optimistically; the v2
-        // `user_message` upsert is that echo (an ack, not new state).
-        Some(WholeMessage::User { .. }) => {}
-        Some(WholeMessage::Agent { message_id, blocks }) => thread.apply_whole_message(
-            MessageKind::Assistant,
-            &message_id.0,
-            blocks.map(|blocks| blocks.iter().map(translate_block_v1).collect()),
-        ),
-        Some(WholeMessage::Thought { message_id, blocks }) => thread.apply_whole_message(
-            MessageKind::Thought,
-            &message_id.0,
-            blocks.map(|blocks| blocks.iter().map(translate_block_v1).collect()),
-        ),
-        None => {
-            for update in translate_v2_update(update) {
-                thread.apply_update(update);
+    match update {
+        v2::SessionUpdate::StateUpdate(v2::StateUpdate::Running(_)) => {
+            let _ = thread.events.send(crate::events::AgentEvent::ForegroundStateChanged {
+                session_id: thread.session_id.clone(),
+                state: ForegroundState::Running,
+            });
+        }
+        v2::SessionUpdate::StateUpdate(v2::StateUpdate::RequiresAction(_)) => {
+            let _ = thread.events.send(crate::events::AgentEvent::ForegroundStateChanged {
+                session_id: thread.session_id.clone(),
+                state: ForegroundState::RequiresAction,
+            });
+        }
+        v2::SessionUpdate::ToolCallContentChunk(chunk) => {
+            for content in translate_tool_call_content(&chunk.content) {
+                thread.append_tool_call_content(&chunk.tool_call_id.0, content);
             }
         }
+        v2::SessionUpdate::TerminalUpdate(update) => apply_terminal_update(thread, update),
+        v2::SessionUpdate::ToolCallUpdate(tool_call) => {
+            // v2 tool calls may be created by an update without a title; the
+            // v1 ordering validator requires one for a new id. Inject a
+            // deterministic placeholder only for the constructing update.
+            let known = thread
+                .state
+                .lock()
+                .expect("session state poisoned")
+                .tool_calls
+                .contains_key(&tool_call.tool_call_id.0.to_string());
+            let mut converted = tool_call_update_to_v1(tool_call);
+            if !known && converted.fields.title.is_none() {
+                converted.fields.title = Some(String::from("Tool call"));
+            }
+            thread.apply_update(V1SessionUpdate::ToolCallUpdate(converted));
+        }
+        _ => match whole_message_of(update) {
+            Some(WholeMessage::User { message_id, blocks }) => thread.apply_whole_message(
+                MessageKind::User,
+                &message_id.0,
+                blocks.map(|blocks| blocks.iter().map(translate_block_v1).collect()),
+            ),
+            Some(WholeMessage::Agent { message_id, blocks }) => thread.apply_whole_message(
+                MessageKind::Assistant,
+                &message_id.0,
+                blocks.map(|blocks| blocks.iter().map(translate_block_v1).collect()),
+            ),
+            Some(WholeMessage::Thought { message_id, blocks }) => thread.apply_whole_message(
+                MessageKind::Thought,
+                &message_id.0,
+                blocks.map(|blocks| blocks.iter().map(translate_block_v1).collect()),
+            ),
+            None => {
+                for update in translate_v2_update(update) {
+                    thread.apply_update(update);
+                }
+            }
+        },
     }
+}
+
+/// Applies one v2 `terminal_update`: an output snapshot replaces the terminal
+/// transcript entry; an exit status appends its marker to the current text.
+fn apply_terminal_update(thread: &crate::session::ThreadShared, update: &v2::TerminalUpdate) {
+    use crate::reducer::MessageKind;
+    let message_id = format!("terminal-{}", update.terminal_id.0);
+    let existing = {
+        let state = thread.state.lock().expect("session state poisoned");
+        state
+            .messages
+            .iter()
+            .find(|message| message.message_id.as_deref() == Some(message_id.as_str()))
+            .map(|message| {
+                message
+                    .blocks
+                    .iter()
+                    .map(|block| match block {
+                        V1ContentBlock::Text(text) => text.text.clone(),
+                        _ => String::new(),
+                    })
+                    .collect::<String>()
+            })
+            .unwrap_or_default()
+    };
+    let mut text = match update.output.value() {
+        Some(output) => decoded_terminal_text(&output.data),
+        None => existing,
+    };
+    if let Some(exit) = update.exit_status.value() {
+        let code = exit.exit_code.map_or_else(|| String::from("unknown"), |code| code.to_string());
+        let signal = exit.signal.as_deref().map_or_else(String::new, |s| format!(", signal {s}"));
+        text.push_str(&format!("\n[terminal exited: {code}{signal}]"));
+    }
+    if text.trim().is_empty() {
+        return;
+    }
+    thread.apply_whole_message(
+        MessageKind::Assistant,
+        &message_id,
+        Some(vec![V1ContentBlock::Text(ee_agent_protocol::TextContent::new(text))]),
+    );
 }
 
 /// Maps a v2 tool status onto the v1-typed value.  v1 has no `cancelled`
@@ -191,25 +276,14 @@ fn translate_tool_status_v1(status: v2::ToolCallStatus) -> ee_agent_protocol::To
 }
 
 /// One v2 terminal output chunk → a sanitized same-id agent chunk under a
-/// per-terminal message id.  Binary bytes beyond printable text are stripped;
-/// decoded chunks are capped so one buffer never floods the transcript.
+/// per-terminal message id.  Bytes are decoded lossily so non-ASCII UTF-8
+/// survives; control/ANSI noise is stripped and decoded chunks are capped so
+/// one buffer never floods the transcript.
 fn terminal_output_to_v1_chunk(chunk: &v2::TerminalOutputChunk) -> Option<V1SessionUpdate> {
-    use base64::Engine as _;
-    let bytes =
-        base64::engine::general_purpose::STANDARD.decode(chunk.data.as_bytes()).unwrap_or_default();
-    let mut text = String::with_capacity(bytes.len());
-    for byte in bytes {
-        // Keep printable text plus newline/tab; strip ANSI/control noise so
-        // the transcript stays readable and clean.
-        if byte == b'\n' || byte == b'\t' || (0x20..=0x7e).contains(&byte) {
-            text.push(byte as char);
-        }
-    }
+    let text = decoded_terminal_text(&chunk.data);
     if text.trim().is_empty() {
         return None;
     }
-    const MAX_TERMINAL_CHUNK_CHARS: usize = 4 * 1024;
-    text.truncate(MAX_TERMINAL_CHUNK_CHARS);
     let message_id = format!("terminal-{}", chunk.terminal_id.0);
     Some(V1SessionUpdate::AgentMessageChunk(
         ee_agent_protocol::ContentChunk::new(V1ContentBlock::Text(
@@ -217,6 +291,21 @@ fn terminal_output_to_v1_chunk(chunk: &v2::TerminalOutputChunk) -> Option<V1Sess
         ))
         .message_id(ee_agent_protocol::MessageId::new(message_id)),
     ))
+}
+
+/// Decodes base64 terminal bytes into display text.  Invalid UTF-8 is replaced
+/// (never dropped wholesale); ANSI/control bytes are removed while non-ASCII
+/// printable text is preserved.
+fn decoded_terminal_text(data: &str) -> String {
+    use base64::Engine as _;
+    const MAX_TERMINAL_CHUNK_CHARS: usize = 4 * 1024;
+    let bytes =
+        base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).unwrap_or_default();
+    String::from_utf8_lossy(&bytes)
+        .chars()
+        .filter(|character| *character == '\n' || *character == '\t' || !character.is_control())
+        .take(MAX_TERMINAL_CHUNK_CHARS)
+        .collect()
 }
 
 /// v2 `tool_call_update` (upsert) → v1 patch-shaped update: present fields
@@ -245,8 +334,8 @@ pub fn tool_call_update_to_v1(update: &v2::ToolCallUpdate) -> V1ToolCallUpdate {
         fields = fields.status(translate_tool_status_v1(status.clone()));
     }
     if let Some(content) = update.content.value() {
-        let translated = content.iter().filter_map(translate_tool_call_content).collect::<Vec<_>>();
-        if !content.is_empty() && translated.len() != content.len() {
+        let translated = content.iter().flat_map(translate_tool_call_content).collect::<Vec<_>>();
+        if !content.is_empty() && translated.is_empty() {
             tracing::warn!("dropped v2 tool call content items with no v1 representation");
         }
         fields = fields.content(translated);
@@ -319,27 +408,68 @@ fn translate_tool_kind_v1(kind: v2::ToolKind) -> ee_agent_protocol::ToolKind {
 
 fn translate_tool_call_content(
     content: &v2::ToolCallContent,
-) -> Option<ee_agent_protocol::ToolCallContent> {
+) -> Vec<ee_agent_protocol::ToolCallContent> {
     match content {
-        v2::ToolCallContent::Content(content) => Some(ee_agent_protocol::ToolCallContent::Content(
+        v2::ToolCallContent::Content(content) => vec![ee_agent_protocol::ToolCallContent::Content(
             ee_agent_protocol::Content::new(translate_block_v1(&content.content)),
-        )),
+        )],
         v2::ToolCallContent::Terminal(terminal) => {
-            Some(ee_agent_protocol::ToolCallContent::Terminal(ee_agent_protocol::Terminal::new(
+            vec![ee_agent_protocol::ToolCallContent::Terminal(ee_agent_protocol::Terminal::new(
                 ee_agent_protocol::TerminalId::new(terminal.terminal_id.0.clone()),
-            )))
+            ))]
         }
-        // v2 diffs are structured changes with optional renderable patch
-        // text; v1 requires oldText/newText, so there is no faithful mapping.
-        v2::ToolCallContent::Diff(_) | v2::ToolCallContent::Other(_) => {
+        v2::ToolCallContent::Diff(diff) => translate_diff_content(diff),
+        v2::ToolCallContent::Other(_) => {
             tracing::debug!("dropping v2 tool call content with no v1 representation");
-            None
+            Vec::new()
         }
         _ => {
             tracing::debug!("dropping unknown v2 tool call content");
-            None
+            Vec::new()
         }
     }
+}
+
+/// v2 structured diff → one v1 diff item per changed file.  v1 carries
+/// old/new file text, not a structured change list; the renderable patch text
+/// is the closest lossless payload, and the operation fixes `oldText`
+/// presence (add vs modify) and empty `newText` (delete).
+fn translate_diff_content(diff: &v2::Diff) -> Vec<ee_agent_protocol::ToolCallContent> {
+    let patch_text = diff.patch.as_ref().map(|patch| patch.text.clone()).unwrap_or_default();
+    diff.changes
+        .iter()
+        .filter_map(|change| {
+            let (path, old_text, new_text) = match &change.operation {
+                v2::DiffChangeOperation::Add(change) => {
+                    (change.path.0.clone(), None, patch_text.clone())
+                }
+                v2::DiffChangeOperation::Delete(change) => {
+                    (change.path.0.clone(), Some(patch_text.clone()), String::new())
+                }
+                v2::DiffChangeOperation::Modify(change) => {
+                    (change.path.0.clone(), None, patch_text.clone())
+                }
+                v2::DiffChangeOperation::Move(change) => {
+                    (change.path.0.clone(), None, patch_text.clone())
+                }
+                v2::DiffChangeOperation::Copy(change) => {
+                    (change.path.0.clone(), None, patch_text.clone())
+                }
+                v2::DiffChangeOperation::Other(change) => {
+                    let path = change
+                        .fields
+                        .get("path")
+                        .and_then(|value| value.as_str())
+                        .map(std::path::PathBuf::from)?;
+                    (path, None, patch_text.clone())
+                }
+                _ => return None,
+            };
+            let mut translated = ee_agent_protocol::Diff::new(path, new_text);
+            translated.old_text = old_text;
+            Some(ee_agent_protocol::ToolCallContent::Diff(translated))
+        })
+        .collect()
 }
 
 /// v2 `plan_update` → v1 plan replacement (entries only; the v2 plan id is
@@ -510,6 +640,41 @@ mod tests {
         assert_eq!(update.tool_call_id, ee_agent_protocol::ToolCallId::new("tc-1"));
         assert_eq!(update.fields.name.as_deref(), Some("read_text_file"));
         assert_eq!(update.fields.status, Some(ee_agent_protocol::ToolCallStatus::InProgress));
+    }
+
+    #[test]
+    fn tool_call_diff_content_maps_to_v1_diff_items() {
+        let diff = v2::Diff::new(vec![v2::DiffChange::modify(v2::AbsolutePath::new("/work/a.rs"))])
+            .with_patch(v2::DiffPatch::new(
+                "--- /work/a.rs\n+++ /work/a.rs\n@@ -1 +1 @@\n-old\n+new\n",
+            ));
+        let update = v2::ToolCallUpdate::new(v2::ToolCallId::new("tc-1"))
+            .content(vec![v2::ToolCallContent::Diff(diff)]);
+        let translated = tool_call_update_to_v1(&update);
+        let content = translated.fields.content.expect("content mapped");
+        let Some(ee_agent_protocol::ToolCallContent::Diff(diff)) = content.first() else {
+            panic!("expected v1 diff content");
+        };
+        assert_eq!(diff.path, std::path::PathBuf::from("/work/a.rs"));
+        assert!(diff.new_text.contains("+new"), "patch text carried: {}", diff.new_text);
+    }
+
+    #[test]
+    fn terminal_output_preserves_non_ascii_utf8() {
+        let chunk = v2::TerminalOutputChunk::new(
+            v2::TerminalId::new("t-1"),
+            base64_encode("héllo wörld\n"),
+        );
+        let translated = translate_v2_update(&v2::SessionUpdate::TerminalOutputChunk(chunk))
+            .pop()
+            .expect("terminal output maps to a transcript chunk");
+        let V1SessionUpdate::AgentMessageChunk(chunk) = translated else {
+            panic!("expected agent message chunk");
+        };
+        let V1ContentBlock::Text(text) = chunk.content else {
+            panic!("expected text block");
+        };
+        assert_eq!(text.text, "héllo wörld\n");
     }
 
     #[test]

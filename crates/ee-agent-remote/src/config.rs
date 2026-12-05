@@ -90,6 +90,9 @@ pub struct RemoteHostConfig {
     /// Agent id → launch config. Empty is allowed for tests; `serve` rejects
     /// it with a typed error before starting.
     pub agents: BTreeMap<String, AgentProcessConfig>,
+    /// Agent id → ACP protocol preference. Missing entries auto-negotiate
+    /// v2 with a v1 fallback.
+    pub protocols: BTreeMap<String, ee_agent_host::ProtocolPreference>,
     /// Whether the ee MCP proxy is armed on agent connections.
     pub ee_proxy_enabled: bool,
     /// Resolved workspace-memory settings.
@@ -138,6 +141,7 @@ impl Default for RemoteHostConfig {
     fn default() -> Self {
         Self {
             agents: BTreeMap::new(),
+            protocols: BTreeMap::new(),
             ee_proxy_enabled: true,
             workspace_memory: WorkspaceMemoryHostConfig::default(),
             permission_rules: Arc::new(PermissionRules::new(PermissionRuleset::empty())),
@@ -218,7 +222,7 @@ impl RemoteHostConfig {
         #[cfg(feature = "test-utils")]
         let manager = AgentManagerConfig {
             agents: self.agents.clone(),
-            protocols: std::collections::BTreeMap::new(),
+            protocols: self.protocols.clone(),
             ee_proxy_enabled: self.ee_proxy_enabled,
             workspace_memory: self.workspace_memory.clone(),
             permission_rules,
@@ -229,6 +233,7 @@ impl RemoteHostConfig {
         #[cfg(not(feature = "test-utils"))]
         let manager = AgentManagerConfig {
             agents: self.agents.clone(),
+            protocols: self.protocols.clone(),
             ee_proxy_enabled: self.ee_proxy_enabled,
             workspace_memory: self.workspace_memory.clone(),
             permission_rules,
@@ -284,6 +289,18 @@ mod tests {
             )),
             ee_agent_host::PermissionEffect::Deny
         );
+    }
+
+    #[test]
+    fn manager_config_forwards_protocol_preferences() {
+        let mut config = RemoteHostConfig::default();
+        config.agents.insert("a".into(), AgentProcessConfig::new("agent"));
+        config.agents.insert("b".into(), AgentProcessConfig::new("agent-b"));
+        config.protocols.insert("a".into(), ee_agent_host::ProtocolPreference::V2);
+        config.protocols.insert("b".into(), ee_agent_host::ProtocolPreference::Auto);
+        let manager = config.manager_config();
+        assert_eq!(manager.protocols.get("a"), Some(&ee_agent_host::ProtocolPreference::V2));
+        assert_eq!(manager.protocols.get("b"), Some(&ee_agent_host::ProtocolPreference::Auto));
     }
 
     #[test]

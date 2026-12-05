@@ -807,6 +807,55 @@ fn critic_agent_setup_keeps_the_primary_default_agent() {
 }
 
 #[test]
+fn agent_setup_preserves_explicit_protocol_and_defaults_new_servers_to_auto() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    std::fs::create_dir_all(env.cwd.as_path()).unwrap();
+    std::fs::create_dir_all(env.config_dir.as_ref().unwrap().join("ee")).unwrap();
+    std::fs::write(
+        env.cwd.join(".ee.toml"),
+        "[agents.servers.helper]\ncommand = \"old\"\nprotocol = \"v2\"\n",
+    )
+    .unwrap();
+
+    configure_agent_server_with_env(
+        ConfigScope::Local,
+        "helper",
+        Path::new("/home/example/.local/bin/ee-agent-helper"),
+        &[],
+        &BTreeMap::new(),
+        false,
+        &env,
+    )
+    .expect("reconfigure helper agent");
+    let workspace: toml::Value =
+        toml::from_str(&std::fs::read_to_string(env.cwd.join(".ee.toml")).unwrap()).unwrap();
+    assert_eq!(
+        workspace["agents"]["servers"]["helper"]["protocol"].as_str(),
+        Some("v2"),
+        "re-running setup must keep an explicit protocol override"
+    );
+
+    configure_agent_server_with_env(
+        ConfigScope::Local,
+        "fresh",
+        Path::new("/home/example/.local/bin/ee-agent-fresh"),
+        &[],
+        &BTreeMap::new(),
+        false,
+        &env,
+    )
+    .expect("configure fresh agent");
+    let workspace: toml::Value =
+        toml::from_str(&std::fs::read_to_string(env.cwd.join(".ee.toml")).unwrap()).unwrap();
+    assert_eq!(
+        workspace["agents"]["servers"]["fresh"]["protocol"].as_str(),
+        Some("auto"),
+        "new setup entries must make auto-negotiation explicit"
+    );
+}
+
+#[test]
 fn rubber_duck_setup_writes_mode_and_backend_to_chosen_scope() {
     let temp = tempfile::tempdir().unwrap();
     let env = test_config_environment(temp.path());
@@ -939,10 +988,40 @@ fn agent_protocol_is_validated_merged_and_serialized() {
 }
 
 #[test]
-fn agent_protocol_defaults_to_v1() {
-    assert_eq!(AgentProtocol::default(), AgentProtocol::V1);
+fn agent_protocol_defaults_to_auto_and_parses_case_insensitively() {
+    assert_eq!(AgentProtocol::default(), AgentProtocol::Auto);
+    assert_eq!(AgentProtocol::parse("auto").unwrap(), AgentProtocol::Auto);
+    assert_eq!(AgentProtocol::parse("AUTO").unwrap(), AgentProtocol::Auto);
     assert_eq!(AgentProtocol::parse("v1").unwrap(), AgentProtocol::V1);
     assert_eq!(AgentProtocol::parse(" v2 ").unwrap(), AgentProtocol::V2);
-    assert!(AgentProtocol::parse("V2").is_err());
+    assert_eq!(AgentProtocol::parse("V2").unwrap(), AgentProtocol::V2);
     assert!(AgentProtocol::parse("3").is_err());
+}
+
+#[test]
+fn agent_protocol_serializes_explicit_selection_and_omits_auto() {
+    let v1 = AgentServerToml {
+        command: Some(String::from("agent-bin")),
+        protocol: Some(String::from("v1")),
+        ..Default::default()
+    };
+    let merged = merge_agent_server("v1-agent", &v1, None, ConfigLayerKind::UserXdg)
+        .expect("v1 protocol accepted");
+    let mut settings = AgentsSettings::default();
+    settings.servers.insert(String::from("v1-agent"), merged);
+    let toml = agents_settings_to_toml(&settings).expect("settings serialize");
+    assert_eq!(toml.servers["v1-agent"].protocol.as_deref(), Some("v1"));
+
+    let auto = AgentServerToml {
+        command: Some(String::from("agent-bin")),
+        protocol: Some(String::from("auto")),
+        ..Default::default()
+    };
+    let merged = merge_agent_server("auto-agent", &auto, None, ConfigLayerKind::UserXdg)
+        .expect("auto protocol accepted");
+    assert_eq!(merged.protocol, AgentProtocol::Auto);
+    let mut settings = AgentsSettings::default();
+    settings.servers.insert(String::from("auto-agent"), merged);
+    let toml = agents_settings_to_toml(&settings).expect("settings serialize");
+    assert_eq!(toml.servers["auto-agent"].protocol, None);
 }

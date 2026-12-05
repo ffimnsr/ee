@@ -49,6 +49,12 @@ pub(crate) enum PickerKind {
 #[cfg(feature = "agents")]
 pub(crate) const AGENT_ARCHIVE_CHOICE_TAG: usize = 1 << (usize::BITS - 1);
 
+/// Marks an `AgentThreads` choice as an ACP-listed session that is not open
+/// locally. Local thread indices stay below this bit, and it never collides
+/// with [`AGENT_ARCHIVE_CHOICE_TAG`].
+#[cfg(feature = "agents")]
+pub(crate) const AGENT_REMOTE_SESSION_CHOICE_TAG: usize = 1 << (usize::BITS - 2);
+
 /// A single entry in a picker list.
 #[derive(Debug, Clone)]
 pub(crate) struct PickerItem {
@@ -312,6 +318,17 @@ impl PickerState {
             filtered,
             selected: 0,
         }
+    }
+
+    /// Replaces the items of an open agent-session picker, keeping the filter
+    /// query. Used when an asynchronous `session/list` reply adds remote rows.
+    #[cfg(feature = "agents")]
+    pub(crate) fn replace_agent_thread_items(&mut self, items: Vec<PickerItem>) {
+        if self.kind != PickerKind::AgentThreads {
+            return;
+        }
+        self.items = items;
+        self.refresh();
     }
 
     #[cfg(feature = "agents")]

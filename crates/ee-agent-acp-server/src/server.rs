@@ -14,7 +14,7 @@
 //! prompt completion both flow through a single FIFO outbound channel, so a
 //! session's updates always arrive before its prompt response.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -241,6 +241,9 @@ pub struct AcpAgentServer<P> {
     client_factory: ClientBridgeFactory,
     /// Generates agent-owned user message ids for v2 prompt acknowledgments.
     message_ids: Arc<Mutex<MessageIdGenerator>>,
+    /// Sessions with an open v2 foreground turn (`running` emitted, `idle`
+    /// not yet sent). Coalesces the idle transition to once per turn.
+    v2_running: Arc<Mutex<HashSet<SessionId>>>,
     /// The protocol version negotiated by `initialize`, pinned for the life
     /// of the connection (one version per connection).
     negotiated: Arc<OnceLock<ProtocolVersion>>,
@@ -296,6 +299,7 @@ impl<P: AgentProvider> AcpAgentServer<P> {
             pending,
             client_factory,
             message_ids: Arc::new(Mutex::new(MessageIdGenerator::new("msg_user"))),
+            v2_running: Arc::new(Mutex::new(HashSet::new())),
             negotiated,
         }
     }
@@ -411,9 +415,13 @@ impl<P: AgentProvider> AcpAgentServer<P> {
                                 }
                                 if self.negotiated.get() == Some(&ProtocolVersion::V2) {
                                     // v2 wire: translate each v1 update into v2
-                                    // notifications; a single v1 update can
-                                    // produce zero or more v2 updates.
-                                    for translated in translate::translate_update(&update) {
+                                    // notifications; relative diff paths resolve
+                                    // against the session cwd.
+                                    let cwd =
+                                        self.sessions.get(&session_id).and_then(|session| session.cwd);
+                                    for translated in
+                                        translate::translate_update_with_cwd(&update, cwd.as_deref())
+                                    {
                                         self.write_v2_update(&mut transport, &session_id, translated)
                                             .await?;
                                     }
@@ -449,21 +457,47 @@ impl<P: AgentProvider> AcpAgentServer<P> {
                                     tracing::warn!(%session_id, "dropping update for unknown session");
                                     continue;
                                 }
+                                if matches!(
+                                    update.as_ref(),
+                                    v2::SessionUpdate::StateUpdate(v2::StateUpdate::Running(_))
+                                ) {
+                                    self.v2_running
+                                        .lock()
+                                        .expect("v2 running state poisoned")
+                                        .insert(session_id.clone());
+                                }
                                 self.write_v2_update(&mut transport, &session_id, *update).await?;
                             }
                             Some(OutboundEvent::PromptCompleted { session_id, request_id, result }) => {
                                 if self.negotiated.get() == Some(&ProtocolVersion::V2) {
                                     // v2: the prompt response (the insertion
                                     // acknowledgment) was already sent; report
-                                    // turn completion through an idle
-                                    // `state_update` carrying the stop reason.
-                                    let stop_reason = match result {
-                                        Ok(response) => {
-                                            translate::stop_reason_v2(response.stop_reason)
-                                        }
+                                    // turn completion through one idle
+                                    // `state_update` per foreground turn.
+                                    // Steer-waiter completions reuse the same
+                                    // result and must not emit a second idle.
+                                    let turn_open = self
+                                        .v2_running
+                                        .lock()
+                                        .expect("v2 running state poisoned")
+                                        .remove(&session_id);
+                                    if !turn_open {
+                                        continue;
+                                    }
+                                    let (stop_reason, usage, recoverable) = match result {
+                                        Ok(response) => (
+                                            translate::stop_reason_v2(response.stop_reason),
+                                            response.usage,
+                                            None,
+                                        ),
                                         Err(ProviderError::Cancellation) => {
-                                            v2::StopReason::Cancelled
+                                            (v2::StopReason::Cancelled, None, None)
                                         }
+                                        Err(ProviderError::Recoverable(recoverable)) => (
+                                            v2::StopReason::Refusal,
+                                            None,
+                                            serde_json::to_value(&recoverable).ok(),
+                                        ),
                                         Err(provider_error) => {
                                             // The acknowledgment is already out;
                                             // no error response is possible.  The
@@ -473,13 +507,17 @@ impl<P: AgentProvider> AcpAgentServer<P> {
                                                 %provider_error,
                                                 "v2 prompt failed after acceptance; reporting idle refusal"
                                             );
-                                            v2::StopReason::Refusal
+                                            (v2::StopReason::Refusal, None, None)
                                         }
                                     };
                                     self.write_v2_update(
                                         &mut transport,
                                         &session_id,
-                                        translate::state_idle(Some(stop_reason)),
+                                        translate::state_idle_with(
+                                            Some(stop_reason),
+                                            usage.as_ref(),
+                                            recoverable.as_ref(),
+                                        ),
                                     )
                                     .await?;
                                     continue;

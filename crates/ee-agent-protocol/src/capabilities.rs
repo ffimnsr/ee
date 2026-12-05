@@ -72,6 +72,9 @@ pub fn agent_capabilities_to_v2(capabilities: &AgentCapabilities) -> v2::AgentCa
         session = session
             .additional_directories(Some(v2::SessionAdditionalDirectoriesCapabilities::new()));
     }
+    if capabilities.session_capabilities.fork.is_some() {
+        session = session.fork(Some(v2::SessionForkCapabilities::new()));
+    }
 
     v2::AgentCapabilities::new().session(session)
 }
@@ -106,6 +109,15 @@ pub fn agent_capabilities_from_v2(capabilities: &v2::AgentCapabilities) -> Agent
         converted.session_capabilities.additional_directories =
             Some(crate::SessionAdditionalDirectoriesCapabilities::new());
     }
+    if session.fork.is_some() {
+        converted.session_capabilities.fork = Some(crate::SessionForkCapabilities::new());
+    }
+    // ACP v2 has no explicit list/resume/close markers: advertising the
+    // `session` capability commits the agent to those baseline methods, so
+    // preserve them in the v1-shaped state the host consumes.
+    converted.session_capabilities.list = Some(crate::SessionListCapabilities::new());
+    converted.session_capabilities.resume = Some(crate::SessionResumeCapabilities::new());
+    converted.session_capabilities.close = Some(crate::SessionCloseCapabilities::new());
     converted
 }
 
@@ -232,7 +244,8 @@ mod tests {
             .session_capabilities(
                 V1Session::new()
                     .delete(crate::SessionDeleteCapabilities::new())
-                    .additional_directories(crate::SessionAdditionalDirectoriesCapabilities::new()),
+                    .additional_directories(crate::SessionAdditionalDirectoriesCapabilities::new())
+                    .fork(crate::SessionForkCapabilities::new()),
             );
 
         let v2_caps = agent_capabilities_to_v2(&caps);
@@ -249,6 +262,7 @@ mod tests {
             session.additional_directories.is_some(),
             "additional directories capability carried over"
         );
+        assert!(session.fork.is_some(), "fork capability carried over");
     }
 
     #[test]
@@ -272,6 +286,7 @@ mod tests {
         );
         session = session.mcp(v2::McpCapabilities::new().http(v2::McpHttpCapabilities::new()));
         session = session.delete(v2::SessionDeleteCapabilities::new());
+        session = session.fork(v2::SessionForkCapabilities::new());
         v2_caps = v2_caps.session(session);
 
         let v1_caps = agent_capabilities_from_v2(&v2_caps);
@@ -281,16 +296,27 @@ mod tests {
         assert!(v1_caps.mcp_capabilities.http, "http carried over");
         assert!(!v1_caps.mcp_capabilities.sse, "sse never set");
         assert!(v1_caps.session_capabilities.delete.is_some(), "delete marker carried over");
+        assert!(v1_caps.session_capabilities.list.is_some(), "v2 session baseline advertises list");
+        assert!(
+            v1_caps.session_capabilities.resume.is_some(),
+            "v2 session baseline advertises resume"
+        );
+        assert!(
+            v1_caps.session_capabilities.close.is_some(),
+            "v2 session baseline advertises close"
+        );
         assert!(
             v1_caps.session_capabilities.additional_directories.is_none(),
             "additional directories not advertised"
         );
+        assert!(v1_caps.session_capabilities.fork.is_some(), "fork marker carried over");
     }
 
     #[test]
     fn empty_v2_capabilities_yield_default_v1_capabilities() {
         let v1_caps = agent_capabilities_from_v2(&v2::AgentCapabilities::new());
         assert!(!v1_caps.load_session);
+        assert!(v1_caps.session_capabilities.list.is_none());
         assert!(v1_caps.session_capabilities.delete.is_none());
     }
 }

@@ -231,6 +231,7 @@ impl App {
         {
             picker.selected = selected;
         }
+        self.request_session_list_for_active();
     }
 
     /// Focuses thread `index`, resetting its unread state.
@@ -334,15 +335,8 @@ impl App {
         }
         self.agents.resolved_secret_values.extend(launches.secret_values);
         config.agents = launches.agents;
-        config.protocols = servers
-            .iter()
-            .filter_map(|(id, server)| match server.protocol {
-                crate::config::AgentProtocol::V1 => None,
-                crate::config::AgentProtocol::V2 => {
-                    Some((id.clone(), ee_agent_protocol::ProtocolVersion::V2))
-                }
-            })
-            .collect();
+        config.protocols =
+            servers.iter().map(|(id, server)| (id.clone(), server.protocol.preference())).collect();
         // Always host policy-governed editor MCP for ACP-native agents. The
         // host default is already enabled; keep it explicit for editor
         // sessions. Explicit `[mcp.proxy]` configuration is still required

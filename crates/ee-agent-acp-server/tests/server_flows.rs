@@ -193,6 +193,60 @@ async fn initialize_with_protocol_v2_negotiates() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn v1_authenticate_and_logout_follow_advertised_methods() {
+    let method = ee_agent_protocol::v2::AuthMethod::Agent(
+        ee_agent_protocol::v2::AuthMethodAgent::new("/users/me/credentials", "Agent credentials"),
+    );
+    let (provider, log) = FakeProvider::new(&["provider-session-1"]);
+    let provider = provider.with_auth_methods(vec![method]);
+    let (handle, task) = spawn_server(provider).await;
+
+    handle.send(request(1, "initialize", json!({ "protocolVersion": 1 })));
+    let result = request_result(handle.next_frame().await);
+    assert_eq!(result["protocolVersion"], 1);
+    assert_eq!(result["authMethods"][0]["id"], "/users/me/credentials");
+    assert_eq!(result["authMethods"][0]["name"], "Agent credentials");
+
+    handle.send(request(2, "authenticate", json!({ "methodId": "/users/me/credentials" })));
+    request_result(handle.next_frame().await);
+    assert!(log.calls().iter().any(|call| call == "login:/users/me/credentials"));
+
+    handle.send(request(3, "logout", json!({})));
+    request_result(handle.next_frame().await);
+    assert!(log.calls().iter().any(|call| call == "logout"));
+
+    handle.send(request(4, "authenticate", json!({ "methodId": "ghost" })));
+    let error = request_error(handle.next_frame().await);
+    assert_eq!(i32::from(error.code), -32602, "unadvertised method rejected: {error:?}");
+
+    handle.shutdown(task).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn session_delete_removes_an_idle_session() {
+    let (provider, log) = FakeProvider::new(&["provider-session-1"]);
+    let (handle, task) = spawn_server(provider).await;
+
+    handle.send(request(1, "session/new", session_new_params("/work")));
+    request_result(handle.next_frame().await);
+
+    handle.send(request(2, "session/delete", json!({ "sessionId": "provider-session-1" })));
+    request_result(handle.next_frame().await);
+    assert!(
+        log.calls().iter().any(|call| call.starts_with("close_session:")),
+        "provider close_session runs before deletion: {:?}",
+        log.calls()
+    );
+
+    handle.send(request(3, "session/list", json!({ "cwd": "/work" })));
+    let listed: ListSessionsResponse =
+        serde_json::from_value(request_result(handle.next_frame().await)).expect("list parses");
+    assert!(listed.sessions.is_empty(), "deleted session must disappear from session/list");
+
+    handle.shutdown(task).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn initialize_with_malformed_params_fails() {
     let (provider, _log) = FakeProvider::new(&[]);
     let (handle, task) = spawn_server(provider).await;

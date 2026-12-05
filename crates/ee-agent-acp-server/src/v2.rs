@@ -50,6 +50,16 @@ const SESSION_PLAN_ID: &str = "plan-1";
 /// (dropped) and unknown ones pass through as tolerated extension updates.
 #[must_use]
 pub fn translate_update(update: &V1SessionUpdate) -> Vec<v2::SessionUpdate> {
+    translate_update_with_cwd(update, None)
+}
+
+/// Translates one v1 session update, resolving relative diff paths against
+/// the session cwd (v2 structured changes require absolute paths).
+#[must_use]
+pub fn translate_update_with_cwd(
+    update: &V1SessionUpdate,
+    cwd: Option<&std::path::Path>,
+) -> Vec<v2::SessionUpdate> {
     match update {
         V1SessionUpdate::UserMessageChunk(chunk) => {
             translate_chunk(chunk, v2::SessionUpdate::UserMessageChunk)
@@ -61,14 +71,17 @@ pub fn translate_update(update: &V1SessionUpdate) -> Vec<v2::SessionUpdate> {
             translate_chunk(chunk, v2::SessionUpdate::AgentThoughtChunk)
         }
         V1SessionUpdate::ToolCall(call) => {
-            vec![v2::SessionUpdate::ToolCallUpdate(translate_tool_call(call))]
+            vec![v2::SessionUpdate::ToolCallUpdate(translate_tool_call(call, cwd))]
         }
         V1SessionUpdate::ToolCallUpdate(update) => {
-            vec![v2::SessionUpdate::ToolCallUpdate(translate_tool_call_update(update))]
+            vec![v2::SessionUpdate::ToolCallUpdate(translate_tool_call_update(update, cwd))]
         }
         V1SessionUpdate::Plan(plan) => vec![translate_plan(plan)],
         V1SessionUpdate::AvailableCommandsUpdate(update) => {
             vec![translate_available_commands(update)]
+        }
+        V1SessionUpdate::ConfigOptionUpdate(update) => {
+            vec![translate_config_option_update(update)]
         }
         other => passthrough(other),
     }
@@ -91,7 +104,7 @@ fn translate_chunk(
 
 /// v1 `tool_call` (create) → v2 `tool_call_update` (v2 creates on first-seen
 /// `toolCallId`; the update carries the same state).
-fn translate_tool_call(call: &V1ToolCall) -> v2::ToolCallUpdate {
+fn translate_tool_call(call: &V1ToolCall, cwd: Option<&std::path::Path>) -> v2::ToolCallUpdate {
     let mut update = v2::ToolCallUpdate::new(to_v2_tool_call_id(&call.tool_call_id))
         .title(call.title.clone())
         .kind(translate_tool_kind(call.kind))
@@ -100,7 +113,7 @@ fn translate_tool_call(call: &V1ToolCall) -> v2::ToolCallUpdate {
         update = update.name(name.clone());
     }
     if !call.content.is_empty() {
-        update = update.content(translate_tool_call_contents(&call.content));
+        update = update.content(translate_tool_call_contents(&call.content, cwd));
     }
     if !call.locations.is_empty() {
         update = update.locations(translate_locations(&call.locations));
@@ -116,7 +129,10 @@ fn translate_tool_call(call: &V1ToolCall) -> v2::ToolCallUpdate {
 
 /// v1 `tool_call_update` patch → v2 `tool_call_update` with the same patch
 /// fields; omitted stays omitted.
-fn translate_tool_call_update(update: &V1ToolCallUpdate) -> v2::ToolCallUpdate {
+fn translate_tool_call_update(
+    update: &V1ToolCallUpdate,
+    cwd: Option<&std::path::Path>,
+) -> v2::ToolCallUpdate {
     let mut translated = v2::ToolCallUpdate::new(to_v2_tool_call_id(&update.tool_call_id));
     let fields = &update.fields;
     if let Some(name) = &fields.name {
@@ -132,7 +148,7 @@ fn translate_tool_call_update(update: &V1ToolCallUpdate) -> v2::ToolCallUpdate {
         translated = translated.status(translate_tool_status(*status));
     }
     if let Some(content) = &fields.content {
-        translated = translated.content(translate_tool_call_contents(content));
+        translated = translated.content(translate_tool_call_contents(content, cwd));
     }
     if let Some(locations) = &fields.locations {
         translated = translated.locations(translate_locations(locations));
@@ -146,21 +162,38 @@ fn translate_tool_call_update(update: &V1ToolCallUpdate) -> v2::ToolCallUpdate {
     translated
 }
 
-fn translate_tool_call_contents(contents: &[V1ToolCallContent]) -> Vec<v2::ToolCallContent> {
-    contents.iter().filter_map(translate_tool_call_content).collect()
+fn translate_tool_call_contents(
+    contents: &[V1ToolCallContent],
+    cwd: Option<&std::path::Path>,
+) -> Vec<v2::ToolCallContent> {
+    contents.iter().filter_map(|content| translate_tool_call_content(content, cwd)).collect()
 }
 
 /// v1 `Diff` → v2 structured change list plus an optional renderable git
-/// patch synthesized from the v1 texts.
-fn translate_diff(diff: &ee_agent_protocol::Diff) -> v2::ToolCallContent {
-    let change = v2::DiffChange::modify(v2::AbsolutePath::new(diff.path.clone()))
-        .file_type(Some(v2::DiffFileType::Text));
+/// patch synthesized from the v1 texts.  The change operation follows the
+/// v1 text state: no old text is an add, empty new text is a delete, and
+/// everything else is a modify.
+fn translate_diff(
+    diff: &ee_agent_protocol::Diff,
+    cwd: Option<&std::path::Path>,
+) -> v2::ToolCallContent {
+    let path = if diff.path.is_absolute() {
+        diff.path.clone()
+    } else {
+        cwd.map(|cwd| cwd.join(&diff.path)).unwrap_or_else(|| diff.path.clone())
+    };
+    let change = match (&diff.old_text, diff.new_text.is_empty()) {
+        (None, _) => v2::DiffChange::add(v2::AbsolutePath::new(path.clone())),
+        (Some(_), true) => v2::DiffChange::delete(v2::AbsolutePath::new(path.clone())),
+        (Some(_), false) => v2::DiffChange::modify(v2::AbsolutePath::new(path.clone())),
+    }
+    .file_type(Some(v2::DiffFileType::Text));
     let mut translated = v2::Diff::new(vec![change]);
     // v1 carries the full old/new text; v2's `patch` is optional renderable
     // text in git `--patch` format.  Synthesize a minimal whole-file patch
-    // (absolute paths, no commit metadata) so clients can apply or display it.
+    // so clients can apply or display it.
     translated = translated.with_patch(v2::DiffPatch::new(synthesize_git_patch(
-        &diff.path,
+        &path,
         diff.old_text.as_deref(),
         &diff.new_text,
     )));
@@ -177,7 +210,12 @@ fn synthesize_git_patch(path: &std::path::Path, old: Option<&str>, new: &str) ->
     let old_start = if old_lines == 0 { 0 } else { 1 };
     let new_start = if new_lines == 0 { 0 } else { 1 };
     let path = path.display();
-    let mut patch = format!("--- a/{path}\n+++ b/{path}\n");
+    let (old_name, new_name) = if path.to_string().starts_with('/') {
+        (path.to_string(), path.to_string())
+    } else {
+        (format!("a/{path}"), format!("b/{path}"))
+    };
+    let mut patch = format!("--- {old_name}\n+++ {new_name}\n");
     patch.push_str(&format!("@@ -{old_start},{old_lines} +{new_start},{new_lines} @@\n"));
     for line in old.lines() {
         patch.push('-');
@@ -192,12 +230,15 @@ fn synthesize_git_patch(path: &std::path::Path, old: Option<&str>, new: &str) ->
     patch
 }
 
-fn translate_tool_call_content(content: &V1ToolCallContent) -> Option<v2::ToolCallContent> {
+fn translate_tool_call_content(
+    content: &V1ToolCallContent,
+    cwd: Option<&std::path::Path>,
+) -> Option<v2::ToolCallContent> {
     match content {
         V1ToolCallContent::Content(content) => Some(v2::ToolCallContent::Content(Box::new(
             v2::Content::new(translate_block(&content.content)),
         ))),
-        V1ToolCallContent::Diff(diff) => Some(translate_diff(diff)),
+        V1ToolCallContent::Diff(diff) => Some(translate_diff(diff, cwd)),
         V1ToolCallContent::Terminal(terminal) => Some(v2::ToolCallContent::Terminal(
             v2::Terminal::new(to_v2_terminal_id(&terminal.terminal_id)),
         )),
@@ -248,11 +289,25 @@ pub fn tool_call_content_chunk(
     tool_call_id: &ee_agent_protocol::ToolCallId,
     content: &V1ToolCallContent,
 ) -> Option<v2::SessionUpdate> {
-    let translated = translate_tool_call_content(content)?;
+    let translated = translate_tool_call_content(content, None)?;
     Some(v2::SessionUpdate::ToolCallContentChunk(v2::ToolCallContentChunk::new(
         to_v2_tool_call_id(tool_call_id),
         translated,
     )))
+}
+
+/// v1 `config_option_update` → v2: option ids/groups are renamed and `_meta`
+/// is preserved.  Config options are UX hints; options with no v2 shape are
+/// dropped instead of failing the whole update.
+fn translate_config_option_update(
+    update: &ee_agent_protocol::ConfigOptionUpdate,
+) -> v2::SessionUpdate {
+    let mut translated =
+        v2::ConfigOptionUpdate::new(translate_config_options(&update.config_options));
+    if let Some(meta) = &update.meta {
+        translated = translated.meta(meta.clone());
+    }
+    v2::SessionUpdate::ConfigOptionUpdate(translated)
 }
 
 /// v1 `available_commands_update` → v2, with the required `type: "text"`
@@ -323,12 +378,35 @@ pub fn state_requires_action() -> v2::SessionUpdate {
 }
 
 /// `state_update` reporting that foreground work ended; `stop_reason` is only
-/// set when the transition ends a turn.
+/// set when the transition ends a turn, `usage` carries end-turn token counts,
+/// and `recoverable` carries the pause payload the host surfaces as
+/// `TurnPausedRecoverable`.
 #[must_use]
 pub fn state_idle(stop_reason: Option<v2::StopReason>) -> v2::SessionUpdate {
-    v2::SessionUpdate::StateUpdate(v2::StateUpdate::Idle(
-        v2::IdleStateUpdate::new().stop_reason(stop_reason),
-    ))
+    state_idle_with(stop_reason, None, None)
+}
+
+/// `state_idle` with end-turn usage and recoverable pause metadata.
+#[must_use]
+pub fn state_idle_with(
+    stop_reason: Option<v2::StopReason>,
+    usage: Option<&ee_agent_protocol::Usage>,
+    recoverable: Option<&serde_json::Value>,
+) -> v2::SessionUpdate {
+    let mut idle = v2::IdleStateUpdate::new().stop_reason(stop_reason);
+    if let Some(usage) = usage {
+        let converted: Option<v2::Usage> =
+            serde_json::to_value(usage).ok().and_then(|value| serde_json::from_value(value).ok());
+        if let Some(converted) = converted {
+            idle = idle.usage(converted);
+        }
+    }
+    if let Some(recoverable) = recoverable {
+        let mut meta = serde_json::Map::new();
+        meta.insert(String::from("recoverable"), recoverable.clone());
+        idle = idle.meta(meta);
+    }
+    v2::SessionUpdate::StateUpdate(v2::StateUpdate::Idle(idle))
 }
 
 /// Maps a v1 stop reason to its v2 equivalent.  The variant set is identical
@@ -592,9 +670,33 @@ mod tests {
     }
 
     #[test]
+    fn config_option_update_renames_keys_and_preserves_meta() {
+        let option = ee_agent_protocol::SessionConfigOption::select(
+            "mode",
+            "Mode",
+            "ask",
+            vec![
+                ee_agent_protocol::SessionConfigSelectOption::new("ask", "Ask"),
+                ee_agent_protocol::SessionConfigSelectOption::new("write", "Write"),
+            ],
+        )
+        .category(ee_agent_protocol::SessionConfigOptionCategory::Mode);
+        let mut meta = ee_agent_protocol::Meta::new();
+        meta.insert(String::from("trace"), serde_json::json!("abc"));
+        let update = ee_agent_protocol::ConfigOptionUpdate::new(vec![option]).meta(Some(meta));
+
+        let translated = translate_update(&SessionUpdate::ConfigOptionUpdate(update));
+        assert_eq!(translated.len(), 1);
+        let wire = serde_json::to_value(&translated[0]).expect("update serializes");
+        assert_eq!(wire["configOptions"][0]["configId"], "mode");
+        assert!(wire["configOptions"][0].get("id").is_none());
+        assert_eq!(wire["_meta"]["trace"], "abc");
+    }
+
+    #[test]
     fn git_patch_synthesizes_insertion_without_old_text() {
         let patch = synthesize_git_patch(std::path::Path::new("/tmp/new.txt"), None, "line one");
-        assert!(patch.starts_with("--- a//tmp/new.txt\n+++ b//tmp/new.txt\n"));
+        assert!(patch.starts_with("--- /tmp/new.txt\n+++ /tmp/new.txt\n"));
         assert!(
             patch.contains("@@ -0,0 +1,1 @@"),
             "empty old text yields an insertion hunk: {patch}"
@@ -641,7 +743,7 @@ mod tests {
     fn tool_call_content_diff_becomes_structured_change() {
         let diff = ee_agent_protocol::Diff::new("/tmp/a.txt", "new text").old_text("old text");
         let content = vec![ToolCallContent::Diff(diff)];
-        let translated = translate_tool_call_contents(&content);
+        let translated = translate_tool_call_contents(&content, None);
         let Some(v2::ToolCallContent::Diff(diff)) = translated.first() else {
             panic!("expected diff content");
         };
@@ -651,9 +753,64 @@ mod tests {
         // The v1 old/new texts synthesize a renderable git patch.
         let patch = diff.patch.as_ref().expect("v1 diff carries a synthesized git patch");
         assert_eq!(patch.format, v2::DiffPatchFormat::GitPatch);
-        assert!(patch.text.starts_with("--- a//tmp/a.txt\n+++ b//tmp/a.txt\n"));
+        assert!(patch.text.starts_with("--- /tmp/a.txt\n+++ /tmp/a.txt\n"));
         assert!(patch.text.contains("-old text"), "patch carries the old text: {}", patch.text);
         assert!(patch.text.contains("+new text"), "patch carries the new text: {}", patch.text);
+    }
+
+    #[test]
+    fn idle_state_carries_usage_and_recoverable_metadata() {
+        let usage = ee_agent_protocol::Usage::new(120, 80, 40);
+        let recoverable = serde_json::json!({
+            "fault": "deadline",
+            "detail": "turn paused",
+            "safe_resume": true,
+            "completed_tool_calls": 2,
+            "resumed_count": 0,
+        });
+        let update =
+            state_idle_with(Some(v2::StopReason::Refusal), Some(&usage), Some(&recoverable));
+        let v2::SessionUpdate::StateUpdate(v2::StateUpdate::Idle(idle)) = update else {
+            panic!("expected idle state update");
+        };
+        let usage = idle.usage.expect("usage carried");
+        assert_eq!(usage.total_tokens, 120);
+        assert_eq!(usage.input_tokens, 80);
+        assert_eq!(usage.output_tokens, 40);
+        assert_eq!(idle.meta.as_ref().and_then(|meta| meta.get("recoverable")), Some(&recoverable));
+    }
+
+    #[test]
+    fn diff_operation_and_relative_path_follow_the_v1_text_state() {
+        let add = ee_agent_protocol::Diff::new("a.rs", "new");
+        let content = vec![ToolCallContent::Diff(add)];
+        let translated =
+            translate_tool_call_contents(&content, Some(std::path::Path::new("/work")));
+        let Some(v2::ToolCallContent::Diff(diff)) = translated.first() else {
+            panic!("expected diff content");
+        };
+        assert!(matches!(diff.changes[0].operation, v2::DiffChangeOperation::Add(_)));
+        let v2::DiffChangeOperation::Add(change) = &diff.changes[0].operation else {
+            unreachable!();
+        };
+        assert_eq!(change.path.0, std::path::PathBuf::from("/work/a.rs"));
+        let patch = diff.patch.as_ref().expect("patch present");
+        assert!(
+            patch.text.starts_with("--- /work/a.rs\n+++ /work/a.rs\n"),
+            "relative diff paths resolve against the session cwd: {}",
+            patch.text
+        );
+
+        let mut delete = ee_agent_protocol::Diff::new("/work/b.rs", "");
+        delete.old_text = Some(String::from("old"));
+        let translated = translate_tool_call_contents(
+            &[ToolCallContent::Diff(delete)],
+            Some(std::path::Path::new("/work")),
+        );
+        let Some(v2::ToolCallContent::Diff(diff)) = translated.first() else {
+            panic!("expected diff content");
+        };
+        assert!(matches!(diff.changes[0].operation, v2::DiffChangeOperation::Delete(_)));
     }
 
     #[test]

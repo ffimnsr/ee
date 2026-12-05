@@ -555,14 +555,17 @@ impl RemoteHost {
             AgentEvent::PermissionAutoResolved { session_id, tool_call, outcome, .. } => {
                 self.inner.approvals.record_auto(&session_id.0, &tool_call, &outcome);
             }
-            // Queueing diagnostics, evidence, stderr, plugin status, and
-            // elicitation events have no v1 remote notification.
+            // Queueing diagnostics, evidence, stderr, plugin status, whole-
+            // message sync, foreground state, and elicitation events have no
+            // v1 remote notification.
             AgentEvent::TurnQueued { .. }
             | AgentEvent::TurnDispatched { .. }
             | AgentEvent::TurnEvidenceUpdated { .. }
             | AgentEvent::ElicitationCompleted { .. }
             | AgentEvent::ClientRequestDispatched { .. }
             | AgentEvent::StderrLine { .. }
+            | AgentEvent::MessageSynced { .. }
+            | AgentEvent::ForegroundStateChanged { .. }
             | AgentEvent::PluginStatusChanged { .. } => {}
         }
     }

@@ -45,21 +45,21 @@ fn per_agent_protocol_override_defaults_to_the_caller_version() {
     let mut config = AgentManagerConfig::default();
     config.agents.insert("primary".into(), AgentProcessConfig::new("echo"));
     config.agents.insert("secondary".into(), AgentProcessConfig::new("cat"));
-    config.protocols.insert("primary".into(), ee_agent_protocol::ProtocolVersion::V2);
+    config.protocols.insert("primary".into(), ProtocolPreference::V2);
     let (events, _rx) = mpsc::unbounded_channel();
     let manager = AgentManager::new(config, Arc::new(DenyAllHandler), events);
 
     assert_eq!(
-        manager.protocol_version_for("primary", ee_agent_protocol::ProtocolVersion::V1),
-        ee_agent_protocol::ProtocolVersion::V2
+        manager.protocol_preference_for("primary", ProtocolPreference::Auto),
+        ProtocolPreference::V2
     );
     assert_eq!(
-        manager.protocol_version_for("secondary", ee_agent_protocol::ProtocolVersion::V1),
-        ee_agent_protocol::ProtocolVersion::V1
+        manager.protocol_preference_for("secondary", ProtocolPreference::Auto),
+        ProtocolPreference::Auto
     );
     assert_eq!(
-        manager.protocol_version_for("unknown", ee_agent_protocol::ProtocolVersion::V1),
-        ee_agent_protocol::ProtocolVersion::V1
+        manager.protocol_preference_for("unknown", ProtocolPreference::V1),
+        ProtocolPreference::V1
     );
 }
 

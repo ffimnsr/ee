@@ -12,12 +12,13 @@ use std::path::PathBuf;
 
 use ee_agent_orchestrator::plugin_runtime::AgentHealthReport;
 use ee_agent_protocol::{
-    AgentCapabilities, AuthMethod, ElicitationId, Implementation, PermissionOption,
+    AgentCapabilities, AuthMethod, ContentBlock, ElicitationId, Implementation, PermissionOption,
     RequestPermissionOutcome, SessionId, SessionUpdate, StopReason, ToolCallUpdate,
 };
 use serde::Deserialize;
 
 use crate::error::AgentError;
+use crate::reducer::MessageKind;
 use crate::turn_evidence::{TurnEvidenceSummary, TurnKey};
 
 /// A unique id for one pending permission request on a connection.
@@ -153,6 +154,19 @@ pub enum AgentEvent {
     /// The UI re-reads the thread snapshot; the raw update is included for
     /// diagnostics and Phase 3 regression tests.
     SessionUpdate { session_id: SessionId, update: Box<SessionUpdate> },
+    /// A v2 whole-message upsert replaced or cleared one message by id.
+    ///
+    /// Unlike [`Self::SessionUpdate`], this carries the complete replacement
+    /// (or `None` for a clear), so append-only transcript consumers can sync
+    /// instead of duplicating the replaced text.
+    MessageSynced {
+        session_id: SessionId,
+        kind: MessageKind,
+        message_id: String,
+        blocks: Option<Vec<ContentBlock>>,
+    },
+    /// The v2 foreground state changed (`running` / `requires_action`).
+    ForegroundStateChanged { session_id: SessionId, state: ForegroundState },
     /// The running ACP transport turn completed with a stop reason.
     ///
     /// This is protocol lifecycle only. It does not establish that editor
@@ -234,6 +248,15 @@ pub enum ThreadCloseReason {
     HostClosed,
     /// The connection dropped before the session could be shut down.
     ConnectionLost,
+}
+
+/// v2 foreground work state reported through `state_update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundState {
+    /// Foreground work is running.
+    Running,
+    /// Foreground work is blocked on a user action (permission/elicitation).
+    RequiresAction,
 }
 
 #[cfg(test)]

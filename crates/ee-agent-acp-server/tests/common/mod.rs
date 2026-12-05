@@ -8,17 +8,19 @@ use std::time::Duration;
 
 pub use ee_agent_acp_server::{
     AcpAgentServer, AcpAgentServerConfig, AcpServerError, AgentProvider, ClientBridge,
-    JsonRpcFrame, LoadSessionContext, LoginContext, MemoryTransport, MemoryTransportHandle,
-    NewSessionContext, PromptContext, PromptResult, ProviderError, ProviderFuture, SessionInit,
-    SetConfigOptionContext, SetModeContext, SetModelContext, UpdateSink,
+    ForkSessionContext, JsonRpcFrame, LoadSessionContext, LoginContext, MemoryTransport,
+    MemoryTransportHandle, NewSessionContext, PromptContext, PromptResult, ProviderError,
+    ProviderFuture, SessionInit, SetConfigOptionContext, SetModeContext, SetModelContext,
+    UpdateSink,
 };
 use ee_agent_protocol::{
     AgentCapabilities, AvailableCommand, ContentBlock, ContentChunk, CreateTerminalRequest,
     Error as RpcError, Implementation, McpCapabilities, MessageId, MessageMcpRequest, PlanEntry,
     PlanEntryPriority, PlanEntryStatus, RawJsonRpcMessage, RawJsonRpcParams, ReadTextFileRequest,
     RequestId, Response, SessionCapabilities, SessionCloseCapabilities, SessionConfigKind,
-    SessionConfigOption, SessionConfigOptionValue, SessionId, SessionListCapabilities,
-    SessionModeState, SessionUpdate, StopReason, TextContent, ToolCallContent, ToolKind,
+    SessionConfigOption, SessionConfigOptionValue, SessionForkCapabilities, SessionId,
+    SessionListCapabilities, SessionModeState, SessionUpdate, StopReason, TextContent,
+    ToolCallContent, ToolKind,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -232,7 +234,8 @@ impl AgentProvider for FakeProvider {
             .session_capabilities(
                 SessionCapabilities::new()
                     .list(SessionListCapabilities::new())
-                    .close(SessionCloseCapabilities::new()),
+                    .close(SessionCloseCapabilities::new())
+                    .fork(SessionForkCapabilities::new()),
             )
             .mcp_capabilities(
                 McpCapabilities::new()
@@ -294,9 +297,23 @@ impl AgentProvider for FakeProvider {
             self.config_options.lock().expect("fake provider config options poisoned").clone();
         let replay = self.replay.lock().expect("fake provider replay poisoned").clone();
         let load_error = self.load_error.lock().expect("fake provider load error poisoned").clone();
+        let mcp_names = ctx
+            .mcp_servers
+            .iter()
+            .map(|server| match server {
+                ee_agent_protocol::McpServer::Stdio(server) => server.name.clone(),
+                ee_agent_protocol::McpServer::Http(server) => server.name.clone(),
+                ee_agent_protocol::McpServer::Acp(server) => server.name.clone(),
+                _ => String::new(),
+            })
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>();
         let sink = ctx.replay_sink;
         Box::pin(async move {
             log.record(format!("load_session:{session_id}"));
+            if !mcp_names.is_empty() {
+                log.record(format!("load_mcp:{}", mcp_names.join(",")));
+            }
             if let Some(message) = load_error {
                 return Err(ProviderError::BackendFailure(message));
             }
@@ -322,6 +339,25 @@ impl AgentProvider for FakeProvider {
                 }
             }
             Ok(SessionInit::new(session_id)
+                .commands(commands)
+                .modes(modes)
+                .config_options((!config_options.is_empty()).then_some(config_options)))
+        })
+    }
+
+    fn fork_session(
+        &self,
+        ctx: ForkSessionContext,
+    ) -> ProviderFuture<Result<SessionInit, ProviderError>> {
+        let log = self.log.clone();
+        let id = self.next_id();
+        let commands = self.commands.lock().expect("fake provider commands poisoned").clone();
+        let modes = self.modes.lock().expect("fake provider modes poisoned").clone();
+        let config_options =
+            self.config_options.lock().expect("fake provider config options poisoned").clone();
+        Box::pin(async move {
+            log.record(format!("fork_session:{}:{}", ctx.parent_session_id, ctx.cwd.display()));
+            Ok(SessionInit::new(SessionId::new(id))
                 .commands(commands)
                 .modes(modes)
                 .config_options((!config_options.is_empty()).then_some(config_options)))

@@ -47,6 +47,7 @@ mod app_models;
 mod app_persist;
 mod app_prompt;
 mod app_replies;
+mod app_session_acp;
 mod app_sessions;
 mod app_workflow;
 mod archive_picker;

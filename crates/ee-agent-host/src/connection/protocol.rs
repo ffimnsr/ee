@@ -282,6 +282,71 @@ pub(super) fn build_client_builder_v2(
             },
             on_receive_request!(),
         )
+        // ACP-native MCP-over-ACP uses the same wire shape on v1 and v2;
+        // without these handlers every v2 `mcp/connect` would fail with
+        // `-32601`, leaving v2 agents with no file/terminal tool route.
+        .on_receive_request(
+            {
+                let inner = inner.clone();
+                async move |request: ConnectMcpRequest, responder, cx| {
+                    let _ = cx;
+                    inner.mcp.handle_connect(request, responder, inner.agent_advertises_acp())
+                }
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let inner = inner.clone();
+                async move |request: MessageMcpRequest, responder, cx| {
+                    inner.mcp.handle_message(request, responder, &cx, inner.agent_advertises_acp())
+                }
+            },
+            on_receive_request!(),
+        )
+        .on_receive_notification(
+            {
+                let inner = inner.clone();
+                async move |notification: MessageMcpNotification, _cx| {
+                    inner.mcp.handle_notification(notification);
+                    Ok(())
+                }
+            },
+            on_receive_notification!(),
+        )
+        .on_receive_request(
+            {
+                let inner = inner.clone();
+                async move |request: DisconnectMcpRequest, responder, cx| {
+                    let _ = cx;
+                    inner.mcp.handle_disconnect(request, responder)
+                }
+            },
+            on_receive_request!(),
+        )
+}
+
+/// The v2 client-side capabilities advertised during `initialize`.
+///
+/// ACP v2 removed the client filesystem and terminal surfaces, so only the
+/// elicitation modes the handler actually registers are advertised.  A
+/// non-empty `authMethods` list on the agent side is what advertises logout
+/// support in v2; the client has no auth capability field to send.
+pub(super) fn client_capabilities_v2(
+    handler_capabilities: &HandlerCapabilities,
+) -> v2::ClientCapabilities {
+    let mut capabilities = v2::ClientCapabilities::new();
+    if handler_capabilities.elicitation_form || handler_capabilities.elicitation_url {
+        let mut elicitation = v2::ElicitationCapabilities::new();
+        if handler_capabilities.elicitation_form {
+            elicitation = elicitation.form(v2::ElicitationFormCapabilities::new());
+        }
+        if handler_capabilities.elicitation_url {
+            elicitation = elicitation.url(v2::ElicitationUrlCapabilities::new());
+        }
+        capabilities = capabilities.elicitation(elicitation);
+    }
+    capabilities
 }
 
 /// The client-side capabilities advertised during `initialize`, derived from

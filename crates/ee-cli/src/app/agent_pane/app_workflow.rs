@@ -155,9 +155,25 @@ impl App {
             })
             .collect::<Vec<_>>();
         let persisted = self.load_persisted_agent_workspace();
+        let acp_agents = self
+            .config
+            .agents
+            .servers
+            .keys()
+            .map(|id| format!("{id}: {}", self.agent_protocol_detail(id)))
+            .collect::<Vec<_>>();
         let mut lines = vec![
             String::from("Agents TUI doctor (read-only)"),
             format!("feature: {}", self.agents_status_message()),
+            format!(
+                "ACP support: {} (configured vs negotiated per agent below)",
+                ee_agent_host::supported_protocol_versions().0
+            ),
+            if acp_agents.is_empty() {
+                String::from("ACP agents: none configured")
+            } else {
+                format!("ACP agents: {}", acp_agents.join("; "))
+            },
             format!(
                 "workspace: {}",
                 ee_agent_host::redact::redact_secret_values(&workspace, &secrets)
@@ -191,9 +207,10 @@ impl App {
                 .current_mode
                 .map_or_else(|| String::from("unavailable"), |mode| mode.0.to_string());
             lines.push(format!(
-                "ACP session: {} agent:{} connection:{} mode:{} advertised-commands:{} config-options:{}",
+                "ACP session: {} agent:{} {} connection:{} mode:{} advertised-commands:{} config-options:{}",
                 thread.session_id,
                 thread.agent_id,
+                self.agent_protocol_detail(&thread.agent_id),
                 thread_state_label(thread.state),
                 mode,
                 thread.available_commands.len(),

@@ -1,6 +1,47 @@
 use super::*;
 
-// ── connect / message / disconnect lifecycle ─────────────────────────────────
+// ── v2 MCP-over-ACP ─────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn mcp_over_acp_connect_message_disconnect_round_trips_on_v2() {
+    let script = acp_base_script_v2()
+        .emit(emit_connect(200))
+        .capture(CaptureSource::Response { id: 200 }, "result.connectionId", "conn_id")
+        .emit(emit_message(201, "server/discover", Some(json!({}))))
+        .wait_for_response(201)
+        .emit(emit_notification("notifications/cancelled", json!({ "requestId": 999 })))
+        .emit(emit_message(202, "tools/list", Some(json!({}))))
+        .wait_for_response(202)
+        .emit(emit_disconnect(203))
+        .wait_for_response(203);
+    let handler = Arc::new(ScriptedHandler::default());
+    let (fake, host) = spawn_host_v2(script, handler).await;
+    let connection = ready_connection(&fake, &host).await;
+    connection
+        .new_session(vec![PathBuf::from("/work")], Vec::new(), Some(stdio_fallback()))
+        .await
+        .expect("v2 session starts");
+
+    let initialize = fake.requests_by_method("initialize").pop().expect("initialize");
+    assert_eq!(initialize["params"]["protocolVersion"], 2);
+    let new_session = fake.requests_by_method("session/new").pop().expect("session/new");
+    assert_eq!(new_session["params"]["mcpServers"][0]["type"], "acp");
+
+    let discover = await_response(&fake, 201).await;
+    assert!(discover.get("error").is_none(), "v2 mcp/message must reach the handler: {discover}");
+    let tools = await_response(&fake, 202).await;
+    assert!(
+        tools["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "ee_workspace_roots")),
+        "v2 tools/list must expose the ee proxy tools: {tools}"
+    );
+    let disconnected = await_response(&fake, 203).await;
+    assert!(disconnected.get("error").is_none(), "v2 mcp/disconnect: {disconnected}");
+
+    host.connection.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
 
 #[tokio::test]
 async fn mcp_over_acp_workspace_roots_tool_round_trips_through_the_handler() {

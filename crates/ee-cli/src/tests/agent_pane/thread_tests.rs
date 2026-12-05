@@ -703,9 +703,15 @@ fn phase_five_init_and_doctor_stay_local_owned_and_safe() {
     let doctor = app.agents.threads[0].system_notices().join("\n");
     assert!(doctor.contains("Agents TUI doctor (read-only)"));
     assert!(doctor.contains("feature: agents mode enabled"));
+    assert!(doctor.contains("ACP support: v1/v2"));
+    assert!(doctor.contains("ACP agents: fake: acp:v1->v1 caps:none"));
     assert!(doctor.contains("configured agent command: fake: unused"));
     assert!(doctor.contains("redaction:"));
     assert!(fake.agent().requests_by_method("session/prompt").is_empty());
+
+    let status = app.agents_status_message();
+    assert!(status.contains("ACP v1/v2"), "status: {status}");
+    assert!(status.contains("fake:acp:v1->v1"), "status: {status}");
 
     type_text(&mut app, "/init");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);

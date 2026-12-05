@@ -125,9 +125,37 @@ pub(super) async fn driver_loop(
                     ConnectionCommand::LoadSession { request, tx } => {
                         if is_v2 {
                             // v2 removed `session/load`; `session/resume` with
-                            // optional `replayFrom` replaces it.
-                            let _ = tx.send(Err(AgentError::CapabilityUnsupported {
-                                method: "session/load".into(),
+                            // `replayFrom: start` is the replay-equivalent.
+                            let v2_request = v2_load_as_resume_request(&request);
+                            let connection = connection.clone();
+                            let shutdown = lifecycle_shutdown_rx.clone();
+                            let agent_id = agent_id.clone();
+                            lifecycle_tasks.push(Box::pin(async move {
+                                let result = tokio::select! {
+                                    () = wait_for_true(shutdown) => {
+                                        Err(AgentError::ConnectionClosed { agent_id })
+                                    }
+                                    result = async {
+                                        let response: v2::ResumeSessionResponse =
+                                            request_with_timeout(
+                                                &connection,
+                                                v2_request,
+                                                request_timeout,
+                                                "session/resume",
+                                            )
+                                            .await?;
+                                        let options = crate::v2_updates::config_options_to_v1(
+                                            response.config_options,
+                                        );
+                                        Ok::<_, AgentError>(
+                                            ee_agent_protocol::LoadSessionResponse::new()
+                                                .config_options(
+                                                    (!options.is_empty()).then_some(options),
+                                                ),
+                                        )
+                                    } => result,
+                                };
+                                let _ = tx.send(result);
                             }));
                             continue;
                         }
@@ -150,11 +178,82 @@ pub(super) async fn driver_loop(
                         }));
                     }
                     ConnectionCommand::ListSessions { request, tx } => {
-                        let result = request_with_timeout(&connection, request, request_timeout, "session/list").await;
+                        let result = if is_v2 {
+                            let v2_request = v2::ListSessionsRequest::new()
+                                .cwd(request.cwd.clone().map(v2::AbsolutePath::new))
+                                .cursor(
+                                    request
+                                        .cursor
+                                        .clone()
+                                        .map(v2::SessionListCursor::new),
+                                );
+                            match request_with_timeout::<v2::ListSessionsRequest>(
+                                &connection,
+                                v2_request,
+                                request_timeout,
+                                "session/list",
+                            )
+                            .await
+                            {
+                                Ok(response) => Ok(v2_list_sessions_to_v1(response)),
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            request_with_timeout(&connection, request, request_timeout, "session/list")
+                                .await
+                        };
                         let _ = tx.send(result);
                     }
                     ConnectionCommand::DeleteSession { request, tx } => {
-                        let result = request_with_timeout(&connection, request, request_timeout, "session/delete").await;
+                        let result = if is_v2 {
+                            let v2_request = v2::DeleteSessionRequest::new(v2::SessionId::new(
+                                request.session_id.0.clone(),
+                            ));
+                            match request_with_timeout::<v2::DeleteSessionRequest>(
+                                &connection,
+                                v2_request,
+                                request_timeout,
+                                "session/delete",
+                            )
+                            .await
+                            {
+                                Ok(_) => Ok(ee_agent_protocol::DeleteSessionResponse::new()),
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            request_with_timeout(
+                                &connection,
+                                request,
+                                request_timeout,
+                                "session/delete",
+                            )
+                            .await
+                        };
+                        let _ = tx.send(result);
+                    }
+                    ConnectionCommand::ForkSession { request, tx } => {
+                        let result = if is_v2 {
+                            let v2_request = v2_fork_session_request(&request);
+                            match request_with_timeout::<v2::ForkSessionRequest>(
+                                &connection,
+                                v2_request,
+                                request_timeout,
+                                "session/fork",
+                            )
+                            .await
+                            {
+                                Ok(response) => Ok(v2_fork_session_to_v1(response)),
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            request_with_timeout(
+                                &connection,
+                                request,
+                                request_timeout,
+                                "session/fork",
+                            )
+                            .await
+                        };
                         let _ = tx.send(result);
                     }
                     ConnectionCommand::ResumeSession { request, tx } => {
@@ -204,7 +303,30 @@ pub(super) async fn driver_loop(
                         }));
                     }
                     ConnectionCommand::CloseSession { request, tx } => {
-                        let result = request_with_timeout(&connection, request, request_timeout, "session/close").await;
+                        let result = if is_v2 {
+                            let v2_request = v2::CloseSessionRequest::new(v2::SessionId::new(
+                                request.session_id.0.clone(),
+                            ));
+                            match request_with_timeout::<v2::CloseSessionRequest>(
+                                &connection,
+                                v2_request,
+                                request_timeout,
+                                "session/close",
+                            )
+                            .await
+                            {
+                                Ok(_) => Ok(ee_agent_protocol::CloseSessionResponse::new()),
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            request_with_timeout(
+                                &connection,
+                                request,
+                                request_timeout,
+                                "session/close",
+                            )
+                            .await
+                        };
                         let _ = tx.send(result);
                     }
                     ConnectionCommand::SetMode { request, tx } => {
@@ -228,7 +350,9 @@ pub(super) async fn driver_loop(
                             match v2_set_config_option_request(&request) {
                                 Err(error) => Err(error),
                                 Ok(v2_request) => {
-                                    match request_with_timeout(
+                                    match request_with_timeout::<
+                                        v2::SetSessionConfigOptionRequest,
+                                    >(
                                         &connection,
                                         v2_request,
                                         request_timeout,
@@ -237,15 +361,16 @@ pub(super) async fn driver_loop(
                                     .await
                                     {
                                         Err(error) => Err(error),
-                                        Ok(response) => serde_json::to_value(response)
-                                            .map_err(|error| {
-                                                AgentError::UnexpectedResponse(error.to_string())
-                                            })
-                                            .and_then(|value| {
-                                                serde_json::from_value(value).map_err(|error| {
-                                                    AgentError::UnexpectedResponse(error.to_string())
-                                                })
-                                            }),
+                                        Ok(response) => {
+                                            let options = crate::v2_updates::config_options_to_v1(
+                                                response.config_options,
+                                            );
+                                            Ok(
+                                                ee_agent_protocol::SetSessionConfigOptionResponse::new(
+                                                    options,
+                                                ),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -271,11 +396,50 @@ pub(super) async fn driver_loop(
                         let _ = tx.send(result);
                     }
                     ConnectionCommand::Authenticate { request, tx } => {
-                        let result = request_with_timeout(&connection, request, request_timeout, "authenticate").await;
+                        let result = if is_v2 {
+                            let v2_request = v2::LoginAuthRequest::new(v2::AuthMethodId::new(
+                                request.method_id.0.to_string(),
+                            ))
+                            .meta(request.meta.clone());
+                            match request_with_timeout::<v2::LoginAuthRequest>(
+                                &connection,
+                                v2_request,
+                                request_timeout,
+                                "auth/login",
+                            )
+                            .await
+                            {
+                                Ok(_) => Ok(ee_agent_protocol::AuthenticateResponse::new()),
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            request_with_timeout(
+                                &connection,
+                                request,
+                                request_timeout,
+                                "authenticate",
+                            )
+                            .await
+                        };
                         let _ = tx.send(result);
                     }
                     ConnectionCommand::Logout { request, tx } => {
-                        let result = request_with_timeout(&connection, request, request_timeout, "logout").await;
+                        let result = if is_v2 {
+                            let v2_request = v2::LogoutAuthRequest::new().meta(request.meta.clone());
+                            match request_with_timeout::<v2::LogoutAuthRequest>(
+                                &connection,
+                                v2_request,
+                                request_timeout,
+                                "auth/logout",
+                            )
+                            .await
+                            {
+                                Ok(_) => Ok(ee_agent_protocol::LogoutResponse::new()),
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            request_with_timeout(&connection, request, request_timeout, "logout").await
+                        };
                         let _ = tx.send(result);
                     }
                     ConnectionCommand::Prompt { request, cancel, tx } => {
@@ -330,7 +494,13 @@ pub(super) async fn driver_loop(
                             }
                             continue;
                         }
-                        let _ = connection.send_notification(CancelNotification::new(session_id));
+                        if is_v2 {
+                            let _ =
+                                connection.send_notification(v2_cancel_notification(&session_id));
+                        } else {
+                            let _ =
+                                connection.send_notification(CancelNotification::new(session_id));
+                        }
                         // Turn cancel closes every logical MCP connection on
                         // this connection.
                         inner.mcp.close_all();
@@ -605,10 +775,10 @@ async fn run_prompt_task_v2(
     agent_id: String,
     connection: ConnectionTo<AgentRole>,
     inner: Arc<AgentConnectionInner>,
-    // Resolves with the turn's stop reason when the idle `state_update`
-    // arrives; created in `start_prompt_task` before the request is sent /
-    // notifications can be dispatched.
-    end_rx: oneshot::Receiver<StopReason>,
+    // Resolves with the turn's stop reason, usage, and pause metadata when the
+    // idle `state_update` arrives; created in `start_prompt_task` before the
+    // request is sent / notifications can be dispatched.
+    end_rx: oneshot::Receiver<V2TurnEnd>,
     tx: oneshot::Sender<Result<PromptResponse, AgentError>>,
 ) -> PromptTaskCompletion {
     let cancelled = wait_for_true(cancel.clone());
@@ -647,11 +817,32 @@ async fn run_prompt_task_v2(
                         }
                         reason = end_rx => {
                             match reason {
-                                Ok(stop_reason) => {
-                                    // v1 stop reasons and v2 stop reasons share
-                                    // their variant set; the host API stays on
-                                    // the v1-typed PromptResponse.
-                                    Ok(PromptResponse::new(stop_reason))
+                                Ok(end) => {
+                                    if let Some(recoverable) = end.recoverable {
+                                        // The prompt was already acknowledged;
+                                        // surface the pause through a JSON-RPC
+                                        // error value so the host thread emits
+                                        // `TurnPausedRecoverable` exactly like
+                                        // the v1 surface.
+                                        Err(AgentError::Rpc(
+                                            ee_agent_protocol::Error::new(
+                                                -32603,
+                                                String::from("recoverable turn interruption"),
+                                            )
+                                            .data(serde_json::json!({
+                                                "recoverable": recoverable,
+                                            })),
+                                        ))
+                                    } else {
+                                        // v1 stop reasons and v2 stop reasons
+                                        // share their variant set; usage is
+                                        // carried on the idle state update.
+                                        let mut response = PromptResponse::new(end.stop_reason);
+                                        if let Some(usage) = end.usage {
+                                            response = response.usage(usage);
+                                        }
+                                        Ok(response)
+                                    }
                                 }
                                 Err(_) => {
                                     tracing::warn!(%session_id, "v2 idle state update never arrived");
@@ -706,6 +897,82 @@ fn v2_resume_session_request(request: &ResumeSessionRequest) -> v2::ResumeSessio
         Some(meta) => converted.meta(meta.clone()),
         None => converted,
     }
+}
+
+/// v1 `session/load` → v2 `session/resume` with `replayFrom: start`.
+///
+/// v2 removed `session/load`; replaying from the start is the closest
+/// equivalent and preserves the v1 load ordering guarantee (replay updates
+/// before the response).
+fn v2_load_as_resume_request(request: &LoadSessionRequest) -> v2::ResumeSessionRequest {
+    let mut converted = v2::ResumeSessionRequest::new(
+        v2::SessionId::new(request.session_id.0.clone()),
+        v2::AbsolutePath::new(request.cwd.clone()),
+    )
+    .additional_directories(request.additional_directories.clone())
+    .replay_from(Some(v2::ReplayFrom::Start(v2::ReplayFromStart::new())));
+    if !request.mcp_servers.is_empty() {
+        converted = converted.mcp_servers(mcp_servers_to_v2(&request.mcp_servers));
+    }
+    match &request.meta {
+        Some(meta) => converted.meta(meta.clone()),
+        None => converted,
+    }
+}
+
+/// v2 `session/list` response → the v1-typed response the host API exposes.
+fn v2_list_sessions_to_v1(
+    response: v2::ListSessionsResponse,
+) -> ee_agent_protocol::ListSessionsResponse {
+    let sessions = response
+        .sessions
+        .into_iter()
+        .map(|info| {
+            let mut converted = ee_agent_protocol::SessionInfo::new(
+                ee_agent_protocol::SessionId::new(info.session_id.0.to_string()),
+                info.cwd.0,
+            )
+            .additional_directories(
+                info.additional_directories.into_iter().map(|path| path.0).collect(),
+            )
+            .title(info.title);
+            converted.updated_at = info.updated_at;
+            converted
+        })
+        .collect();
+    let mut converted = ee_agent_protocol::ListSessionsResponse::new(sessions);
+    if let Some(cursor) = response.next_cursor {
+        converted = converted.next_cursor(Some(cursor.0.to_string()));
+    }
+    converted
+}
+
+/// v1 `session/fork` request → v2 wire shape.
+fn v2_fork_session_request(request: &ForkSessionRequest) -> v2::ForkSessionRequest {
+    let mut converted = v2::ForkSessionRequest::new(
+        v2::SessionId::new(request.session_id.0.clone()),
+        v2::AbsolutePath::new(request.cwd.clone()),
+    )
+    .additional_directories(request.additional_directories.clone());
+    if !request.mcp_servers.is_empty() {
+        converted = converted.mcp_servers(mcp_servers_to_v2(&request.mcp_servers));
+    }
+    match &request.meta {
+        Some(meta) => converted.meta(meta.clone()),
+        None => converted,
+    }
+}
+
+/// v2 `session/fork` response → the v1-typed response the host API exposes.
+fn v2_fork_session_to_v1(response: v2::ForkSessionResponse) -> ForkSessionResponse {
+    let options = crate::v2_updates::config_options_to_v1(response.config_options);
+    ForkSessionResponse::new(ee_agent_protocol::SessionId::new(response.session_id.0))
+        .config_options((!options.is_empty()).then_some(options))
+}
+
+/// v2 `session/cancel` notification for the connection's v2 surface.
+fn v2_cancel_notification(session_id: &SessionId) -> v2::CancelSessionNotification {
+    v2::CancelSessionNotification::new(v2::SessionId::new(session_id.0.clone()))
 }
 
 /// v1 prompt request → v2 typed request (identical wire shape; the response
@@ -817,6 +1084,9 @@ fn reject_command_after_shutdown(command: ConnectionCommand, agent_id: &str) {
             let _ = tx.send(Err(error()));
         }
         ConnectionCommand::DeleteSession { tx, .. } => {
+            let _ = tx.send(Err(error()));
+        }
+        ConnectionCommand::ForkSession { tx, .. } => {
             let _ = tx.send(Err(error()));
         }
         ConnectionCommand::ResumeSession { tx, .. } => {

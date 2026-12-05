@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use ee_agent_protocol::{
     AgentCapabilities, McpCapabilities, SessionCapabilities, SessionCloseCapabilities,
-    SessionListCapabilities, SessionResumeCapabilities,
+    SessionForkCapabilities, SessionListCapabilities, SessionResumeCapabilities,
 };
 
 use super::OrchestratorProviderConfig;
@@ -30,10 +30,12 @@ pub(super) type RemoteInstructionCache = Arc<Mutex<Option<Vec<WorkspaceMessage>>
 /// `session/resume` (checkpoint restore without replay). The provider hosts
 /// MCP-over-ACP for every session, so `mcp_capabilities.acp` is advertised and
 /// hosts append the ee proxy as `McpServer::Acp` instead of the stdio fallback.
+/// `session/fork` copies the live or persisted conversation into a new session.
 pub(super) fn capabilities(config: &OrchestratorProviderConfig) -> AgentCapabilities {
     let mut session_capabilities = SessionCapabilities::new()
         .list(SessionListCapabilities::new())
-        .close(SessionCloseCapabilities::new());
+        .close(SessionCloseCapabilities::new())
+        .fork(SessionForkCapabilities::new());
     if config.orchestrator.recovery.is_durable() {
         session_capabilities = session_capabilities.resume(SessionResumeCapabilities::new());
     }

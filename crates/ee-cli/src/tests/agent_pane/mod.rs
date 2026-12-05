@@ -248,6 +248,7 @@ default_agent = "fake"
 
 [agents.servers.fake]
 command = "unused"
+protocol = "v1"
 
 [agents.workspace_memory]
 enabled = false
@@ -265,10 +266,12 @@ enabled = true
 [agents.servers.alpha]
 label = "Alpha Agent"
 command = "unused-alpha"
+protocol = "v1"
 
 [agents.servers.beta]
 label = "Beta Agent"
 command = "unused-beta"
+protocol = "v1"
 
 [agents.workspace_memory]
 enabled = false

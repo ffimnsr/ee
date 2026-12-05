@@ -13,19 +13,22 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::provider::ForkSessionContext;
 use ee_agent_protocol::registry::{
     INITIALIZE_METHOD_NAME, SESSION_CANCEL_NOTIFICATION, SESSION_CLOSE_METHOD_NAME,
-    SESSION_LIST_METHOD_NAME, SESSION_LOAD_METHOD_NAME, SESSION_NEW_METHOD_NAME,
-    SESSION_PROMPT_METHOD_NAME, SESSION_RESUME_METHOD_NAME, SESSION_SET_CONFIG_OPTION_METHOD_NAME,
-    SESSION_SET_MODE_METHOD_NAME,
+    SESSION_DELETE_METHOD_NAME, SESSION_LIST_METHOD_NAME, SESSION_LOAD_METHOD_NAME,
+    SESSION_NEW_METHOD_NAME, SESSION_PROMPT_METHOD_NAME, SESSION_RESUME_METHOD_NAME,
+    SESSION_SET_CONFIG_OPTION_METHOD_NAME, SESSION_SET_MODE_METHOD_NAME,
 };
 use ee_agent_protocol::{
-    AvailableCommand, AvailableCommandsUpdate, CancelNotification, CloseSessionRequest,
-    CloseSessionResponse, Error as RpcError, InitializeRequest, InitializeResponse,
-    ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
-    NewSessionRequest, NewSessionResponse, PromptDelivery, PromptRequest, ProtocolVersion,
-    RequestId, ResumeSessionRequest, ResumeSessionResponse, SESSION_SET_MODEL_METHOD_NAME,
-    SessionId, SessionInfo, SessionUpdate, SetSessionModeRequest, SetSessionModeResponse,
+    AuthenticateRequest, AuthenticateResponse, AvailableCommand, AvailableCommandsUpdate,
+    CancelNotification, CloseSessionRequest, CloseSessionResponse, DeleteSessionRequest,
+    DeleteSessionResponse, Error as RpcError, ForkSessionRequest, ForkSessionResponse,
+    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
+    LoadSessionRequest, LoadSessionResponse, LogoutRequest, LogoutResponse, NewSessionRequest,
+    NewSessionResponse, PromptDelivery, PromptRequest, ProtocolVersion, RequestId,
+    ResumeSessionRequest, ResumeSessionResponse, SESSION_SET_MODEL_METHOD_NAME, SessionId,
+    SessionInfo, SessionUpdate, SetSessionModeRequest, SetSessionModeResponse,
     SetSessionModelRequest, SetSessionModelResponse, agent_capabilities_to_v2, v2,
 };
 use serde::de::DeserializeOwned;
@@ -135,7 +138,11 @@ impl<P: AgentProvider> RequestDispatcher<P> {
                 Ok(outcome) => outcome,
                 Err(error) => DispatchOutcome::Immediate(Err(error)),
             },
+            "session/fork" => DispatchOutcome::Immediate(self.session_fork(params).await),
             SESSION_LIST_METHOD_NAME => DispatchOutcome::Immediate(self.session_list(params).await),
+            SESSION_DELETE_METHOD_NAME => {
+                DispatchOutcome::Immediate(self.session_delete(params).await)
+            }
             SESSION_CLOSE_METHOD_NAME => {
                 DispatchOutcome::Immediate(self.session_close(params).await)
             }
@@ -154,6 +161,8 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             V2_AUTH_LOGOUT_METHOD_NAME => {
                 DispatchOutcome::Immediate(self.auth_logout(params).await)
             }
+            "authenticate" => DispatchOutcome::Immediate(self.authenticate_v1(params).await),
+            "logout" => DispatchOutcome::Immediate(self.logout_v1(params).await),
             // `session/cancel` may arrive as a request (id present) or a
             // notification; both share the CancelNotification params shape.
             SESSION_CANCEL_NOTIFICATION => {
@@ -213,6 +222,10 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         let mut response = InitializeResponse::new(ProtocolVersion::V1)
             .agent_info(self.provider.info())
             .agent_capabilities(self.provider.capabilities());
+        let auth_methods = v2_auth_methods_to_v1(&self.provider.auth_methods());
+        if !auth_methods.is_empty() {
+            response = response.auth_methods(auth_methods);
+        }
         // Framework implementation metadata from config, so clients can tell
         // which framework version serves the agent.
         let framework = serde_json::to_value(&self.config.implementation)
@@ -251,7 +264,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
     /// `session/new`: validates absolute paths, then delegates to the
     /// provider and registers the resolved session.
     async fn session_new(&self, params: Value) -> Result<Value, RpcError> {
-        let request: NewSessionRequest = parse_params(params)?;
+        let request = new_session_request(params, self.is_v2())?;
         validate_absolute_paths(&request.cwd, &request.additional_directories)
             .map_err(|error| error.into_rpc_error())?;
 
@@ -442,7 +455,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             self.resume_with_replay_v2(params).await?;
             return Ok(DispatchOutcome::Deferred);
         }
-        let request: ResumeSessionRequest = parse_params(params)?;
+        let request = resume_session_request(params, is_v2)?;
         validate_absolute_paths(&request.cwd, &request.additional_directories)
             .map_err(|error| error.into_rpc_error())?;
 
@@ -522,7 +535,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
                 session_id: session_id.clone(),
                 cwd: Some(cwd.clone()),
                 additional_directories: additional_directories.clone(),
-                mcp_servers: Vec::new(),
+                mcp_servers: v2_mcp_servers_to_v1(&request.mcp_servers),
                 title: None,
                 modes: None,
                 config_options: Vec::new(),
@@ -533,7 +546,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             session_id: session_id.clone(),
             cwd: cwd.clone(),
             additional_directories: additional_directories.clone(),
-            mcp_servers: Vec::new(),
+            mcp_servers: v2_mcp_servers_to_v1(&request.mcp_servers),
             metadata: request.meta.clone(),
             replay_sink: Some(UpdateSink::new(session_id.clone(), self.outbound_tx.clone())),
         };
@@ -592,6 +605,73 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         });
         self.active_prompts.attach_join(&attach_session_id, generation, join);
         Ok(())
+    }
+
+    /// `session/fork`: copies provider conversation state into a new session.
+    /// The parent must be live and idle enough that its context is stable.
+    async fn session_fork(&self, params: Value) -> Result<Value, RpcError> {
+        let is_v2 = self.is_v2();
+        let context = if is_v2 {
+            let request: v2::ForkSessionRequest = parse_params(params)?;
+            let cwd = request.cwd.0.clone();
+            let additional_directories = request
+                .additional_directories
+                .iter()
+                .map(|path| path.0.clone())
+                .collect::<Vec<_>>();
+            validate_absolute_paths(&cwd, &additional_directories)
+                .map_err(|error| error.into_rpc_error())?;
+            ForkSessionContext {
+                parent_session_id: SessionId::new(request.session_id.0.to_string()),
+                cwd,
+                additional_directories,
+                mcp_servers: v2_mcp_servers_to_v1(&request.mcp_servers),
+                metadata: request.meta.clone(),
+            }
+        } else {
+            let request: ForkSessionRequest = parse_params(params)?;
+            validate_absolute_paths(&request.cwd, &request.additional_directories)
+                .map_err(|error| error.into_rpc_error())?;
+            ForkSessionContext {
+                parent_session_id: request.session_id.clone(),
+                cwd: request.cwd.clone(),
+                additional_directories: request.additional_directories.clone(),
+                mcp_servers: request.mcp_servers.clone(),
+                metadata: request.meta.clone(),
+            }
+        };
+        if !self.sessions.contains(&context.parent_session_id) {
+            return Err(
+                AcpServerError::UnknownSession(context.parent_session_id.clone()).into_rpc_error()
+            );
+        }
+        let init = self.with_provider_timeout(self.provider.fork_session(context.clone())).await?;
+        reject_invalid_provider_session_id(&init.session_id)?;
+        self.register_session(ServerSession {
+            session_id: init.session_id.clone(),
+            cwd: Some(context.cwd),
+            additional_directories: context.additional_directories,
+            mcp_servers: context.mcp_servers,
+            title: init.title.clone(),
+            modes: init.modes.clone(),
+            config_options: init.config_options.clone().unwrap_or_default(),
+            metadata: Value::Null,
+        })?;
+        self.emit_available_commands(&init.session_id, init.commands)?;
+        if is_v2 {
+            to_value(
+                v2::ForkSessionResponse::new(v2::SessionId::new(init.session_id.0.to_string()))
+                    .config_options(translate::translate_config_options(
+                        &init.config_options.unwrap_or_default(),
+                    )),
+            )
+        } else {
+            to_value(
+                ForkSessionResponse::new(init.session_id)
+                    .modes(init.modes)
+                    .config_options(init.config_options),
+            )
+        }
     }
 
     /// `session/list`: returns live sessions in stable order.  Cursors are
@@ -762,15 +842,16 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         // the provider streams for this message.
         let message_id =
             self.message_ids.lock().expect("message id generator lock poisoned").next_id();
-        let _ = self.outbound_tx.send(OutboundEvent::UpdateV2 {
-            session_id: session_id.clone(),
-            update: Box::new(translate::user_message_update(&message_id, &request.prompt)),
-        });
-        let _ = self.outbound_tx.send(OutboundEvent::UpdateV2 {
-            session_id: session_id.clone(),
-            update: Box::new(translate::state_running()),
-        });
+        let user_prompt = request.prompt.clone();
+        let emit_user_message = |session_id: &SessionId| {
+            let _ = self.outbound_tx.send(OutboundEvent::UpdateV2 {
+                session_id: session_id.clone(),
+                update: Box::new(translate::user_message_update(&message_id, &user_prompt)),
+            });
+        };
 
+        // Check inbox capacity/steering BEFORE emitting any foreground update:
+        // a rejected prompt must not leave a phantom user/running pair.
         match self.inbox.deliver(
             &session_id,
             self.request_id.clone(),
@@ -779,6 +860,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             request.meta.clone(),
         ) {
             DeliveryOutcome::Steered | DeliveryOutcome::Queued { .. } => {
+                emit_user_message(&session_id);
                 return Ok(DispatchOutcome::Immediate(to_value(v2::PromptResponse::new(
                     message_id.0.clone(),
                 ))));
@@ -792,6 +874,11 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         let (cancel_tx, cancel_rx) = watch::channel(false);
         match self.active_prompts.start(&session_id, cancel_tx) {
             Ok(generation) => {
+                emit_user_message(&session_id);
+                let _ = self.outbound_tx.send(OutboundEvent::UpdateV2 {
+                    session_id: session_id.clone(),
+                    update: Box::new(translate::state_running()),
+                });
                 let steer = self.inbox.enabled().then(|| self.inbox.begin(&session_id));
                 let ctx = prompt_context(session_id.clone(), request, steer);
                 let join = self.runner.start(self.request_id.clone(), ctx, cancel_rx);
@@ -805,7 +892,9 @@ impl<P: AgentProvider> RequestDispatcher<P> {
                     request.prompt,
                     request.meta,
                 ) {
-                    DeliveryOutcome::Steered | DeliveryOutcome::Queued { .. } => {}
+                    DeliveryOutcome::Steered | DeliveryOutcome::Queued { .. } => {
+                        emit_user_message(&session_id);
+                    }
                     _ => return Err(concurrent_prompt_error(&session_id)),
                 }
             }
@@ -902,6 +991,31 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         to_value(CloseSessionResponse::new())
     }
 
+    /// `session/delete`: removes an idle session from the store after the
+    /// provider finalizes it.  An active prompt or queued inbox work keeps the
+    /// session alive and returns invalid params instead of losing state.
+    async fn session_delete(&self, params: Value) -> Result<Value, RpcError> {
+        let request: DeleteSessionRequest = parse_params(params)?;
+        if !self.sessions.contains(&request.session_id) {
+            return Err(AcpServerError::UnknownSession(request.session_id).into_rpc_error());
+        }
+        if self.active_prompts.contains(&request.session_id) {
+            return Err(RpcError::invalid_params().data(serde_json::json!({
+                "reason": "cannot delete a session while a prompt or load is active",
+            })));
+        }
+        let (pending, waiters) = self.inbox.close(&request.session_id);
+        for queued in pending {
+            self.runner.cancel_prompt(request.session_id.clone(), queued.request_id);
+        }
+        for waiter in waiters {
+            self.runner.cancel_prompt(request.session_id.clone(), waiter);
+        }
+        self.with_provider_timeout(self.provider.close_session(request.session_id.clone())).await?;
+        self.sessions.remove(&request.session_id);
+        to_value(DeleteSessionResponse::new())
+    }
+
     /// v2 `auth/login`: the method id must have been advertised at
     /// `initialize`; the provider handles the actual login.  v1 connections
     /// fail closed with method-not-found (the v1 `authenticate` surface is a
@@ -939,6 +1053,46 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         }
         self.with_provider_timeout(self.provider.logout()).await?;
         to_value(v2::LogoutAuthResponse::new())
+    }
+
+    /// v1 `authenticate`: the v1 auth surface.  v2 connections fail closed
+    /// with method-not-found; they use `auth/login` instead.
+    async fn authenticate_v1(&self, params: Value) -> Result<Value, RpcError> {
+        if self.is_v2() {
+            return Err(RpcError::method_not_found());
+        }
+        let request: AuthenticateRequest = parse_params(params)?;
+        let advertised = self.provider.auth_methods();
+        let method_id = v2::AuthMethodId::new(request.method_id.0.to_string());
+        if !advertised.iter().any(|method| method.method_id() == &method_id) {
+            return Err(RpcError::invalid_params().data(serde_json::json!({
+                "reason": "auth method was not advertised at initialize",
+            })));
+        }
+        self.with_provider_timeout(
+            self.provider.login(LoginContext { method_id, metadata: request.meta.clone() }),
+        )
+        .await?;
+        to_value(AuthenticateResponse::new())
+    }
+
+    /// v1 `logout`: only reachable when the agent advertised auth methods.
+    async fn logout_v1(&self, params: Value) -> Result<Value, RpcError> {
+        if self.is_v2() {
+            return Err(RpcError::method_not_found());
+        }
+        let _request: LogoutRequest = parse_params(params)?;
+        if self.provider.auth_methods().is_empty() {
+            return Err(RpcError::invalid_params().data(serde_json::json!({
+                "reason": "no auth methods were advertised; logout is not applicable",
+            })));
+        }
+        self.with_provider_timeout(self.provider.logout()).await?;
+        to_value(LogoutResponse::new())
+    }
+
+    fn is_v2(&self) -> bool {
+        self.negotiated.get() == Some(&ProtocolVersion::V2)
     }
 
     /// Creates an update sink for a live session; rejects unknown sessions.
@@ -1027,6 +1181,79 @@ fn raw_protocol_version(params: &Value) -> Result<ProtocolVersion, RpcError> {
 /// Rejects provider-returned session ids that fail framework validation
 /// (empty ids) as an internal error: the client did nothing wrong — the
 /// provider backend returned malformed output.
+/// Converts v2 auth methods to the v1 wire shape (`methodId` → `id`).  Both
+/// generations describe the same terminal/agent methods; unknown future
+/// variants are dropped rather than failing initialize.
+fn v2_auth_methods_to_v1(methods: &[v2::AuthMethod]) -> Vec<ee_agent_protocol::AuthMethod> {
+    methods
+        .iter()
+        .filter_map(|method| {
+            let value = serde_json::to_value(method).ok()?;
+            let mut value = value;
+            if let Some(map) = value.as_object_mut()
+                && let Some(method_id) = map.remove("methodId")
+            {
+                map.insert(String::from("id"), method_id);
+            }
+            serde_json::from_value(value).ok()
+        })
+        .collect()
+}
+
+/// Parses a session/new request on the negotiated surface and converts the v2
+/// shape (absolute-path newtypes, discriminated MCP transports) back to the
+/// v1-typed context the provider contract uses.
+fn new_session_request(params: Value, is_v2: bool) -> Result<NewSessionRequest, RpcError> {
+    if !is_v2 {
+        return parse_params(params);
+    }
+    let request: v2::NewSessionRequest = parse_params(params)?;
+    Ok(NewSessionRequest::new(request.cwd.0)
+        .additional_directories(
+            request.additional_directories.iter().map(|path| path.0.clone()).collect(),
+        )
+        .mcp_servers(v2_mcp_servers_to_v1(&request.mcp_servers))
+        .meta(request.meta))
+}
+
+/// Parses a session/resume request on the negotiated surface.  v2 adds the
+/// optional `replayFrom` cursor, which the non-replay path ignores.
+fn resume_session_request(params: Value, is_v2: bool) -> Result<ResumeSessionRequest, RpcError> {
+    if !is_v2 {
+        return parse_params(params);
+    }
+    let request: v2::ResumeSessionRequest = parse_params(params)?;
+    Ok(ResumeSessionRequest::new(
+        ee_agent_protocol::SessionId::new(request.session_id.0.to_string()),
+        request.cwd.0,
+    )
+    .additional_directories(
+        request.additional_directories.iter().map(|path| path.0.clone()).collect(),
+    )
+    .mcp_servers(v2_mcp_servers_to_v1(&request.mcp_servers))
+    .meta(request.meta))
+}
+
+/// Converts v2 session MCP servers back to the v1-typed list the provider
+/// contract carries.  Both generations describe the same three transports;
+/// entries that fail conversion are dropped with a warning instead of taking
+/// down the whole session request.
+fn v2_mcp_servers_to_v1(servers: &[v2::McpServer]) -> Vec<ee_agent_protocol::McpServer> {
+    servers
+        .iter()
+        .filter_map(|server| {
+            let value = serde_json::to_value(server).ok()?;
+            match serde_json::from_value(value) {
+                Ok(converted) => Some(converted),
+                Err(error) => {
+                    tracing::warn!(%error, "dropping v2 MCP server with no v1 representation");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 fn reject_invalid_provider_session_id(session_id: &SessionId) -> Result<(), RpcError> {
     validate_session_id(session_id).map_err(|error| {
         RpcError::internal_error()

@@ -42,7 +42,7 @@ pub mod fake;
 
 pub use connection::{
     AgentConnection, AgentConnectionOptions, DEFAULT_HANDSHAKE_TIMEOUT,
-    DEFAULT_MAX_CONCURRENT_PROMPTS, DEFAULT_REQUEST_TIMEOUT,
+    DEFAULT_MAX_CONCURRENT_PROMPTS, DEFAULT_REQUEST_TIMEOUT, ProtocolPreference,
 };
 pub use critic::{
     CriticAgentBroker, CriticBackendSelection, CriticRevisionObserver,
@@ -111,7 +111,7 @@ pub use workspace_verified_facts::{
     WorkspaceVerifiedSourceIdentity, derive_workspace_verified_fact_candidates,
 };
 
-/// ACP version the host speaks.
+/// ACP version label the host speaks.
 pub const ACP_VERSION: &str = ee_agent_protocol::SUPPORTED_ACP_VERSION;
 
 /// MCP protocol version the host speaks.
@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn host_speaks_latest_acp_and_mcp_versions() {
         let (acp, mcp) = super::supported_protocol_versions();
-        assert_eq!(acp, "1");
+        assert_eq!(acp, "v1/v2");
         assert_eq!(mcp, "2026-07-28");
     }
 }

@@ -390,6 +390,73 @@ impl AgentThreadUi {
         });
     }
 
+    /// Replaces or clears one whole message by id (v2 upsert semantics).
+    ///
+    /// The UI previously kept the first chunk-accumulated text because the
+    /// v1 chunk pipeline is append-only; this syncs the authoritative
+    /// replacement so a whole-message update cannot duplicate or strand text.
+    pub(super) fn sync_whole_message(
+        &mut self,
+        nick: &str,
+        kind: MessageRenderKind,
+        message_id: &str,
+        text: Option<String>,
+        response_group: Option<ResponseGroupId>,
+    ) {
+        let position = self
+            .transcript
+            .iter()
+            .rposition(|item| {
+                matches!(
+                    item,
+                    TranscriptItem::Message {
+                        kind: existing_kind,
+                        message_id: Some(existing_id),
+                        ..
+                    } if *existing_kind == kind && existing_id == message_id
+                )
+            })
+            .or_else(|| {
+                if kind != MessageRenderKind::User {
+                    return None;
+                }
+                self.transcript.iter().rposition(|item| {
+                    matches!(
+                        item,
+                        TranscriptItem::Message {
+                            kind: MessageRenderKind::User,
+                            message_id: None,
+                            ..
+                        }
+                    )
+                })
+            });
+        let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+            if let Some(position) = position {
+                self.transcript.remove(position);
+            }
+            return;
+        };
+        if let Some(position) = position
+            && let Some(TranscriptItem::Message { text: target, message_id: target_id, .. }) =
+                self.transcript.get_mut(position)
+        {
+            *target = text;
+            if target_id.is_none() {
+                *target_id = Some(message_id.to_string());
+            }
+            return;
+        }
+        self.transcript.push(TranscriptItem::Message {
+            nick: nick.to_string(),
+            text,
+            kind,
+            message_id: Some(message_id.to_string()),
+            response_group,
+            at: SystemTime::now(),
+        });
+    }
+
     /// Upserts a tool call notice by id.
     pub(super) fn push_tool_call(
         &mut self,
