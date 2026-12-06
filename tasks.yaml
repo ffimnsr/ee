@@ -4,8 +4,9 @@ use_cargo: true
 
 # Route every mk-driven rustc invocation through sccache when it is installed.
 # The wrapper falls back to plain rustc; set EE_DISABLE_SCCACHE=1 to bypass it.
-environment:
-  RUSTC_WRAPPER: ./scripts/sccache-rustc.sh
+# Each compiling command sets RUSTC_WRAPPER to an absolute path: trybuild runs
+# cargo from its scratch project under target/tests/trybuild/<crate>/, where a
+# relative ./scripts wrapper would not resolve.
 
 tasks:
   format:
@@ -14,27 +15,27 @@ tasks:
     description: Format the code using rustfmt.
   lint:
     commands:
-      - cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo clippy --workspace --all-targets --all-features -- -D warnings
     description: Lint the code using clippy, treating warnings as errors.
   test-stable:
     commands:
-      - cargo +stable test --workspace --all-features
+      - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo +stable test --workspace --all-features
     description: Run tests using the stable Rust toolchain.
   test:
     commands:
-      - cargo test --workspace --locked
+      - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo test --workspace --locked
     description: Run all workspace tests (CI parity; builds xi-lsp-plugin bin the ee-cli plugin tests install).
   ci:
     commands:
       - cargo fmt --all --check
-      - cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
-      - cargo test --quiet --workspace --all-features --locked
+      - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
+      - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo test --quiet --workspace --all-features --locked
       - ./.githooks/record-tests-pass
     description: Full CI-equivalent gate (format, lint, docs, tests); records the test pass so the pre-commit hook skips its own run.
   docs-check:
     commands:
-      - RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
+      - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
     description: Check that documentation builds without errors.
   install:
     commands:
@@ -43,7 +44,7 @@ tasks:
       # features keep agents on and vendored off, so system libgit2 and SQLite
       # are linked through pkg-config like the local build loop.
       - name: Build ee, agent, and LSP plugin binaries
-        command: cargo build --release --locked --offline -p ee-cli -p ee-agent-openrouter -p ee-agent-opencode -p ee-xi-lsp-lib --bin ee --bin ee-agent-openrouter --bin ee-agent-opencode --bin xi-lsp-plugin
+        command: RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo build --release --locked --offline -p ee-cli -p ee-agent-openrouter -p ee-agent-opencode -p ee-xi-lsp-lib --bin ee --bin ee-agent-openrouter --bin ee-agent-opencode --bin xi-lsp-plugin
       - name: Ensure install directory
         command: install -d -m 0755 "$HOME/.local/bin"
       - name: Install binaries
@@ -126,11 +127,11 @@ tasks:
         fi
 
         if [ -n "$editor_log" ] && [ -n "$plugin_log" ]; then
-          cargo run -p ee-cli -- "$editor_log" "$plugin_log"
+          RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo run -p ee-cli -- "$editor_log" "$plugin_log"
         elif [ -n "$editor_log" ]; then
-          cargo run -p ee-cli -- "$editor_log"
+          RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo run -p ee-cli -- "$editor_log"
         else
-          cargo run -p ee-cli -- "$plugin_log"
+          RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo run -p ee-cli -- "$plugin_log"
         fi
     description: Open discovered editor and plugin logs in ee.
   config-nearest:
@@ -163,7 +164,7 @@ tasks:
           fi
         fi
 
-        cargo run -p ee-cli -- "$config_path"
+        RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo run -p ee-cli -- "$config_path"
     description: Open nearest workspace config, or user config fallback, in ee.
   uninstall-githooks:
     commands:
