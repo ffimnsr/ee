@@ -248,7 +248,6 @@ mod tests {
             improver: crate::channel::ImproverModel {
                 model_id: None,
                 effort: None,
-                max_steps: 4,
                 timeout_secs: 30,
             },
             max_workers: 1,

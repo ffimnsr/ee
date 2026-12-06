@@ -85,6 +85,20 @@ pub(crate) fn doctor_report(config_path: Option<&PathBuf>) -> String {
     writeln!(&mut report, "  unavailable in this build").unwrap();
 
     writeln!(&mut report).unwrap();
+    writeln!(&mut report, "  agents, MCP, and trust").unwrap();
+    #[cfg(feature = "agents")]
+    {
+        let settings = config::load_config(config_path.map(PathBuf::as_path));
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let diagnostics = agent_diagnostics_report(&settings, &cwd, &Default::default());
+        for line in diagnostics.lines {
+            writeln!(&mut report, "  {line}").unwrap();
+        }
+    }
+    #[cfg(not(feature = "agents"))]
+    writeln!(&mut report, "  unavailable in this build").unwrap();
+
+    writeln!(&mut report).unwrap();
     writeln!(&mut report, "  log files").unwrap();
     for candidate in logs::discover_log_paths() {
         let status = if candidate.path.is_file() { "found" } else { "not found" };
@@ -232,16 +246,135 @@ fn legacy_agent_config_notes(config_dir: Option<&std::path::Path>) -> Vec<String
     notes
 }
 
+/// Shared agent/MCP/trust diagnostics used by `ee do doctor` and the Agents
+/// TUI `/doctor` report.
+#[cfg(feature = "agents")]
+#[derive(Debug, Default)]
+pub(crate) struct AgentDiagnosticsReport {
+    pub(crate) lines: Vec<String>,
+    pub(crate) problems: Vec<String>,
+}
+
+#[cfg(feature = "agents")]
+pub(crate) fn agent_diagnostics_report(
+    settings: &crate::config::EditorSettings,
+    cwd: &std::path::Path,
+    extra_failures: &std::collections::BTreeMap<String, String>,
+) -> AgentDiagnosticsReport {
+    use std::collections::BTreeSet;
+
+    let mut report = AgentDiagnosticsReport::default();
+    let workspace = crate::workspace_root::resolve_existing_workspace_root(cwd)
+        .unwrap_or_else(|_| cwd.to_path_buf());
+    let decision = crate::workspace_trust::WorkspaceTrustStore::default_for(&workspace)
+        .ok()
+        .and_then(|store| store.decision().ok().flatten());
+    report.lines.push(format!(
+        "workspace {} trust={}",
+        workspace.display(),
+        match decision {
+            Some(crate::workspace_trust::WorkspaceTrustDecision::Trusted) => "trusted",
+            Some(crate::workspace_trust::WorkspaceTrustDecision::Untrusted) => "untrusted",
+            None => "undecided",
+        }
+    ));
+
+    let servers = &settings.agents.servers;
+    report.lines.push(format!(
+        "agents enabled={} default={} servers={}",
+        settings.agents.enabled,
+        settings.agents.default_agent.as_deref().unwrap_or("none"),
+        servers.len()
+    ));
+    if settings.agents.enabled && servers.is_empty() {
+        report
+            .problems
+            .push(String::from("agents are enabled but no [agents.servers] are configured"));
+    }
+    for (id, server) in servers {
+        let protocol = server.protocol.preference();
+        report.lines.push(format!(
+            "agent {id}: command={} protocol={protocol:?} roots=workspace:{}",
+            ee_agent_host::redact::redact_secret_values(&server.command, &[]),
+            if settings.agents.workspace_servers.contains(id) { "no" } else { "yes" }
+        ));
+    }
+    for (id, message) in extra_failures {
+        report.problems.push(format!("agent `{id}` launch failed: {message}"));
+    }
+
+    let configured_mcp: BTreeSet<&String> = settings.mcp.servers.keys().collect();
+    report.lines.push(format!(
+        "mcp servers={} proxy={}",
+        configured_mcp.len(),
+        if settings.mcp.proxy.enabled { "enabled" } else { "disabled" }
+    ));
+    match crate::mcp_trust::McpTrustStore::default_for(&workspace).and_then(|store| store.load()) {
+        Ok(trust) => {
+            for id in configured_mcp {
+                let granted = trust.grants().iter().any(|grant| &grant.server == id);
+                report
+                    .lines
+                    .push(format!("mcp {id}: {}", if granted { "trusted" } else { "not trusted" }));
+            }
+        }
+        Err(error) => report.problems.push(format!("MCP trust store cannot be read: {error}")),
+    }
+
+    let probe = ee_sandbox::cached_probe();
+    report.lines.push(format!(
+        "sandbox: {} (terminal={:?}, agent-process={:?})",
+        probe.summary(),
+        settings.agents.sandbox.terminal.mode,
+        settings.agents.sandbox.agent_process.mode
+    ));
+    if settings.agents.sandbox.agent_process.mode != crate::config::AgentProcessSandboxMode::Off
+        && !probe.available
+        && settings.agents.sandbox.agent_process.on_unavailable
+            != crate::config::SandboxUnavailable::Warn
+    {
+        report.problems.push(String::from(
+            "agents.sandbox.agent_process is enabled but the sandbox backend is unavailable",
+        ));
+    }
+
+    let config_root = crate::config::xi_core_config_dir();
+    let (middleware, invalid) = middleware_report_lines(&workspace, config_root.as_deref());
+    if invalid {
+        report.problems.push(String::from("middleware configuration is invalid"));
+    }
+    for line in middleware {
+        report.lines.push(format!("middleware: {line}"));
+    }
+    if !legacy_agent_config_notes(dirs::config_dir().as_deref()).is_empty() {
+        report
+            .problems
+            .push(String::from("deprecated out-of-band agent configuration files exist"));
+    }
+    report
+}
+
 pub(crate) fn cmd_doctor(config_path: Option<&PathBuf>) {
     print!("{}", doctor_report(config_path));
     print!("{}", terminal_sandbox_report());
     println!();
     print_language_query_diagnostics();
     println!();
-    if legacy_agent_config_notes(dirs::config_dir().as_deref()).is_empty() {
+    #[cfg(feature = "agents")]
+    let problems = {
+        let settings = config::load_config(config_path.map(PathBuf::as_path));
+        let cwd = std::env::current_dir().unwrap_or_default();
+        agent_diagnostics_report(&settings, &cwd, &Default::default()).problems
+    };
+    #[cfg(not(feature = "agents"))]
+    let problems = Vec::new();
+    if problems.is_empty() {
         println!("No problems detected.");
     } else {
-        println!("Deprecated agent configuration found; migrate it as shown above.");
+        for problem in &problems {
+            eprintln!("problem: {problem}");
+        }
+        std::process::exit(1);
     }
 }
 

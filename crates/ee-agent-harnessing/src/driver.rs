@@ -206,12 +206,7 @@ impl Default for HarnessConfig {
             dry_run: false,
             reflect: true,
             reflection_source: ReflectionSource::Invocation,
-            improver: ImproverModel {
-                model_id: None,
-                effort: None,
-                max_steps: 12,
-                timeout_secs: 300,
-            },
+            improver: ImproverModel { model_id: None, effort: None, timeout_secs: 300 },
             max_workers: 2,
             resume: true,
             progress: false,

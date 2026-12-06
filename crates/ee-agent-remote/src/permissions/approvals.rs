@@ -671,6 +671,7 @@ fn synthetic_tool_call(request: &GateRequest, summary: &str) -> ToolCallUpdate {
     let kind = match request.kind {
         GateKind::WriteFile { .. } => ToolKind::Edit,
         GateKind::CreateTerminal { .. } => ToolKind::Execute,
+        GateKind::Network { .. } => ToolKind::Fetch,
     };
     let id = GATE_SEQ.fetch_add(1, Ordering::Relaxed);
     let fields = ToolCallUpdateFields::new().title(summary.to_string()).kind(kind).name("headless");

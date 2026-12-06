@@ -31,6 +31,8 @@ pub const SESSION_CLOSE: &str = "session/close";
 pub const SESSION_SET_MODE: &str = "session/set_mode";
 /// Select the model used by an idle session.
 pub const SESSION_SET_MODEL: &str = "session/set-model";
+/// Change one advertised session config option.
+pub const SESSION_SET_CONFIG_OPTION: &str = "session/set_config_option";
 /// `turn/start` request.
 pub const TURN_START: &str = "turn/start";
 /// `turn/interrupt` request.
@@ -79,6 +81,7 @@ pub enum Method {
     /// Change the session mode.
     SessionSetMode,
     SessionSetModel,
+    SessionSetConfigOption,
     /// Start a turn; returns immediately.
     TurnStart,
     /// Interrupt the running turn.
@@ -101,7 +104,7 @@ pub enum Method {
 
 impl Method {
     /// All registry entries, in registry order.
-    pub const ALL: [Method; 17] = [
+    pub const ALL: [Method; 18] = [
         Method::Initialize,
         Method::Initialized,
         Method::SessionList,
@@ -110,6 +113,7 @@ impl Method {
         Method::SessionClose,
         Method::SessionSetMode,
         Method::SessionSetModel,
+        Method::SessionSetConfigOption,
         Method::TurnStart,
         Method::TurnInterrupt,
         Method::PermissionsPending,
@@ -133,6 +137,7 @@ impl Method {
             Self::SessionClose => SESSION_CLOSE,
             Self::SessionSetMode => SESSION_SET_MODE,
             Self::SessionSetModel => SESSION_SET_MODEL,
+            Self::SessionSetConfigOption => SESSION_SET_CONFIG_OPTION,
             Self::TurnStart => TURN_START,
             Self::TurnInterrupt => TURN_INTERRUPT,
             Self::PermissionsPending => PERMISSIONS_PENDING,
@@ -156,6 +161,7 @@ impl Method {
             | Self::SessionClose
             | Self::SessionSetMode
             | Self::SessionSetModel
+            | Self::SessionSetConfigOption
             | Self::TurnStart
             | Self::TurnInterrupt
             | Self::PermissionsPending
@@ -195,6 +201,7 @@ impl Method {
             Self::SessionClose => "SessionCloseParams",
             Self::SessionSetMode => "SessionSetModeParams",
             Self::SessionSetModel => "SessionSetModelParams",
+            Self::SessionSetConfigOption => "SessionSetConfigOptionParams",
             Self::TurnStart => "TurnStartParams",
             Self::TurnInterrupt => "TurnInterruptParams",
             Self::PermissionsPending => "PermissionsPendingParams",
@@ -266,7 +273,7 @@ mod tests {
 
     /// Names that deliberately mirror ACP semantics. Everything else must be
     /// disjoint so debugging both surfaces cannot silently confuse them.
-    const INTENTIONAL_ACP_ALIASES: [&str; 8] = [
+    const INTENTIONAL_ACP_ALIASES: [&str; 9] = [
         INITIALIZE,
         INITIALIZED,
         SESSION_LIST,
@@ -274,6 +281,7 @@ mod tests {
         SESSION_RESUME,
         SESSION_CLOSE,
         SESSION_SET_MODE,
+        SESSION_SET_CONFIG_OPTION,
         SESSION_UPDATE,
     ];
 
@@ -356,7 +364,7 @@ mod tests {
             .into_iter()
             .filter(|method| method.kind() == MethodKind::ServerRequest)
             .count();
-        assert_eq!((requests, notifications, server_requests), (12, 4, 1));
+        assert_eq!((requests, notifications, server_requests), (13, 4, 1));
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub(crate) struct ServeOptions {
     pub(crate) permission_mode: Option<String>,
     pub(crate) audit_log: Option<PathBuf>,
     pub(crate) session_log_dir: Option<PathBuf>,
+    pub(crate) headless_elicitation: Option<String>,
 }
 
 /// Runs the serve command until the client closes or the listener fails.
@@ -39,6 +40,7 @@ pub(crate) fn run(serve: ServeOptions) -> io::Result<()> {
         serve.permission_mode,
         serve.audit_log,
         serve.session_log_dir,
+        serve.headless_elicitation,
     )?;
     let listen = serve.listen;
     let token_file = serve.token_file;
@@ -132,9 +134,18 @@ pub(crate) fn build_host_inputs(
     permission_mode: Option<String>,
     audit_log: Option<PathBuf>,
     session_log_dir: Option<PathBuf>,
+    headless_elicitation: Option<String>,
 ) -> io::Result<(RemoteHostConfig, AgentConnectionOptions)> {
-    let settings = crate::config::load_config(None);
     let roots = resolve_roots(allow_roots)?;
+    // Resolve from the primary workspace root so `--allow-root` selects the
+    // workspace `.ee.toml` layers; an explicit `--config` overrides the search
+    // process-wide before this call.
+    let settings = crate::config::load_config(Some(&roots[0]));
+    let elicitation = match headless_elicitation.as_deref() {
+        Some(value) => ee_agent_remote::HeadlessElicitationPolicy::parse(value)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
+        None => ee_agent_remote::HeadlessElicitationPolicy::default(),
+    };
     let mode = resolve_mode(
         permission_mode.as_deref().or(settings.agents.remote_permission_mode.as_deref()),
     );
@@ -156,6 +167,39 @@ pub(crate) fn build_host_inputs(
         workspace_policy == crate::secrets::resolve::WorkspaceRefPolicy::Resolve;
     let acp_permission_decider = build_serve_acp_decider(&settings, &roots, workspace_trusted);
     let workspace_memory = settings.agents.workspace_memory.to_host_config(roots.clone());
+    let mut reference_roots = std::collections::BTreeMap::new();
+    for (name, source) in &settings.agents.references {
+        if settings.agents.workspace_references.contains(name) && !workspace_trusted {
+            eprintln!("ee: warning: reference `{name}` skipped: workspace is not trusted");
+            continue;
+        }
+        match source {
+            crate::config::AgentReferenceSettings::Local(path) => {
+                let path = if path.is_absolute() { path.clone() } else { roots[0].join(path) };
+                match std::fs::canonicalize(&path) {
+                    Ok(canonical) if canonical.is_dir() => {
+                        reference_roots.insert(name.clone(), canonical);
+                    }
+                    Ok(_) => {
+                        eprintln!(
+                            "ee: warning: reference `{name}` is not a directory: {}",
+                            path.display()
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!("ee: warning: reference `{name}` unavailable: {error}");
+                    }
+                }
+            }
+            // Headless serving never clones remote references at request
+            // time; the editor owns the bounded reference cache.
+            crate::config::AgentReferenceSettings::Remote { .. } => {
+                eprintln!(
+                    "ee: warning: remote reference `{name}` is not available to headless serve"
+                );
+            }
+        }
+    }
     let terminal_sandbox = match settings.agents.sandbox.terminal.mode {
         crate::config::TerminalSandboxMode::Off => None,
         _ => Some(settings.agents.sandbox.terminal.policy()),
@@ -166,6 +210,39 @@ pub(crate) fn build_host_inputs(
             eprintln!("ee: warning: secrets store unavailable: {error}");
             None
         }
+    };
+    let web_context = if settings.agents.web_context.enabled {
+        let mut config = settings.agents.web_context.clone();
+        let resolve = |reference: Option<String>, label: &str| {
+            let Some(reference) = reference else { return Ok::<_, String>(None) };
+            let reference = crate::secrets::SecretReference::parse(&reference)
+                .map_err(|_| format!("invalid {label}"))?;
+            let store =
+                store.as_ref().ok_or_else(|| format!("{label}: secrets store unavailable"))?;
+            let secret = store
+                .get(reference.name())
+                .map_err(|_| format!("{label}: secret could not be resolved"))?;
+            Ok(Some(secret))
+        };
+        match resolve(
+            config.provider_secret_reference.take(),
+            "agents.web_context.provider_secret_reference",
+        ) {
+            Ok(Some(secret)) => config = config.with_search_authorization(secret),
+            Ok(None) => {}
+            Err(error) => eprintln!("ee: warning: {error}; web search disabled"),
+        }
+        match resolve(
+            config.browser_run_api_token_reference.take(),
+            "agents.web_context.browser_run_api_token_reference",
+        ) {
+            Ok(Some(secret)) => config = config.with_browser_run_api_token(secret),
+            Ok(None) => {}
+            Err(error) => eprintln!("ee: warning: {error}; Browser Run disabled"),
+        }
+        Some(config)
+    } else {
+        None
     };
     // Forward configured external MCP servers to every remote/harness session.
     // Workspace-layer entries stay inert until the workspace is trusted, and
@@ -230,16 +307,26 @@ pub(crate) fn build_host_inputs(
             "no agents configured: add [agents.servers.<id>] to ee config or run `ee do agent setup`",
         ));
     }
+    let prompt_delivery_agents: std::collections::BTreeSet<String> = launches
+        .agents
+        .iter()
+        .filter(|(_, process)| supports_prompt_delivery(&process.command))
+        .map(|(id, _)| id.clone())
+        .collect();
 
     let config = RemoteHostConfig {
         agents: launches.agents,
         permission_rules,
         acp_permission_decider,
         read_only_modes: settings.agents.read_only_modes.clone(),
+        prompt_delivery_agents,
         permission_mode: mode,
         allowed_roots: roots,
         terminal_sandbox,
+        reference_roots,
+        elicitation,
         workspace_memory,
+        ee_proxy_enabled: settings.mcp.proxy.enabled,
         mcp_servers,
         mcp_server_allowlists: settings
             .agents
@@ -254,6 +341,9 @@ pub(crate) fn build_host_inputs(
             .collect(),
         secret_values: launches.secret_values,
         default_agent: settings.agents.default_agent.clone(),
+        external_critic_agent: settings.agents.rubber_duck.external_agent_id.clone(),
+        web_context_enabled: settings.agents.web_context.enabled,
+        web_context,
         protocols: settings
             .agents
             .servers
@@ -367,6 +457,14 @@ fn default_audit_path() -> Option<PathBuf> {
     dirs::state_dir().or_else(dirs::config_dir).map(|dir| dir.join("ee").join("remote-audit.jsonl"))
 }
 
+/// Built-in ee providers implement the ee prompt-delivery extension; external
+/// ACP agents keep the conservative `already_active` refusal.
+fn supports_prompt_delivery(command: &str) -> bool {
+    let path = PathBuf::from(command);
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or(command);
+    matches!(stem, "ee-agent-opencode" | "ee-agent-openrouter")
+}
+
 fn to_io(error: ee_agent_remote::RemoteError) -> io::Error {
     io::Error::other(error.to_string())
 }
@@ -380,6 +478,14 @@ mod tests {
         assert_eq!(resolve_mode(Some("nonsense")), RemotePermissionMode::Ask);
         assert_eq!(resolve_mode(Some("deny")), RemotePermissionMode::Deny);
         assert_eq!(resolve_mode(None), RemotePermissionMode::Ask);
+    }
+
+    #[test]
+    fn prompt_delivery_is_derived_from_builtin_provider_commands() {
+        assert!(supports_prompt_delivery("ee-agent-opencode"));
+        assert!(supports_prompt_delivery("/usr/local/bin/ee-agent-openrouter"));
+        assert!(!supports_prompt_delivery("gemini"));
+        assert!(!supports_prompt_delivery("custom-ee-agent-openrouter-wrapper"));
     }
 
     #[test]
@@ -403,6 +509,7 @@ mod tests {
             permission_mode: None,
             audit_log: None,
             session_log_dir: None,
+            headless_elicitation: None,
         }
     }
 

@@ -94,7 +94,10 @@ pub(super) async fn handle_harness_command(
     }
     let domain = super::reflect_command::resolve_domain(None, ctx.workspace)?;
     let executable = resolve_ee_executable().map_err(ProviderError::BackendFailure)?;
-    let argv = child_args(&executable, &args, ctx.workspace, &task, &domain);
+    let agent = std::env::var(ee_agent_protocol::provider_runtime::AGENT_SERVER_ID_ENV)
+        .ok()
+        .filter(|agent| !agent.trim().is_empty());
+    let argv = child_args(&executable, &args, ctx.workspace, &task, &domain, agent.as_deref());
     // The host launches this provider as an agent subprocess. When
     // `[agents.sandbox.agent_process]` is enabled the provider itself runs
     // inside bwrap/Seatbelt, so the harness child and its agent/MCP
@@ -448,6 +451,7 @@ fn child_args(
     workspace: &Path,
     prompt: &str,
     domain: &str,
+    agent: Option<&str>,
 ) -> Vec<OsString> {
     let mut argv: Vec<OsString> = [
         executable.as_os_str(),
@@ -473,6 +477,10 @@ fn child_args(
     }
     if args.dry_run {
         argv.push(OsString::from("--dry-run"));
+    }
+    if let Some(agent) = agent {
+        argv.push(OsString::from("--agent"));
+        argv.push(OsString::from(agent));
     }
     argv.push(OsString::from("--reflection"));
     argv.push(OsString::from("accept"));
@@ -891,7 +899,14 @@ mod tests {
             dry_run: true,
             no_reflect: false,
         };
-        let argv = child_args(executable, &args, Path::new("/work"), "do the task", "rust");
+        let argv = child_args(
+            executable,
+            &args,
+            Path::new("/work"),
+            "do the task",
+            "rust",
+            Some("assistant"),
+        );
         let rendered: Vec<String> =
             argv.iter().map(|value| value.to_string_lossy().to_string()).collect();
         assert_eq!(
@@ -915,6 +930,8 @@ mod tests {
                 "--workers",
                 "2",
                 "--dry-run",
+                "--agent",
+                "assistant",
                 "--reflection",
                 "accept",
             ]
@@ -931,7 +948,7 @@ mod tests {
             dry_run: false,
             no_reflect: true,
         };
-        let argv = child_args(executable, &args, Path::new("/work"), "task", "rust");
+        let argv = child_args(executable, &args, Path::new("/work"), "task", "rust", None);
         let rendered: Vec<String> =
             argv.iter().map(|value| value.to_string_lossy().to_string()).collect();
         assert!(rendered.windows(2).any(|pair| pair == ["--reflection", "accept"]));

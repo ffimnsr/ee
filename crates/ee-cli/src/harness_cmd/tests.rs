@@ -1,4 +1,6 @@
 use super::*;
+use std::collections::BTreeMap;
+
 use ee_agent_harnessing::save_entry_at;
 
 #[tokio::test]

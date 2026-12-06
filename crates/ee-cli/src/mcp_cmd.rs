@@ -20,12 +20,14 @@ pub(crate) fn run(
     permission_mode: Option<String>,
     audit_log: Option<PathBuf>,
     session_log_dir: Option<PathBuf>,
+    headless_elicitation: Option<String>,
 ) -> io::Result<()> {
     let (config, options) = crate::serve_cmd::build_host_inputs(
         allow_roots,
         permission_mode,
         audit_log,
         session_log_dir,
+        headless_elicitation,
     )?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async move {

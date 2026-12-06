@@ -282,9 +282,15 @@ its own control calls; gated work is the agent's tool call, governed by
 | Tool | Effect | Approval | Transports | Capabilities | Output cap | Structured | Result |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ee_status` | read | n/a | stdio | — | bounded object | yes | host status object |
+| `ee_agents_list` | read | n/a | stdio | — | bounded by host | yes | configured agents + default |
 | `ee_sessions_list` | read | n/a | stdio | — | bounded by host | yes | ACP session list |
 | `ee_session_new` | control | n/a | stdio | — | bounded by host | yes | ACP session result |
-| `ee_task_send` | control | n/a | stdio | — | turn id | yes | ACP turn-start result |
+| `ee_session_resume` | control | n/a | stdio | — | bounded by host | yes | ACP session load/resume result |
+| `ee_session_close` | control | n/a | stdio | — | bounded by host | yes | close result |
+| `ee_session_set_mode` | control | n/a | stdio | — | bounded by host | yes | mode result |
+| `ee_session_set_model` | control | n/a | stdio | — | bounded by host | yes | model result |
+| `ee_session_set_config_option` | control | n/a | stdio | — | bounded by host | yes | config-option result |
+| `ee_task_send` | control | n/a | stdio | — | turn id | yes | ACP turn-start result; optional steer/queue delivery |
 | `ee_updates_poll` | read | n/a | stdio | — | at most 200 updates, 8 active tools, 20 plan entries | yes | poll snapshot |
 | `ee_turn_interrupt` | control | n/a | stdio | — | bounded by host | yes | ACP interrupt result |
 | `ee_permissions_pending` | read | n/a | stdio | — | bounded by host | yes | ACP pending approvals |
@@ -400,9 +406,15 @@ guidance, not policy. Policy is the approval metadata above.
 ### Remote-control guidance
 
 - `ee_status` — Return the headless host status: configured agents, connection state, loaded sessions, permission mode, and audit health. Takes no arguments.
+- `ee_agents_list` — List configured agents with connection state and the resolved default. Takes no arguments.
 - `ee_sessions_list` — List loaded sessions and configured agents. Takes no arguments.
 - `ee_session_new` — Start a new agent session. Returns the ACP session id used by every other tool.
-- `ee_task_send` — Send a task to a session. Returns immediately with the turn id; poll ee_updates_poll for progress and completion. A busy session returns code already_active.
+- `ee_session_resume` — Load (resume) an existing agent session id. Returns the host session id and advertised modes/config options.
+- `ee_session_close` — Close a loaded session and release its agent-side state.
+- `ee_session_set_mode` — Switch a session to an agent-advertised mode id.
+- `ee_session_set_model` — Select an advertised model for an idle session.
+- `ee_session_set_config_option` — Set one agent-advertised session config option (for example effort).
+- `ee_task_send` — Send a task to a session. Returns immediately with the turn id; poll ee_updates_poll for progress and completion. A busy session returns code already_active unless delivery=steer|queue is supported by the agent.
 - `ee_updates_poll` — Return buffered updates after a cursor plus turn state, active tools, plan state, and a bounded assistant text tail. Pass the returned cursor back to poll again; gap=true means re-sync from the snapshot.
 - `ee_turn_interrupt` — Cancel the running turn. A second interrupt (or an interrupt with no running turn) returns interrupted=false.
 - `ee_permissions_pending` — List pending approvals. Takes no arguments. In rules mode entries are not answerable and never appear here.

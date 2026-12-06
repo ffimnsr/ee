@@ -193,10 +193,16 @@ async fn tools_list_and_status_round_trip() {
     assert_eq!(
         names,
         vec![
+            "ee_agents_list",
             "ee_permission_respond",
             "ee_permissions_pending",
+            "ee_session_close",
             "ee_session_history",
             "ee_session_new",
+            "ee_session_resume",
+            "ee_session_set_config_option",
+            "ee_session_set_mode",
+            "ee_session_set_model",
             "ee_sessions_list",
             "ee_status",
             "ee_task_send",

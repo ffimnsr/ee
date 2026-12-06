@@ -5,6 +5,7 @@
 //! invocation-level: sweeps default to `<run-root>/library/<mode>-k<k>` so a
 //! benchmark never contaminates the workspace library.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,8 +22,6 @@ use crate::harness_cmd::{CliWriter, start_host_channel};
 
 /// Maximum tasks accepted in one manifest.
 const MAX_SWEEP_TASKS: usize = 128;
-/// Wall-clock bound for one sweep child session.
-const SWEEP_SESSION_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,7 +66,11 @@ pub(crate) fn run(args: HarnessSweepArgs) -> io::Result<()> {
         } else {
             ReflectionSource::Invocation
         },
-        improver: ImproverModel { model_id: None, effort: None, max_steps: 12, timeout_secs: 300 },
+        improver: ImproverModel {
+            model_id: args.improver_model.clone(),
+            effort: args.improver_effort.clone(),
+            timeout_secs: args.improver_timeout,
+        },
         max_workers: args.workers,
         resume: true,
         progress: true,
@@ -75,32 +78,47 @@ pub(crate) fn run(args: HarnessSweepArgs) -> io::Result<()> {
     config.validate().map_err(|error| io::Error::other(error.to_string()))?;
     let tasks: Vec<HarnessTask> =
         tasks.into_iter().map(|task| task.with_library_root(library.root())).collect();
+    let mut groups: BTreeMap<PathBuf, Vec<HarnessTask>> = BTreeMap::new();
+    for task in tasks {
+        groups.entry(task.workspace.clone()).or_default().push(task);
+    }
     if args.dry_run {
-        for task in &tasks {
-            println!("ee: sweep task={} domain={}", task.id, task.domain);
-            print!("{}", dry_run_plan(task, &config).render());
+        for tasks in groups.values() {
+            for task in tasks {
+                println!("ee: sweep task={} domain={}", task.id, task.domain);
+                print!("{}", dry_run_plan(task, &config).render());
+            }
         }
         println!("ee: sweep dry-run; no model calls and no run state written");
         return Ok(());
     }
     std::fs::create_dir_all(&run_root)?;
     std::fs::create_dir_all(library.root())?;
-    let workspace = tasks
-        .first()
-        .map(|task| task.workspace.clone())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "manifest has no tasks"))?;
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let timeout = Duration::from_secs(args.session_timeout_secs.max(60));
     let result = runtime.block_on(async {
-        let (host, handler, channel) =
-            start_host_channel(&workspace, &run_root, SWEEP_SESSION_TIMEOUT)?;
-        let writer = CliWriter { library_root: library.root().to_path_buf() };
-        let writer: Option<&dyn ReflectionWriter> =
-            if config.reflect { Some(&writer) } else { None };
-        let result = run_stream(&channel, &tasks, &config, &run_root, writer).await;
-        host.shutdown().await;
-        drop(handler);
-        result
+        let mut runs = Vec::new();
+        // Each workspace gets its own host and trust boundary. A single host
+        // pinned to tasks[0] silently ran tasks from other workspaces under the
+        // wrong root and trust document.
+        for (workspace, tasks) in &groups {
+            let (host, handler, channel) =
+                start_host_channel(workspace, &run_root, timeout, args.agent.as_deref())?;
+            let writer = CliWriter { library_root: library.root().to_path_buf() };
+            let writer: Option<&dyn ReflectionWriter> =
+                if config.reflect && args.reflection == crate::args::ReflectionChoiceArg::Accept {
+                    Some(&writer)
+                } else {
+                    None
+                };
+            let result = run_stream(&channel, tasks, &config, &run_root, writer).await;
+            host.shutdown().await;
+            drop(handler);
+            let mut produced = result.map_err(|error| io::Error::other(error.to_string()))?;
+            runs.append(&mut produced);
+        }
+        Ok::<_, io::Error>(runs)
     });
     let runs = result.map_err(|error| io::Error::other(error.to_string()))?;
     let mut failures = 0usize;
@@ -312,6 +330,12 @@ mod tests {
             run_root: Some(run_root.clone()),
             library_root: None,
             no_reflect: false,
+            reflection: crate::args::ReflectionChoiceArg::Accept,
+            improver_model: None,
+            improver_effort: None,
+            improver_timeout: 300,
+            session_timeout_secs: 300,
+            agent: None,
             dry_run: true,
         })
         .expect("dry run");

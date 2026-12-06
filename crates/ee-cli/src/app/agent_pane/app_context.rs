@@ -10,7 +10,7 @@ use super::constants::{
     AGENT_CONTEXT_MAX_TOTAL_BYTES,
 };
 use super::format::{sanitize_session_name, thread_display_name};
-use super::state::AdditionalDirectoryConfirmation;
+use super::state::{AdditionalDirectoryConfirmation, PendingSession};
 use super::thread_ui::AgentContextFile;
 impl App {
     pub(super) fn agents_rename_session(&mut self, raw_name: &str) {
@@ -283,11 +283,52 @@ impl App {
         let Some(confirmation) = self.agents.additional_directory_confirmation.take() else {
             return;
         };
-        self.agents.additional_workspace_roots.insert(confirmation.path.clone());
-        self.backend.status_message = Some(format!(
-            "additional root trusted for this Agents TUI session: {}; current provider session unchanged; /new uses it when supported",
-            confirmation.path.display()
-        ));
+        let path = confirmation.path.clone();
+        self.agents.additional_workspace_roots.insert(path.clone());
+        let Some(active) = self.agents.active_thread_index() else {
+            self.backend.status_message = Some(format!(
+                "additional root trusted for this Agents TUI session: {}; /new uses it when supported",
+                path.display()
+            ));
+            return;
+        };
+        if !self.agents.threads[active].host.supports_additional_directories() {
+            self.backend.status_message = Some(format!(
+                "additional root trusted for new sessions: {}; this agent cannot add it to an active session",
+                path.display()
+            ));
+            return;
+        }
+        let agent_id = self.agents.threads[active].agent_id.clone();
+        let session_id = self.agents.threads[active].session_id.clone();
+        let key = self.agents.next_lifecycle_key(agent_id.clone(), Some(session_id.clone()));
+        if self.agents.pending_sessions.contains_key(&key) {
+            self.backend.status_message = Some(String::from("session reload already in progress"));
+            return;
+        }
+        self.ensure_agents_host();
+        let roots = self.agents_workspace_roots();
+        let cwd = roots.first().cloned().unwrap_or_else(|| self.working_dir.clone());
+        let additional_directories = roots.iter().skip(1).cloned().collect();
+        let mcp_servers = self.mcp_forward_entries(&agent_id);
+        let ee_proxy_stdio_fallback =
+            self.agents.mcp.proxy.as_ref().map(crate::app::agents_mcp::proxy_stdio_fallback_entry);
+        let Some(host) = &self.agents.host else {
+            self.backend.status_message = Some(String::from("agent host unavailable"));
+            return;
+        };
+        self.agents.pending_replay.insert(session_id.clone(), Vec::new());
+        let reply = host.request_reconnect(
+            agent_id,
+            session_id,
+            cwd,
+            additional_directories,
+            mcp_servers,
+            ee_proxy_stdio_fallback,
+        );
+        self.agents.pending_sessions.insert(key, PendingSession { reply, fork: None });
+        self.backend.status_message =
+            Some(format!("additional root trusted; reloading session with {}", path.display()));
     }
 
     fn push_workspace_memory_system(&mut self, mut text: String) {

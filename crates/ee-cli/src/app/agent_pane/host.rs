@@ -127,6 +127,10 @@ pub(super) enum HostCommand {
         cancel: watch::Receiver<bool>,
         reply: std_mpsc::Sender<ExternalCritiqueOutcome>,
     },
+    Reconfigure {
+        config: ee_agent_host::AgentManagerConfig,
+        reply: std_mpsc::Sender<()>,
+    },
     Shutdown,
 }
 
@@ -387,6 +391,10 @@ pub(super) fn host_worker(
                         let _ = reply.send(outcome);
                     });
                 }
+                HostCommand::Reconfigure { config, reply } => {
+                    manager.reconfigure(config).await;
+                    let _ = reply.send(());
+                }
                 HostCommand::Shutdown => break,
             }
         }
@@ -628,6 +636,14 @@ impl AgentHostBridge {
             cancel,
             reply: reply_tx,
         });
+        reply_rx
+    }
+    pub(super) fn request_reconfigure(
+        &self,
+        config: ee_agent_host::AgentManagerConfig,
+    ) -> std_mpsc::Receiver<()> {
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        let _ = self.commands.send(HostCommand::Reconfigure { config, reply: reply_tx });
         reply_rx
     }
 }

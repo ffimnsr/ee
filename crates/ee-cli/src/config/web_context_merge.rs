@@ -27,11 +27,25 @@ use std::path::Path;
 use ee_agent_host::{AgentWebContextConfig, WebContextLimits};
 
 #[cfg(any(feature = "agents", test))]
-pub(super) fn resolve_agent_web_context_with_env(
+/// Resolution with an explicit override seam. An explicit `--config` file is
+/// the complete configuration, so user-global and ancestor web-context layers
+/// must not leak in; only that file's own `[agents.web_context]` applies.
+pub(super) fn resolve_agent_web_context_with_env_and_override(
     file_path: Option<&Path>,
     env: &ConfigEnvironment,
+    override_path: Option<&Path>,
 ) -> AgentWebContextConfig {
     let mut config = AgentWebContextConfig::default();
+
+    if let Some(path) = override_path {
+        if let Some(web_context) =
+            parse_ee_toml(path).and_then(|patch| patch.agents).and_then(|agents| agents.web_context)
+            && let Err(err) = merge_user_global_web_context(&mut config, &web_context)
+        {
+            eprintln!("ee: warning: invalid --config agents.web_context: {err}");
+        }
+        return config;
+    }
 
     if let Some(web_context) = user_global_agent_web_context_toml(env)
         && let Err(err) = merge_user_global_web_context(&mut config, &web_context)
@@ -352,5 +366,23 @@ fn restrict_web_context_u64_limit(
         );
     } else {
         *current = requested;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_config_override_uses_only_its_own_web_context_section() {
+        let temp = tempfile::tempdir().unwrap();
+        let explicit = temp.path().join("explicit.toml");
+        std::fs::write(&explicit, "[agents.web_context]\nenabled = true\n").unwrap();
+        let env = ConfigEnvironment::from_process();
+
+        let config =
+            resolve_agent_web_context_with_env_and_override(None, &env, Some(explicit.as_path()));
+
+        assert!(config.enabled, "the explicit file's web-context section applies");
     }
 }

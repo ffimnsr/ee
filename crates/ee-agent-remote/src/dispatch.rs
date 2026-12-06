@@ -6,7 +6,7 @@
 //! session.
 
 use ee_agent_host::AgentError;
-use ee_agent_protocol::{ContentBlock, SessionId, SessionModeId, TextContent};
+use ee_agent_protocol::{ContentBlock, SessionConfigId, SessionId, SessionModeId, TextContent};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -88,6 +88,7 @@ impl RemoteHost {
             Method::SessionClose => self.handle_session_close(params).await,
             Method::SessionSetMode => self.handle_session_set_mode(params).await,
             Method::SessionSetModel => self.handle_session_set_model(params).await,
+            Method::SessionSetConfigOption => self.handle_session_set_config_option(params).await,
             Method::TurnStart => self.handle_turn_start(caller, params).await,
             Method::TurnInterrupt => self.handle_turn_interrupt(caller, params).await,
             Method::PermissionsPending => self.handle_permissions_pending(params),
@@ -126,8 +127,8 @@ impl RemoteHost {
                 version: env!("CARGO_PKG_VERSION").to_string(),
             },
             capabilities: ServerCapabilities {
-                steering: false,
-                queueing: false,
+                steering: self.config().supports_prompt_delivery(),
+                queueing: self.config().supports_prompt_delivery(),
                 permission_approvals: true,
                 history: true,
             },
@@ -256,6 +257,21 @@ impl RemoteHost {
         Ok(json!(SessionSetModelResult { applied: true }))
     }
 
+    async fn handle_session_set_config_option(
+        &self,
+        params: Option<Value>,
+    ) -> Result<Value, RemoteError> {
+        let params: SessionSetConfigOptionParams =
+            parse_params(Method::SessionSetConfigOption, params)?;
+        let session = self.session(&params.session_id)?;
+        session
+            .thread
+            .set_config_option(SessionConfigId::new(params.config_id), params.value)
+            .await
+            .map_err(RemoteError::from)?;
+        Ok(json!(SessionSetConfigOptionResult { applied: true }))
+    }
+
     async fn handle_turn_start(
         &self,
         caller: &CallerIdentity,
@@ -279,6 +295,28 @@ impl RemoteHost {
                 return Err(error);
             }
         };
+        if let Some(delivery) = params.delivery
+            && session.turn_running()
+            && self.config().agent_supports_prompt_delivery(&session.agent_id)
+        {
+            let turn_id = session.active_turn().unwrap_or_default();
+            self.audit_turn(
+                caller,
+                "turn_start",
+                "delivered",
+                &params.session_id,
+                delivery.as_str(),
+            );
+            let text = params.text;
+            let thread = session.thread.clone();
+            tokio::spawn(async move {
+                let prompt = vec![ContentBlock::Text(TextContent::new(text))];
+                // A delivery joins (steer) or follows (queue) the running turn;
+                // completion still arrives through the shared turn events.
+                let _ = thread.send_prompt_with_delivery(prompt, delivery).await;
+            });
+            return Ok(json!(TurnStartResult { turn_id, session_id: params.session_id }));
+        }
         let Some(turn_id) = session.reserve_turn() else {
             self.audit_turn(
                 caller,

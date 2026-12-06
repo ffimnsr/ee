@@ -320,6 +320,39 @@ impl App {
         if self.agents.host.is_some() {
             return;
         }
+        let config = self.resolved_agent_manager_config();
+        let (events_tx, events_rx) = tokio_mpsc::unbounded_channel();
+        let handler: Arc<dyn ee_agent_host::ClientRequestHandler> =
+            Arc::new(crate::app::agent_bridge::BridgeUiHandler::new(
+                self.agents.bridge_tx.clone(),
+                self.agents.terminals.clone(),
+            ));
+        let options = ee_agent_host::AgentConnectionOptions {
+            max_concurrent_prompts: self.config.agents.max_concurrent_prompts,
+            ..ee_agent_host::AgentConnectionOptions::default()
+        };
+        let manager = AgentManager::with_options(config, handler, events_tx, options);
+        self.agents.host = Some(AgentHostBridge::new(manager, events_rx));
+    }
+
+    /// Applies config edits to the live agent host. Launch/protocol changes
+    /// close only the affected connections; unchanged sessions stay live.
+    /// Enqueued on the host worker without blocking the UI thread; host commands
+    /// are ordered, so the swap completes before any later host request runs.
+    pub(crate) fn reload_agents_host_config(&mut self) {
+        let config = self.resolved_agent_manager_config();
+        let Some(host) = self.agents.host.as_ref() else {
+            return;
+        };
+        let _ = host.request_reconfigure(config);
+        if let Err(error) = self.apply_workspace_memory_config() {
+            eprintln!("ee: warning: {error}");
+        }
+    }
+
+    /// Resolves launches, protocols, rules, and memory into the live manager
+    /// config. Also refreshes launch failures and redaction seeds.
+    fn resolved_agent_manager_config(&mut self) -> AgentManagerConfig {
         let servers = self.config.agents.servers.clone();
         let mut config = AgentManagerConfig {
             permission_rules: self.build_host_permission_rules(),
@@ -395,18 +428,7 @@ impl App {
         for (id, factory) in &self.agents.test_fake_transports {
             config.fake_transports.insert(id.clone(), factory.clone());
         }
-        let (events_tx, events_rx) = tokio_mpsc::unbounded_channel();
-        let handler: Arc<dyn ee_agent_host::ClientRequestHandler> =
-            Arc::new(crate::app::agent_bridge::BridgeUiHandler::new(
-                self.agents.bridge_tx.clone(),
-                self.agents.terminals.clone(),
-            ));
-        let options = ee_agent_host::AgentConnectionOptions {
-            max_concurrent_prompts: self.config.agents.max_concurrent_prompts,
-            ..ee_agent_host::AgentConnectionOptions::default()
-        };
-        let manager = AgentManager::with_options(config, handler, events_tx, options);
-        self.agents.host = Some(AgentHostBridge::new(manager, events_rx));
+        config
     }
 
     /// Shuts the agents host down and clears cached secret material.

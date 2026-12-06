@@ -415,6 +415,8 @@ pub(super) const PROVIDER_OWNED_SLASH_COMMANDS: &[&str] = &[
     "remote-control",
     "web-search",
     "app",
+    "branch",
+    "turn-diff",
 ];
 
 pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
@@ -438,18 +440,11 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
         "/fork [agent_id] [N]",
         "create non-active seeded session; N limits seed to the Nth-last response",
     ),
-    (
-        "/branch [agent_id] [N]",
-        "create and switch to seeded session; N limits seed to the Nth-last response",
-    ),
     ("/sessions", "switch session"),
     ("/export", "write redacted Markdown transcript"),
     ("/stop [terminal-id|all]", "cancel turn or stop owned direct-child terminal"),
-    (
-        "/model, /agent [model-id]",
-        "pick or switch the session model between turns; /agent is an alias",
-    ),
-    ("/turn-diff [turn]", "report files and patches a turn changed (workspace snapshots)"),
+    ("/model [model-id]", "pick or switch the session model between turns"),
+    ("/agent [agent-id]", "pick a configured agent server or start a new session with one"),
     ("/steer <message>", "inject a message into the running turn"),
     ("/resume | /discard", "resolve paused turn"),
     ("/reconnect", "reconnect persisted session"),
@@ -458,6 +453,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/next | /prev", "cycle active sessions"),
     ("/layout", "right|bottom|full"),
     ("/thoughts", "on|off|toggle"),
+    ("/reload", "reload config layers, agent launch settings, and MCP servers live"),
     ("/config", "show or change advertised options"),
     ("/mcp", "show local MCP state"),
     (
@@ -478,8 +474,8 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ),
     ("/context", "list|status|add|remove|clear session snapshots"),
     ("/mention <path>", "attach redacted file snapshot to next prompt only"),
-    ("/add-dir <path>", "confirm extra root for capable agent sessions"),
-    ("/tasks | /ps", "list owned background terminals; subagent tasks when supported"),
+    ("/add-dir <path>", "trust an extra root and reload the active capable session with it"),
+    ("/ps, /tasks", "list owned background terminals"),
     (
         "/mode",
         "select agent-advertised mode; ask and plan share the read-only tool policy (plan only adds planning), write allows writes/execute/delegates, unclassified custom ids fail closed for trusted writes",
@@ -837,7 +833,6 @@ mod tests {
                 "archive",
                 "delete",
                 "fork",
-                "branch",
                 "sessions",
                 "export",
                 "stop",
@@ -853,6 +848,7 @@ mod tests {
                 "layout",
                 "thoughts",
                 "config",
+                "reload",
                 "mcp",
                 "memory",
                 "approval",
@@ -866,7 +862,6 @@ mod tests {
                 "mode",
                 "model",
                 "agent",
-                "turn-diff",
                 "queue",
                 "details",
                 "transcript",

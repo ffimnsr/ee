@@ -33,6 +33,13 @@ impl App {
                 self.agents_doctor();
                 true
             }
+            "reload" if args.is_empty() => {
+                self.backend.status_message = Some(match self.reload_runtime_config() {
+                    Ok(message) => message,
+                    Err(message) => message,
+                });
+                true
+            }
             "memory" => {
                 self.agents_memory_command(args);
                 true
@@ -91,8 +98,10 @@ impl App {
                 true
             }
             "branch" => {
-                self.agents_fork_session(true, args);
-                true
+                // Provider-owned checkpoint branching. The local seeded fork is
+                // `/fork`; shadowing the native command here forced users onto
+                // `:agents_branch`.
+                self.agents_require_advertised_provider_command("branch")
             }
             "delete" if args.is_empty() => {
                 self.request_delete_current_session();
@@ -212,7 +221,7 @@ impl App {
                 true
             }
             "tasks" if args.is_empty() => {
-                self.agents_list_owned_tasks();
+                self.agents_list_owned_terminals();
                 true
             }
             "ps" if args.is_empty() => {
@@ -231,12 +240,29 @@ impl App {
                 self.backend.status_message = Some(String::from("usage: /steer <message>"));
                 true
             }
-            "model" | "agent" if !args.is_empty() => {
+            "model" if !args.is_empty() => {
                 self.agents_model_command(args);
                 true
             }
-            "model" | "agent" => {
+            "model" => {
                 self.open_agent_model_picker();
+                true
+            }
+            "agent" if !args.is_empty() => {
+                let agent_id = args.trim();
+                if agent_id.contains(char::is_whitespace) {
+                    self.backend.status_message = Some(String::from("usage: /agent [agent-id]"));
+                } else if self.config.agents.servers.contains_key(agent_id) {
+                    self.start_selected_agent_session(agent_id.to_string());
+                } else {
+                    self.backend.status_message = Some(format!(
+                        "unknown agent `{agent_id}`; use /agent to pick a configured server"
+                    ));
+                }
+                true
+            }
+            "agent" => {
+                self.open_agent_server_picker();
                 true
             }
             "queue" if queue_command_is_management(args) => {

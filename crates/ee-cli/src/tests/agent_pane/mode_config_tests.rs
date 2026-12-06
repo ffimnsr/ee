@@ -389,10 +389,10 @@ fn model_slash_command_opens_picker_and_switches_selected_model() {
 
     type_text(&mut app, "/agent");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    let picker = app.picker.as_ref().expect("/agent alias should open the model picker");
-    assert_eq!(picker.kind, crate::picker::PickerKind::AgentModels);
+    let picker = app.picker.as_ref().expect("/agent should open the agent server picker");
+    assert_eq!(picker.kind, crate::picker::PickerKind::AgentServers);
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert!(app.picker.is_none(), "Esc closes the model picker");
+    assert!(app.picker.is_none(), "Esc closes the agent server picker");
 }
 
 #[cfg(unix)]

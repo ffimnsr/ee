@@ -11,7 +11,7 @@ impl App {
         self.syntax_overrides.insert(self.backend.active().id, language.clone());
         Ok(language)
     }
-    pub(super) fn reload_runtime_config(&mut self) -> Result<String, String> {
+    pub(crate) fn reload_runtime_config(&mut self) -> Result<String, String> {
         let active_path = self.backend.active().path.clone();
         self.config = crate::config::load_config(active_path.as_deref());
         self.key_bindings = crate::keymap::bindings_for(&self.config.keymap);
@@ -19,6 +19,7 @@ impl App {
         self.backend
             .reload_editor_config()
             .map_err(|err| format!("config reload failed: {err}"))?;
+        self.reload_agents_host_config();
         self.reload_mcp_host();
         Ok(String::from("config reloaded"))
     }

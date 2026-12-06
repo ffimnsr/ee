@@ -365,10 +365,14 @@ fn fork_and_branch_create_redacted_seeded_sessions_without_mutating_parent() {
 
     type_text(&mut app, "/branch");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    wait_until(&mut app, "branch ready", |app| app.agents.threads.len() == 3);
-    assert_eq!(app.agents.active_thread, Some(2), "branch switches to child");
-    assert_eq!(app.agents.threads[2].fork_parent_session_id.as_deref(), Some("s1"));
-    assert!(app.agents.threads[2].context_files.is_empty());
+    assert_eq!(app.agents.threads.len(), 2, "/branch no longer creates a local fork");
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|status| status.contains("did not advertise")),
+        "unadvertised native /branch stops with guidance"
+    );
 }
 
 #[test]
@@ -845,7 +849,7 @@ fn add_dir_requires_advertised_capability_and_explicit_confirmation() {
         app.backend
             .status_message
             .as_deref()
-            .is_some_and(|status| status.contains("current provider session unchanged"))
+            .is_some_and(|status| status.contains("reloading session with")),
     );
 }
 
@@ -871,10 +875,7 @@ fn ps_tasks_and_terminal_stop_stay_scoped_to_active_agent_session() {
     type_text(&mut app, "/tasks");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert!(
-        app.backend
-            .status_message
-            .as_deref()
-            .is_some_and(|status| status.contains("subagent tasks: unavailable"))
+        app.backend.status_message.as_deref().is_some_and(|status| status.contains(&terminal_id))
     );
 
     type_text(&mut app, &format!("/stop {terminal_id}"));

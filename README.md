@@ -542,6 +542,13 @@ data directory (`$XDG_DATA_HOME/ee/agent-sessions`, or the platform equivalent):
 Prune stale history with:
 
 ```sh
+# inspect or move one transcript
+ee do agent sessions list [--filter TEXT] [--json]
+ee do agent sessions inspect <session-id>
+ee do agent sessions export <session-id> [--output FILE]
+ee do agent sessions delete <session-id> --yes
+
+# prune the rest
 ee do agent sessions prune --older-than-days 30 --dry-run
 ee do agent sessions prune --older-than-days 30
 ```

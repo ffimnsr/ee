@@ -159,6 +159,11 @@ pub fn run_cli() -> io::Result<()> {
         })?;
     }
 
+    // One process-wide override so every `load_config` call (editor startup,
+    // serve, agent/MCP commands, config show) honors the same explicit file.
+    config::set_config_override(cli.config.as_deref())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+
     // Hidden proxy mode: `ee --mcp-proxy` speaks the standard MCP revisions
     // over stdio on behalf of the editor's proxy listener (agents feature).
     // The socket path and token arrive through the environment set by the
@@ -181,11 +186,11 @@ pub fn run_cli() -> io::Result<()> {
             match command {
                 DoCommands::Doctor => cmd_doctor(cli.config.as_ref()),
                 DoCommands::Config { command } => match command {
-                    ConfigCommands::Setup { command: ConfigSetupCommands::Agent { user } } => {
-                        cmd_config_setup_agent(user)
-                    }
-                    ConfigCommands::Setup { command: ConfigSetupCommands::Mcp { user } } => {
-                        cmd_config_setup_mcp(user)
+                    ConfigCommands::Setup {
+                        command: ConfigSetupCommands::Agent { user, local },
+                    } => cmd_config_setup_agent(user || !local),
+                    ConfigCommands::Setup { command: ConfigSetupCommands::Mcp { user, local } } => {
+                        cmd_config_setup_mcp(user || !local)
                     }
                     ConfigCommands::Init { global } => cmd_config_init(if global {
                         config::ConfigScope::Global
@@ -199,12 +204,12 @@ pub fn run_cli() -> io::Result<()> {
                     }
                 },
                 DoCommands::Agent { command: AgentCommands::Shell } => {}
-                DoCommands::Agent { command: AgentCommands::Setup { user } } => {
+                DoCommands::Agent { command: AgentCommands::Setup { user, local } } => {
                     println!(
                         "`ee do agent setup` is an alias of `ee do config setup agent`; \
                          interactive wizards live under `ee do config setup`"
                     );
-                    cmd_config_setup_agent(user)
+                    cmd_config_setup_agent(user || !local)
                 }
                 DoCommands::Agent {
                     command:
@@ -219,6 +224,7 @@ pub fn run_cli() -> io::Result<()> {
                             permission_mode,
                             audit_log,
                             session_log_dir,
+                            headless_elicitation,
                         },
                 } => {
                     #[cfg(feature = "agents")]
@@ -234,6 +240,7 @@ pub fn run_cli() -> io::Result<()> {
                             permission_mode,
                             audit_log,
                             session_log_dir,
+                            headless_elicitation,
                         })
                         .map_err(|error| {
                             io::Error::new(error.kind(), format!("agent serve: {error}"))
@@ -252,6 +259,7 @@ pub fn run_cli() -> io::Result<()> {
                             permission_mode,
                             audit_log,
                             session_log_dir,
+                            headless_elicitation,
                         );
                         eprintln!("ee: agents feature is disabled in this build");
                         std::process::exit(1);
@@ -272,6 +280,26 @@ pub fn run_cli() -> io::Result<()> {
                 }
                 DoCommands::Agent { command: AgentCommands::Sessions { command } } => match command
                 {
+                    AgentSessionsCommands::List(args) => {
+                        crate::agent_sessions_cmd::list(&args).map_err(|error| {
+                            io::Error::new(error.kind(), format!("agent sessions list: {error}"))
+                        })?;
+                    }
+                    AgentSessionsCommands::Inspect(args) => {
+                        crate::agent_sessions_cmd::inspect(&args).map_err(|error| {
+                            io::Error::new(error.kind(), format!("agent sessions inspect: {error}"))
+                        })?;
+                    }
+                    AgentSessionsCommands::Export(args) => {
+                        crate::agent_sessions_cmd::export(&args).map_err(|error| {
+                            io::Error::new(error.kind(), format!("agent sessions export: {error}"))
+                        })?;
+                    }
+                    AgentSessionsCommands::Delete(args) => {
+                        crate::agent_sessions_cmd::delete(&args).map_err(|error| {
+                            io::Error::new(error.kind(), format!("agent sessions delete: {error}"))
+                        })?;
+                    }
                     AgentSessionsCommands::Prune(args) => {
                         crate::agent_sessions_cmd::prune(&args).map_err(|error| {
                             io::Error::new(error.kind(), format!("agent sessions prune: {error}"))
@@ -285,18 +313,31 @@ pub fn run_cli() -> io::Result<()> {
                             permission_mode,
                             audit_log,
                             session_log_dir,
+                            headless_elicitation,
                         },
                 } => {
                     #[cfg(feature = "agents")]
                     {
-                        mcp_cmd::run(allow_roots, permission_mode, audit_log, session_log_dir)
-                            .map_err(|error| {
-                                io::Error::new(error.kind(), format!("agent serve-mcp: {error}"))
-                            })?;
+                        mcp_cmd::run(
+                            allow_roots,
+                            permission_mode,
+                            audit_log,
+                            session_log_dir,
+                            headless_elicitation,
+                        )
+                        .map_err(|error| {
+                            io::Error::new(error.kind(), format!("agent serve-mcp: {error}"))
+                        })?;
                     }
                     #[cfg(not(feature = "agents"))]
                     {
-                        let _ = (allow_roots, permission_mode, audit_log, session_log_dir);
+                        let _ = (
+                            allow_roots,
+                            permission_mode,
+                            audit_log,
+                            session_log_dir,
+                            headless_elicitation,
+                        );
                         eprintln!("ee: agents feature is disabled in this build");
                         std::process::exit(1);
                     }

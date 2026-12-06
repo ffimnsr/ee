@@ -182,10 +182,18 @@ impl RemoteHost {
     ) -> Result<(Self, Arc<HeadlessHandler>), RemoteError> {
         config.validate()?;
         let (redactor, bus, approvals) = Self::services(&config);
-        let handler = Arc::new(
-            HeadlessHandler::new(config.allowed_roots.clone(), approvals.clone())
-                .with_terminal_sandbox(config.terminal_sandbox.clone()),
-        );
+        let handler = Arc::new(match config.web_context.clone() {
+            Some(web) => HeadlessHandler::new(config.allowed_roots.clone(), approvals.clone())
+                .with_terminal_sandbox(config.terminal_sandbox.clone())
+                .with_elicitation_policy(config.elicitation)
+                .with_reference_roots(config.reference_roots.clone())
+                .with_web_context(web)
+                .map_err(RemoteError::invalid_params)?,
+            None => HeadlessHandler::new(config.allowed_roots.clone(), approvals.clone())
+                .with_terminal_sandbox(config.terminal_sandbox.clone())
+                .with_elicitation_policy(config.elicitation)
+                .with_reference_roots(config.reference_roots.clone()),
+        });
         Ok((Self::assemble(config, handler.clone(), options, bus, approvals, redactor), handler))
     }
 

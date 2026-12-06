@@ -236,6 +236,16 @@ impl App {
                 ee_agent_host::redact::redact_secret_values(message, &secrets)
             ));
         }
+        let workspace = self.current_workspace_root();
+        let shared = crate::doctor::agent_diagnostics_report(
+            &self.config,
+            &workspace,
+            &self.agents.launch_failures,
+        );
+        lines.extend(shared.lines);
+        for problem in shared.problems {
+            lines.push(format!("problem: {problem}"));
+        }
         let report = lines.join("\n");
         if let Some(active) = self.agents.active_thread_index() {
             self.agents.threads[active].push_system(report.clone());

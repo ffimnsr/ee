@@ -110,6 +110,7 @@ impl BridgeUiHandler {
             elicitation_url: true,
             session_config_boolean: true,
             proxy_discovery: true,
+            web_context: true,
             workspace_memory_mutation_approval: true,
         }
     }

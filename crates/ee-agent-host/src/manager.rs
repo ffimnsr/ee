@@ -109,7 +109,7 @@ impl std::fmt::Debug for AgentManagerConfig {
 /// Owns lazy agent connections and session creation.
 #[derive(Clone)]
 pub struct AgentManager {
-    config: Arc<AgentManagerConfig>,
+    config: Arc<std::sync::RwLock<AgentManagerConfig>>,
     handler: Arc<dyn ClientRequestHandler>,
     events: mpsc::UnboundedSender<AgentEvent>,
     options: AgentConnectionOptions,
@@ -122,7 +122,16 @@ pub struct AgentManager {
 impl std::fmt::Debug for AgentManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AgentManager")
-            .field("agents", &self.config.agents.keys().collect::<Vec<_>>())
+            .field(
+                "agents",
+                &self
+                    .config
+                    .read()
+                    .expect("manager config poisoned")
+                    .agents
+                    .keys()
+                    .collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -163,7 +172,7 @@ impl AgentManager {
         Self {
             permission_rules: Arc::new(Mutex::new(config.permission_rules.clone())),
             acp_permission_decider: Arc::new(Mutex::new(config.acp_permission_decider.clone())),
-            config: Arc::new(config),
+            config: Arc::new(std::sync::RwLock::new(config)),
             handler,
             events,
             options,
@@ -216,13 +225,35 @@ impl AgentManager {
         self.workspace_memory.reconfigure(config)
     }
 
+    /// Replaces the resolved launch/protocol/MCP settings without restarting
+    /// the process. Connections whose launch config changed (or that were
+    /// removed) are closed; unchanged live sessions stay connected.
+    pub async fn reconfigure(&self, config: AgentManagerConfig) {
+        let changed = {
+            let mut guard = self.config.write().expect("manager config poisoned");
+            let mut changed = Vec::new();
+            for id in guard.agents.keys() {
+                if config.agents.get(id) != guard.agents.get(id) {
+                    changed.push(id.clone());
+                }
+            }
+            changed
+                .extend(config.agents.keys().filter(|id| !guard.agents.contains_key(*id)).cloned());
+            *guard = config;
+            changed
+        };
+        for id in changed {
+            self.close_agent(&id).await;
+        }
+    }
+
     /// Returns the resolved launch config for one configured agent.
     ///
     /// Used by runtime surfaces that need to re-invoke the agent binary with
     /// the same resolved environment (for example model-choice probing).
     #[must_use]
     pub fn agent_config(&self, agent_id: &str) -> Option<AgentProcessConfig> {
-        self.config.agents.get(agent_id).cloned()
+        self.config.read().expect("manager config poisoned").agents.get(agent_id).cloned()
     }
 
     /// Lists bounded active facts from configured primary workspace.
@@ -368,13 +399,14 @@ impl AgentManager {
     /// The configured agent ids.
     #[must_use]
     pub fn agent_ids(&self) -> Vec<String> {
-        self.config.agents.keys().cloned().collect()
+        let config = self.config.read().expect("manager config poisoned");
+        config.agents.keys().cloned().collect()
     }
 
     /// Whether `agent_id` is configured.
     #[must_use]
     pub fn has_agent(&self, agent_id: &str) -> bool {
-        self.config.agents.contains_key(agent_id)
+        self.config.read().expect("manager config poisoned").agents.contains_key(agent_id)
     }
 
     /// Current state of an already-live connection.
@@ -409,11 +441,12 @@ impl AgentManager {
     /// falling back to the single configured agent when unambiguous.
     #[must_use]
     pub fn resolve_default_agent(&self, default_agent: Option<&str>) -> Option<String> {
+        let config = self.config.read().expect("manager config poisoned");
         if let Some(default) = default_agent {
-            return self.config.agents.contains_key(default).then(|| default.to_string());
+            return config.agents.contains_key(default).then(|| default.to_string());
         }
-        match self.config.agents.len() {
-            1 => self.config.agents.keys().next().cloned(),
+        match config.agents.len() {
+            1 => config.agents.keys().next().cloned(),
             _ => None,
         }
     }
@@ -425,7 +458,13 @@ impl AgentManager {
         agent_id: &str,
         fallback: ProtocolPreference,
     ) -> ProtocolPreference {
-        self.config.protocols.get(agent_id).copied().unwrap_or(fallback)
+        self.config
+            .read()
+            .expect("manager config poisoned")
+            .protocols
+            .get(agent_id)
+            .copied()
+            .unwrap_or(fallback)
     }
 
     /// The configured ACP protocol preference for `agent_id`.
@@ -492,7 +531,8 @@ impl AgentManager {
     /// start.
     pub async fn connection(&self, agent_id: &str) -> Result<AgentConnection, AgentError> {
         let mut options = self.options;
-        options.ee_proxy_enabled = self.config.ee_proxy_enabled;
+        options.ee_proxy_enabled =
+            self.config.read().expect("manager config poisoned").ee_proxy_enabled;
         self.connection_with_options(agent_id, options).await
     }
 
@@ -504,21 +544,32 @@ impl AgentManager {
         options: AgentConnectionOptions,
     ) -> Result<AgentConnection, AgentError> {
         let mut options = options;
-        options.ee_proxy_enabled = self.config.ee_proxy_enabled;
-        options.protocol = self.protocol_preference_for(agent_id, options.protocol);
+        let (proxy_enabled, protocol, process) = {
+            let config = self.config.read().expect("manager config poisoned");
+            (
+                config.ee_proxy_enabled,
+                config.protocols.get(agent_id).copied().unwrap_or(options.protocol),
+                config.agents.get(agent_id).cloned(),
+            )
+        };
+        #[cfg(feature = "test-utils")]
+        let fake = self
+            .config
+            .read()
+            .expect("manager config poisoned")
+            .fake_transports
+            .get(agent_id)
+            .cloned();
+        options.ee_proxy_enabled = proxy_enabled;
+        options.protocol = protocol;
         if let Some(connection) =
             self.connections.lock().expect("connections poisoned").get(agent_id)
         {
             return Ok(connection.clone());
         }
-        let config = self
-            .config
-            .agents
-            .get(agent_id)
-            .cloned()
-            .ok_or_else(|| AgentError::UnknownAgent(agent_id.to_string()))?;
+        let config = process.ok_or_else(|| AgentError::UnknownAgent(agent_id.to_string()))?;
         #[cfg(feature = "test-utils")]
-        if let Some(factory) = self.config.fake_transports.get(agent_id) {
+        if let Some(factory) = fake {
             let factory = factory.clone();
             let connection = AgentConnection::connect_with_transport_factory(
                 ee_agent_host_bootstrap(
@@ -742,28 +793,26 @@ impl AgentManager {
         handler: Arc<dyn ClientRequestHandler>,
         options: AgentConnectionOptions,
     ) -> Result<Self, AgentError> {
-        let process = self
-            .config
+        let snapshot = self.config.read().expect("manager config poisoned").clone();
+        let process = snapshot
             .agents
             .get(agent_id)
             .cloned()
             .ok_or_else(|| AgentError::UnknownAgent(agent_id.to_string()))?;
         let config = AgentManagerConfig {
             agents: BTreeMap::from([(agent_id.to_string(), process)]),
-            protocols: self
-                .config
+            protocols: snapshot
                 .protocols
                 .get(agent_id)
                 .map(|version| BTreeMap::from([(agent_id.to_string(), *version)]))
                 .unwrap_or_default(),
-            ee_proxy_enabled: self.config.ee_proxy_enabled,
-            workspace_memory: self.config.workspace_memory.clone(),
+            ee_proxy_enabled: snapshot.ee_proxy_enabled,
+            workspace_memory: snapshot.workspace_memory.clone(),
             permission_rules: self.permission_rules(),
             acp_permission_decider: self.acp_permission_decider(),
-            read_only_modes: self.config.read_only_modes.clone(),
+            read_only_modes: snapshot.read_only_modes.clone(),
             #[cfg(feature = "test-utils")]
-            fake_transports: self
-                .config
+            fake_transports: snapshot
                 .fake_transports
                 .get(agent_id)
                 .map(|factory| BTreeMap::from([(agent_id.to_string(), factory.clone())]))
@@ -906,7 +955,12 @@ fn ee_agent_host_bootstrap(
         workspace_memory: manager.workspace_memory.clone(),
         permission_rules,
         acp_permission_decider,
-        read_only_modes: manager.config.read_only_modes.clone(),
+        read_only_modes: manager
+            .config
+            .read()
+            .expect("manager config poisoned")
+            .read_only_modes
+            .clone(),
     }
 }
 

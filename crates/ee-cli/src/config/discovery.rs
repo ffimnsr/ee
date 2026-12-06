@@ -17,9 +17,10 @@ use super::lsp::LspSettingsBuilder;
 use super::mcp_json::load_standard_mcp_config;
 use super::raw::{EeToml, parse_ee_toml};
 #[cfg(any(feature = "agents", test))]
-use super::web_context_merge::resolve_agent_web_context_with_env;
+use super::web_context_merge::resolve_agent_web_context_with_env_and_override;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use std::{env, fs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +135,39 @@ impl ConfigEnvironment {
     }
 }
 
+/// Explicit `--config <FILE>` override for this process. When set, every
+/// `load_config` call reads exactly this file instead of the layered search,
+/// matching the documented CLI contract.
+static CONFIG_OVERRIDE: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Installs or clears the process-wide explicit config override.
+///
+/// # Errors
+///
+/// Returns an error when the path does not exist or cannot be canonicalized.
+pub(crate) fn set_config_override(path: Option<&Path>) -> Result<(), String> {
+    let canonical = match path {
+        Some(path) => {
+            let canonical = std::fs::canonicalize(path).map_err(|error| {
+                format!("--config {} cannot be resolved: {error}", path.display())
+            })?;
+            if !canonical.is_file() {
+                return Err(format!("--config {} is not a file", canonical.display()));
+            }
+            Some(canonical)
+        }
+        None => None,
+    };
+    *CONFIG_OVERRIDE.write().expect("config override poisoned") = canonical;
+    Ok(())
+}
+
+/// The explicit config override, if the CLI selected one.
+#[must_use]
+pub(crate) fn config_override() -> Option<PathBuf> {
+    CONFIG_OVERRIDE.read().expect("config override poisoned").clone()
+}
+
 pub(crate) fn xi_core_config_dir() -> Option<PathBuf> {
     process_config_dir().map(|dir| dir.join("ee"))
 }
@@ -228,6 +262,31 @@ pub(super) fn discover_config_layers_with_env(
     env: &ConfigEnvironment,
     file_path: Option<&Path>,
 ) -> ConfigDiscovery {
+    discover_config_layers_with_env_and_override(env, file_path, config_override().as_deref())
+}
+
+/// Discovery with an explicit override seam. Tests use this so the
+/// process-wide `--config` state never leaks across parallel config tests.
+pub(super) fn discover_config_layers_with_env_and_override(
+    env: &ConfigEnvironment,
+    file_path: Option<&Path>,
+    override_path: Option<&Path>,
+) -> ConfigDiscovery {
+    if let Some(path) = override_path {
+        // An explicit file is the complete configuration: the user asked to
+        // replace the layered search, and repository layers must not leak in.
+        let probe = probe_config_file(path);
+        let layer = ConfigLayer {
+            kind: ConfigLayerKind::UserXdg,
+            path: path.to_path_buf(),
+            root: probe.root,
+        };
+        return ConfigDiscovery {
+            layers: vec![layer.clone()],
+            sources: vec![ConfigSource::Toml(layer)],
+            root_stop_path: None,
+        };
+    }
     let workspace_candidates = env.workspace_candidate_paths(file_path);
     let mut high_to_low_layers = Vec::new();
     let mut high_to_low_sources = Vec::new();
@@ -330,10 +389,21 @@ pub(super) fn load_config_with_env(
     file_path: Option<&Path>,
     env: &ConfigEnvironment,
 ) -> EditorSettings {
+    load_config_with_env_and_override(file_path, env, config_override().as_deref())
+}
+
+/// Loader with an explicit override seam for tests.
+pub(super) fn load_config_with_env_and_override(
+    file_path: Option<&Path>,
+    env: &ConfigEnvironment,
+    override_path: Option<&Path>,
+) -> EditorSettings {
     let mut settings = EditorSettings::default();
     let mut lsp = LspSettingsBuilder::default();
 
-    for source in discover_config_layers_with_env(env, file_path).sources {
+    for source in
+        discover_config_layers_with_env_and_override(env, file_path, override_path).sources
+    {
         match source {
             ConfigSource::Toml(layer) => {
                 if let Some(patch) = parse_ee_toml(&layer.path) {
@@ -369,7 +439,8 @@ pub(super) fn load_config_with_env(
     settings.lsp = lsp.finalize();
     #[cfg(any(feature = "agents", test))]
     {
-        settings.agents.web_context = resolve_agent_web_context_with_env(file_path, env);
+        settings.agents.web_context =
+            resolve_agent_web_context_with_env_and_override(file_path, env, override_path);
     }
     settings.finalize_agents();
 
@@ -400,6 +471,21 @@ pub(super) fn config_search_report_with_env(
     env: &ConfigEnvironment,
     file_path: Option<&Path>,
 ) -> ConfigSearchReport {
+    if let Some(path) = config_override() {
+        let probe = probe_config_file(&path);
+        return ConfigSearchReport {
+            anchor: path.clone(),
+            layers: vec![ConfigLayerReport {
+                kind: ConfigLayerKind::UserXdg,
+                path,
+                exists: probe.exists,
+                loaded: probe.exists,
+                root: probe.root,
+                note: Some(String::from("--config override")),
+            }],
+            editorconfig_applies: file_path.is_some(),
+        };
+    }
     let discovery = discover_config_layers_with_env(env, file_path);
     let workspace_candidates = env.workspace_candidate_paths(file_path);
     let xdg_path = env.xdg_user_config_path();

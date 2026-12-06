@@ -4,15 +4,17 @@
 //! host. Each session gets an isolated workspace under the run root; the user's
 //! workspace harness is never mounted read-write. Improver sessions copy the
 //! curated evidence dir in and the edited `.agents` tree is harvested back after
-//! the turn. Child sessions run in `write` mode so they can edit `.agents` and
-//! use `context/` as scratch instead of being silently read-only.
+//! the turn. Child sessions run in the first writable mode the agent
+//! advertises so they can edit `.agents` and use `context/` as scratch instead
+//! of being silently read-only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::args::{HarnessCommands, HarnessModeArg, ReflectionChoiceArg};
 use ee_agent_harnessing::{
     Channel, ChannelFuture, Deliverable, DeliverableAsset, ExperienceEntry, HarnessConfig,
     HarnessError, HarnessMode, HarnessRun, HarnessTask, HarnessTree, ImproverModel, ImproverReply,
@@ -21,24 +23,37 @@ use ee_agent_harnessing::{
     materialize, run_task, save_entry_at,
 };
 use ee_agent_host::AgentEvent;
-use ee_agent_protocol::{ContentBlock, SessionUpdate, ToolCallStatus};
-use ee_agent_remote::protocol::{Method, PermissionDecision, SessionNewResult};
+use ee_agent_protocol::SessionUpdate;
+use ee_agent_remote::protocol::{Method, SessionNewResult};
 use ee_agent_remote::{RemoteHost, RemotePermissionMode};
-use tokio::sync::Notify;
 
-use crate::args::{HarnessCommands, HarnessModeArg, ReflectionChoiceArg};
-
+mod updates;
 mod workspace;
+
+use updates::{EventCollector, assistant_text, spawn_collector, tool_states};
 
 const MAX_SNAPSHOT_DEPTH: usize = 64;
 const MAX_ASSET_BYTES: usize = 64 * 1024;
 const MAX_ASSETS: usize = 32;
 const MAX_OUTPUT_CHARS: usize = 256 * 1024;
 const MAX_SELECTOR_ASSET_TOTAL_BYTES: usize = 256 * 1024;
-/// Harness child sessions are isolated under the run root, so they get the
-/// write-capable mode. `ask` mode denies writes before approval and made every
-/// improver session read-only.
-const HARNESS_SESSION_MODE: &str = "write";
+
+/// Selects a writable mode from the modes the agent advertised. Built-in
+/// `write` wins; any other non-read-only id is accepted so provider-specific
+/// writable modes work without a hardcoded literal.
+fn select_writable_mode(
+    modes: &ee_agent_protocol::SessionModeState,
+    read_only_modes: &BTreeSet<String>,
+) -> Option<String> {
+    if modes.available_modes.iter().any(|mode| mode.id.0.as_ref() == "write") {
+        return Some(String::from("write"));
+    }
+    modes
+        .available_modes
+        .iter()
+        .map(|mode| mode.id.0.to_string())
+        .find(|mode| !read_only_modes.contains(mode))
+}
 
 /// Runs one `ee do agent harness` subcommand.
 pub(crate) fn run(command: HarnessCommands) -> io::Result<()> {
@@ -62,8 +77,8 @@ pub(crate) fn run(command: HarnessCommands) -> io::Result<()> {
                 library_root: options.library_root,
                 improver_model: options.improver_model,
                 improver_effort: options.improver_effort,
-                improver_steps: options.improver_steps,
                 improver_timeout: options.improver_timeout,
+                agent: options.agent,
                 reflect: !options.no_reflect,
                 reflection_write: options.reflection == ReflectionChoiceArg::Accept,
             }))
@@ -107,8 +122,8 @@ struct ImproveOptions {
     library_root: Option<PathBuf>,
     improver_model: Option<String>,
     improver_effort: Option<String>,
-    improver_steps: usize,
     improver_timeout: u64,
+    agent: Option<String>,
     reflect: bool,
     reflection_write: bool,
 }
@@ -147,7 +162,6 @@ async fn improve(options: ImproveOptions) -> io::Result<()> {
         improver: ImproverModel {
             model_id: options.improver_model.clone(),
             effort: options.improver_effort.clone(),
-            max_steps: options.improver_steps,
             timeout_secs: options.improver_timeout,
         },
         max_workers: options.workers,
@@ -166,6 +180,7 @@ async fn improve(options: ImproveOptions) -> io::Result<()> {
         &workspace,
         &run_root,
         Duration::from_secs(options.improver_timeout.max(60)),
+        options.agent.as_deref(),
     )?;
     let writer = CliWriter { library_root: library.root().to_path_buf() };
     let writer: Option<&dyn ReflectionWriter> =
@@ -184,8 +199,9 @@ pub(crate) fn start_host_channel(
     workspace: &Path,
     run_root: &Path,
     timeout: Duration,
+    agent: Option<&str>,
 ) -> io::Result<(RemoteHost, Arc<ee_agent_remote::HeadlessHandler>, HostChannel)> {
-    let (host, handler, agent_id) = start_host(workspace, run_root)?;
+    let (host, handler, agent_id) = start_host(workspace, run_root, agent)?;
     let channel = bind_host_channel(&host, agent_id, timeout)?;
     Ok((host, handler, channel))
 }
@@ -200,7 +216,13 @@ fn bind_host_channel(
     let events = claim_event_stream(host)?;
     let collector = Arc::new(EventCollector::default());
     spawn_collector(events, host.clone(), collector.clone());
-    Ok(HostChannel { host: host.clone(), collector, agent_id, timeout })
+    Ok(HostChannel {
+        host: host.clone(),
+        collector,
+        agent_id,
+        timeout,
+        read_only_modes: host.config().read_only_modes.clone(),
+    })
 }
 
 /// Claims the pump-backed event tap. The pump stays the sole owner of the
@@ -219,6 +241,7 @@ fn claim_event_stream(
 fn start_host(
     workspace: &Path,
     run_root: &Path,
+    requested_agent: Option<&str>,
 ) -> io::Result<(RemoteHost, Arc<ee_agent_remote::HeadlessHandler>, String)> {
     // Isolation boundary: every rollout/improver session runs under the run
     // root, and the candidate `.agents` tree is mounted in its own copied
@@ -231,6 +254,7 @@ fn start_host(
         Some(RemotePermissionMode::Ask.as_str().to_string()),
         Some(run_root.join("agent-audit.log")),
         Some(run_root.join("agent-sessions")),
+        None,
     )
     .map_err(|error| io::Error::new(error.kind(), format!("agent host: {error}")))?;
     let isolated_root = std::fs::canonicalize(run_root).unwrap_or_else(|_| run_root.to_path_buf());
@@ -238,9 +262,22 @@ fn start_host(
     if config.allowed_roots.is_empty() {
         config.allowed_roots.push(isolated_root);
     }
-    let agent_id = config
-        .default_agent
-        .clone()
+    if let Some(agent) = requested_agent {
+        if !config.agents.contains_key(agent) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown --agent {agent:?}; configured: {:?}", config.agents.keys()),
+            ));
+        }
+        config.agents.retain(|id, _| id == agent);
+        config.protocols.retain(|id, _| id == agent);
+        config.mcp_server_allowlists.retain(|id, _| id == agent);
+        config.prompt_delivery_agents.retain(|id| id == agent);
+        config.default_agent = Some(agent.to_string());
+    }
+    let agent_id = requested_agent
+        .map(str::to_string)
+        .or(config.default_agent.clone())
         .or_else(|| config.agents.keys().next().cloned())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no configured agents"))?;
     let (host, handler) = RemoteHost::headless_with_options(config, options)
@@ -383,6 +420,7 @@ pub(crate) struct HostChannel {
     collector: Arc<EventCollector>,
     agent_id: String,
     timeout: Duration,
+    read_only_modes: BTreeSet<String>,
 }
 
 impl Channel for HostChannel {
@@ -452,7 +490,7 @@ impl Channel for HostChannel {
                 workspace_diff,
                 sessions: 1,
                 rollouts: 1,
-                usage_tokens: None,
+                usage_tokens: outcome.usage_tokens,
             })
         })
     }
@@ -498,12 +536,10 @@ impl HostChannel {
                 .map_err(|error| HarnessError::Channel(error.to_string()))?,
         )
         .map_err(|error| HarnessError::Channel(format!("session/new reply: {error}")))?;
-        if let Err(error) = self.apply_session_mode(&session.session_id).await {
+        if let Err(error) = self.apply_session_mode(&session).await {
             self.close_session(&session.session_id).await;
             return Err(error);
         }
-        // Effort and step budgets are advisories the host cannot enforce; the
-        // model id is applied through the agent's `session/set_model`.
         if let Some(model_id) = model.and_then(|model| model.model_id.as_deref())
             && let Err(error) = self
                 .host
@@ -519,6 +555,24 @@ impl HostChannel {
             self.close_session(&session.session_id).await;
             return Err(HarnessError::Channel(format!(
                 "cannot apply improver model {model_id:?}: {error}"
+            )));
+        }
+        if let Some(effort) = model.and_then(|model| model.effort.as_deref())
+            && let Err(error) = self
+                .host
+                .dispatch(
+                    Method::SessionSetConfigOption,
+                    Some(serde_json::json!({
+                        "sessionId": session.session_id,
+                        "configId": "effort",
+                        "value": { "value": effort },
+                    })),
+                )
+                .await
+        {
+            self.close_session(&session.session_id).await;
+            return Err(HarnessError::Channel(format!(
+                "cannot apply improver effort {effort:?}: {error}"
             )));
         }
         let started = self
@@ -540,25 +594,42 @@ impl HostChannel {
             Err(_) => String::from("failed"),
         };
         let updates = self.collector.take(&session.session_id);
+        let usage_tokens = self.collector.take_usage(&session.session_id);
         self.close_session(&session.session_id).await;
         result?;
         let text = assistant_text(&updates);
-        Ok(SessionOutcome { session_id: session.session_id, stop_reason, text, updates })
+        Ok(SessionOutcome {
+            session_id: session.session_id,
+            stop_reason,
+            text,
+            updates,
+            usage_tokens,
+        })
     }
 
-    async fn apply_session_mode(&self, session: &str) -> Result<(), HarnessError> {
+    async fn apply_session_mode(&self, session: &SessionNewResult) -> Result<(), HarnessError> {
+        let Some(modes) = session.modes.as_ref() else {
+            // Agents that advertise no mode list keep their default mode.
+            return Ok(());
+        };
+        let Some(mode) = select_writable_mode(modes, &self.read_only_modes) else {
+            return Err(HarnessError::Channel(format!(
+                "agent `{}` advertises no writable session mode; harness improvers need write access",
+                self.agent_id
+            )));
+        };
         self.host
             .dispatch(
                 Method::SessionSetMode,
                 Some(serde_json::json!({
-                    "sessionId": session,
-                    "modeId": HARNESS_SESSION_MODE,
+                    "sessionId": session.session_id,
+                    "modeId": mode,
                 })),
             )
             .await
             .map_err(|error| {
                 HarnessError::Channel(format!(
-                    "cannot apply harness session mode {HARNESS_SESSION_MODE:?}: {error}"
+                    "cannot apply harness session mode {mode:?}: {error}"
                 ))
             })?;
         Ok(())
@@ -606,6 +677,7 @@ struct SessionOutcome {
     stop_reason: String,
     text: String,
     updates: Vec<SessionUpdate>,
+    usage_tokens: Option<u64>,
 }
 
 fn improver_prompt(request: &ImproverRequest) -> String {
@@ -618,148 +690,6 @@ fn improver_prompt(request: &ImproverRequest) -> String {
          Never read or write outside this workspace.\n",
         request.mission.trim()
     )
-}
-
-// ── Event collection ─────────────────────────────────────────────────────────
-
-#[derive(Default)]
-struct EventCollector {
-    updates: Mutex<BTreeMap<String, Vec<SessionUpdate>>>,
-    done: Mutex<BTreeMap<String, String>>,
-    failed: Mutex<BTreeMap<String, String>>,
-    notify: Notify,
-}
-
-impl EventCollector {
-    fn take(&self, session: &str) -> Vec<SessionUpdate> {
-        self.updates.lock().expect("updates").remove(session).unwrap_or_default()
-    }
-}
-
-fn spawn_collector(
-    mut events: tokio::sync::mpsc::UnboundedReceiver<AgentEvent>,
-    host: RemoteHost,
-    collector: Arc<EventCollector>,
-) {
-    tokio::spawn(async move {
-        while let Some(event) = events.recv().await {
-            match event {
-                AgentEvent::SessionUpdate { session_id, update } => {
-                    collector
-                        .updates
-                        .lock()
-                        .expect("updates")
-                        .entry(session_id.to_string())
-                        .or_default()
-                        .push(*update);
-                }
-                AgentEvent::TurnCompleted { session_id, stop_reason, .. } => {
-                    collector
-                        .done
-                        .lock()
-                        .expect("done")
-                        .insert(session_id.to_string(), format!("{stop_reason:?}"));
-                    collector.notify.notify_waiters();
-                }
-                AgentEvent::TurnFailed { session_id, error, .. } => {
-                    collector
-                        .failed
-                        .lock()
-                        .expect("failed")
-                        .insert(session_id.to_string(), error.to_string());
-                    collector.notify.notify_waiters();
-                }
-                AgentEvent::TurnCancelled { session_id, .. } => {
-                    collector
-                        .failed
-                        .lock()
-                        .expect("failed")
-                        .insert(session_id.to_string(), String::from("turn cancelled"));
-                    collector.notify.notify_waiters();
-                }
-                AgentEvent::PermissionRequested { request, .. } => {
-                    // Rollouts and improver sessions run against isolated copies
-                    // under the run root and the run is explicitly invoked, so
-                    // this host answers every child session's approvals. Host
-                    // brokers number ACP requests from zero; the registry keys
-                    // entries by an internal id, so translate through
-                    // `respond_acp` instead of passing the raw id.
-                    if let Err(error) = host.approvals().respond_acp(
-                        request.request_id,
-                        // One-time allow: the harness run root has its own
-                        // trust document, and an always-allow would still be
-                        // persistent authority for later runs.
-                        PermissionDecision::Allow,
-                        None,
-                        "harness",
-                    ) {
-                        eprintln!("ee: warning: harness approval could not be answered: {error}");
-                    }
-                }
-                _ => {}
-            }
-        }
-    });
-}
-
-fn assistant_text(updates: &[SessionUpdate]) -> String {
-    let mut text = String::new();
-    for update in updates {
-        if let SessionUpdate::AgentMessageChunk(chunk) = update
-            && let ContentBlock::Text(content) = &chunk.content
-        {
-            text.push_str(&content.text);
-        }
-    }
-    truncate(&text, MAX_OUTPUT_CHARS)
-}
-
-struct ToolState {
-    name: String,
-    title: String,
-    success: bool,
-}
-
-fn tool_states(updates: &[SessionUpdate]) -> Vec<ToolState> {
-    let mut tools: BTreeMap<String, ToolState> = BTreeMap::new();
-    for update in updates {
-        match update {
-            SessionUpdate::ToolCall(call) => {
-                tools.insert(
-                    call.tool_call_id.to_string(),
-                    ToolState {
-                        name: call.name.clone().unwrap_or_else(|| call.title.clone()),
-                        title: call.title.clone(),
-                        success: call.status == ToolCallStatus::Completed,
-                    },
-                );
-            }
-            SessionUpdate::ToolCallUpdate(patch) => {
-                let entry =
-                    tools.entry(patch.tool_call_id.to_string()).or_insert_with(|| ToolState {
-                        name: patch
-                            .fields
-                            .name
-                            .clone()
-                            .or_else(|| patch.fields.title.clone())
-                            .unwrap_or_else(|| String::from("tool")),
-                        title: patch.fields.title.clone().unwrap_or_default(),
-                        success: false,
-                    });
-                if let Some(name) = &patch.fields.name {
-                    entry.name = name.clone();
-                }
-                if let Some(title) = &patch.fields.title {
-                    entry.title = title.clone();
-                }
-                if let Some(status) = &patch.fields.status {
-                    entry.success = *status == ToolCallStatus::Completed;
-                }
-            }
-            _ => {}
-        }
-    }
-    tools.into_values().collect()
 }
 
 // ── Rollout workspace preparation ────────────────────────────────────────────

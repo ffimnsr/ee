@@ -4,8 +4,8 @@
 //! Types are the single source of truth for fixtures and handlers.
 
 use ee_agent_protocol::{
-    PermissionOption, SessionConfigOption, SessionModeState, SessionUpdate, StopReason,
-    ToolCallUpdate,
+    PermissionOption, PromptDelivery, SessionConfigOption, SessionConfigOptionValue,
+    SessionModeState, SessionUpdate, StopReason, ToolCallUpdate,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -226,6 +226,26 @@ pub struct SessionSetModelResult {
     pub applied: bool,
 }
 
+/// `session/set_config_option` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSetConfigOptionParams {
+    /// Session whose advertised option changes.
+    pub session_id: String,
+    /// Agent-advertised config option id (`effort`, `model`, ...).
+    pub config_id: String,
+    /// Typed option value matching the advertised option kind.
+    pub value: SessionConfigOptionValue,
+}
+
+/// `session/set_config_option` result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSetConfigOptionResult {
+    /// Whether the agent accepted the new value.
+    pub applied: bool,
+}
+
 /// `turn/start` params.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -234,6 +254,10 @@ pub struct TurnStartParams {
     pub session_id: String,
     /// Prompt text.
     pub text: String,
+    /// Optional delivery mode when a turn is already running. Without it the
+    /// host keeps the original `already_active` refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<PromptDelivery>,
 }
 
 /// `turn/start` result. The call returns immediately; completion is a

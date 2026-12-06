@@ -31,6 +31,13 @@ pub enum GateKind {
         /// Canonical working directory.
         cwd: PathBuf,
     },
+    /// Retrieve external web data after an explicit host approval.
+    Network {
+        /// Canonical host the request targets.
+        host: String,
+        /// Human-readable action (`search`, `fetch`, `browser`).
+        action: String,
+    },
 }
 
 /// One gated operation.

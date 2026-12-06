@@ -231,6 +231,12 @@ pub(crate) fn resolve_agent_launches(
             server.env.iter().map(|(key, value)| (key.clone(), value.raw.clone())).collect()
         };
         let mut env = env;
+        // Provider adapters read their configured server id so `/harness` can
+        // spawn the CLI with `--agent <id>` instead of the default agent.
+        env.insert(
+            String::from(ee_agent_protocol::provider_runtime::AGENT_SERVER_ID_ENV),
+            id.clone(),
+        );
         if workspace_trusted {
             // Process-local signal for the agent plugin host. Never a user
             // config knob: only this launcher sets it after the host-local

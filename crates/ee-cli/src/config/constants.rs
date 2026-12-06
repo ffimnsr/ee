@@ -134,6 +134,39 @@ pub(super) const CONFIG_TEMPLATE: &str = r#"# ee configuration
 # max_concurrent_prompts = 4 # per configured agent connection; valid 1..32
 # read_only_modes = ["ask", "plan"] # built-in ask/plan are read-only; add provider-specific read-only ids; unclassified ids fail closed; an empty list opts every mode into trusted auto-approval
 #
+# # Declarative agent-owned permission rules (allow/ask/deny). Explicit deny
+# # always wins; repository layers may add deny rules only.
+# # [agents.permissions]
+# # edit = "ask"
+# # bash = { "cargo *" = "allow", "rm *" = "deny" }
+#
+# # Named read-only reference sources: a local path or a cached git checkout.
+# # [agents.references.docs]
+# # path = "./docs"
+# # [agents.references.guide]
+# # repository = "https://github.com/example/guide.git"
+# # branch = "main"
+#
+# # Durable canonical-workspace memory. `/memory enable|disable` writes this
+# # table and applies it live; `--user` targets the user config layer.
+# # [agents.workspace_memory]
+# # enabled = true
+# # persist_notes = false
+# # max_active_facts = 500
+#
+# # Shared sandbox policy for prompt-free terminals and agent subprocesses.
+# # [agents.sandbox]
+# # read = "broad"            # broad | workspace
+# # network = "deny"          # deny | allow
+# # on_unavailable = "prompt" # prompt | deny | warn
+# # write_paths = []
+# # [agents.sandbox.terminal]
+# # mode = "granted"          # off | granted | all
+# # [agents.sandbox.agent_process]
+# # mode = "workspace-write"  # off | workspace-write
+# # network = "allow"         # agents need model calls
+# # on_unavailable = "deny"   # fail the launch; "warn" runs explicitly unsandboxed
+#
 # # Per-agent ACP protocol. `auto` (default) probes v2 and falls back to v1;
 # # `v1`/`v2` pin the surface. ACP v2 is Preview and requires an MCP route for
 # # client tools (ACP-native session.mcp.acp or the stdio `ee --mcp-proxy`
@@ -194,6 +227,8 @@ pub(super) const CONFIG_TEMPLATE: &str = r#"# ee configuration
 #
 # [agents.approval]
 # alignment = "exact"
+# classifier = "auto" # off (default) or auto
+# classifier_model = "default" # default, rubber_duck, or a registered model id
 #
 # A `secret://` reference in a workspace `.ee.toml` resolves only after the
 # workspace is trusted (`ee do trust workspace grant|revoke|status`); ee asks once on

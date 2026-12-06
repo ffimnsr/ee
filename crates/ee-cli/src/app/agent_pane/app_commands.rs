@@ -340,17 +340,6 @@ impl App {
         self.backend.status_message = Some(summary);
     }
 
-    pub(super) fn agents_list_owned_tasks(&mut self) {
-        self.agents_list_owned_terminals();
-        let suffix =
-            "subagent tasks: unavailable; current ACP host advertises no task-list capability";
-        if let Some(active) = self.agents.active_thread_index() {
-            self.agents.threads[active].push_system(suffix);
-        }
-        let current = self.backend.status_message.take().unwrap_or_default();
-        self.backend.status_message = Some(format!("{current}\n{suffix}"));
-    }
-
     fn stop_owned_terminals(
         &mut self,
         owner: &crate::app::agent_bridge::TerminalOwner,
@@ -774,7 +763,25 @@ impl App {
     }
 
     pub(super) fn agents_show_key_help(&mut self) {
-        let help = String::from(
+        let fork_keys = self
+            .key_bindings
+            .iter()
+            .filter(|(binding, action)| {
+                binding.mode == Mode::Agent && **action == Action::AgentForkSelectedResponse
+            })
+            .map(|(binding, _)| {
+                crate::keymap::format_key_press(crate::keymap::KeyPress {
+                    key: binding.key,
+                    modifiers: binding.modifiers,
+                })
+            })
+            .collect::<Vec<_>>();
+        let fork_hint = if fork_keys.is_empty() {
+            String::from("unbound (set mode=agent binding)")
+        } else {
+            fork_keys.join(", ")
+        };
+        let help = format!(
             "Agents keys:\n\
   ↑/↓                 prompt history\n\
   Ctrl-R              reverse history search\n\
@@ -791,13 +798,13 @@ impl App {
   Insert              open prompt editor (Insert accepts)\n\
   Ctrl-←/→            select response group\n\
   Ctrl-↑/↓            select agent final response\n\
-  agent_fork_selected_response  fork from selected response\n\
+  {fork_hint:<18} fork from selected response\n\
   /copy               copy selected final response, else latest\n\
   PgUp/PgDn            scroll transcript\n\
   Ctrl-PgUp/Ctrl-PgDn  jump to transcript top/bottom\n\
   Ctrl-Home/Ctrl-End   jump to transcript top/bottom\n\
   Tab                 slash/@ completion\n\
-Configure mode=agent bindings in [keymap].",
+Configure mode=agent bindings in [keymap]."
         );
         match self.agents.active_thread_index() {
             Some(active) => {

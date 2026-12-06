@@ -21,7 +21,9 @@ pub(crate) fn run(command: AgentMcpCommands) -> io::Result<()> {
         AgentMcpCommands::Add(args) => add(&args),
         AgentMcpCommands::List(args) => list(&args),
         AgentMcpCommands::Rm(args) => remove(&args),
-        AgentMcpCommands::Setup(args) => crate::mcp_setup::run(args.user).map_err(io::Error::other),
+        AgentMcpCommands::Setup(args) => {
+            crate::mcp_setup::run(args.user_scope()).map_err(io::Error::other)
+        }
     }
 }
 

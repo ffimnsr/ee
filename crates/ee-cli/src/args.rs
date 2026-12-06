@@ -135,9 +135,12 @@ pub(crate) enum AgentCommands {
     /// Discover and configure an installed ACP agent server (alias of
     /// `ee do config setup agent`)
     Setup {
-        /// Write agent server configuration to the user config layer instead of the workspace
-        #[arg(long, action = clap::ArgAction::SetTrue)]
+        /// Write agent server configuration to the user config layer (default)
+        #[arg(long, visible_alias = "global", conflicts_with = "local")]
         user: bool,
+        /// Write to the workspace `.ee.toml` instead of the user config layer
+        #[arg(long)]
+        local: bool,
     },
     /// Headless agent host — editor control plane: serves the remote JSON-RPC
     /// protocol to a web/driver client over stdio or WebSocket. The MCP
@@ -175,6 +178,10 @@ pub(crate) enum AgentCommands {
         /// Enable durable per-session history under this directory
         #[arg(long = "session-log-dir", value_name = "DIR")]
         session_log_dir: Option<PathBuf>,
+        /// How this headless host answers agent elicitation requests:
+        /// decline (default), cancel, or accept-defaults
+        #[arg(long = "headless-elicitation", value_name = "POLICY")]
+        headless_elicitation: Option<String>,
     },
     /// Headless agent host — MCP control plane: serves agent control tools
     /// to an MCP driver over stdio. The editor control-plane twin is `serve`
@@ -194,6 +201,10 @@ pub(crate) enum AgentCommands {
         /// Enable durable per-session history under this directory
         #[arg(long = "session-log-dir", value_name = "DIR")]
         session_log_dir: Option<PathBuf>,
+        /// How this headless host answers agent elicitation requests:
+        /// decline (default), cancel, or accept-defaults
+        #[arg(long = "headless-elicitation", value_name = "POLICY")]
+        headless_elicitation: Option<String>,
     },
     /// Manage MCP server entries
     Mcp {
@@ -252,8 +263,60 @@ pub(crate) struct AgentMemoryClearArgs {
 /// `ee do agent sessions` subcommands.
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentSessionsCommands {
+    /// List durable sessions across workspaces
+    List(AgentSessionsListArgs),
+    /// Inspect one durable session by id (or unique prefix)
+    Inspect(AgentSessionsTargetArgs),
+    /// Export one session transcript as JSON
+    Export(AgentSessionsExportArgs),
+    /// Delete one durable session transcript
+    Delete(AgentSessionsDeleteArgs),
     /// Prune archived transcripts and provider session logs
     Prune(AgentSessionsPruneArgs),
+}
+
+/// `ee do agent sessions list` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentSessionsListArgs {
+    /// Only show sessions whose id, agent, or name contains this text
+    #[arg(long, value_name = "TEXT")]
+    pub(crate) filter: Option<String>,
+    /// Print machine-readable JSON
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+/// `ee do agent sessions inspect` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentSessionsTargetArgs {
+    /// Session id or unique id prefix
+    #[arg(value_name = "SESSION_ID")]
+    pub(crate) session: String,
+    /// Print machine-readable JSON
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+/// `ee do agent sessions export` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentSessionsExportArgs {
+    /// Session id or unique id prefix
+    #[arg(value_name = "SESSION_ID")]
+    pub(crate) session: String,
+    /// Write to this file instead of stdout
+    #[arg(long, value_name = "FILE")]
+    pub(crate) output: Option<PathBuf>,
+}
+
+/// `ee do agent sessions delete` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentSessionsDeleteArgs {
+    /// Session id or unique id prefix
+    #[arg(value_name = "SESSION_ID")]
+    pub(crate) session: String,
+    /// Delete without an interactive confirmation
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub(crate) yes: bool,
 }
 
 /// `ee do agent sessions prune` options.
@@ -328,6 +391,12 @@ pub(crate) struct HarnessSweepArgs {
     /// Domain concurrency
     #[arg(long, default_value_t = 2)]
     pub(crate) workers: usize,
+    /// Print the plan without any model call
+    #[arg(long = "dry-run", action = clap::ArgAction::SetTrue)]
+    pub(crate) dry_run: bool,
+    /// Configured agent id to drive; defaults to `agents.default_agent`
+    #[arg(long, value_name = "ID")]
+    pub(crate) agent: Option<String>,
     /// Run directory (defaults to the ee state directory)
     #[arg(long = "run-root", value_name = "DIR")]
     pub(crate) run_root: Option<PathBuf>,
@@ -337,9 +406,22 @@ pub(crate) struct HarnessSweepArgs {
     /// Skip the reflector stage for every task
     #[arg(long = "no-reflect", action = clap::ArgAction::SetTrue)]
     pub(crate) no_reflect: bool,
-    /// Print the plan without any model call
-    #[arg(long = "dry-run", action = clap::ArgAction::SetTrue)]
-    pub(crate) dry_run: bool,
+    /// Reflection persistence: accept writes the experience entry, decline runs
+    /// the reflector without writing
+    #[arg(long = "reflection", value_enum, default_value_t = ReflectionChoiceArg::Accept)]
+    pub(crate) reflection: ReflectionChoiceArg,
+    /// Improver model override; defaults to the configured agent default
+    #[arg(long = "improver-model", value_name = "ID")]
+    pub(crate) improver_model: Option<String>,
+    /// Improver reasoning-effort label
+    #[arg(long = "improver-effort", value_name = "LABEL")]
+    pub(crate) improver_effort: Option<String>,
+    /// Improver wall-clock timeout in seconds
+    #[arg(long = "improver-timeout", default_value_t = 300)]
+    pub(crate) improver_timeout: u64,
+    /// Wall-clock bound for one child session in seconds
+    #[arg(long = "session-timeout-secs", default_value_t = 300)]
+    pub(crate) session_timeout_secs: u64,
 }
 
 /// `ee do agent harness improve` options.
@@ -369,6 +451,9 @@ pub(crate) struct HarnessImproveArgs {
     /// Print the plan without any model call
     #[arg(long = "dry-run", action = clap::ArgAction::SetTrue)]
     pub(crate) dry_run: bool,
+    /// Configured agent id to drive; defaults to `agents.default_agent`
+    #[arg(long, value_name = "ID")]
+    pub(crate) agent: Option<String>,
     /// Run directory (defaults to the ee state directory)
     #[arg(long = "run-root", value_name = "DIR")]
     pub(crate) run_root: Option<PathBuf>,
@@ -381,9 +466,6 @@ pub(crate) struct HarnessImproveArgs {
     /// Improver reasoning-effort label
     #[arg(long = "improver-effort", value_name = "LABEL")]
     pub(crate) improver_effort: Option<String>,
-    /// Maximum improver model steps per session
-    #[arg(long = "improver-steps", default_value_t = 12)]
-    pub(crate) improver_steps: usize,
     /// Improver wall-clock timeout in seconds
     #[arg(long = "improver-timeout", default_value_t = 300)]
     pub(crate) improver_timeout: u64,
@@ -430,9 +512,18 @@ pub(crate) enum AgentMcpCommands {
 /// `ee do agent mcp setup` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMcpSetupArgs {
-    /// Manage the user config layer instead of the workspace layer
-    #[arg(long, action = clap::ArgAction::SetTrue)]
+    /// Manage the user config layer (default)
+    #[arg(long, visible_alias = "global", conflicts_with = "local")]
     pub(crate) user: bool,
+    /// Manage the workspace `.ee.toml` layer instead
+    #[arg(long)]
+    pub(crate) local: bool,
+}
+
+impl AgentMcpSetupArgs {
+    pub(crate) fn user_scope(&self) -> bool {
+        !self.local
+    }
 }
 
 /// `ee do agent mcp add` options.
@@ -466,16 +557,22 @@ pub(crate) struct AgentMcpAddArgs {
     #[arg(long = "prompt-secret", value_name = "NAME")]
     pub(crate) prompt_secret: Vec<String>,
     /// Write to the user config layer instead of the workspace layer
-    #[arg(long, action = clap::ArgAction::SetTrue)]
+    #[arg(long, visible_alias = "global", conflicts_with = "local")]
     pub(crate) user: bool,
+    /// Write to the workspace `.ee.toml` layer instead
+    #[arg(long)]
+    pub(crate) local: bool,
 }
 
 /// `ee do agent mcp list` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMcpListArgs {
     /// List only the user config layer instead of the merged effective config
-    #[arg(long, action = clap::ArgAction::SetTrue)]
+    #[arg(long, visible_alias = "global", conflicts_with = "local")]
     pub(crate) user: bool,
+    /// List only the workspace config layer instead of the merged effective config
+    #[arg(long)]
+    pub(crate) local: bool,
 }
 
 /// `ee do agent mcp rm` options.
@@ -485,8 +582,11 @@ pub(crate) struct AgentMcpRemoveArgs {
     #[arg(long, value_name = "ID")]
     pub(crate) id: String,
     /// Remove from the user config layer instead of the workspace layer
-    #[arg(long, action = clap::ArgAction::SetTrue)]
+    #[arg(long, visible_alias = "global", conflicts_with = "local")]
     pub(crate) user: bool,
+    /// Remove from the workspace `.ee.toml` layer instead
+    #[arg(long)]
+    pub(crate) local: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -650,7 +750,7 @@ pub(crate) enum PluginCommands {
 #[group(required = true, multiple = false)]
 pub(crate) struct ConfigScopeArgs {
     /// Use user XDG config at ~/.config/ee/config.toml
-    #[arg(long, action = clap::ArgAction::SetTrue)]
+    #[arg(long, visible_alias = "user", action = clap::ArgAction::SetTrue)]
     pub(crate) global: bool,
     /// Use config in current directory at ./.ee.toml
     #[arg(long, action = clap::ArgAction::SetTrue)]
@@ -700,15 +800,21 @@ pub(crate) enum ConfigCommands {
 pub(crate) enum ConfigSetupCommands {
     /// Discover and configure an installed ACP agent server
     Agent {
-        /// Write agent server configuration to the user config layer instead of the workspace
-        #[arg(long, action = clap::ArgAction::SetTrue)]
+        /// Write agent server configuration to the user config layer (default)
+        #[arg(long, visible_alias = "global", conflicts_with = "local")]
         user: bool,
+        /// Write to the workspace `.ee.toml` instead of the user config layer
+        #[arg(long)]
+        local: bool,
     },
     /// Add or remove MCP servers interactively
     Mcp {
-        /// Write MCP server configuration to the user config layer instead of the workspace
-        #[arg(long, action = clap::ArgAction::SetTrue)]
+        /// Write MCP server configuration to the user config layer (default)
+        #[arg(long, visible_alias = "global", conflicts_with = "local")]
         user: bool,
+        /// Write to the workspace `.ee.toml` instead of the user config layer
+        #[arg(long)]
+        local: bool,
     },
 }
 

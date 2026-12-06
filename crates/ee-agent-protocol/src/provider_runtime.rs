@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 
 /// Selected model id.
 pub const MODEL_ENV: &str = "EE_AGENT_MODEL";
+/// Configured `[agents.servers.<id>]` id for the running provider process.
+pub const AGENT_SERVER_ID_ENV: &str = "EE_AGENT_SERVER_ID";
 /// Provider endpoint override.
 pub const BASE_URL_ENV: &str = "EE_AGENT_BASE_URL";
 /// `/compact` strategy: `local`, `native`, or `auto`.

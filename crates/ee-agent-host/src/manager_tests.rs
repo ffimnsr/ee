@@ -221,3 +221,14 @@ async fn unknown_agent_fails_typed() {
         .unwrap_err();
     assert!(matches!(error, AgentError::UnknownAgent(_)));
 }
+
+#[tokio::test]
+async fn reconfigure_swaps_launch_config_without_restarting_the_manager() {
+    let manager = manager();
+    let mut config = AgentManagerConfig::default();
+    config.agents.insert("primary".into(), AgentProcessConfig::new("changed"));
+    manager.reconfigure(config).await;
+    assert_eq!(manager.agent_ids(), vec!["primary".to_string()]);
+    assert_eq!(manager.agent_config("primary").expect("configured").command, "changed");
+    assert!(!manager.has_agent("secondary"));
+}

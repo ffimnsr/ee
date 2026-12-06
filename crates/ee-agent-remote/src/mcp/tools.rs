@@ -35,8 +35,14 @@ const MAX_PLAN_ENTRIES: usize = 20;
 /// they diverge, and the documentation drift test reads this list.
 pub(crate) const TOOL_NAMES: &[&str] = &[
     "ee_status",
+    "ee_agents_list",
     "ee_sessions_list",
     "ee_session_new",
+    "ee_session_resume",
+    "ee_session_close",
+    "ee_session_set_mode",
+    "ee_session_set_model",
+    "ee_session_set_config_option",
     "ee_task_send",
     "ee_updates_poll",
     "ee_turn_interrupt",
@@ -51,6 +57,11 @@ pub(crate) fn tool_list() -> Vec<Tool> {
         Tool::new(
             "ee_status",
             "Return the headless host status: configured agents, connection state, loaded sessions, permission mode, and audit health. Takes no arguments.",
+            schema(json!({ "type": "object", "properties": {} })),
+        ),
+        Tool::new(
+            "ee_agents_list",
+            "List configured agents with connection state and the resolved default. Takes no arguments.",
             schema(json!({ "type": "object", "properties": {} })),
         ),
         Tool::new(
@@ -72,13 +83,74 @@ pub(crate) fn tool_list() -> Vec<Tool> {
             })),
         ),
         Tool::new(
+            "ee_session_resume",
+            "Load (resume) an existing agent session id. Returns the host session id and advertised modes/config options.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "agentId": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "additionalDirectories": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["sessionId"]
+            })),
+        ),
+        Tool::new(
+            "ee_session_close",
+            "Close a loaded session and release its agent-side state.",
+            schema(json!({
+                "type": "object",
+                "properties": { "sessionId": { "type": "string" } },
+                "required": ["sessionId"]
+            })),
+        ),
+        Tool::new(
+            "ee_session_set_mode",
+            "Switch a session to an agent-advertised mode id.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "modeId": { "type": "string" }
+                },
+                "required": ["sessionId", "modeId"]
+            })),
+        ),
+        Tool::new(
+            "ee_session_set_model",
+            "Select an advertised model for an idle session.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "modelId": { "type": "string" }
+                },
+                "required": ["sessionId", "modelId"]
+            })),
+        ),
+        Tool::new(
+            "ee_session_set_config_option",
+            "Set one agent-advertised session config option (for example effort). value is the typed option value from session/list or session/new configOptions.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "configId": { "type": "string" },
+                    "value": {}
+                },
+                "required": ["sessionId", "configId", "value"]
+            })),
+        ),
+        Tool::new(
             "ee_task_send",
             "Send a task to a session. Returns immediately with the turn id; poll ee_updates_poll for progress and completion. A busy session returns code already_active.",
             schema(json!({
                 "type": "object",
                 "properties": {
                     "sessionId": { "type": "string" },
-                    "text": { "type": "string" }
+                    "text": { "type": "string" },
+                    "delivery": { "type": "string", "enum": ["steer", "queue"] }
                 },
                 "required": ["sessionId", "text"]
             })),
@@ -148,6 +220,10 @@ pub(crate) async fn dispatch(
             require_no_arguments(request)?;
             Ok(complete_json(status(host)))
         }
+        "ee_agents_list" => {
+            require_no_arguments(request)?;
+            Ok(dispatch_result(host, Method::SessionList, json!({})).await)
+        }
         "ee_sessions_list" => {
             require_no_arguments(request)?;
             Ok(dispatch_result(host, Method::SessionList, json!({})).await)
@@ -170,16 +246,78 @@ pub(crate) async fn dispatch(
             }
             Ok(dispatch_result(host, Method::SessionNew, Value::Object(params)).await)
         }
+        "ee_session_resume" => {
+            let arguments = require_arguments(request)?;
+            let session_id = require_string(arguments, "sessionId")?;
+            let mut params = JsonObject::new();
+            params.insert("sessionId".into(), json!(session_id));
+            if let Some(agent_id) = optional_string(arguments, "agentId")? {
+                params.insert("agentId".into(), json!(agent_id));
+            }
+            if let Some(cwd) = optional_string(arguments, "cwd")? {
+                params.insert("cwd".into(), json!(cwd));
+            }
+            let directories = optional_string_array(arguments, "additionalDirectories")?;
+            if !directories.is_empty() {
+                params.insert("additionalDirectories".into(), json!(directories));
+            }
+            Ok(dispatch_result(host, Method::SessionResume, Value::Object(params)).await)
+        }
+        "ee_session_close" => {
+            let arguments = require_arguments(request)?;
+            let session_id = require_string(arguments, "sessionId")?;
+            Ok(dispatch_result(host, Method::SessionClose, json!({ "sessionId": session_id }))
+                .await)
+        }
+        "ee_session_set_mode" => {
+            let arguments = require_arguments(request)?;
+            let session_id = require_string(arguments, "sessionId")?;
+            let mode_id = require_string(arguments, "modeId")?;
+            Ok(dispatch_result(
+                host,
+                Method::SessionSetMode,
+                json!({ "sessionId": session_id, "modeId": mode_id }),
+            )
+            .await)
+        }
+        "ee_session_set_model" => {
+            let arguments = require_arguments(request)?;
+            let session_id = require_string(arguments, "sessionId")?;
+            let model_id = require_string(arguments, "modelId")?;
+            Ok(dispatch_result(
+                host,
+                Method::SessionSetModel,
+                json!({ "sessionId": session_id, "modelId": model_id }),
+            )
+            .await)
+        }
+        "ee_session_set_config_option" => {
+            let arguments = require_arguments(request)?;
+            let session_id = require_string(arguments, "sessionId")?;
+            let config_id = require_string(arguments, "configId")?;
+            let value = arguments
+                .get("value")
+                .cloned()
+                .ok_or_else(|| ErrorData::invalid_params("missing argument \"value\"", None))?;
+            Ok(dispatch_result(
+                host,
+                Method::SessionSetConfigOption,
+                json!({ "sessionId": session_id, "configId": config_id, "value": value }),
+            )
+            .await)
+        }
         "ee_task_send" => {
             let arguments = require_arguments(request)?;
             let session_id = require_string(arguments, "sessionId")?;
             let text = require_string(arguments, "text")?;
-            Ok(dispatch_result(
-                host,
-                Method::TurnStart,
-                json!({ "sessionId": session_id, "text": text }),
-            )
-            .await)
+            let mut params = json!({ "sessionId": session_id, "text": text });
+            if let Some(delivery) = optional_string(arguments, "delivery")? {
+                if !matches!(delivery, "steer" | "queue") {
+                    return Err(ErrorData::invalid_params("delivery must be steer or queue", None));
+                }
+                params["delivery"] = json!(delivery);
+            }
+            Ok(dispatch_result(host, Method::TurnStart, params).await)
         }
         "ee_updates_poll" => {
             let arguments = require_arguments(request)?;
@@ -375,6 +513,8 @@ fn status(host: &RemoteHost) -> Value {
         "agents": agents,
         "sessions": host.session_count(),
         "permissionMode": host.config().permission_mode.as_str(),
+        "externalCriticAgent": host.config().external_critic_agent,
+        "webContextEnabled": host.config().web_context_enabled,
         "audit": {
             "enabled": host.approvals().audit().path().is_some(),
             "failures": host.approvals().audit().failure_count(),
@@ -383,8 +523,8 @@ fn status(host: &RemoteHost) -> Value {
             "enabled": host.history().enabled(),
         },
         "capabilities": {
-            "steering": false,
-            "queueing": false,
+            "steering": host.config().supports_prompt_delivery(),
+            "queueing": host.config().supports_prompt_delivery(),
             "permissionApprovals": true,
             "history": true,
         },

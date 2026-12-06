@@ -120,8 +120,6 @@ pub struct ImproverModel {
     pub model_id: Option<String>,
     /// Optional reasoning-effort label.
     pub effort: Option<String>,
-    /// Maximum model steps for one improver session.
-    pub max_steps: usize,
     /// Wall-clock timeout in seconds.
     pub timeout_secs: u64,
 }
@@ -129,9 +127,6 @@ pub struct ImproverModel {
 impl ImproverModel {
     /// Validates the policy bounds.
     pub fn validate(&self) -> Result<(), String> {
-        if self.max_steps == 0 || self.max_steps > 64 {
-            return Err("improver max_steps must be 1-64".into());
-        }
         if self.timeout_secs == 0 || self.timeout_secs > 3_600 {
             return Err("improver timeout_secs must be 1-3600".into());
         }
@@ -156,7 +151,6 @@ mod tests {
         let mut policy = ImproverModel {
             model_id: Some(String::from("provider/model-1")),
             effort: None,
-            max_steps: 12,
             timeout_secs: 30,
         };
         policy.validate().expect("valid policy");

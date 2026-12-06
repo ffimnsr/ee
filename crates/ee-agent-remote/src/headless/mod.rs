@@ -25,9 +25,13 @@ use std::sync::Arc;
 use ee_agent_host::AgentError;
 use ee_agent_host::{
     ClientRequest, ClientRequestHandler, ClientRequestResponse, ClientRequestResult,
-    HandlerCapabilities,
+    HandlerCapabilities, ReqwestWebTransport, WebContextService,
 };
-use ee_agent_protocol::{CreateTerminalRequest, ReadTextFileRequest, WriteTextFileRequest};
+use ee_agent_protocol::{
+    CreateElicitationRequest, CreateElicitationResponse, CreateTerminalRequest,
+    ElicitationAcceptAction, ElicitationAction, ElicitationContentValue, ElicitationMode,
+    ElicitationPropertySchema, ReadTextFileRequest, WriteTextFileRequest,
+};
 
 use crate::permissions::{ApprovalGate, DenyAllGate, GateDecision, GateKind, GateRequest};
 
@@ -37,6 +41,52 @@ pub use terminal::{
     MAX_TERMINAL_COMMAND_CHARS, TerminalOptions, TerminalRegistry,
 };
 
+/// How a headless host answers agent elicitation requests when no interactive
+/// client is attached.
+///
+/// The default declines every request, which lets agents handle a normal
+/// decline instead of receiving a capability error. `accept-defaults` accepts
+/// only forms whose required fields all declare defaults; it is opt-in because
+/// it can approve memory/deletion flows without a human in the loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HeadlessElicitationPolicy {
+    /// Return a normal `decline` action.
+    #[default]
+    Decline,
+    /// Return a normal `cancel` action.
+    Cancel,
+    /// Accept forms with defaults for every required field; decline otherwise.
+    AcceptDefaults,
+}
+
+impl HeadlessElicitationPolicy {
+    /// Parses the CLI/config label.
+    ///
+    /// # Errors
+    ///
+    /// Returns the rejected value in the message.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "decline" => Ok(Self::Decline),
+            "cancel" => Ok(Self::Cancel),
+            "accept-defaults" | "accept_defaults" => Ok(Self::AcceptDefaults),
+            other => Err(format!(
+                "headless elicitation policy must be decline, cancel, or accept-defaults, got {other:?}"
+            )),
+        }
+    }
+
+    /// Stable label for status reports.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Decline => "decline",
+            Self::Cancel => "cancel",
+            Self::AcceptDefaults => "accept-defaults",
+        }
+    }
+}
+
 /// Headless handler configuration.
 #[derive(Clone)]
 pub struct HeadlessHandler {
@@ -44,6 +94,9 @@ pub struct HeadlessHandler {
     gate: Arc<dyn ApprovalGate>,
     terminals: TerminalRegistry,
     terminal_sandbox: Option<ee_sandbox::SandboxPolicy>,
+    elicitation: HeadlessElicitationPolicy,
+    reference_roots: std::collections::BTreeMap<String, PathBuf>,
+    web: Option<Arc<WebContextService<ReqwestWebTransport>>>,
 }
 
 impl std::fmt::Debug for HeadlessHandler {
@@ -75,7 +128,48 @@ impl HeadlessHandler {
             gate,
             terminals: TerminalRegistry::new(options),
             terminal_sandbox: None,
+            elicitation: HeadlessElicitationPolicy::default(),
+            reference_roots: std::collections::BTreeMap::new(),
+            web: None,
         }
+    }
+
+    /// Applies trusted `[agents.web_context]` settings. The config must already
+    /// have frontend-resolved credentials; an invalid provider configuration
+    /// fails closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a bounded reason when the transport or provider configuration is
+    /// invalid.
+    pub fn with_web_context(
+        mut self,
+        config: ee_agent_host::AgentWebContextConfig,
+    ) -> Result<Self, String> {
+        let transport = ReqwestWebTransport::new(&config.limits)
+            .map_err(|error| format!("web context transport: {error}"))?;
+        let service = WebContextService::new(config, transport)
+            .map_err(|error| format!("web context config: {error}"))?;
+        self.web = Some(Arc::new(service));
+        Ok(self)
+    }
+
+    /// Applies named read-only reference roots. Reads resolve `<name>/<path>`
+    /// and absolute paths under one of these roots; writes never consult them.
+    #[must_use]
+    pub fn with_reference_roots(
+        mut self,
+        roots: std::collections::BTreeMap<String, PathBuf>,
+    ) -> Self {
+        self.reference_roots = roots;
+        self
+    }
+
+    /// Applies the headless elicitation policy.
+    #[must_use]
+    pub fn with_elicitation_policy(mut self, policy: HeadlessElicitationPolicy) -> Self {
+        self.elicitation = policy;
+        self
     }
 
     /// Applies the resolved terminal containment policy. Remote terminals
@@ -106,12 +200,40 @@ impl HeadlessHandler {
     }
 
     async fn read_text(&self, request: &ReadTextFileRequest) -> Result<String, AgentError> {
-        let path = self.policy.contain_existing(&request.path)?;
+        let path = match self.resolve_reference_read(&request.path) {
+            Some(path) => path,
+            None => self.policy.contain_existing(&request.path)?,
+        };
         let line = request.line;
         let limit = request.limit;
         tokio::task::spawn_blocking(move || fs_ops::read_text(&path, line, limit))
             .await
             .map_err(|error| AgentError::Io(format!("read task failed: {error}")))?
+    }
+
+    /// Resolves a read-only reference target. Absolute paths outside every
+    /// reference root are left to the normal workspace containment check.
+    fn resolve_reference_read(&self, raw: &std::path::Path) -> Option<PathBuf> {
+        if raw.is_absolute() {
+            let canonical = std::fs::canonicalize(raw).ok()?;
+            return self
+                .reference_roots
+                .values()
+                .any(|root| canonical.starts_with(root))
+                .then_some(canonical);
+        }
+        let text = raw.to_string_lossy();
+        let (name, relative) = text.split_once('/')?;
+        let root = self.reference_roots.get(name)?;
+        if relative.is_empty()
+            || std::path::Path::new(relative)
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        let canonical = std::fs::canonicalize(root.join(relative)).ok()?;
+        canonical.starts_with(root).then_some(canonical)
     }
 
     async fn write_text(&self, request: &WriteTextFileRequest) -> Result<(), AgentError> {
@@ -173,6 +295,94 @@ impl HeadlessHandler {
         Ok(response.terminal_id.0.to_string())
     }
 
+    async fn web_search(
+        &self,
+        session_id: &ee_agent_protocol::SessionId,
+        query: String,
+    ) -> Result<serde_json::Value, AgentError> {
+        let service = self.web_service()?;
+        let host = service
+            .search_initial_host()
+            .map_err(|error| AgentError::HandlerError(error.to_string()))?;
+        self.require_network_approval(session_id, &host, "search").await?;
+        let mut approved = std::collections::BTreeSet::new();
+        approved.insert(host);
+        let response = service
+            .search_with_approved_hosts(ee_agent_host::WebSearchRequest { query }, &approved)
+            .await
+            .map_err(|error| AgentError::HandlerError(error.to_string()))?;
+        serde_json::to_value(response)
+            .map_err(|error| AgentError::HandlerError(format!("web search reply: {error}")))
+    }
+
+    async fn web_fetch(
+        &self,
+        session_id: &ee_agent_protocol::SessionId,
+        url: String,
+    ) -> Result<serde_json::Value, AgentError> {
+        let service = self.web_service()?;
+        let request = ee_agent_host::WebFetchRequest { url };
+        let host = service
+            .fetch_initial_host(&request)
+            .map_err(|error| AgentError::HandlerError(error.to_string()))?;
+        self.require_network_approval(session_id, &host, "fetch").await?;
+        let mut approved = std::collections::BTreeSet::new();
+        approved.insert(host);
+        let response = service
+            .fetch_with_approved_hosts(request, &approved)
+            .await
+            .map_err(|error| AgentError::HandlerError(error.to_string()))?;
+        serde_json::to_value(response)
+            .map_err(|error| AgentError::HandlerError(format!("web fetch reply: {error}")))
+    }
+
+    async fn web_browser_run(
+        &self,
+        session_id: &ee_agent_protocol::SessionId,
+        request: ee_mcp::BrowserRunRequest,
+    ) -> Result<serde_json::Value, AgentError> {
+        let service = self.web_service()?;
+        let host = service
+            .browser_run_initial_host(&request)
+            .map_err(|error| AgentError::HandlerError(error.to_string()))?;
+        self.require_network_approval(session_id, &host, "browser").await?;
+        let mut approved = std::collections::BTreeSet::new();
+        approved.insert(host);
+        let response = service
+            .browser_run_with_approved_hosts_and_cancellation(
+                request,
+                &approved,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .map_err(|error| AgentError::HandlerError(error.to_string()))?;
+        serde_json::to_value(response)
+            .map_err(|error| AgentError::HandlerError(format!("web browser reply: {error}")))
+    }
+
+    fn web_service(&self) -> Result<&Arc<WebContextService<ReqwestWebTransport>>, AgentError> {
+        self.web.as_ref().ok_or(AgentError::PermissionDenied {
+            reason: String::from("agents.web_context is disabled for this headless host"),
+        })
+    }
+
+    async fn require_network_approval(
+        &self,
+        session_id: &ee_agent_protocol::SessionId,
+        host: &str,
+        action: &str,
+    ) -> Result<(), AgentError> {
+        if self.web.as_ref().is_some_and(|service| service.is_preapproved_host(host)) {
+            return Ok(());
+        }
+        self.require_approval(
+            session_id,
+            bounded_summary(&format!("retrieve {host} ({action})")),
+            GateKind::Network { host: host.to_string(), action: action.to_string() },
+        )
+        .await
+    }
+
     fn default_cwd(&self) -> Result<PathBuf, AgentError> {
         self.policy.roots().first().cloned().ok_or_else(|| AgentError::PermissionDenied {
             reason: String::from("no workspace root is configured for headless terminals"),
@@ -193,6 +403,64 @@ impl HeadlessHandler {
             }),
         }
     }
+
+    fn answer_elicitation(&self, request: &CreateElicitationRequest) -> CreateElicitationResponse {
+        let action = match self.elicitation {
+            HeadlessElicitationPolicy::Decline => ElicitationAction::Decline,
+            HeadlessElicitationPolicy::Cancel => ElicitationAction::Cancel,
+            HeadlessElicitationPolicy::AcceptDefaults => match &request.mode {
+                ElicitationMode::Form(form) => default_elicitation_content(&form.requested_schema)
+                    .map_or(ElicitationAction::Decline, |content| {
+                        ElicitationAction::Accept(
+                            ElicitationAcceptAction::new().content(Some(content)),
+                        )
+                    }),
+                // A URL must be opened by a human; headless never accepts one.
+                _ => ElicitationAction::Decline,
+            },
+        };
+        CreateElicitationResponse::new(action)
+    }
+}
+
+/// Builds an accept payload only when every required field carries a schema
+/// default; optional fields with defaults are included too.
+fn default_elicitation_content(
+    schema: &ee_agent_protocol::ElicitationSchema,
+) -> Option<std::collections::BTreeMap<String, ElicitationContentValue>> {
+    let required = schema.required.as_deref().unwrap_or_default();
+    if required.iter().any(|name| schema.properties.get(name).and_then(property_default).is_none())
+    {
+        return None;
+    }
+    let mut content = std::collections::BTreeMap::new();
+    for (name, property) in &schema.properties {
+        if let Some(value) = property_default(property) {
+            content.insert(name.clone(), value);
+        }
+    }
+    Some(content)
+}
+
+fn property_default(property: &ElicitationPropertySchema) -> Option<ElicitationContentValue> {
+    match property {
+        ElicitationPropertySchema::String(property) => {
+            property.default.clone().map(ElicitationContentValue::String)
+        }
+        ElicitationPropertySchema::Number(property) => {
+            property.default.map(ElicitationContentValue::Number)
+        }
+        ElicitationPropertySchema::Integer(property) => {
+            property.default.map(ElicitationContentValue::Integer)
+        }
+        ElicitationPropertySchema::Boolean(property) => {
+            property.default.map(ElicitationContentValue::Boolean)
+        }
+        ElicitationPropertySchema::Array(property) => {
+            property.default.clone().map(ElicitationContentValue::StringArray)
+        }
+        _ => None,
+    }
 }
 
 fn bounded_summary(text: &str) -> String {
@@ -206,12 +474,24 @@ fn unsupported(method: &str) -> AgentError {
     AgentError::CapabilityUnsupported { method: method.to_string() }
 }
 
+/// Proxy calls carry a logical connection scope, not an ACP session id. One
+/// bounded synthetic id keeps approval bookkeeping session-shaped without
+/// leaking across root sessions.
+fn proxy_session() -> ee_agent_protocol::SessionId {
+    ee_agent_protocol::SessionId::new("headless-mcp-proxy")
+}
+
 impl ClientRequestHandler for HeadlessHandler {
     fn capabilities(&self) -> HandlerCapabilities {
         HandlerCapabilities {
             fs_read: true,
             fs_write: true,
             terminal: true,
+            // Forms are answered (declined/cancelled or accepted from
+            // defaults) so agents receive a normal action instead of a
+            // capability error. Headless never opens URLs.
+            elicitation_form: true,
+            web_context: self.web.is_some(),
             ..HandlerCapabilities::none()
         }
     }
@@ -271,8 +551,21 @@ impl ClientRequestHandler for HeadlessHandler {
                         ee_agent_protocol::ReleaseTerminalResponse::new(),
                     ))
                 }
-                ClientRequest::CreateElicitation(_) => {
-                    Err(unsupported(ee_agent_protocol::ELICITATION_CREATE_METHOD_NAME))
+                ClientRequest::ProxyWebSearch { query, .. } => {
+                    Ok(ClientRequestResponse::ProxyValue(
+                        self.web_search(&proxy_session(), query).await?,
+                    ))
+                }
+                ClientRequest::ProxyFetchUrl { url, .. } => Ok(ClientRequestResponse::ProxyValue(
+                    self.web_fetch(&proxy_session(), url).await?,
+                )),
+                ClientRequest::ProxyBrowserRun { request: browser, .. } => {
+                    Ok(ClientRequestResponse::ProxyValue(
+                        self.web_browser_run(&proxy_session(), browser).await?,
+                    ))
+                }
+                ClientRequest::CreateElicitation(request) => {
+                    Ok(ClientRequestResponse::CreateElicitation(self.answer_elicitation(&request)))
                 }
                 other => Err(unsupported(other.method())),
             }
@@ -493,14 +786,76 @@ mod tests {
         assert!(matches!(error, AgentError::CapabilityUnsupported { .. }));
     }
 
+    #[tokio::test]
+    async fn reference_roots_allow_relative_reads_but_not_writes() {
+        let root = tempdir().expect("root");
+        let reference = tempdir().expect("reference");
+        std::fs::write(reference.path().join("guide.md"), "reference text").unwrap();
+        let handler = HeadlessHandler::deny_all(vec![root.path().to_path_buf()])
+            .with_reference_roots(std::collections::BTreeMap::from([(
+                String::from("docs"),
+                std::fs::canonicalize(reference.path()).unwrap(),
+            )]));
+        let ClientRequestResponse::ReadTextFile(response) = handler
+            .handle(ClientRequest::ReadTextFile(ReadTextFileRequest::new("s1", "docs/guide.md")))
+            .await
+            .expect("reference read")
+        else {
+            panic!("wrong response variant");
+        };
+        assert_eq!(response.content, "reference text");
+
+        let error = handler
+            .handle(ClientRequest::WriteTextFile(WriteTextFileRequest::new(
+                "s1",
+                reference.path().join("guide.md"),
+                "changed",
+            )))
+            .await
+            .expect_err("reference writes stay denied");
+        assert!(matches!(error, AgentError::PermissionDenied { .. }));
+    }
+
     #[test]
-    fn capabilities_advertise_files_and_terminals_only() {
+    fn capabilities_advertise_files_terminals_and_form_elicitation() {
         let capabilities = HeadlessHandler::deny_all(Vec::new()).capabilities();
         assert!(capabilities.fs_read);
         assert!(capabilities.fs_write);
         assert!(capabilities.terminal);
-        assert!(!capabilities.elicitation_form);
+        assert!(capabilities.elicitation_form);
         assert!(!capabilities.elicitation_url);
         assert!(!capabilities.proxy_discovery);
+    }
+
+    fn form_request() -> ClientRequest {
+        use ee_agent_protocol::{
+            ElicitationFormMode, ElicitationSchema, ElicitationScope, ElicitationSessionScope,
+        };
+        let scope = ElicitationScope::Session(ElicitationSessionScope::new("s1"));
+        ClientRequest::CreateElicitation(CreateElicitationRequest::new(
+            ElicitationFormMode::new(scope, ElicitationSchema::new()),
+            "approve?",
+        ))
+    }
+
+    #[tokio::test]
+    async fn elicitation_policy_declines_or_accepts_empty_form() {
+        let dir = tempdir().expect("dir");
+        let handler = HeadlessHandler::deny_all(vec![dir.path().to_path_buf()]);
+        let ClientRequestResponse::CreateElicitation(response) =
+            handler.handle(form_request()).await.expect("answered")
+        else {
+            panic!("wrong response variant");
+        };
+        assert!(matches!(response.action, ElicitationAction::Decline));
+
+        let handler = HeadlessHandler::deny_all(vec![dir.path().to_path_buf()])
+            .with_elicitation_policy(HeadlessElicitationPolicy::AcceptDefaults);
+        let ClientRequestResponse::CreateElicitation(response) =
+            handler.handle(form_request()).await.expect("answered")
+        else {
+            panic!("wrong response variant");
+        };
+        assert!(matches!(response.action, ElicitationAction::Accept(_)));
     }
 }

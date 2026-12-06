@@ -29,7 +29,7 @@ pub mod transport;
 
 pub use config::{RemoteHostConfig, RemotePermissionMode};
 pub use error::{RemoteError, RemoteErrorCode};
-pub use headless::{HeadlessHandler, TerminalOptions, TerminalRegistry};
+pub use headless::{HeadlessElicitationPolicy, HeadlessHandler, TerminalOptions, TerminalRegistry};
 pub use history::{HistoryEntry, SessionLog};
 pub use host::RemoteHost;
 pub use mcp::{MCP_SERVER_NAME, RemoteMcpServer};

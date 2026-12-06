@@ -91,10 +91,13 @@ fn print_trust_summary() {
 }
 
 fn collect_candidates() -> Result<Vec<SetupCandidate>, String> {
-    let directory = dirs::home_dir()
-        .map(|home| AGENT_BIN_DIRECTORY.iter().fold(home, |path, part| path.join(part)))
-        .ok_or_else(|| String::from("cannot resolve home directory for agent setup"))?;
-    let local = discover_agents(&directory)?;
+    let directories = agent_search_directories();
+    let mut local = Vec::new();
+    for directory in directories {
+        local.extend(discover_agents(&directory)?);
+    }
+    local.sort_by(|left, right| left.path.cmp(&right.path));
+    local.dedup_by(|left, right| left.path == right.path);
     let registry = match agent_registry::fetch_agents() {
         Ok(agents) => agents,
         Err(error) if !local.is_empty() => {
@@ -110,6 +113,50 @@ fn collect_candidates() -> Result<Vec<SetupCandidate>, String> {
         .collect::<Vec<_>>();
     candidates.sort_by_cached_key(candidate_sort_key);
     Ok(candidates)
+}
+
+/// Every directory that can carry an `ee-agent-*` executable: the two common
+/// user bin directories, every `$PATH` entry, and the directory holding the
+/// running `ee` binary (covers Cargo target/debug and packaged layouts).
+fn agent_search_directories() -> Vec<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    agent_search_directories_from(
+        dirs::home_dir(),
+        std::env::var_os("PATH").as_deref(),
+        executable.as_deref(),
+    )
+}
+
+/// Pure form of [`agent_search_directories`] so directory precedence, `$PATH`
+/// expansion, and deduplication stay testable without mutating process env.
+fn agent_search_directories_from(
+    home: Option<PathBuf>,
+    path: Option<&std::ffi::OsStr>,
+    executable: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    if let Some(home) = home {
+        directories.push(
+            home.join(
+                AGENT_BIN_DIRECTORY.iter().fold(PathBuf::new(), |path, part| path.join(part)),
+            ),
+        );
+        directories.push(home.join(".cargo").join("bin"));
+    }
+    if let Some(path) = path {
+        directories.extend(std::env::split_paths(path));
+    }
+    if let Some(parent) = executable.and_then(Path::parent) {
+        directories.push(parent.to_path_buf());
+    }
+    let mut seen = BTreeSet::new();
+    directories
+        .into_iter()
+        .filter(|directory| {
+            let canonical = fs::canonicalize(directory).unwrap_or_else(|_| directory.clone());
+            seen.insert(canonical.clone())
+        })
+        .collect()
 }
 
 fn setup_local_agent(
@@ -612,6 +659,34 @@ mod tests {
 
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].file_name, "ee-agent-openrouter");
+    }
+
+    #[test]
+    fn agent_search_directories_include_path_cargo_local_bin_and_exe_dir_once() {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        let path_a = root.path().join("bin-a");
+        let path_b = root.path().join("bin-b");
+        let exe_dir = root.path().join("target/debug");
+        for directory in [&home, &path_a, &path_b, &exe_dir] {
+            fs::create_dir_all(directory).expect("directory");
+        }
+        let path_var = std::env::join_paths([&path_a, &path_b, &path_a]).expect("PATH");
+        let executable = exe_dir.join("ee");
+
+        let directories =
+            agent_search_directories_from(Some(home.clone()), Some(&path_var), Some(&executable));
+
+        assert!(directories.contains(&home.join(".local/bin")));
+        assert!(directories.contains(&home.join(".cargo/bin")));
+        assert!(directories.contains(&path_a));
+        assert!(directories.contains(&path_b));
+        assert!(directories.contains(&exe_dir));
+        let canonical: BTreeSet<_> = directories
+            .iter()
+            .map(|directory| fs::canonicalize(directory).unwrap_or_else(|_| directory.clone()))
+            .collect();
+        assert_eq!(canonical.len(), directories.len(), "duplicate directories are removed");
     }
 
     #[cfg(unix)]

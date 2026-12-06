@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use ee_agent_remote::protocol::{
     HistoryTailParams, InitializeParams, Method, PermissionApprovalRequest,
     PermissionsPendingParams, PermissionsRespondParams, SessionCloseParams, SessionListParams,
-    SessionNewParams, SessionResumeParams, SessionSetModeParams, SessionSetModelParams,
-    SessionUpdateNotification, StatusChangedNotification, TurnCompletedNotification,
-    TurnInterruptParams, TurnStartParams,
+    SessionNewParams, SessionResumeParams, SessionSetConfigOptionParams, SessionSetModeParams,
+    SessionSetModelParams, SessionUpdateNotification, StatusChangedNotification,
+    TurnCompletedNotification, TurnInterruptParams, TurnStartParams,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -49,6 +49,10 @@ fn every_request_fixture_parses_and_round_trips() {
     round_trip::<SessionCloseParams>(Method::SessionClose, "session_close");
     round_trip::<SessionSetModeParams>(Method::SessionSetMode, "session_set_mode");
     round_trip::<SessionSetModelParams>(Method::SessionSetModel, "session_set_model");
+    round_trip::<SessionSetConfigOptionParams>(
+        Method::SessionSetConfigOption,
+        "session_set_config_option",
+    );
     round_trip::<TurnStartParams>(Method::TurnStart, "turn_start");
     round_trip::<TurnInterruptParams>(Method::TurnInterrupt, "turn_interrupt");
     round_trip::<PermissionsPendingParams>(Method::PermissionsPending, "permissions_pending");
@@ -86,6 +90,7 @@ fn every_registered_method_has_a_fixture_file() {
             Method::SessionClose => "session_close",
             Method::SessionSetMode => "session_set_mode",
             Method::SessionSetModel => "session_set_model",
+            Method::SessionSetConfigOption => "session_set_config_option",
             Method::TurnStart => "turn_start",
             Method::TurnInterrupt => "turn_interrupt",
             Method::PermissionsPending => "permissions_pending",
@@ -120,6 +125,7 @@ fn every_fixture_file_belongs_to_a_registered_method() {
             "session_close",
             "session_set_mode",
             "session_set_model",
+            "session_set_config_option",
             "turn_start",
             "turn_interrupt",
             "permissions_pending",

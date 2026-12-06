@@ -498,6 +498,59 @@ fn path_size(path: &Path) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
+/// Lists every readable session metadata record under the archive root,
+/// across workspaces, newest first. Used by `ee do agent sessions`.
+pub(crate) fn list_all_sessions(root: &Path) -> Result<Vec<SessionArchiveMeta>, String> {
+    let mut records = Vec::new();
+    let transcripts = root.join(TRANSCRIPTS_DIR);
+    let entries = match fs::read_dir(&transcripts) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(records),
+        Err(error) => return Err(format!("failed to read {}: {error}", transcripts.display())),
+    };
+    for workspace in entries {
+        let workspace = workspace.map_err(|error| format!("failed to read workspace: {error}"))?;
+        if !is_real_dir(&workspace.path())? {
+            continue;
+        }
+        for session in fs::read_dir(workspace.path())
+            .map_err(|error| format!("failed to read workspace sessions: {error}"))?
+        {
+            let session = session.map_err(|error| format!("failed to read session: {error}"))?;
+            if !is_real_dir(&session.path())? {
+                continue;
+            }
+            if let Some(meta) = read_meta(&session.path())? {
+                records.push(meta);
+            }
+        }
+    }
+    records.sort_by_key(|left| std::cmp::Reverse(left.updated_at));
+    Ok(records)
+}
+
+/// Loads one transcript by workspace identity and session id.
+pub(crate) fn load_transcript_at(
+    root: &Path,
+    workspace_identity: &str,
+    session_id: &str,
+) -> Result<Option<Vec<TranscriptItem>>, String> {
+    let identity = WorkspaceIdentity::parse(workspace_identity)?;
+    let archive = WorkspaceSessionArchive::open(root.to_path_buf(), identity)?;
+    archive.load_transcript(session_id)
+}
+
+/// Deletes one transcript by workspace identity and session id.
+pub(crate) fn delete_session_at(
+    root: &Path,
+    workspace_identity: &str,
+    session_id: &str,
+) -> Result<bool, String> {
+    let identity = WorkspaceIdentity::parse(workspace_identity)?;
+    let archive = WorkspaceSessionArchive::open(root.to_path_buf(), identity)?;
+    archive.delete_session(session_id)
+}
+
 fn delete_tree(path: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(path)
         .map_err(|error| format!("failed to inspect {}: {error}", path.display()))?;

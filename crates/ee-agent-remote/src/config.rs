@@ -112,17 +112,33 @@ pub struct RemoteHostConfig {
     pub acp_permission_decider: Option<Arc<dyn ee_agent_host::AcpPermissionDecider>>,
     /// Agent modes that never receive implicit write/execution approval.
     pub read_only_modes: std::collections::BTreeSet<String>,
+    /// Agents that honor ee prompt delivery (`steer`/`queue`) while a turn is
+    /// already running. Derived from the launch command by the CLI.
+    pub prompt_delivery_agents: std::collections::BTreeSet<String>,
     /// Remote approval posture.
     pub permission_mode: RemotePermissionMode,
     /// Roots the headless handler may touch without further grants.
     pub allowed_roots: Vec<PathBuf>,
     /// Optional terminal containment applied to every headless terminal.
     pub terminal_sandbox: Option<ee_sandbox::SandboxPolicy>,
+    /// Named read-only reference roots forwarded from `[agents.references]`.
+    pub reference_roots: BTreeMap<String, PathBuf>,
+    /// How headless answers agent elicitation requests when no interactive
+    /// client is attached.
+    pub elicitation: crate::headless::HeadlessElicitationPolicy,
     /// Known secret values (configured env values) removed from every outbound
     /// payload in addition to the generic credential-shape pass.
     pub secret_values: Vec<String>,
     /// Configured default agent id, when set.
     pub default_agent: Option<String>,
+    /// Configured external critic agent id, when `[agents.rubber_duck]` names
+    /// one. Headless status reports it; critic execution stays editor-owned.
+    pub external_critic_agent: Option<String>,
+    /// Whether `[agents.web_context]` is enabled for this host.
+    pub web_context_enabled: bool,
+    /// Resolved web-context provider configuration. Credentials are already
+    /// resolved by the frontend; headless never reads `secret://` itself.
+    pub web_context: Option<ee_agent_host::AgentWebContextConfig>,
     /// How long an approval stays pending before it is denied.
     pub approval_timeout: Duration,
     /// Per-request deadline for registry methods.
@@ -147,6 +163,18 @@ pub struct RemoteHostConfig {
 }
 
 impl RemoteHostConfig {
+    /// Whether any configured agent honors ee prompt delivery.
+    #[must_use]
+    pub fn supports_prompt_delivery(&self) -> bool {
+        !self.prompt_delivery_agents.is_empty()
+    }
+
+    /// Whether one agent honors ee prompt delivery.
+    #[must_use]
+    pub fn agent_supports_prompt_delivery(&self, agent_id: &str) -> bool {
+        self.prompt_delivery_agents.contains(agent_id)
+    }
+
     /// External MCP servers forwarded to one agent, honoring the configured
     /// per-agent allowlist. A missing allowlist forwards every server.
     #[must_use]
@@ -184,11 +212,17 @@ impl Default for RemoteHostConfig {
             permission_rules: Arc::new(PermissionRules::new(PermissionRuleset::empty())),
             acp_permission_decider: None,
             read_only_modes: ["ask", "plan"].into_iter().map(str::to_string).collect(),
+            prompt_delivery_agents: std::collections::BTreeSet::new(),
             permission_mode: RemotePermissionMode::Ask,
             allowed_roots: Vec::new(),
             terminal_sandbox: None,
+            reference_roots: BTreeMap::new(),
+            elicitation: crate::headless::HeadlessElicitationPolicy::default(),
             secret_values: Vec::new(),
             default_agent: None,
+            external_critic_agent: None,
+            web_context_enabled: false,
+            web_context: None,
             approval_timeout: DEFAULT_APPROVAL_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
@@ -345,6 +379,16 @@ mod tests {
         let error = RemoteHostConfig::default().validate().expect_err("no agents");
         assert_eq!(error.code(), crate::error::RemoteErrorCode::InvalidParams);
         assert!(error.message().contains("[agents.servers"));
+    }
+
+    #[test]
+    fn prompt_delivery_capability_tracks_configured_agents() {
+        let mut config = RemoteHostConfig::default();
+        assert!(!config.supports_prompt_delivery());
+        config.prompt_delivery_agents.insert(String::from("local"));
+        assert!(config.supports_prompt_delivery());
+        assert!(config.agent_supports_prompt_delivery("local"));
+        assert!(!config.agent_supports_prompt_delivery("external"));
     }
 
     #[test]

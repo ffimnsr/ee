@@ -30,6 +30,34 @@ fn xdg_user_config_preferred_over_legacy() {
     assert!(!settings.cursor_line);
 }
 #[test]
+fn explicit_config_override_replaces_workspace_and_user_layers() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    std::fs::create_dir_all(env.cwd.as_path()).unwrap();
+    std::fs::create_dir_all(env.config_dir.as_ref().unwrap().join("ee")).unwrap();
+    std::fs::write(env.cwd.join(".ee.toml"), "cursor_line = true\n").unwrap();
+    std::fs::write(
+        env.config_dir.as_ref().unwrap().join("ee").join("config.toml"),
+        "cursor_line = true\n",
+    )
+    .unwrap();
+    let explicit = temp.path().join("explicit.toml");
+    std::fs::write(&explicit, "wrap_lines = true\n").unwrap();
+
+    let discovery = discover_config_layers_with_env_and_override(
+        &env,
+        Some(&env.cwd.join(".ee.toml")),
+        Some(&explicit),
+    );
+    assert_eq!(layer_paths(&discovery.layers), vec![explicit.clone()]);
+    assert_eq!(discovery.layers[0].kind, ConfigLayerKind::UserXdg);
+
+    let settings = load_config_with_env_and_override(None, &env, Some(&explicit));
+    assert!(settings.wrap_lines, "explicit file applies");
+    assert!(!settings.cursor_line, "workspace and user layers are replaced");
+}
+
+#[test]
 fn legacy_user_config_is_not_misclassified_as_workspace_config() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");

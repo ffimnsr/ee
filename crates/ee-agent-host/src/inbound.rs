@@ -47,6 +47,9 @@ pub struct HandlerCapabilities {
     pub session_config_boolean: bool,
     /// Proxy-only ee MCP discovery tools (`_ee/*` local bridge methods).
     pub proxy_discovery: bool,
+    /// Proxy web-context tools (`_ee/web_search`, `_ee/fetch_url`,
+    /// `_ee/browser_run`) backed by trusted `[agents.web_context]` config.
+    pub web_context: bool,
     /// Host UI can approve durable workspace-memory mutations.
     pub workspace_memory_mutation_approval: bool,
 }
@@ -63,6 +66,7 @@ impl HandlerCapabilities {
             elicitation_url: false,
             session_config_boolean: false,
             proxy_discovery: false,
+            web_context: false,
             workspace_memory_mutation_approval: false,
         }
     }
@@ -78,6 +82,7 @@ impl HandlerCapabilities {
             elicitation_url: true,
             session_config_boolean: true,
             proxy_discovery: true,
+            web_context: true,
             workspace_memory_mutation_approval: true,
         }
     }
@@ -95,6 +100,7 @@ impl HandlerCapabilities {
             | TERMINAL_RELEASE_METHOD_NAME => self.terminal,
             ELICITATION_CREATE_METHOD_NAME => self.elicitation_form || self.elicitation_url,
             "_ee/approve_workspace_memory_mutation" => self.workspace_memory_mutation_approval,
+            "_ee/web_search" | "_ee/fetch_url" | "_ee/browser_run" => self.web_context,
             "_ee/workspace_roots"
             | "_ee/list_directory"
             | "_ee/list_directory_all"
@@ -135,10 +141,7 @@ impl HandlerCapabilities {
             | "_ee/read_notes"
             | "_ee/read_note"
             | "_ee/file_dependency_map"
-            | "_ee/symbol_dependency_map"
-            | "_ee/web_search"
-            | "_ee/fetch_url"
-            | "_ee/browser_run" => self.proxy_discovery,
+            | "_ee/symbol_dependency_map" => self.proxy_discovery,
             _ => false,
         }
     }

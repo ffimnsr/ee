@@ -200,12 +200,7 @@ pub async fn run_demo(root: &Path) -> HarnessResult<HarnessRun> {
         dry_run: false,
         reflect: true,
         reflection_source: crate::driver::ReflectionSource::Invocation,
-        improver: crate::channel::ImproverModel {
-            model_id: None,
-            effort: None,
-            max_steps: 4,
-            timeout_secs: 60,
-        },
+        improver: crate::channel::ImproverModel { model_id: None, effort: None, timeout_secs: 60 },
         max_workers: 1,
         resume: false,
         progress: false,

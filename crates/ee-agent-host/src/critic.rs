@@ -581,6 +581,7 @@ impl ClientRequestHandler for CriticReadOnlyHandler {
             elicitation_url: false,
             session_config_boolean: inner.session_config_boolean,
             proxy_discovery: inner.proxy_discovery,
+            web_context: inner.web_context,
             workspace_memory_mutation_approval: false,
         }
     }
