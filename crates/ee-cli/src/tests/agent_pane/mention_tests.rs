@@ -46,6 +46,24 @@ fn bare_at_tab_opens_the_mention_picker_and_inserts_the_selected_file() {
 }
 
 #[test]
+fn external_agent_omits_orchestrator_only_mentions() {
+    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    app.config.agents.servers.get_mut("fake").unwrap().command = String::from("external-agent");
+    open_pane_and_wait_ready(&mut app);
+    mention_fixture(&temp);
+
+    type_text(&mut app, "@");
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+
+    let picker = app.picker.as_ref().expect("bare @ should open the mention picker");
+    let labels = picker.visible_items_range(0, picker.visible_count());
+    assert!(labels.contains(&String::from("@ref:")), "{labels:?}");
+    assert!(labels.contains(&String::from("@mention-target.txt")), "{labels:?}");
+    assert!(!labels.iter().any(|label| label.starts_with("@skill:")), "{labels:?}");
+    assert!(!labels.iter().any(|label| label.starts_with("@memory:")), "{labels:?}");
+}
+
+#[test]
 fn mention_picker_inserts_skill_and_memory_tokens() {
     let (mut app, temp, _fake) = fake_agents_app(base_script());
     open_pane_and_wait_ready(&mut app);

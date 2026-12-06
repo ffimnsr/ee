@@ -57,11 +57,21 @@ pub const RESERVED_COMMAND_NAMES: &[&str] = &[
     PRIMARY_AGENT_COMMAND_NAME,
     REFLECT_COMMAND_NAME,
     HARNESS_COMMAND_NAME,
+    // The provider owns `/adopt`; a user template must not shadow it.
+    "adopt",
     // The CLI intercepts these before ACP, so a provider-level definition
     // would never run and tab completion would be misleading.
     "agent",
     "model",
 ];
+
+/// Whether a user command template may use `name`. Provider commands and every
+/// editor/TUI-local command are reserved.
+#[must_use]
+pub fn is_reserved_command_name(name: &str) -> bool {
+    RESERVED_COMMAND_NAMES.contains(&name)
+        || ee_agent_protocol::TUI_LOCAL_COMMAND_NAMES.contains(&name)
+}
 
 /// One validated user-defined slash command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,7 +319,7 @@ fn load_command_file(
         .filter(|name| !name.is_empty())
         .unwrap_or(fallback_name);
     crate::markdown_config::validate_identifier(name, "command name")?;
-    if RESERVED_COMMAND_NAMES.contains(&name) {
+    if is_reserved_command_name(name) {
         return Err(format!("command name {name:?} is reserved by a built-in command"));
     }
     let template = body.trim();
@@ -454,6 +464,14 @@ mod tests {
         let command = registry.get("release").expect("release discovered");
         assert_eq!(command.scope, UserAgentScope::Workspace);
         assert!(command.template.starts_with("project"));
+    }
+
+    #[test]
+    fn every_tui_local_name_and_provider_adopt_is_reserved() {
+        assert!(is_reserved_command_name("adopt"));
+        for name in ee_agent_protocol::TUI_LOCAL_COMMAND_NAMES {
+            assert!(is_reserved_command_name(name), "{name} must stay reserved");
+        }
     }
 
     #[test]

@@ -193,21 +193,25 @@ impl App {
     fn mention_picker_items(&self) -> Vec<PickerItem> {
         let workspace_roots: Vec<PathBuf> =
             self.agents.additional_workspace_roots.iter().cloned().collect();
-        let config_root = crate::config::xi_core_config_dir();
-        let names = super::mention_catalog::discover(
-            &self.working_dir,
-            &workspace_roots,
-            config_root.as_deref(),
-        );
-        let mut items = Vec::with_capacity(names.skills.len() + names.memories.len() + 1);
+        let mut items = Vec::new();
         // First entry is the reference template; selecting it opens the
         // reference file picker so `@ref:` is discoverable from bare `@`.
         items.push(mention_item(format!("@{REFERENCE_MENTION_PREFIX}"), "reference file"));
-        for name in names.skills {
-            items.push(mention_item(format!("@skill:{name}"), "skill"));
-        }
-        for name in names.memories {
-            items.push(mention_item(format!("@memory:{name}"), "memory"));
+        // `@skill:`/`@memory:` expansion lives in the built-in orchestrator
+        // prompt pipeline; external ACP agents never receive those tokens.
+        if self.active_agent_supports_orchestrator_mentions() {
+            let config_root = crate::config::xi_core_config_dir();
+            let names = super::mention_catalog::discover(
+                &self.working_dir,
+                &workspace_roots,
+                config_root.as_deref(),
+            );
+            for name in names.skills {
+                items.push(mention_item(format!("@skill:{name}"), "skill"));
+            }
+            for name in names.memories {
+                items.push(mention_item(format!("@memory:{name}"), "memory"));
+            }
         }
         items.extend(
             self.mention_picker_file_paths()
@@ -215,6 +219,19 @@ impl App {
                 .map(|path| mention_item(format!("@{path}"), "file")),
         );
         items
+    }
+
+    fn active_agent_supports_orchestrator_mentions(&self) -> bool {
+        let Some(active) = self.agents.active_thread_index() else { return false };
+        let Some(thread) = self.agents.threads.get(active) else { return false };
+        let Some(server) = self.config.agents.servers.get(thread.agent_id.as_str()) else {
+            return false;
+        };
+        let stem = Path::new(&server.command)
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or_default();
+        matches!(stem, "ee-agent-opencode" | "ee-agent-openrouter")
     }
 
     fn mention_picker_file_paths(&self) -> Vec<String> {

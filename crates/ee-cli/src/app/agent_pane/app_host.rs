@@ -283,6 +283,34 @@ impl App {
         host.manager.resolve_default_agent(self.config.agents.default_agent.as_deref())
     }
 
+    /// Trusted canonical roots for the workspace-memory host. Falls back to
+    /// the process workdir so a single-workspace editor still has one root.
+    pub(crate) fn workspace_memory_trusted_roots(&self) -> Vec<std::path::PathBuf> {
+        let mut roots = self.canonical_workspace_roots();
+        if roots.is_empty()
+            && let Ok(cwd) = std::env::current_dir()
+        {
+            roots.push(cwd);
+        }
+        roots
+    }
+
+    /// Applies the resolved workspace-memory settings to the live host without
+    /// restarting the editor or closing sessions.
+    pub(crate) fn apply_workspace_memory_config(&mut self) -> Result<(), String> {
+        let Some(host) = self.agents.host.as_ref() else {
+            return Ok(());
+        };
+        let config = self
+            .config
+            .agents
+            .workspace_memory
+            .to_host_config(self.workspace_memory_trusted_roots());
+        host.manager
+            .set_workspace_memory_config(&config)
+            .map_err(|error| format!("cannot apply workspace memory configuration: {error}"))
+    }
+
     /// Creates the host bridge on first use (lazy).
     ///
     /// Secret references in agent env values are resolved here, immediately
@@ -362,16 +390,7 @@ impl App {
             }
         }
         let memory = &self.config.agents.workspace_memory;
-        // Empty trusted roots make the memory host fail closed as
-        // unavailable; fall back to the process working directory so an
-        // enabled memory keeps working when no canonical workspace is open.
-        let mut trusted_roots = self.canonical_workspace_roots();
-        if trusted_roots.is_empty()
-            && let Ok(cwd) = std::env::current_dir()
-        {
-            trusted_roots.push(cwd);
-        }
-        config.workspace_memory = memory.to_host_config(trusted_roots);
+        config.workspace_memory = memory.to_host_config(self.workspace_memory_trusted_roots());
         #[cfg(test)]
         for (id, factory) in &self.agents.test_fake_transports {
             config.fake_transports.insert(id.clone(), factory.clone());

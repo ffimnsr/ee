@@ -46,7 +46,7 @@ Harness2's 8 components vs ee today:
 |---|---|---|
 | C1 system prompt | present | provider `DEFAULT_SYSTEM_PROMPT` (`ee-agent-opencode/src/config.rs`, `ee-agent-openrouter/src/config.rs`); DSH section registry landed (`prompt/sections.rs`, `prompt/render.rs`); user agents (I16) |
 | C2 guardrails | **missing as a component** — constraints merged into system prompt | — |
-| C3 memory | present | `user_memories.rs` (I27 `.agents/memories`), `user_memory_write.rs` CRUD, `semantic_memory.rs` optional adapter |
+| C3 memory | present | `user_memories.rs` (I27 `.agents/memories`), `user_memory_write.rs` CRUD, host-owned SQLite workspace facts |
 | C4 tool guidance | **hardcoded const, not editable** | `prompt/tool_guidance.rs::TOOL_GUIDANCE` |
 | C5 subagents | present | `subagents/manager.rs`, `subagent_roles.rs`, evidence checks in `subagent_verifier.rs` |
 | C6 skills | present (read-only catalog) | `prompt/skills.rs` + `load_skill` tool |

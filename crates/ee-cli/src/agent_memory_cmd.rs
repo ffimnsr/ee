@@ -1,0 +1,289 @@
+//! `ee do agent memory` — unified inspection and lifecycle for the durable
+//! workspace store plus the adjacent notes, curated-memory, and experience
+//! stores the agent prompt uses.
+
+use std::sync::Arc;
+
+use ee_agent_host::{
+    AgentManager, AgentManagerConfig, DenyAllHandler, WorkspaceMemoryMutationApproval,
+};
+
+use crate::args::{AgentMemoryClearArgs, AgentMemoryCommands, AgentMemoryListArgs};
+use crate::config::WorkspaceMemorySettings;
+
+pub(crate) fn run(command: AgentMemoryCommands) -> Result<(), String> {
+    let config = crate::config::load_config(None);
+    let settings = config.agents.workspace_memory.clone();
+    let manager = build_manager(&settings)?;
+    let notes = notes_status(&settings);
+    run_with_manager(command, &manager, &settings, notes)
+}
+
+fn build_manager(settings: &WorkspaceMemorySettings) -> Result<AgentManager, String> {
+    let roots = std::env::current_dir()
+        .ok()
+        .and_then(|path| std::fs::canonicalize(path).ok())
+        .into_iter()
+        .collect::<Vec<_>>();
+    let host_config = settings.to_host_config(roots);
+    let (events, _events_rx) = tokio::sync::mpsc::unbounded_channel();
+    Ok(AgentManager::new(
+        AgentManagerConfig { workspace_memory: host_config, ..AgentManagerConfig::default() },
+        Arc::new(DenyAllHandler),
+        events,
+    ))
+}
+
+fn notes_status(settings: &WorkspaceMemorySettings) -> crate::app::agent_knowledge::NotesStatus {
+    crate::app::agent_knowledge::ProjectKnowledge::new(
+        crate::app::agent_knowledge::notes_persist_path(settings.persist_notes),
+    )
+    .status()
+}
+
+fn run_with_manager(
+    command: AgentMemoryCommands,
+    manager: &AgentManager,
+    settings: &WorkspaceMemorySettings,
+    notes: crate::app::agent_knowledge::NotesStatus,
+) -> Result<(), String> {
+    match command {
+        AgentMemoryCommands::Status => status(manager, settings, notes),
+        AgentMemoryCommands::List(args) => list(manager, args),
+        AgentMemoryCommands::Prune => {
+            let result = manager
+                .workspace_memory_prune_approved(WorkspaceMemoryMutationApproval::Approved)
+                .map_err(|error| error.to_string())?;
+            println!("pruned {} expired or retained record(s)", result.affected);
+            Ok(())
+        }
+        AgentMemoryCommands::Clear(args) => clear(manager, args),
+    }
+}
+
+fn status(
+    manager: &AgentManager,
+    settings: &WorkspaceMemorySettings,
+    notes: crate::app::agent_knowledge::NotesStatus,
+) -> Result<(), String> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let roots = canonical_roots(&cwd);
+    let config_root = crate::config::xi_core_config_dir();
+    println!("{}", status_text(manager, settings, notes, &cwd, &roots, config_root.as_deref()));
+    Ok(())
+}
+
+fn status_text(
+    manager: &AgentManager,
+    settings: &WorkspaceMemorySettings,
+    notes: crate::app::agent_knowledge::NotesStatus,
+    cwd: &std::path::Path,
+    roots: &[std::path::PathBuf],
+    config_root: Option<&std::path::Path>,
+) -> String {
+    let status = manager.workspace_memory_status();
+    let memories =
+        ee_agent_orchestrator::user_memories::UserMemoryRegistry::discover(cwd, roots, config_root);
+    let mut user_memories = 0usize;
+    let mut workspace_memories = 0usize;
+    for entry in memories.iter() {
+        match entry.scope {
+            ee_agent_orchestrator::user_memories::UserMemoryScope::User => user_memories += 1,
+            ee_agent_orchestrator::user_memories::UserMemoryScope::Workspace => {
+                workspace_memories += 1;
+            }
+        }
+    }
+    let experience = ee_agent_orchestrator::user_experience::ExperienceRegistry::discover(
+        cwd,
+        roots,
+        config_root,
+    );
+    format!(
+        "workspace memory: enabled={} · availability={:?}\nactive: {} facts / {} bytes\nretention: expiry={} days · candidates={} days · stale/retracted={} days · superseded={} days\nstores: session notes: {} notes / {} scopes (persistence={}); curated markdown: {} user + {} workspace; experience: {} entries\npersistence: local ee state database keyed by canonical workspace identity; transcript content is never stored",
+        status.enabled,
+        status.availability,
+        status.active_facts,
+        status.active_bytes,
+        settings.default_expiry_days,
+        settings.candidate_retention_days,
+        settings.stale_retention_days,
+        settings.superseded_retention_days,
+        notes.notes,
+        notes.scopes,
+        if notes.persisted { "enabled" } else { "off" },
+        user_memories,
+        workspace_memories,
+        experience.len()
+    )
+}
+
+fn canonical_roots(cwd: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::canonicalize(cwd).ok().into_iter().collect()
+}
+
+fn list(manager: &AgentManager, args: AgentMemoryListArgs) -> Result<(), String> {
+    let limit = args.limit.max(1);
+    let result = match args.query.as_deref().map(str::trim).filter(|query| !query.is_empty()) {
+        Some(query) => {
+            manager.workspace_memory_recall(query, limit).map_err(|error| error.to_string())?
+        }
+        None => manager.workspace_memory_list(limit).map_err(|error| error.to_string())?,
+    };
+    for fact in &result.facts {
+        println!(
+            "{}\t{}\t{}\t{}\t{}",
+            fact.key,
+            fact.state,
+            fact.authority,
+            fact.freshness,
+            bounded_value(&fact.value)
+        );
+    }
+    println!("{} shown · {} total · {} omitted", result.facts.len(), result.total, result.omitted);
+    Ok(())
+}
+
+fn clear(manager: &AgentManager, args: AgentMemoryClearArgs) -> Result<(), String> {
+    if !args.yes {
+        return Err(String::from(
+            "refusing to clear every stored fact; rerun `ee do agent memory clear --yes`",
+        ));
+    }
+    let result = manager
+        .workspace_memory_clear_approved(WorkspaceMemoryMutationApproval::Approved)
+        .map_err(|error| error.to_string())?;
+    println!("cleared {} fact(s) in this workspace", result.affected);
+    Ok(())
+}
+
+fn bounded_value(value: &str) -> String {
+    const MAX_CHARS: usize = 200;
+    if value.chars().count() <= MAX_CHARS {
+        return value.replace(['\n', '\r'], " ");
+    }
+    let mut text = value.chars().take(MAX_CHARS).collect::<String>();
+    text.push('…');
+    text.replace(['\n', '\r'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::WorkspaceMemorySettings;
+    use tempfile::tempdir;
+
+    fn manager_with_memory(temp: &tempfile::TempDir) -> AgentManager {
+        use ee_agent_host::WorkspaceMemoryHostConfig;
+
+        let root = temp.path().join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let (events, _events_rx) = tokio::sync::mpsc::unbounded_channel();
+        AgentManager::new(
+            AgentManagerConfig {
+                workspace_memory: WorkspaceMemoryHostConfig {
+                    enabled: true,
+                    trusted_roots: vec![root],
+                    database_path: Some(temp.path().join("memory.sqlite3")),
+                    ..WorkspaceMemoryHostConfig::default()
+                },
+                ..AgentManagerConfig::default()
+            },
+            Arc::new(DenyAllHandler),
+            events,
+        )
+    }
+
+    #[test]
+    fn status_list_prune_and_clear_cover_every_store() {
+        let temp = tempdir().unwrap();
+        let manager = manager_with_memory(&temp);
+        manager
+            .workspace_memory_remember_approved(
+                "build.command",
+                "cargo test --quiet",
+                WorkspaceMemoryMutationApproval::Approved,
+            )
+            .unwrap();
+        let settings = WorkspaceMemorySettings { enabled: true, ..Default::default() };
+        let notes = crate::app::agent_knowledge::NotesStatus {
+            scopes: 1,
+            notes: 2,
+            bytes: 12,
+            persisted: true,
+        };
+
+        run_with_manager(AgentMemoryCommands::Status, &manager, &settings, notes).unwrap();
+        run_with_manager(
+            AgentMemoryCommands::List(AgentMemoryListArgs { limit: 10, query: None }),
+            &manager,
+            &settings,
+            notes,
+        )
+        .unwrap();
+        run_with_manager(
+            AgentMemoryCommands::List(AgentMemoryListArgs {
+                limit: 10,
+                query: Some(String::from("cargo")),
+            }),
+            &manager,
+            &settings,
+            notes,
+        )
+        .unwrap();
+        run_with_manager(AgentMemoryCommands::Prune, &manager, &settings, notes).unwrap();
+        run_with_manager(
+            AgentMemoryCommands::Clear(AgentMemoryClearArgs { yes: true }),
+            &manager,
+            &settings,
+            notes,
+        )
+        .unwrap();
+        assert_eq!(manager.workspace_memory_status().active_facts, 0);
+    }
+
+    #[test]
+    fn status_bridges_curated_markdown_memories_and_experience() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let config = temp.path().join("config");
+        std::fs::create_dir_all(workspace.join(".agents").join("memories")).unwrap();
+        std::fs::create_dir_all(config.join("memories")).unwrap();
+        std::fs::write(
+            workspace.join(".agents").join("memories").join("project.md"),
+            "---\nimportance: high\n---\nUse small diffs.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            config.join("memories").join("personal.md"),
+            "---\nimportance: normal\n---\nPrefer quiet tests.\n",
+        )
+        .unwrap();
+        let manager = manager_with_memory(&temp);
+        let text = status_text(
+            &manager,
+            &WorkspaceMemorySettings::default(),
+            crate::app::agent_knowledge::NotesStatus::default(),
+            &workspace,
+            std::slice::from_ref(&workspace),
+            Some(&config),
+        );
+        assert!(text.contains("curated markdown: 1 user + 1 workspace"), "{text}");
+        assert!(text.contains("experience: 0 entries"), "{text}");
+    }
+
+    #[test]
+    fn clear_requires_explicit_confirmation() {
+        let temp = tempdir().unwrap();
+        let manager = manager_with_memory(&temp);
+        let settings = WorkspaceMemorySettings::default();
+        let error = run_with_manager(
+            AgentMemoryCommands::Clear(AgentMemoryClearArgs { yes: false }),
+            &manager,
+            &settings,
+            crate::app::agent_knowledge::NotesStatus::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("--yes"));
+    }
+}

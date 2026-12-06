@@ -210,6 +210,43 @@ pub(crate) enum AgentCommands {
         #[command(subcommand)]
         command: AgentSessionsCommands,
     },
+    /// Inspect and manage durable workspace memory and related stores
+    Memory {
+        #[command(subcommand)]
+        command: AgentMemoryCommands,
+    },
+}
+
+/// `ee do agent memory` subcommands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum AgentMemoryCommands {
+    /// Show the unified memory architecture and store counts
+    Status,
+    /// List active workspace facts
+    List(AgentMemoryListArgs),
+    /// Apply configured retention to expired and historical facts
+    Prune,
+    /// Delete every stored fact in this workspace
+    Clear(AgentMemoryClearArgs),
+}
+
+/// `ee do agent memory list` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMemoryListArgs {
+    /// Maximum facts to print
+    #[arg(long, default_value_t = 50, value_name = "N")]
+    pub(crate) limit: usize,
+    /// Rank active facts by a text query instead of listing by key
+    #[arg(long, value_name = "TEXT")]
+    pub(crate) query: Option<String>,
+}
+
+/// `ee do agent memory clear` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMemoryClearArgs {
+    /// Confirm deletion of every stored fact
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub(crate) yes: bool,
 }
 
 /// `ee do agent sessions` subcommands.

@@ -1,4 +1,6 @@
 use super::*;
+use std::path::PathBuf;
+
 use chrono::{Duration as ChronoDuration, Utc};
 use tempfile::tempdir;
 
@@ -26,6 +28,39 @@ fn disabled_and_invalid_enabled_configuration_fail_closed() {
     });
     let error = invalid.recall("key".to_string()).expect_err("invalid root fails closed");
     assert_eq!(error.message, "workspace_memory_unavailable: workspace memory is unavailable");
+}
+
+#[test]
+fn reconfigure_applies_enable_and_disable_live_and_keeps_data() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().join("workspace");
+    std::fs::create_dir_all(&root).expect("workspace root");
+    let database = temp.path().join("memory.sqlite3");
+    let host = WorkspaceMemoryHost::new(&WorkspaceMemoryHostConfig {
+        enabled: false,
+        trusted_roots: vec![root.clone()],
+        database_path: Some(database.clone()),
+        ..WorkspaceMemoryHostConfig::default()
+    });
+    assert_eq!(host.status().availability, WorkspaceMemoryAvailability::Disabled);
+
+    host.reconfigure(&enabled_config(root.clone(), database.clone())).expect("live enable");
+    assert_eq!(host.status().availability, WorkspaceMemoryAvailability::Available);
+    host.remember("plan.owner".to_string(), "backend".to_string(), "test".to_string())
+        .expect("remember after live enable");
+    assert_eq!(host.status().active_facts, 1);
+
+    host.reconfigure(&WorkspaceMemoryHostConfig {
+        enabled: false,
+        trusted_roots: vec![root.clone()],
+        database_path: Some(database.clone()),
+        ..WorkspaceMemoryHostConfig::default()
+    })
+    .expect("live disable");
+    assert_eq!(host.status().availability, WorkspaceMemoryAvailability::Disabled);
+
+    host.reconfigure(&enabled_config(root, database)).expect("live re-enable");
+    assert_eq!(host.read("plan.owner".to_string()).expect("data survives toggle").value, "backend");
 }
 
 #[test]

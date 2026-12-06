@@ -163,35 +163,3 @@ pub fn endless_tool_loop_script(calls: usize) -> Vec<ModelResponse> {
         })
         .collect()
 }
-
-/// Deterministic fake semantic index for tests; returns its canned hits,
-/// optionally narrowed to a query key when one matches.
-#[derive(Debug, Clone)]
-pub struct FakeSemanticMemoryAdapter {
-    hits: Vec<crate::semantic_memory::SemanticMemoryHit>,
-}
-
-impl FakeSemanticMemoryAdapter {
-    /// Creates an adapter returning the given hits in order.
-    #[must_use]
-    pub fn new(hits: Vec<crate::semantic_memory::SemanticMemoryHit>) -> Self {
-        Self { hits }
-    }
-}
-
-impl crate::semantic_memory::SemanticMemoryAdapter for FakeSemanticMemoryAdapter {
-    fn search(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<crate::semantic_memory::SemanticMemoryHit>, crate::error::OrchestratorError>
-    {
-        let mut hits = if self.hits.iter().any(|hit| hit.key == query) {
-            self.hits.iter().filter(|hit| hit.key == query).cloned().collect::<Vec<_>>()
-        } else {
-            self.hits.clone()
-        };
-        hits.truncate(limit);
-        Ok(hits)
-    }
-}

@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use ee_agent_host::AgentError;
 
-const INSTRUCTION_BYTES: usize = 16 * 1024;
 const CONFIG_BYTES: usize = 8 * 1024;
 const NOTE_BYTES: usize = 16 * 1024;
 const NOTES_PER_SCOPE: usize = 50;
@@ -26,6 +25,15 @@ pub(crate) fn notes_persist_path(persist_notes: bool) -> Option<PathBuf> {
             None
         }
     }
+}
+
+/// Bounded session-note inventory for the unified `/memory status` view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NotesStatus {
+    pub(crate) scopes: usize,
+    pub(crate) notes: usize,
+    pub(crate) bytes: usize,
+    pub(crate) persisted: bool,
 }
 
 #[derive(Debug, Default)]
@@ -137,6 +145,16 @@ impl ProjectKnowledge {
         Ok(note_result(key, content))
     }
 
+    /// Bounded note counts for inspection without exposing note content.
+    pub(crate) fn status(&self) -> NotesStatus {
+        NotesStatus {
+            scopes: self.notes.len(),
+            notes: self.notes.values().map(BTreeMap::len).sum(),
+            bytes: self.notes.values().flat_map(|notes| notes.values()).map(String::len).sum(),
+            persisted: self.persist_path.is_some(),
+        }
+    }
+
     pub(crate) fn read_notes(&self, scope: &str) -> Result<ee_mcp::SessionNotesResult, AgentError> {
         let notes = self.notes.get(scope);
         let total = notes.map_or(0, BTreeMap::len);
@@ -225,36 +243,35 @@ pub(crate) fn project_instructions(
     let root = std::fs::canonicalize(root)
         .map_err(|error| AgentError::Io(format!("cannot resolve workspace root: {error}")))?;
     let mut sources = Vec::new();
-    for (name, kind, precedence, cap) in [
-        ("AGENTS.md", "agent_instructions", 10, INSTRUCTION_BYTES),
-        ("CLAUDE.md", "agent_instructions", 11, INSTRUCTION_BYTES),
-        ("AGENTS.local.md", "agent_instructions", 12, INSTRUCTION_BYTES),
-        ("CLAUDE.local.md", "agent_instructions", 13, INSTRUCTION_BYTES),
-        ("RULE.md", "rule", 20, INSTRUCTION_BYTES),
-        (".ee.toml", "workspace_config", 30, CONFIG_BYTES),
-    ] {
-        let path = root.join(name);
-        if !path.is_file() {
+    let mut remaining = ee_agent_protocol::INSTRUCTION_TOTAL_BYTES;
+    let mut any_truncated = false;
+    for source in
+        ee_agent_protocol::discover_instruction_sources(&root, std::slice::from_ref(&root))
+    {
+        let Some(name) = source.canonical_path.file_name().and_then(std::ffi::OsStr::to_str) else {
             continue;
+        };
+        let Some((kind, precedence)) = instruction_metadata(name) else { continue };
+        let cap = if kind == "workspace_config" { CONFIG_BYTES.min(remaining) } else { remaining };
+        let mut text = source.content;
+        let mut truncated = source.source_truncated;
+        if text.len() > cap {
+            truncate_utf8(&mut text, cap);
+            truncated = true;
         }
-        let canonical = std::fs::canonicalize(&path).map_err(|error| {
-            AgentError::Io(format!("cannot resolve workspace guidance: {error}"))
-        })?;
-        if !canonical.starts_with(&root) {
-            return Err(AgentError::invalid_params("workspace guidance path escapes root"));
-        }
-        let bytes = std::fs::read(&canonical)
-            .map_err(|error| AgentError::Io(format!("cannot read workspace guidance: {error}")))?;
-        let truncated = bytes.len() > cap;
-        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(cap)]).into_owned();
         let content = if kind == "workspace_config" { safe_config_summary(&text) } else { text };
+        remaining = remaining.saturating_sub(content.len());
+        any_truncated |= truncated;
         sources.push(ee_mcp::ProjectInstructionSource {
-            path: canonical.display().to_string(),
+            path: source.canonical_path.display().to_string(),
             kind: kind.to_owned(),
             precedence,
             content,
             truncated,
         });
+        if remaining == 0 {
+            break;
+        }
     }
     Ok(ee_mcp::ProjectInstructionsResult {
         root: root.display().to_string(),
@@ -262,12 +279,14 @@ pub(crate) fn project_instructions(
         tool_constraints: vec![
             String::from("paths must be absolute and inside configured workspace roots"),
             String::from("tool results are bounded"),
-            String::from("session notes are runtime-only and reject secret-like content"),
+            String::from(
+                "session notes are runtime-scoped, persist only when agents.workspace_memory.persist_notes is enabled, and reject secret-like content",
+            ),
             String::from(
                 "file dependency data is editor-index owned and may be unavailable or stale",
             ),
         ],
-        truncated: false,
+        truncated: any_truncated,
     })
 }
 
@@ -282,6 +301,26 @@ pub(crate) fn unavailable_dependency_map(path: PathBuf) -> ee_mcp::FileDependenc
         incoming: Vec::new(),
         truncated: false,
     }
+}
+
+fn instruction_metadata(name: &str) -> Option<(&'static str, u32)> {
+    match name {
+        "AGENTS.md" => Some(("agent_instructions", 10)),
+        "CLAUDE.md" => Some(("agent_instructions", 11)),
+        "AGENTS.local.md" => Some(("agent_instructions", 12)),
+        "CLAUDE.local.md" => Some(("agent_instructions", 13)),
+        "RULE.md" => Some(("rule", 20)),
+        ".ee.toml" => Some(("workspace_config", 30)),
+        _ => None,
+    }
+}
+
+fn truncate_utf8(text: &mut String, max_bytes: usize) {
+    let mut cut = max_bytes.min(text.len());
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text.truncate(cut);
 }
 
 fn note_result(key: &str, content: &str) -> ee_mcp::SessionNoteResult {

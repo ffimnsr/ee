@@ -551,6 +551,32 @@ ee do agent sessions prune --older-than-days 30
 `/export` still writes a redacted Markdown snapshot for sharing or handing off a
 single transcript.
 
+### Durable workspace memory
+
+Agents mode stores durable workspace facts in one SQLite database under the
+platform state directory, keyed by canonical workspace identity. The store is
+shared by every thread, session, agent, and `ee` process for that workspace;
+transcript content is never stored there. `/memory status` is the unified
+inspection surface: it reports the SQLite facts and quotas plus the adjacent
+session-note, curated-Markdown (`.agents/memories`, `$XDG_CONFIG_HOME/ee/memories`),
+and harness-experience (`.agents/experience`) stores. Session notes stay
+in-memory by default and persist to `agent-notes.json` only when
+`agents.workspace_memory.persist_notes = true`.
+
+`/memory enable|disable [--user]` writes the explicit switch to the workspace
+`.ee.toml` (or the user config with `--user`) and applies it to the running
+agent host immediately; no editor restart is needed. `disable --delete` first
+clears the canonical workspace after one-time confirmation and then disables
+the store. The same lifecycle is available headlessly:
+
+```sh
+ee do agent memory status
+ee do agent memory list --limit 20
+ee do agent memory list --query parser
+ee do agent memory prune
+ee do agent memory clear --yes
+```
+
 ### ee MCP proxy contract
 
 The editor proxy uses stable `ee_` tool names. Call `ee_tools_manifest` with no arguments first; its versioned, session-cacheable response lists only tools current host supports. Manifest is normative tool reference: each entry includes `inputSchema` (every argument, type, and required field), schema version, `read`/`write`/`execute` side-effect class, approval requirement, transport availability (`stdio` and/or ACP-native `acp`), required host capabilities, output cap kind and maximum, redaction rules, typed error classes, deprecation/replacement metadata, and minimal schema-valid arguments. Existing names and schemas stay compatible. Incompatible argument or result changes require a new tool name. The full in-repo inventory, including the remote-control MCP server, is in [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md).

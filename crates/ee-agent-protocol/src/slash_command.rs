@@ -11,6 +11,65 @@
 
 use crate::{AvailableCommand, AvailableCommandInput, UnstructuredCommandInput};
 
+/// Slash commands owned by the ee editor/TUI surface. User command templates
+/// cannot shadow these, and providers must not reuse the names for a different
+/// meaning.
+pub const TUI_LOCAL_COMMAND_NAMES: &[&str] = &[
+    "quit",
+    "q",
+    "quit_full",
+    "qf",
+    "help",
+    "status",
+    "doctor",
+    "init",
+    "review",
+    "security-review",
+    "diff",
+    "copy",
+    "rename",
+    "new",
+    "new_thread",
+    "archive",
+    "delete",
+    "fork",
+    "branch",
+    "sessions",
+    "export",
+    "stop",
+    "steer",
+    "resume",
+    "discard",
+    "reconnect",
+    "login",
+    "logout",
+    "next",
+    "prev",
+    "clear",
+    "layout",
+    "thoughts",
+    "config",
+    "mcp",
+    "memory",
+    "approval",
+    "trust",
+    "permissions",
+    "context",
+    "mention",
+    "add-dir",
+    "tasks",
+    "ps",
+    "mode",
+    "model",
+    "agent",
+    "turn-diff",
+    "queue",
+    "details",
+    "transcript",
+    "draft",
+    "keys",
+];
+
 /// The advertised slash-command name for LLM session compaction.
 pub const COMPACT_COMMAND_NAME: &str = "compact";
 

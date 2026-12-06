@@ -28,6 +28,7 @@ agents = [
     "dep:flate2",
     "dep:ee-agent-host",
     "dep:ee-agent-harnessing",
+    "dep:ee-agent-orchestrator",
     "dep:ee-mcp",
     "dep:reqwest",
     "dep:rmcp",
@@ -55,6 +56,7 @@ crossterm.workspace = true
 dirs.workspace = true
 ee-agent-host = { workspace = true, optional = true }
 ee-agent-harnessing = { path = "../ee-agent-harnessing", optional = true }
+ee-agent-orchestrator = { workspace = true, optional = true }
 ee-agent-protocol.workspace = true
 ee-agent-remote = { workspace = true, optional = true }
 ee-mcp = { workspace = true, optional = true }
@@ -102,7 +104,6 @@ windows-sys = { workspace = true, features = ["Win32_System_Registry"] }
 criterion.workspace = true
 ee-agent-acp-server = { workspace = true, features = ["test-utils"] }
 ee-agent-host = { workspace = true, features = ["test-utils"] }
-ee-agent-orchestrator.workspace = true
 ee-mcp = { workspace = true, features = ["test-utils"] }
 ee-agent-openrouter = { path = "../ee-agent-openrouter", features = ["test-utils"] }
 ee-chat-completions = { path = "../ee-chat-completions" }

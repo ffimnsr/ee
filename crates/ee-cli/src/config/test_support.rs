@@ -70,7 +70,7 @@ pub(crate) struct TestCwdGuard {
 }
 
 #[cfg(test)]
-pub(super) struct TestEnvVarGuard {
+pub(crate) struct TestEnvVarGuard {
     key: &'static str,
     previous: Option<std::ffi::OsString>,
 }

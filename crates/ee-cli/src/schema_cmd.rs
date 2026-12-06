@@ -33,6 +33,20 @@ pub(crate) fn cmd_validate(config_path: Option<&PathBuf>) {
         }
         println!("Config {path:?} is valid.");
     }
+
+    #[cfg(feature = "agents")]
+    {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let (lines, invalid) =
+            crate::doctor::middleware_report_lines(&cwd, config::xi_core_config_dir().as_deref());
+        for line in lines {
+            println!("Middleware: {line}");
+        }
+        if invalid {
+            eprintln!("Middleware validation failed.");
+            std::process::exit(1);
+        }
+    }
 }
 
 pub(crate) fn cmd_schema_generate(output: &Path) {

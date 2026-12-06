@@ -391,28 +391,54 @@ impl App {
         self.working_dir.join(".ee.toml")
     }
 
-    fn persist_workspace_memory_switch(&mut self, enabled: bool) {
-        let path = self.workspace_memory_config_path();
+    fn persist_workspace_memory_switch(
+        &mut self,
+        enabled: bool,
+        scope: crate::config::ConfigScope,
+    ) {
+        let path = match scope {
+            crate::config::ConfigScope::Local => self.workspace_memory_config_path(),
+            crate::config::ConfigScope::Global => {
+                match crate::config::user_workspace_memory_config_path() {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.backend.status_message =
+                            Some(format!("workspace memory config update failed: {error}"));
+                        return;
+                    }
+                }
+            }
+        };
         if let Err(error) = crate::config::persist_workspace_memory_enabled(&path, enabled) {
             self.backend.status_message =
                 Some(format!("workspace memory config update failed: {error}"));
             return;
         }
-        let host_was_initialized = self.agents.host.is_some();
+        let previous = self.config.agents.workspace_memory.enabled;
         self.config.agents.workspace_memory.enabled = enabled;
+        if let Err(error) = self.apply_workspace_memory_config() {
+            self.config.agents.workspace_memory.enabled = previous;
+            let _ = crate::config::persist_workspace_memory_enabled(&path, previous);
+            self.backend.status_message = Some(error);
+            return;
+        }
+        let scope_name = match scope {
+            crate::config::ConfigScope::Local => "workspace",
+            crate::config::ConfigScope::Global => "user",
+        };
         let state = if enabled { "enabled" } else { "disabled" };
         let data = if enabled {
-            "Existing local facts become available after backend activation."
+            "Existing local facts are available now."
         } else {
             "Local database and facts were kept. Use `/memory disable --delete` while memory is active to clear this canonical workspace first."
         };
-        let activation = if host_was_initialized {
-            " Running agent host cannot reconfigure workspace memory; restart ee to apply backend state."
+        let activation = if self.agents.host.is_some() {
+            " Applied live to the running agent host."
         } else {
-            " Setting applies when agent host starts."
+            " Applies when the agent host starts."
         };
         self.push_workspace_memory_system(format!(
-            "workspace memory {state}: persisted explicit `enabled = {enabled}` in {}. {data}{activation}",
+            "workspace memory {state}: persisted explicit `enabled = {enabled}` in {scope_name} config {}. {data}{activation}",
             path.display()
         ));
     }
@@ -423,11 +449,19 @@ impl App {
         let argument = parts.next().unwrap_or_default().trim();
         match (operation, argument) {
             ("enable", "") => {
-                self.persist_workspace_memory_switch(true);
+                self.persist_workspace_memory_switch(true, crate::config::ConfigScope::Local);
+                return;
+            }
+            ("enable", "--user") => {
+                self.persist_workspace_memory_switch(true, crate::config::ConfigScope::Global);
                 return;
             }
             ("disable", "") => {
-                self.persist_workspace_memory_switch(false);
+                self.persist_workspace_memory_switch(false, crate::config::ConfigScope::Local);
+                return;
+            }
+            ("disable", "--user") => {
+                self.persist_workspace_memory_switch(false, crate::config::ConfigScope::Global);
                 return;
             }
             ("disable", "--delete") => {
@@ -439,11 +473,34 @@ impl App {
                 };
                 if !host.manager.workspace_memory_status().enabled {
                     self.backend.status_message = Some(String::from(
-                        "workspace memory backend is not active; enable it and restart ee before disabling with deletion",
+                        "workspace memory backend is not active; enable it before disabling with deletion",
                     ));
                     return;
                 }
                 self.queue_workspace_memory_disable_delete(self.workspace_memory_config_path());
+                return;
+            }
+            ("disable", "--user --delete" | "--delete --user") => {
+                self.ensure_agents_host();
+                let Some(host) = self.agents.host.as_ref() else {
+                    self.backend.status_message =
+                        Some(String::from("workspace memory host unavailable; nothing changed"));
+                    return;
+                };
+                if !host.manager.workspace_memory_status().enabled {
+                    self.backend.status_message = Some(String::from(
+                        "workspace memory backend is not active; enable it before disabling with deletion",
+                    ));
+                    return;
+                }
+                let path = match crate::config::user_workspace_memory_config_path() {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.backend.status_message = Some(error);
+                        return;
+                    }
+                };
+                self.queue_workspace_memory_disable_delete(path);
                 return;
             }
             _ => {}
@@ -456,8 +513,33 @@ impl App {
                 return;
             };
             let status = host.manager.workspace_memory_status();
+            let notes = self.project_knowledge.status();
+            let roots = self.agents_workspace_roots();
+            let config_root = crate::config::xi_core_config_dir();
+            let memories = ee_agent_orchestrator::user_memories::UserMemoryRegistry::discover(
+                &self.working_dir,
+                &roots,
+                config_root.as_deref(),
+            );
+            let mut user_memories = 0usize;
+            let mut workspace_memories = 0usize;
+            for entry in memories.iter() {
+                match entry.scope {
+                    ee_agent_orchestrator::user_memories::UserMemoryScope::User => {
+                        user_memories += 1
+                    }
+                    ee_agent_orchestrator::user_memories::UserMemoryScope::Workspace => {
+                        workspace_memories += 1;
+                    }
+                }
+            }
+            let experience = ee_agent_orchestrator::user_experience::ExperienceRegistry::discover(
+                &self.working_dir,
+                &roots,
+                config_root.as_deref(),
+            );
             self.push_workspace_memory_system(format!(
-                "workspace memory: enabled={} · availability={:?}\nactive: {} facts / {} bytes · trusted canonical roots: {} · workspace id: {}\nquotas: value={} bytes · active facts={} · active bytes={} · total facts={} · total bytes={} · recall={}\nretention: default expiry={} days · candidates={} days · stale/retracted={} days · superseded={} days\npersistence: local ee state directory, shared only by threads, sessions, agents, and ee processes using this canonical workspace identity; no repository storage or remote sync. Transcripts are never stored. Plain disable persists `enabled = false` and keeps database. `disable --delete` requires one-time confirmation, clears this workspace in backend first, then persists disable; clear failure leaves config enabled. Trust rules, autopilot, and bypass cannot skip confirmation. `forget` deletes every stored version; `retract` preserves retained history.",
+                "workspace memory: enabled={} · availability={:?}\nactive: {} facts / {} bytes · trusted canonical roots: {} · workspace id: {}\nquotas: value={} bytes · active facts={} · active bytes={} · total facts={} · total bytes={} · recall={}\nretention: default expiry={} days · candidates={} days · stale/retracted={} days · superseded={} days\nstores: session notes: {} notes / {} scopes (persistence={}); curated markdown: {} user + {} workspace; experience: {} entries\npersistence: local ee state directory, shared only by threads, sessions, agents, and ee processes using this canonical workspace identity; no repository storage or remote sync. Transcripts are never stored. Plain disable persists `enabled = false`, keeps the database, and applies live. `disable --delete` requires one-time confirmation, clears this workspace in backend first, then persists disable; clear failure leaves config enabled. Trust rules, autopilot, and bypass cannot skip confirmation. `forget` deletes every stored version; `retract` preserves retained history.",
                 status.enabled,
                 status.availability,
                 status.active_facts,
@@ -474,6 +556,12 @@ impl App {
                 self.config.agents.workspace_memory.candidate_retention_days,
                 self.config.agents.workspace_memory.stale_retention_days,
                 self.config.agents.workspace_memory.superseded_retention_days,
+                notes.notes,
+                notes.scopes,
+                if notes.persisted { "enabled" } else { "off" },
+                user_memories,
+                workspace_memories,
+                experience.len(),
             ));
             return;
         }
@@ -535,7 +623,7 @@ impl App {
             },
             _ => {
                 self.backend.status_message = Some(String::from(
-                    "usage: /memory enable|disable [--delete]|status|list|search <query>|show <key>|forget <key>|retract <key>|clear|export [--with-values]|import <path>",
+                    "usage: /memory enable|disable [--user] [--delete]|status|list|search <query>|show <key>|forget <key>|retract <key>|clear|export [--with-values]|import <path>",
                 ))
             }
         }
@@ -599,6 +687,39 @@ mod tests {
         assert!(app.agents.approvals.is_empty());
         assert!(
             app.backend.status_message.as_deref().is_some_and(|message| message.contains("kept"))
+        );
+    }
+
+    #[test]
+    fn workspace_memory_switch_applies_live_to_running_host() {
+        let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let _state_guard =
+            crate::config::TestEnvVarGuard::set("XDG_STATE_HOME", temp.path().join("state-home"));
+        let mut app = app_with_workspace_memory(&temp, true);
+        app.ensure_agents_host();
+        assert!(
+            app.agents.host.as_ref().unwrap().manager.workspace_memory_status().enabled,
+            "enabled config starts an active memory host"
+        );
+
+        app.agents_memory_command("disable");
+        assert!(
+            !app.agents.host.as_ref().unwrap().manager.workspace_memory_status().enabled,
+            "disable reaches the live host without restart"
+        );
+        assert!(
+            app.backend
+                .status_message
+                .as_deref()
+                .is_some_and(|message| message.contains("Applied live")),
+            "status must not claim a restart is required"
+        );
+
+        app.agents_memory_command("enable");
+        assert!(
+            app.agents.host.as_ref().unwrap().manager.workspace_memory_status().enabled,
+            "enable reaches the live host without restart"
         );
     }
 

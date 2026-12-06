@@ -275,6 +275,14 @@ pub(super) fn validate_workspace_memory_toml(memory: &WorkspaceMemoryToml) -> Re
     Ok(())
 }
 
+/// Resolves the user-scope config path for `/memory enable|disable --user`.
+#[cfg(any(feature = "agents", test))]
+pub(crate) fn user_workspace_memory_config_path() -> Result<PathBuf, String> {
+    super::discovery::ConfigEnvironment::from_process()
+        .xdg_user_config_path()
+        .ok_or_else(|| String::from("cannot resolve the user config path"))
+}
+
 /// Persists an explicit workspace-memory switch without reserializing unrelated
 /// config, comments, ordering, or formatting.
 #[cfg(any(feature = "agents", test))]

@@ -47,6 +47,7 @@ pub mod setup;
 pub mod slash_command;
 pub mod validate;
 pub mod version;
+pub mod workspace_instructions;
 
 // Convenience re-exports of the boundary helpers at the crate root.
 pub use approval_meta::*;
@@ -64,6 +65,11 @@ pub use session_model::{
 pub use slash_command::*;
 pub use validate::*;
 pub use version::*;
+pub use workspace_instructions::{
+    INSTRUCTION_CANDIDATES, INSTRUCTION_SOURCE_BYTES, INSTRUCTION_TOTAL_BYTES, InstructionSource,
+    ROOT_INSTRUCTION_CANDIDATES, canonical_or_owned, discover_instruction_sources,
+    load_instruction_source,
+};
 
 // The MCP-over-ACP facade (Phase 6b) lives in its own module: its runtime
 // [`McpServer`](mcp_over_acp::McpServer) re-export shares the `McpServer`

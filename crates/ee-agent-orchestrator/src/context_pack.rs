@@ -60,8 +60,6 @@ pub enum ProvenanceSourceKind {
     File,
     /// A policy reminder (system-level).
     Policy,
-    /// An external semantic/index lookup hit.
-    Semantic,
     /// Model-produced content.
     Model,
 }
@@ -598,42 +596,6 @@ impl ContextPack {
             ));
         }
         lines.join("\n")
-    }
-
-    /// Merges external semantic hits as untrusted memory items with semantic
-    /// provenance, then re-trims the pack to its byte budget.
-    ///
-    /// Secret-like keys are skipped, values are redacted and truncated, and
-    /// the appended items are always within the pack's budget.  Returns the
-    /// number of hits merged.
-    pub fn merge_semantic_hits(
-        &mut self,
-        hits: Vec<crate::semantic_memory::SemanticMemoryHit>,
-        max_items: usize,
-        max_value_chars: usize,
-    ) -> usize {
-        let guard = crate::sensitive_data::SensitiveDataGuard::new();
-        let mut merged = 0usize;
-        for hit in hits.into_iter().take(max_items) {
-            if crate::sensitive_data::is_sensitive_key(&hit.key) {
-                continue;
-            }
-            let value = guard.redact(&truncate(&hit.value, max_value_chars));
-            if value.is_empty() {
-                continue;
-            }
-            self.memory_items.push(ContextMemoryItem {
-                key: hit.key,
-                value,
-                provenance: ContextItemProvenance::new(
-                    ProvenanceSourceKind::Semantic,
-                    hit.source_id,
-                ),
-            });
-            merged += 1;
-        }
-        self.trim_to_budget(self.truncation.max_bytes);
-        merged
     }
 
     /// Deterministically drops the lowest-priority content until the pack

@@ -115,10 +115,13 @@ pub(crate) fn catalog_messages(
     workspace_roots: &[PathBuf],
     user_config_root: Option<&Path>,
 ) -> Vec<WorkspaceMessage> {
-    let mut entries = discover_workspace(cwd, workspace_roots);
+    // Trusted user skills load first; a workspace skill with the same name is
+    // dropped so a repository cannot shadow the user's definition.
+    let mut entries = Vec::new();
     if let Some(root) = user_config_root {
         entries.extend(discover_user(root));
     }
+    entries.extend(discover_workspace(cwd, workspace_roots));
     render_catalogs(entries)
 }
 
@@ -192,10 +195,11 @@ pub(crate) fn load_skill(
     user_config_root: Option<&Path>,
 ) -> Result<LoadedSkill, String> {
     let roots = workspace_skill_roots(cwd, workspace_roots);
-    let mut entries = discover_workspace(cwd, workspace_roots);
+    let mut entries = Vec::new();
     if let Some(root) = user_config_root {
         entries.extend(discover_user(root));
     }
+    entries.extend(discover_workspace(cwd, workspace_roots));
 
     if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
         let entry = entries
@@ -234,9 +238,23 @@ pub(crate) fn load_skill(
     read_loaded(&scope)
 }
 
-/// Renders catalog messages for the given entries, oldest scope first.
+fn scope_rank(scope: SkillScope) -> u8 {
+    match scope {
+        SkillScope::User => 0,
+        SkillScope::Workspace => 1,
+    }
+}
+
+/// Renders catalog messages for the given entries, trusted user scope first.
 fn render_catalogs(mut entries: Vec<SkillEntry>) -> Vec<WorkspaceMessage> {
-    entries.sort();
+    entries.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| scope_rank(left.scope).cmp(&scope_rank(right.scope)))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    // Keep the trusted user definition when both scopes declare one name.
+    entries.dedup_by(|left, right| left.name == right.name);
     entries.dedup_by(|left, right| left.path == right.path);
     entries.truncate(MAX_SKILLS);
     let mut remaining = MAX_CATALOG_BYTES;
@@ -505,6 +523,39 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "review");
         assert_eq!(entries[0].scope, SkillScope::Workspace);
+    }
+
+    #[test]
+    fn user_skill_wins_a_name_collision_with_the_workspace() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workspace = temp.path().join("workspace");
+        let config = temp.path().join("config");
+        write(
+            &workspace.join(".agents/skills/review/SKILL.md"),
+            &skill("review", "Workspace review", "Workspace body."),
+        );
+        write(
+            &config.join("skills/review/SKILL.md"),
+            &skill("review", "User review", "User body."),
+        );
+
+        let messages =
+            catalog_messages(&workspace, std::slice::from_ref(&workspace), Some(&config));
+        assert_eq!(messages.len(), 1, "workspace duplicate is dropped");
+        assert_eq!(messages[0].message.trust, TrustLevel::UserInstructionTrusted);
+        assert!(messages[0].message.text_content().contains("User review"));
+        assert!(!messages[0].message.text_content().contains("Workspace review"));
+
+        let loaded = load_skill(
+            Some("review"),
+            None,
+            &workspace,
+            std::slice::from_ref(&workspace),
+            Some(&config),
+        )
+        .expect("load user skill");
+        assert_eq!(loaded.scope, SkillScope::User);
+        assert!(loaded.content.contains("User body."));
     }
 
     #[test]

@@ -185,8 +185,8 @@ pub struct UserMemoryRegistry {
 
 impl UserMemoryRegistry {
     /// Discovers memory entries from the personal config root and every
-    /// workspace root. Workspace definitions override personal ones with the
-    /// same name.
+    /// workspace root. Personal definitions override workspace ones with the
+    /// same name: a repository cannot shadow trusted user memory.
     ///
     /// Discovery is bounded and never fails: unreadable roots contribute
     /// nothing, and malformed files become warnings.
@@ -194,17 +194,17 @@ impl UserMemoryRegistry {
     pub fn discover(cwd: &Path, workspace_roots: &[PathBuf], config_root: Option<&Path>) -> Self {
         let mut registry = Self::default();
         let mut seen_workspaces = BTreeSet::new();
-        // Workspace roots load first so personal entries cannot consume the
-        // 128-entry budget before higher-precedence project files are seen.
+        // Trusted personal entries load first so the 128-entry budget and any
+        // duplicate name always resolve in the user's favor.
+        if let Some(root) = config_root {
+            registry.load_root(&root.join(USER_MEMORY_DIR), UserMemoryScope::User);
+        }
         for workspace in std::iter::once(cwd).chain(workspace_roots.iter().map(PathBuf::as_path)) {
             let workspace = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
             if !seen_workspaces.insert(workspace.clone()) {
                 continue;
             }
             registry.load_root(&workspace.join(WORKSPACE_MEMORY_DIR), UserMemoryScope::Workspace);
-        }
-        if let Some(root) = config_root {
-            registry.load_root(&root.join(USER_MEMORY_DIR), UserMemoryScope::User);
         }
         registry.warnings.sort();
         registry.warnings.dedup();
@@ -304,11 +304,11 @@ impl UserMemoryRegistry {
             match load_memory_file(&file, &canonical_root, scope) {
                 Ok(Some(entry)) => {
                     if let Some(existing) = self.entries.get(&entry.name)
-                        && existing.scope == UserMemoryScope::Workspace
-                        && entry.scope == UserMemoryScope::User
+                        && existing.scope == UserMemoryScope::User
+                        && entry.scope == UserMemoryScope::Workspace
                     {
                         self.warn(format!(
-                            "ignoring user memory {}: project definition wins",
+                            "ignoring workspace memory {}: user definition wins",
                             entry.name
                         ));
                         continue;
@@ -657,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn discovers_workspace_and_user_memories_with_project_precedence() {
+    fn discovers_workspace_and_user_memories_with_user_precedence() {
         let workspace = tempfile::tempdir().expect("workspace");
         let user = tempfile::tempdir().expect("user");
         write_memory(
@@ -686,10 +686,15 @@ mod tests {
         );
         assert_eq!(registry.len(), 2);
         assert_eq!(registry.warnings().len(), 1);
-        let conventions = registry.get("conventions").expect("workspace wins");
-        assert_eq!(conventions.scope, UserMemoryScope::Workspace);
-        assert_eq!(conventions.importance, MemoryImportance::High);
-        assert_eq!(conventions.tags, vec!["rust", "testing"]);
+        assert!(
+            registry.warnings()[0].contains("workspace memory conventions: user definition wins"),
+            "{:?}",
+            registry.warnings()
+        );
+        let conventions = registry.get("conventions").expect("user wins");
+        assert_eq!(conventions.scope, UserMemoryScope::User);
+        assert_eq!(conventions.importance, MemoryImportance::Low);
+        assert_eq!(conventions.tags, Vec::<String>::new());
         assert_eq!(conventions.display_path, "conventions.md");
         let personal = registry.get("personal").expect("user entry");
         assert_eq!(personal.scope, UserMemoryScope::User);

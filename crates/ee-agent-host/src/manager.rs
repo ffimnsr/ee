@@ -207,6 +207,15 @@ impl AgentManager {
         self.workspace_memory.status()
     }
 
+    /// Applies a live workspace-memory enable/disable without restarting the
+    /// host or closing sessions. A failed enable keeps the previous state.
+    pub fn set_workspace_memory_config(
+        &self,
+        config: &WorkspaceMemoryHostConfig,
+    ) -> Result<(), WorkspaceMemoryHostError> {
+        self.workspace_memory.reconfigure(config)
+    }
+
     /// Returns the resolved launch config for one configured agent.
     ///
     /// Used by runtime surfaces that need to re-invoke the agent binary with
@@ -328,6 +337,14 @@ impl AgentManager {
         approval: WorkspaceMemoryMutationApproval,
     ) -> Result<WorkspaceMemoryBulkMutationResult, WorkspaceMemoryHostError> {
         self.workspace_memory.clear_primary_approved(approval)
+    }
+
+    /// Applies configured retention to expired and historical records.
+    pub fn workspace_memory_prune_approved(
+        &self,
+        approval: WorkspaceMemoryMutationApproval,
+    ) -> Result<WorkspaceMemoryBulkMutationResult, WorkspaceMemoryHostError> {
+        self.workspace_memory.prune_primary_approved(approval)
     }
 
     /// Exports configured primary workspace after explicit frontend confirmation.

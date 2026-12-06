@@ -33,6 +33,8 @@ mod agent_bootstrap;
 #[allow(dead_code)]
 mod agent_launch;
 #[cfg(feature = "agents")]
+mod agent_memory_cmd;
+#[cfg(feature = "agents")]
 mod agent_registry;
 #[cfg(feature = "agents")]
 mod agent_session_store;

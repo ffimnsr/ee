@@ -122,35 +122,122 @@ impl MiddlewareSpec {
     }
 }
 
+/// One inspected middleware file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MiddlewareFileReport {
+    pub path: PathBuf,
+    pub scope: MiddlewareScope,
+    /// Valid non-empty hook set, or `None` for an empty file.
+    pub spec: Option<MiddlewareSpec>,
+    /// Parse or validation failure; the file is ignored.
+    pub error: Option<String>,
+}
+
+/// Origin of one middleware file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MiddlewareScope {
+    User,
+    Workspace,
+}
+
+impl MiddlewareScope {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Workspace => "workspace",
+        }
+    }
+}
+
+/// Inspected middleware files plus the merged effective hook set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MiddlewareDiagnostics {
+    pub files: Vec<MiddlewareFileReport>,
+    pub effective: Option<MiddlewareSpec>,
+}
+
+/// Inspects every user and workspace middleware file and merges the valid
+/// rules. Trusted user rules win conflicts; workspace rules may add hints and
+/// enable reminders without removing user policy.
+#[must_use]
+pub fn diagnose(
+    cwd: &Path,
+    workspace_roots: &[PathBuf],
+    user_config_root: Option<&Path>,
+) -> MiddlewareDiagnostics {
+    let mut files = Vec::new();
+    if let Some(root) = user_config_root.and_then(canonical_dir) {
+        let path = root.join(USER_MIDDLEWARE_FILE);
+        if path.is_file() {
+            files.push(report(path, &root, MiddlewareScope::User));
+        }
+    }
+    for root in crate::prompt::skills::workspace_skill_roots(cwd, workspace_roots) {
+        let path = root.join(WORKSPACE_MIDDLEWARE_FILE);
+        if path.is_file() {
+            files.push(report(path, &root, MiddlewareScope::Workspace));
+        }
+    }
+    let user = files
+        .iter()
+        .find(|file| file.scope == MiddlewareScope::User)
+        .and_then(|file| file.spec.clone());
+    let workspace = files
+        .iter()
+        .find(|file| file.scope == MiddlewareScope::Workspace)
+        .and_then(|file| file.spec.clone());
+    let effective = match (user, workspace) {
+        (Some(user), Some(workspace)) => Some(merge_user_and_workspace(user, workspace)),
+        (user, workspace) => user.or(workspace),
+    };
+    MiddlewareDiagnostics { files, effective }
+}
+
+fn report(path: PathBuf, root: &Path, scope: MiddlewareScope) -> MiddlewareFileReport {
+    match load(&path, root) {
+        Ok(spec) => MiddlewareFileReport { path, scope, spec, error: None },
+        Err(error) => MiddlewareFileReport { path, scope, spec: None, error: Some(error) },
+    }
+}
+
+fn merge_user_and_workspace(user: MiddlewareSpec, workspace: MiddlewareSpec) -> MiddlewareSpec {
+    let mut hints = user.hint_on_error_signature;
+    for hint in workspace.hint_on_error_signature {
+        if hints.len() >= MAX_ERROR_HINTS {
+            break;
+        }
+        if hints.iter().any(|existing| existing.pattern.eq_ignore_ascii_case(&hint.pattern)) {
+            continue;
+        }
+        hints.push(hint);
+    }
+    MiddlewareSpec {
+        warn_no_artifact_after_calls: user
+            .warn_no_artifact_after_calls
+            .or(workspace.warn_no_artifact_after_calls),
+        hint_on_error_signature: hints,
+        verify_after_write: user.verify_after_write || workspace.verify_after_write,
+    }
+}
+
 /// Discovers the effective middleware hook set.
 ///
-/// Workspace roots are tried in canonical order and win over the user file. An
-/// absent file emits nothing; an invalid file is ignored loudly and discovery
-/// continues with the next candidate.
+/// Trusted user rules merge with the first workspace file; invalid files are
+/// ignored loudly and never block the other scope.
 #[must_use]
 pub fn discover(
     cwd: &Path,
     workspace_roots: &[PathBuf],
     user_config_root: Option<&Path>,
 ) -> Option<MiddlewareSpec> {
-    for root in crate::prompt::skills::workspace_skill_roots(cwd, workspace_roots) {
-        let path = root.join(WORKSPACE_MIDDLEWARE_FILE);
-        match load(&path, &root) {
-            Ok(Some(spec)) => return Some(spec),
-            Ok(None) => {}
-            Err(error) => warn_ignore(&path, &error),
+    let diagnostics = diagnose(cwd, workspace_roots, user_config_root);
+    for file in &diagnostics.files {
+        if let Some(error) = &file.error {
+            warn_ignore(&file.path, error);
         }
     }
-    let root = canonical_dir(user_config_root?)?;
-    let path = root.join(USER_MIDDLEWARE_FILE);
-    match load(&path, &root) {
-        Ok(Some(spec)) => Some(spec),
-        Ok(None) => None,
-        Err(error) => {
-            warn_ignore(&path, &error);
-            None
-        }
-    }
+    diagnostics.effective
 }
 
 fn canonical_dir(path: &Path) -> Option<PathBuf> {
@@ -310,17 +397,28 @@ mod tests {
     }
 
     #[test]
-    fn workspace_file_wins_over_user_file() {
+    fn user_rules_merge_with_workspace_additions() {
         let workspace = tempfile::tempdir().expect("workspace");
         let user = tempfile::tempdir().expect("user");
         write(
             &workspace.path().join(WORKSPACE_MIDDLEWARE_FILE),
-            "warn_no_artifact_after_calls = 2\n",
+            "warn_no_artifact_after_calls = 2\nverify_after_write = true\n\n[[hint_on_error_signature]]\npattern = \"E0308\"\nhint = \"workspace hint\"\nmax_uses = 1\n\n[[hint_on_error_signature]]\npattern = \"E0433\"\nhint = \"new hint\"\nmax_uses = 1\n",
         );
-        write(&user.path().join(USER_MIDDLEWARE_FILE), "warn_no_artifact_after_calls = 9\n");
+        write(
+            &user.path().join(USER_MIDDLEWARE_FILE),
+            "warn_no_artifact_after_calls = 9\n\n[[hint_on_error_signature]]\npattern = \"e0308\"\nhint = \"user hint\"\nmax_uses = 2\n",
+        );
 
         let found = discover(workspace.path(), &[], Some(user.path())).expect("spec");
-        assert_eq!(found.warn_no_artifact_after_calls, Some(2));
+        assert_eq!(found.warn_no_artifact_after_calls, Some(9), "trusted user scalar wins");
+        assert!(found.verify_after_write, "workspace may add a reminder");
+        assert_eq!(found.hint_on_error_signature.len(), 2);
+        assert_eq!(found.hint_on_error_signature[0].hint, "user hint");
+        assert_eq!(found.hint_on_error_signature[1].hint, "new hint");
+
+        let diagnostics = diagnose(workspace.path(), &[], Some(user.path()));
+        assert_eq!(diagnostics.files.len(), 2);
+        assert!(diagnostics.files.iter().all(|file| file.error.is_none()));
     }
 
     #[test]

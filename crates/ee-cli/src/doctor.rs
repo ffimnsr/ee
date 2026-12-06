@@ -71,6 +71,20 @@ pub(crate) fn doctor_report(config_path: Option<&PathBuf>) -> String {
     }
 
     writeln!(&mut report).unwrap();
+    writeln!(&mut report, "  middleware").unwrap();
+    #[cfg(feature = "agents")]
+    {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let (lines, _) =
+            middleware_report_lines(&cwd, crate::config::xi_core_config_dir().as_deref());
+        for line in lines {
+            writeln!(&mut report, "  {line}").unwrap();
+        }
+    }
+    #[cfg(not(feature = "agents"))]
+    writeln!(&mut report, "  unavailable in this build").unwrap();
+
+    writeln!(&mut report).unwrap();
     writeln!(&mut report, "  log files").unwrap();
     for candidate in logs::discover_log_paths() {
         let status = if candidate.path.is_file() { "found" } else { "not found" };
@@ -93,6 +107,60 @@ pub(crate) fn terminal_sandbox_report() -> String {
             .push_str("    setuid bwrap is rejected; install the non-setuid bubblewrap package\n");
     }
     report
+}
+
+/// One line per middleware file plus the merged effective hook summary.
+/// The boolean is true when any file failed to parse or validate.
+#[cfg(feature = "agents")]
+pub(crate) fn middleware_report_lines(
+    cwd: &std::path::Path,
+    config_root: Option<&std::path::Path>,
+) -> (Vec<String>, bool) {
+    let diagnostics = ee_agent_orchestrator::middleware::diagnose(
+        cwd,
+        std::slice::from_ref(&cwd.to_path_buf()),
+        config_root,
+    );
+    let mut lines = Vec::new();
+    let mut invalid = false;
+    if diagnostics.files.is_empty() {
+        lines.push(String::from("none configured"));
+    }
+    for file in &diagnostics.files {
+        if let Some(error) = &file.error {
+            invalid = true;
+            lines.push(format!(
+                "{} [{}] [invalid] {error}",
+                file.path.display(),
+                file.scope.label()
+            ));
+        } else {
+            lines.push(format!(
+                "{} [{}] {}",
+                file.path.display(),
+                file.scope.label(),
+                middleware_summary(file.spec.as_ref())
+            ));
+        }
+    }
+    lines.push(format!("effective: {}", middleware_summary(diagnostics.effective.as_ref())));
+    (lines, invalid)
+}
+
+#[cfg(feature = "agents")]
+fn middleware_summary(spec: Option<&ee_agent_orchestrator::middleware::MiddlewareSpec>) -> String {
+    let Some(spec) = spec else { return String::from("none") };
+    let mut parts = Vec::new();
+    if let Some(threshold) = spec.warn_no_artifact_after_calls {
+        parts.push(format!("no_artifact_after={threshold}"));
+    }
+    if !spec.hint_on_error_signature.is_empty() {
+        parts.push(format!("hints={}", spec.hint_on_error_signature.len()));
+    }
+    if spec.verify_after_write {
+        parts.push(String::from("verify_after_write"));
+    }
+    if parts.is_empty() { String::from("empty") } else { parts.join(" ") }
 }
 
 /// Deprecation notes for the out-of-band provider files that pre-date typed
@@ -218,6 +286,32 @@ mod tests {
         assert!(!lines[0].contains("token=secret"), "{}", lines[0]);
         assert!(lines[0].contains("timeouts=set"), "{}", lines[0]);
         assert!(lines[0].contains("retry=set"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn middleware_report_merges_user_and_workspace_rules_and_flags_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let config = temp.path().join("config");
+        std::fs::create_dir_all(workspace.join(".agents")).unwrap();
+        std::fs::write(workspace.join(".agents/middleware.toml"), "verify_after_write = true\n")
+            .unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("middleware.toml"), "warn_no_artifact_after_calls = 5\n")
+            .unwrap();
+
+        let (lines, invalid) = middleware_report_lines(&workspace, Some(&config));
+        assert!(!invalid);
+        assert!(lines.iter().any(|line| line.contains("[user]")), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("[workspace]")), "{lines:?}");
+        let effective = lines.iter().find(|line| line.starts_with("effective:")).unwrap();
+        assert!(effective.contains("no_artifact_after=5"), "{effective}");
+        assert!(effective.contains("verify_after_write"), "{effective}");
+
+        std::fs::write(workspace.join(".agents/middleware.toml"), "unknown = true\n").unwrap();
+        let (lines, invalid) = middleware_report_lines(&workspace, Some(&config));
+        assert!(invalid, "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("[invalid]")), "{lines:?}");
     }
 
     #[test]

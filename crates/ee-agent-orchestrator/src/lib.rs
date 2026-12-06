@@ -136,8 +136,7 @@
 //! - [`memory_compaction`] — [`compact_memory`]: duplicate-fact merging and
 //!   low-value observation decay under pressure; decisions, constraints, and
 //!   validation results are always preserved.
-//! - [`semantic_memory`] — the optional [`SemanticMemory`] adapter trait for
-//!   external index lookups, merging hits into context packs with provenance.
+
 //! - [`model_router`] — deterministic task-kind/role → adapter routing with
 //!   cheap/strong tiers and evented decisions.
 //! - [`model_registry`] — named model adapters for subagent selection: the
@@ -255,7 +254,6 @@ pub mod rubber_duck_config;
 pub mod rubber_duck_evaluation;
 pub mod rubber_duck_trigger;
 pub mod runtime;
-pub mod semantic_memory;
 pub mod sensitive_data;
 pub mod session_context;
 pub mod session_log;
@@ -525,16 +523,6 @@ pub use rubber_duck_evaluation::{
     rubber_duck_rollout_eligibility, run_required_rubber_duck_suite, run_rubber_duck_fixture,
     summarize_rubber_duck_runs,
 };
-pub use semantic_memory::{
-    DEFAULT_WORKSPACE_SEMANTIC_HIT_CAP, MAX_WORKSPACE_SEMANTIC_SIMILARITY,
-    WORKSPACE_SEMANTIC_PROJECTION_SCHEMA_VERSION, WorkspaceDigestId, WorkspaceRootSetId,
-    WorkspaceSemanticFactProjection, WorkspaceSemanticMemory, WorkspaceSemanticMemoryAdapter,
-    WorkspaceSemanticMemoryConfig, WorkspaceSemanticMemoryFilters, WorkspaceSemanticMemoryHit,
-    WorkspaceSemanticMemoryQuery, WorkspaceSemanticMemorySearchResult,
-    WorkspaceSemanticRebuildReason, WorkspaceSemanticRebuildRequest,
-    WorkspaceSemanticSidecarIdentity, WorkspaceSemanticSidecarMetadata,
-    WorkspaceSemanticSidecarStaleness,
-};
 pub use session_context::SessionContext;
 pub use subagent_handoff::{
     GENERIC_HANDOFF_INSTRUCTIONS, HandoffOutputFormat, MAX_HANDOFF_EVIDENCE_ITEMS,
@@ -569,10 +557,6 @@ pub use rubber_duck_trigger::{
 pub use runtime::{
     AutomaticRubberDuckTurn, ManualRubberDuckTurn, OrchestratorRuntime, StrategicRecoveryContext,
     StrategicRecoveryTurn, StrategicTurnOutcome,
-};
-pub use semantic_memory::{
-    DEFAULT_MAX_SEMANTIC_HITS, DEFAULT_SEMANTIC_LIMIT, SEMANTIC_VALUE_MAX_CHARS, SemanticMemory,
-    SemanticMemoryAdapter, SemanticMemoryConfig, SemanticMemoryHit,
 };
 pub use sensitive_data::{SensitiveDataGuard, is_secret_like, redact_values};
 pub use session_log::{

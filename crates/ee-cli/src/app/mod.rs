@@ -31,7 +31,7 @@ mod agent_export;
 #[cfg(feature = "agents")]
 mod agent_filesystem;
 #[cfg(feature = "agents")]
-mod agent_knowledge;
+pub(crate) mod agent_knowledge;
 #[cfg(feature = "agents")]
 pub(crate) mod agent_pane;
 #[cfg(feature = "agents")]

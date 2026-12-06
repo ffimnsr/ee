@@ -1,15 +1,13 @@
 //! Host-owned durable workspace-memory facade.
 
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, RwLock};
 
 use chrono::Utc;
 use ee_agent_memory::{
     ExportedFact, FactAuthority, FactFreshness, FactKind, FactProvenance, FactQuery, FactState,
-    MemoryConfig, MemoryError, MemoryQuotas, MutationApproval, NewWorkspaceFact, RecallResult,
-    SelectionReason, WorkspaceExport, WorkspaceFact as MemoryFact, WorkspaceIdentity,
-    WorkspaceMemory, WorkspaceRootSet,
+    MemoryConfig, MemoryError, MutationApproval, NewWorkspaceFact, RecallResult, SelectionReason,
+    WorkspaceExport, WorkspaceFact as MemoryFact, WorkspaceIdentity, WorkspaceMemory,
+    WorkspaceRootSet,
 };
 use ee_mcp::{
     ProxyToolError, WorkspaceFact, WorkspaceFactMutationResult, WorkspaceFactProvenance,
@@ -34,252 +32,54 @@ pub const DEFAULT_WORKSPACE_MEMORY_STALE_RETENTION_DAYS: u64 =
 pub const DEFAULT_WORKSPACE_MEMORY_SUPERSEDED_RETENTION_DAYS: u64 =
     ee_agent_memory::DEFAULT_SUPERSEDED_RETENTION_DAYS;
 
-/// Host-owned durable-store quotas. No storage implementation types cross frontend boundary.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceMemoryQuotas {
-    pub max_value_bytes: usize,
-    pub max_active_facts: usize,
-    pub max_active_bytes: usize,
-    pub max_total_facts: usize,
-    pub max_total_bytes: usize,
-    pub max_recall_results: usize,
-}
+#[path = "workspace_memory_types.rs"]
+mod types;
 
-impl Default for WorkspaceMemoryQuotas {
-    fn default() -> Self {
-        let quotas = MemoryQuotas::default();
-        Self {
-            max_value_bytes: quotas.max_value_bytes,
-            max_active_facts: quotas.max_active_facts,
-            max_active_bytes: quotas.max_active_bytes,
-            max_total_facts: quotas.max_total_facts,
-            max_total_bytes: quotas.max_total_bytes,
-            max_recall_results: quotas.max_recall_results,
-        }
-    }
-}
+pub use types::*;
 
-impl From<&WorkspaceMemoryQuotas> for MemoryQuotas {
-    fn from(value: &WorkspaceMemoryQuotas) -> Self {
-        Self {
-            max_value_bytes: value.max_value_bytes,
-            max_active_facts: value.max_active_facts,
-            max_active_bytes: value.max_active_bytes,
-            max_total_facts: value.max_total_facts,
-            max_total_bytes: value.max_total_bytes,
-            max_recall_results: value.max_recall_results,
-        }
-    }
-}
+#[path = "workspace_memory_state.rs"]
+mod state;
 
-/// Explicit proof that frontend confirmation completed before a management mutation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkspaceMemoryMutationApproval {
-    Approved,
-}
-
-/// Sanitized host availability state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceMemoryAvailability {
-    Disabled,
-    Unavailable,
-    Available,
-}
-
-/// Frontend-safe workspace-memory status. Database path and raw errors are omitted.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceMemoryHostStatus {
-    pub enabled: bool,
-    pub availability: WorkspaceMemoryAvailability,
-    pub trusted_root_count: usize,
-    pub primary_workspace_id: Option<String>,
-    pub active_facts: usize,
-    pub active_bytes: usize,
-    pub quotas: WorkspaceMemoryQuotas,
-    pub schema_version: u32,
-}
-
-/// Stable sanitized management error code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceMemoryHostErrorCode {
-    Disabled,
-    Unavailable,
-    InvalidFact,
-    SensitiveMaterial,
-    Conflict,
-    NotFound,
-    InvalidTransition,
-    QuotaExceeded,
-    InvalidExport,
-}
-
-/// Frontend-safe management failure. Never contains paths, values, or raw database errors.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceMemoryHostError {
-    pub code: WorkspaceMemoryHostErrorCode,
-    pub message: String,
-}
-
-impl std::fmt::Display for WorkspaceMemoryHostError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.message)
-    }
-}
-
-impl std::error::Error for WorkspaceMemoryHostError {}
-
-/// Frontend-safe exported provenance.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceMemoryExportProvenance {
-    pub source_kind: String,
-    pub source_id: String,
-    pub revision: Option<String>,
-    pub fingerprint: Option<String>,
-    pub verified_at: Option<String>,
-}
-
-/// One bounded exported fact. Value is absent for redacted exports.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceMemoryExportedFact {
-    pub namespace: String,
-    pub key: String,
-    pub value: Option<String>,
-    pub kind: String,
-    pub authority: String,
-    pub freshness: String,
-    pub provenance: WorkspaceMemoryExportProvenance,
-    pub expires_at: Option<String>,
-    pub content_hash: String,
-}
-
-/// Versioned frontend-safe workspace-memory export.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceMemoryExportDto {
-    pub schema_version: u32,
-    pub workspace_id: String,
-    pub redacted: bool,
-    pub facts: Vec<WorkspaceMemoryExportedFact>,
-}
-
-/// Result for clear/import operations without an exact key.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceMemoryBulkMutationResult {
-    pub operation: String,
-    pub affected: u64,
-}
-
-/// Resolved workspace-memory settings supplied by frontend configuration.
-#[derive(Debug, Clone)]
-pub struct WorkspaceMemoryHostConfig {
-    /// Explicit opt-in. Disabled by default.
-    pub enabled: bool,
-    /// Explicit trusted workspace roots. Roots must already exist.
-    pub trusted_roots: Vec<PathBuf>,
-    /// Optional storage override intended for tests and embedding hosts.
-    pub database_path: Option<PathBuf>,
-    /// Durable-store quotas.
-    pub quotas: WorkspaceMemoryQuotas,
-    /// Bounded SQLite busy timeout.
-    pub busy_timeout: Duration,
-    /// Deterministic expiry and historical-record retention policy.
-    pub retention: ee_agent_memory::MemoryRetention,
-}
-
-impl Default for WorkspaceMemoryHostConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            trusted_roots: Vec::new(),
-            database_path: None,
-            quotas: WorkspaceMemoryQuotas::default(),
-            busy_timeout: MemoryConfig::default().busy_timeout,
-            retention: ee_agent_memory::MemoryRetention::default(),
-        }
-    }
-}
+use state::WorkspaceMemoryHostState;
 
 /// Shared manager-owned facade. Never exposes storage paths or raw storage errors.
+///
+/// Interior mutability lets the editor apply `/memory enable|disable` to live
+/// agent connections without rebuilding the host or its sessions.
 #[derive(Debug)]
 pub(crate) struct WorkspaceMemoryHost {
-    service: Option<Arc<WorkspaceMemory>>,
-    roots: Option<Arc<WorkspaceRootSet>>,
-    primary: Option<WorkspaceIdentity>,
-    availability: WorkspaceMemoryAvailability,
-    trusted_root_count: usize,
-    quotas: WorkspaceMemoryQuotas,
+    state: RwLock<WorkspaceMemoryHostState>,
 }
 
 impl WorkspaceMemoryHost {
     pub(crate) fn new(config: &WorkspaceMemoryHostConfig) -> Arc<Self> {
-        if !config.enabled {
-            return Arc::new(Self {
-                service: None,
-                roots: None,
-                primary: None,
-                availability: WorkspaceMemoryAvailability::Disabled,
-                trusted_root_count: config.trusted_roots.len(),
-                quotas: config.quotas.clone(),
-            });
-        }
-
-        let roots = match WorkspaceRootSet::new(&config.trusted_roots) {
-            Ok(roots) if !roots.is_empty() => Arc::new(roots),
-            _ => return Arc::new(Self::unavailable(config)),
-        };
-        // WorkspaceRootSet is sorted and deduplicated by canonical identity.
-        let primary = roots.roots().first().cloned();
-        let memory_config = MemoryConfig {
-            enabled: true,
-            quotas: (&config.quotas).into(),
-            busy_timeout: config.busy_timeout,
-            retention: config.retention.clone(),
-        };
-        let service = match &config.database_path {
-            Some(path) => WorkspaceMemory::at_path(path, memory_config),
-            None => WorkspaceMemory::new(memory_config),
-        };
-        match (service, primary) {
-            (Ok(service), Some(primary)) => {
-                let now = Utc::now();
-                if roots.roots().iter().any(|root| {
-                    service.prune_retained(root, now, MutationApproval::Approved).is_err()
-                }) {
-                    return Arc::new(Self::unavailable(config));
-                }
-                Arc::new(Self {
-                    service: Some(Arc::new(service)),
-                    roots: Some(roots),
-                    primary: Some(primary),
-                    availability: WorkspaceMemoryAvailability::Available,
-                    trusted_root_count: config.trusted_roots.len(),
-                    quotas: config.quotas.clone(),
-                })
-            }
-            _ => Arc::new(Self::unavailable(config)),
-        }
+        Arc::new(Self { state: RwLock::new(WorkspaceMemoryHostState::build(config)) })
     }
 
     pub(crate) fn disabled() -> Arc<Self> {
         Self::new(&WorkspaceMemoryHostConfig::default())
     }
 
-    fn unavailable(config: &WorkspaceMemoryHostConfig) -> Self {
-        Self {
-            service: None,
-            roots: None,
-            primary: None,
-            availability: WorkspaceMemoryAvailability::Unavailable,
-            trusted_root_count: config.trusted_roots.len(),
-            quotas: config.quotas.clone(),
+    /// Replaces the live workspace-memory configuration on every connection
+    /// that shares this host. A failed enable keeps the previous state.
+    pub(crate) fn reconfigure(
+        &self,
+        config: &WorkspaceMemoryHostConfig,
+    ) -> Result<(), WorkspaceMemoryHostError> {
+        let next = WorkspaceMemoryHostState::build(config);
+        if next.availability == WorkspaceMemoryAvailability::Unavailable {
+            return Err(host_error(WorkspaceMemoryHostErrorCode::Unavailable));
         }
+        *self.state.write().expect("workspace memory state poisoned") = next;
+        Ok(())
     }
 
     fn resolved(
         &self,
-    ) -> Result<(&WorkspaceMemory, &WorkspaceRootSet, &WorkspaceIdentity), ProxyToolError> {
-        match self.availability {
+    ) -> Result<(Arc<WorkspaceMemory>, Arc<WorkspaceRootSet>, WorkspaceIdentity), ProxyToolError>
+    {
+        let state = self.state.read().expect("workspace memory state poisoned");
+        match state.availability {
             WorkspaceMemoryAvailability::Disabled => {
                 Err(unavailable("workspace memory is disabled"))
             }
@@ -287,26 +87,33 @@ impl WorkspaceMemoryHost {
                 Err(unavailable("workspace memory is unavailable"))
             }
             WorkspaceMemoryAvailability::Available => {
-                match (&self.service, &self.roots, &self.primary) {
-                    (Some(service), Some(roots), Some(primary)) => Ok((service, roots, primary)),
+                match (&state.service, &state.roots, &state.primary) {
+                    (Some(service), Some(roots), Some(primary)) => {
+                        Ok((service.clone(), roots.clone(), primary.clone()))
+                    }
                     _ => Err(unavailable("workspace memory is unavailable")),
                 }
             }
         }
     }
 
+    fn quotas(&self) -> WorkspaceMemoryQuotas {
+        self.state.read().expect("workspace memory state poisoned").quotas.clone()
+    }
+
     pub(crate) fn status(&self) -> WorkspaceMemoryHostStatus {
+        let state = self.state.read().expect("workspace memory state poisoned");
         let mut status = WorkspaceMemoryHostStatus {
-            enabled: self.availability != WorkspaceMemoryAvailability::Disabled,
-            availability: self.availability,
-            trusted_root_count: self.trusted_root_count,
-            primary_workspace_id: self.primary.as_ref().map(|root| root.digest().to_string()),
+            enabled: state.availability != WorkspaceMemoryAvailability::Disabled,
+            availability: state.availability,
+            trusted_root_count: state.trusted_root_count,
+            primary_workspace_id: state.primary.as_ref().map(|root| root.digest().to_string()),
             active_facts: 0,
             active_bytes: 0,
-            quotas: self.quotas.clone(),
+            quotas: state.quotas.clone(),
             schema_version: ee_agent_memory::SCHEMA_VERSION,
         };
-        if let (Some(service), Some(primary)) = (&self.service, &self.primary) {
+        if let (Some(service), Some(primary)) = (&state.service, &state.primary) {
             match service.status(primary) {
                 Ok(memory) => {
                     status.active_facts = memory.active_facts;
@@ -324,7 +131,7 @@ impl WorkspaceMemoryHost {
     ) -> Result<WorkspaceFactsResult, WorkspaceMemoryHostError> {
         let (service, primary) = self.host_resolved()?;
         let result = service
-            .list_prefix(primary, DEFAULT_NAMESPACE, limit.min(self.quotas.max_active_facts))
+            .list_prefix(&primary, DEFAULT_NAMESPACE, limit.min(self.quotas().max_active_facts))
             .map_err(host_memory_error)?;
         Ok(recall_dto(result))
     }
@@ -352,7 +159,7 @@ impl WorkspaceMemoryHost {
                     text: query,
                     namespace_prefix: Some(DEFAULT_NAMESPACE.to_string()),
                     include_stale,
-                    limit: Some(limit.min(self.quotas.max_recall_results)),
+                    limit: Some(limit.min(self.quotas().max_recall_results)),
                     ..FactQuery::default()
                 },
             )
@@ -366,7 +173,7 @@ impl WorkspaceMemoryHost {
     ) -> Result<WorkspaceFact, WorkspaceMemoryHostError> {
         let (service, primary) = self.host_resolved()?;
         service
-            .read(primary, DEFAULT_NAMESPACE, &key)
+            .read(&primary, DEFAULT_NAMESPACE, &key)
             .map_err(host_memory_error)?
             .map(|fact| to_dto(fact, Some("exact_key")))
             .ok_or_else(|| host_error(WorkspaceMemoryHostErrorCode::NotFound))
@@ -379,10 +186,10 @@ impl WorkspaceMemoryHost {
         _approval: WorkspaceMemoryMutationApproval,
     ) -> Result<WorkspaceFactMutationResult, WorkspaceMemoryHostError> {
         let (service, primary) = self.host_resolved()?;
-        let source_id = frontend_source_id(primary, &key);
+        let source_id = frontend_source_id(&primary, &key);
         let fact = new_user_fact(key.clone(), value, "frontend_user_approved", source_id);
         let stored = service
-            .remember(primary, fact, MutationApproval::Approved)
+            .remember(&primary, fact, MutationApproval::Approved)
             .map_err(host_memory_error)?;
         Ok(WorkspaceFactMutationResult {
             operation: "remembered".to_string(),
@@ -399,10 +206,10 @@ impl WorkspaceMemoryHost {
         _approval: WorkspaceMemoryMutationApproval,
     ) -> Result<WorkspaceFactMutationResult, WorkspaceMemoryHostError> {
         let (service, primary) = self.host_resolved()?;
-        let source_id = frontend_source_id(primary, &key);
+        let source_id = frontend_source_id(&primary, &key);
         let fact = new_user_fact(key.clone(), value, "frontend_user_approved", source_id);
         let stored = service
-            .replace(primary, fact, MutationApproval::Approved)
+            .replace(&primary, fact, MutationApproval::Approved)
             .map_err(host_memory_error)?;
         Ok(WorkspaceFactMutationResult {
             operation: "replaced".to_string(),
@@ -431,7 +238,7 @@ impl WorkspaceMemoryHost {
         let key = candidate.key.clone();
         let stored = service
             .remember(
-                primary,
+                &primary,
                 NewWorkspaceFact {
                     namespace: DEFAULT_NAMESPACE.to_string(),
                     key: candidate.key,
@@ -469,7 +276,7 @@ impl WorkspaceMemoryHost {
             return Err(host_error(WorkspaceMemoryHostErrorCode::InvalidFact));
         }
         let active = service
-            .list_prefix(primary, DEFAULT_NAMESPACE, self.quotas.max_active_facts)
+            .list_prefix(&primary, DEFAULT_NAMESPACE, self.quotas().max_active_facts)
             .map_err(host_memory_error)?;
         let identity_changed = active.hits.iter().any(|hit| {
             hit.fact.authority == FactAuthority::HostVerified
@@ -486,7 +293,7 @@ impl WorkspaceMemoryHost {
             // authorizes only active→stale, never creation, replacement, or deletion.
             service
                 .mark_stale_by_source(
-                    primary,
+                    &primary,
                     verified_source_kind(),
                     &observed.source_id,
                     MutationApproval::Approved,
@@ -508,7 +315,7 @@ impl WorkspaceMemoryHost {
     ) -> Result<WorkspaceFactMutationResult, WorkspaceMemoryHostError> {
         let (service, primary) = self.host_resolved()?;
         let affected = service
-            .forget(primary, DEFAULT_NAMESPACE, &key, MutationApproval::Approved)
+            .forget(&primary, DEFAULT_NAMESPACE, &key, MutationApproval::Approved)
             .map_err(host_memory_error)?;
         Ok(WorkspaceFactMutationResult {
             operation: "forgotten".to_string(),
@@ -525,7 +332,7 @@ impl WorkspaceMemoryHost {
     ) -> Result<WorkspaceFactMutationResult, WorkspaceMemoryHostError> {
         let (service, primary) = self.host_resolved()?;
         service
-            .retract(primary, DEFAULT_NAMESPACE, &key, MutationApproval::Approved)
+            .retract(&primary, DEFAULT_NAMESPACE, &key, MutationApproval::Approved)
             .map_err(host_memory_error)?;
         Ok(WorkspaceFactMutationResult {
             operation: "retracted".to_string(),
@@ -541,9 +348,24 @@ impl WorkspaceMemoryHost {
     ) -> Result<WorkspaceMemoryBulkMutationResult, WorkspaceMemoryHostError> {
         let (service, primary) = self.host_resolved()?;
         let affected =
-            service.clear(primary, MutationApproval::Approved).map_err(host_memory_error)?;
+            service.clear(&primary, MutationApproval::Approved).map_err(host_memory_error)?;
         Ok(WorkspaceMemoryBulkMutationResult {
             operation: "cleared".to_string(),
+            affected: affected as u64,
+        })
+    }
+
+    /// Applies configured retention to expired and historical records.
+    pub(crate) fn prune_primary_approved(
+        &self,
+        _approval: WorkspaceMemoryMutationApproval,
+    ) -> Result<WorkspaceMemoryBulkMutationResult, WorkspaceMemoryHostError> {
+        let (service, primary) = self.host_resolved()?;
+        let affected = service
+            .prune_retained(&primary, Utc::now(), MutationApproval::Approved)
+            .map_err(host_memory_error)?;
+        Ok(WorkspaceMemoryBulkMutationResult {
+            operation: "pruned".to_string(),
             affected: affected as u64,
         })
     }
@@ -555,7 +377,7 @@ impl WorkspaceMemoryHost {
     ) -> Result<WorkspaceMemoryExportDto, WorkspaceMemoryHostError> {
         let (service, primary) = self.host_resolved()?;
         let export = service
-            .export(primary, !include_values, MutationApproval::Approved)
+            .export(&primary, !include_values, MutationApproval::Approved)
             .map_err(host_memory_error)?;
         Ok(export_to_dto(export))
     }
@@ -567,7 +389,7 @@ impl WorkspaceMemoryHost {
     ) -> Result<WorkspaceMemoryBulkMutationResult, WorkspaceMemoryHostError> {
         let (service, primary) = self.host_resolved()?;
         let affected = service
-            .import(primary, export_from_dto(export)?, MutationApproval::Approved)
+            .import(&primary, export_from_dto(export)?, MutationApproval::Approved)
             .map_err(host_memory_error)?;
         Ok(WorkspaceMemoryBulkMutationResult {
             operation: "imported".to_string(),
@@ -577,16 +399,17 @@ impl WorkspaceMemoryHost {
 
     fn host_resolved(
         &self,
-    ) -> Result<(&WorkspaceMemory, &WorkspaceIdentity), WorkspaceMemoryHostError> {
-        match self.availability {
+    ) -> Result<(Arc<WorkspaceMemory>, WorkspaceIdentity), WorkspaceMemoryHostError> {
+        let state = self.state.read().expect("workspace memory state poisoned");
+        match state.availability {
             WorkspaceMemoryAvailability::Disabled => {
                 Err(host_error(WorkspaceMemoryHostErrorCode::Disabled))
             }
             WorkspaceMemoryAvailability::Unavailable => {
                 Err(host_error(WorkspaceMemoryHostErrorCode::Unavailable))
             }
-            WorkspaceMemoryAvailability::Available => match (&self.service, &self.primary) {
-                (Some(service), Some(primary)) => Ok((service, primary)),
+            WorkspaceMemoryAvailability::Available => match (&state.service, &state.primary) {
+                (Some(service), Some(primary)) => Ok((service.clone(), primary.clone())),
                 _ => Err(host_error(WorkspaceMemoryHostErrorCode::Unavailable)),
             },
         }
@@ -617,7 +440,7 @@ impl WorkspaceMemoryHost {
             relations: Vec::new(),
         };
         let stored =
-            service.remember(primary, fact, MutationApproval::Approved).map_err(memory_error)?;
+            service.remember(&primary, fact, MutationApproval::Approved).map_err(memory_error)?;
         Ok(WorkspaceFactMutationResult {
             operation: "remembered".to_string(),
             key,
@@ -651,7 +474,7 @@ impl WorkspaceMemoryHost {
             relations: Vec::new(),
         };
         let stored =
-            service.replace(primary, fact, MutationApproval::Approved).map_err(memory_error)?;
+            service.replace(&primary, fact, MutationApproval::Approved).map_err(memory_error)?;
         Ok(WorkspaceFactMutationResult {
             operation: "replaced".to_string(),
             key,
@@ -676,7 +499,7 @@ impl WorkspaceMemoryHost {
     pub(crate) fn read(&self, key: String) -> Result<WorkspaceFact, ProxyToolError> {
         let (service, _, primary) = self.resolved()?;
         service
-            .read(primary, DEFAULT_NAMESPACE, &key)
+            .read(&primary, DEFAULT_NAMESPACE, &key)
             .map_err(memory_error)?
             .map(|fact| to_dto(fact, Some("exact_key")))
             .ok_or_else(|| sanitized("workspace_fact_not_found", "workspace fact not found", false))
@@ -686,7 +509,7 @@ impl WorkspaceMemoryHost {
         let (service, roots, _) = self.resolved()?;
         let result = service
             .recall(
-                roots,
+                &roots,
                 &FactQuery {
                     text: query,
                     namespace_prefix: Some(DEFAULT_NAMESPACE.to_string()),
@@ -703,7 +526,7 @@ impl WorkspaceMemoryHost {
     ) -> Result<WorkspaceFactMutationResult, ProxyToolError> {
         let (service, _, primary) = self.resolved()?;
         let affected = service
-            .forget(primary, DEFAULT_NAMESPACE, &key, MutationApproval::Approved)
+            .forget(&primary, DEFAULT_NAMESPACE, &key, MutationApproval::Approved)
             .map_err(memory_error)?;
         Ok(WorkspaceFactMutationResult {
             operation: "forgotten".to_string(),

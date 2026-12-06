@@ -255,10 +255,11 @@ impl App {
         crate::config::persist_workspace_memory_enabled(config_path, false)
             .map_err(AgentError::HandlerError)?;
         self.config.agents.workspace_memory.enabled = false;
+        self.apply_workspace_memory_config().map_err(AgentError::HandlerError)?;
         Ok(serde_json::json!({
             "enabled": false,
             "cleared": cleared,
-            "restart_required": true,
+            "restart_required": false,
         }))
     }
 

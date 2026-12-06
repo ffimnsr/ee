@@ -11,10 +11,11 @@
 //! repository file cannot close the orchestrator-owned frame.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use ee_agent_protocol::workspace_instructions as shared_instructions;
+pub(crate) use ee_agent_protocol::{INSTRUCTION_CANDIDATES, INSTRUCTION_TOTAL_BYTES};
 use sha2::{Digest, Sha256};
 
 use crate::model::{ModelMessage, ModelRole};
@@ -22,17 +23,6 @@ use crate::prompt::context::WorkspaceMessage;
 use crate::sensitive_data::{is_sensitive_key, redact};
 use crate::trust::TrustLevel;
 
-/// Base instruction candidates, in precedence order within one directory.
-pub(crate) const INSTRUCTION_CANDIDATES: &[&str] =
-    &["AGENTS.md", "CLAUDE.md", "AGENTS.local.md", "CLAUDE.local.md"];
-
-/// Candidates loaded only from a workspace root.
-pub(crate) const ROOT_INSTRUCTION_CANDIDATES: &[&str] = &["RULE.md", ".ee.toml"];
-
-/// Combined byte budget for the rendered snapshot.
-pub(crate) const INSTRUCTION_TOTAL_BYTES: usize = 64 * 1024;
-/// Per-source read ceiling before truncation.
-pub(crate) const INSTRUCTION_SOURCE_BYTES: usize = 1024 * 1024;
 /// Bytes reserved for the budget notice so it stays inside the total budget.
 pub(crate) const NOTICE_RESERVE_BYTES: usize = 256;
 
@@ -56,12 +46,6 @@ const PROMPT_METADATA_VALUE: &str = "workspace_instructions";
 pub(crate) const KNOWN_CONTENT_BYTES: usize = 64 * 1024;
 /// Ceiling for one rendered instruction diff.
 const MAX_DIFF_BYTES: usize = 8 * 1024;
-
-#[derive(Debug)]
-struct ChainDirectory {
-    path: PathBuf,
-    root: PathBuf,
-}
 
 #[derive(Debug)]
 pub(crate) struct InstructionFile {
@@ -149,25 +133,12 @@ pub(crate) fn discover(cwd: &Path, workspace_roots: &[PathBuf]) -> Vec<Workspace
 pub(crate) fn discover_files(cwd: &Path, workspace_roots: &[PathBuf]) -> Vec<InstructionFile> {
     let mut loaded = Vec::new();
     let mut seen = BTreeSet::new();
-    for directory in directory_chain(cwd, workspace_roots) {
-        let at_root = directory.path == directory.root;
-        for name in INSTRUCTION_CANDIDATES {
-            let path = directory.path.join(name);
-            if let Some(file) = load(&path, &directory.root, false)
-                && seen.insert(file.digest)
-            {
-                loaded.push(file);
-            }
-        }
-        if at_root {
-            for name in ROOT_INSTRUCTION_CANDIDATES {
-                let path = directory.path.join(name);
-                if let Some(file) = load(&path, &directory.root, true)
-                    && seen.insert(file.digest)
-                {
-                    loaded.push(file);
-                }
-            }
+    for source in shared_instructions::discover_instruction_sources(cwd, workspace_roots) {
+        let sanitize = source.canonical_path.file_name().is_some_and(|name| name == ".ee.toml");
+        if let Some(file) = instruction_file_from_source(source, sanitize)
+            && seen.insert(file.digest)
+        {
+            loaded.push(file);
         }
     }
     loaded
@@ -348,47 +319,6 @@ impl WorkspaceInstructionTracker {
     }
 }
 
-/// Builds the broad-to-specific directory chain for every workspace root.
-fn directory_chain(cwd: &Path, workspace_roots: &[PathBuf]) -> Vec<ChainDirectory> {
-    let cwd = canonical_or_owned(cwd);
-    let mut roots: Vec<PathBuf> = if workspace_roots.is_empty() {
-        vec![cwd.clone()]
-    } else {
-        workspace_roots.iter().map(|root| canonical_or_owned(root)).collect()
-    };
-    roots.sort();
-    roots.dedup();
-
-    let mut chain: Vec<ChainDirectory> = Vec::new();
-    for root in roots {
-        let directories =
-            if cwd.starts_with(&root) { ancestors(&root, &cwd) } else { vec![root.clone()] };
-        for path in directories {
-            if skipped_path(&path) || chain.iter().any(|entry| entry.path == path) {
-                continue;
-            }
-            chain.push(ChainDirectory { path, root: root.clone() });
-        }
-    }
-    chain
-}
-
-/// Inclusive directory chain from `root` to `cwd`, broadest first.
-fn ancestors(root: &Path, cwd: &Path) -> Vec<PathBuf> {
-    let mut chain = Vec::new();
-    let mut current = cwd.to_path_buf();
-    loop {
-        chain.push(current.clone());
-        if current == root {
-            break;
-        }
-        let Some(parent) = current.parent() else { break };
-        current = parent.to_path_buf();
-    }
-    chain.reverse();
-    chain
-}
-
 fn skipped_path(path: &Path) -> bool {
     path.components().any(|component| {
         matches!(component, std::path::Component::Normal(name) if SKIPPED_DIRECTORIES.iter().any(|skipped| name == std::ffi::OsStr::new(skipped)))
@@ -401,28 +331,17 @@ fn skipped_path(path: &Path) -> bool {
 /// the same canonicalization, symlink-escape, source-cap, and sanitization
 /// contract.
 pub(crate) fn load(path: &Path, root: &Path, sanitize: bool) -> Option<InstructionFile> {
-    let canonical_root = canonical_or_owned(root);
-    let canonical = std::fs::canonicalize(path).ok()?;
-    if !canonical.starts_with(&canonical_root) {
-        return None;
-    }
-    let metadata = std::fs::metadata(&canonical).ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    let mut file = std::fs::File::open(&canonical).ok()?;
-    let mut bytes = Vec::new();
-    file.by_ref().take((INSTRUCTION_SOURCE_BYTES + 1) as u64).read_to_end(&mut bytes).ok()?;
-    let source_truncated = bytes.len() > INSTRUCTION_SOURCE_BYTES;
-    if source_truncated {
-        bytes.truncate(INSTRUCTION_SOURCE_BYTES);
-    }
-    let original_bytes = if source_truncated {
-        usize::try_from(metadata.len()).unwrap_or(bytes.len())
-    } else {
-        bytes.len()
-    };
-    let mut content = String::from_utf8_lossy(&bytes).into_owned();
+    instruction_file_from_source(
+        shared_instructions::load_instruction_source(path, root)?,
+        sanitize,
+    )
+}
+
+fn instruction_file_from_source(
+    source: shared_instructions::InstructionSource,
+    sanitize: bool,
+) -> Option<InstructionFile> {
+    let mut content = source.content;
     if sanitize {
         content = sanitize_config(&content);
     }
@@ -431,21 +350,17 @@ pub(crate) fn load(path: &Path, root: &Path, sanitize: bool) -> Option<Instructi
     }
     let digest: [u8; 32] = Sha256::digest(content.trim().as_bytes()).into();
     Some(InstructionFile {
-        display_path: display_path(&canonical, &canonical_root),
+        display_path: source.display_path,
         content,
         digest,
-        original_bytes,
-        source_truncated,
-        canonical_path: canonical,
+        original_bytes: source.original_bytes,
+        source_truncated: source.source_truncated,
+        canonical_path: source.canonical_path,
     })
 }
 
-fn display_path(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
-}
-
 fn canonical_or_owned(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    shared_instructions::canonical_or_owned(path)
 }
 
 /// Drops configuration lines that can carry credentials or host commands.

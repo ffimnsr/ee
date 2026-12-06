@@ -257,6 +257,19 @@ pub fn run_cli() -> io::Result<()> {
                         std::process::exit(1);
                     }
                 }
+                DoCommands::Agent { command: AgentCommands::Memory { command } } => {
+                    #[cfg(feature = "agents")]
+                    {
+                        crate::agent_memory_cmd::run(command)
+                            .map_err(|error| io::Error::other(format!("agent memory: {error}")))?;
+                    }
+                    #[cfg(not(feature = "agents"))]
+                    {
+                        let _ = command;
+                        eprintln!("ee: agents feature is disabled in this build");
+                        std::process::exit(1);
+                    }
+                }
                 DoCommands::Agent { command: AgentCommands::Sessions { command } } => match command
                 {
                     AgentSessionsCommands::Prune(args) => {

@@ -247,7 +247,7 @@ enabled = true
 default_agent = "fake"
 
 [agents.servers.fake]
-command = "unused"
+command = "ee-agent-opencode"
 protocol = "v1"
 
 [agents.workspace_memory]
