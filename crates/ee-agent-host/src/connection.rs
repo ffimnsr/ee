@@ -133,10 +133,11 @@ pub struct AgentConnectionOptions {
     pub request_timeout: Duration,
     /// ACP protocol selection for `initialize`.
     ///
-    /// `Auto` (the default) probes v2 and reconnects with v1 when the agent
-    /// rejects or answers the v2 handshake with v1.  Explicit `V1`/`V2`
-    /// pin one surface and surface negotiation failures instead of falling
-    /// back.
+    /// `Auto` (the default) negotiates through the SDK's single-spawn protocol
+    /// connector: it sends the v2 `initialize` first and reuses the same
+    /// process for the v1 surface when the request is replay-safe. Explicit
+    /// `V1`/`V2` pins one surface and surface negotiation failures instead of
+    /// falling back.
     pub protocol: ProtocolPreference,
     /// Whether the ee MCP proxy is configured (arms ACP-native MCP-over-ACP
     /// hosting for this connection; the agent still has to advertise

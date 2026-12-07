@@ -9,8 +9,10 @@ use ee_agent_host::{
 };
 
 use crate::args::{
-    AgentMemoryClearArgs, AgentMemoryCommands, AgentMemoryExportArgs, AgentMemoryForgetArgs,
-    AgentMemoryImportArgs, AgentMemoryListArgs, AgentMemoryShowArgs,
+    AgentMemoryClearArgs, AgentMemoryCommands, AgentMemoryCuratedAction, AgentMemoryCuratedArgs,
+    AgentMemoryExperienceAction, AgentMemoryExperienceArgs, AgentMemoryExportArgs,
+    AgentMemoryForgetArgs, AgentMemoryImportArgs, AgentMemoryListArgs, AgentMemoryNotesAction,
+    AgentMemoryNotesArgs, AgentMemoryShowArgs,
 };
 use crate::config::WorkspaceMemorySettings;
 
@@ -66,6 +68,9 @@ fn run_with_manager(
         AgentMemoryCommands::Retract(args) => retract(manager, args),
         AgentMemoryCommands::Export(args) => export(manager, args),
         AgentMemoryCommands::Import(args) => import(manager, args),
+        AgentMemoryCommands::Notes(args) => notes_store(args, settings),
+        AgentMemoryCommands::Curated(args) => curated(args),
+        AgentMemoryCommands::Experience(args) => experience(args),
     }
 }
 
@@ -244,6 +249,171 @@ fn import(manager: &AgentManager, args: AgentMemoryImportArgs) -> Result<(), Str
         .map_err(|error| error.to_string())?;
     println!("imported {} fact(s) into this workspace", result.affected);
     Ok(())
+}
+
+fn notes_store(
+    args: AgentMemoryNotesArgs,
+    settings: &WorkspaceMemorySettings,
+) -> Result<(), String> {
+    let mut knowledge = crate::app::agent_knowledge::ProjectKnowledge::new(
+        crate::app::agent_knowledge::notes_persist_path(settings.persist_notes),
+    );
+    match args.action {
+        AgentMemoryNotesAction::List => {
+            let scopes = knowledge.scopes();
+            let mut shown = 0usize;
+            for scope in &scopes {
+                let result = knowledge.read_notes(scope).map_err(|error| error.to_string())?;
+                for note in &result.notes {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        scope,
+                        note.key,
+                        note.bytes,
+                        bounded_value(&note.content)
+                    );
+                    shown += 1;
+                }
+                if result.omitted_note_count > 0 {
+                    println!(
+                        "{}\t{} more note(s) omitted by the read limit",
+                        scope, result.omitted_note_count
+                    );
+                }
+            }
+            println!("{shown} note(s) across {} scope(s)", scopes.len());
+            Ok(())
+        }
+        AgentMemoryNotesAction::Show { scope, key } => {
+            let note = knowledge.read_note(&scope, &key).map_err(|error| error.to_string())?;
+            println!("{scope}\t{}\t{} byte(s)", note.key, note.bytes);
+            println!("{}", note.content);
+            Ok(())
+        }
+        AgentMemoryNotesAction::Delete { scope, key, yes } => {
+            if !yes {
+                return Err(format!("refusing to delete note {scope}/{key}; rerun with --yes"));
+            }
+            knowledge.delete_note(&scope, &key).map_err(|error| error.to_string())?;
+            println!("deleted note {scope}/{key}");
+            Ok(())
+        }
+    }
+}
+
+fn curated(args: AgentMemoryCuratedArgs) -> Result<(), String> {
+    let (cwd, roots, config_root) = workspace_context();
+    let registry = ee_agent_orchestrator::user_memories::UserMemoryRegistry::discover(
+        &cwd,
+        &roots,
+        config_root.as_deref(),
+    );
+    match args.action {
+        AgentMemoryCuratedAction::List => {
+            let mut entries: Vec<_> = registry.iter().collect();
+            entries.sort_by(|left, right| left.name.cmp(&right.name));
+            for entry in &entries {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    entry.name,
+                    entry.scope.as_str(),
+                    entry.importance.as_str(),
+                    bounded_value(&entry.description)
+                );
+            }
+            println!("{} curated memory entr(ies)", entries.len());
+            Ok(())
+        }
+        AgentMemoryCuratedAction::Delete { name, scope, yes } => {
+            if !yes {
+                return Err(format!("refusing to delete curated memory {name}; rerun with --yes"));
+            }
+            let scope = scope.as_deref().map(parse_memory_scope).transpose()?;
+            let entry = ee_agent_orchestrator::user_memory_write::delete_any(
+                &cwd,
+                &roots,
+                config_root.as_deref(),
+                &name,
+                scope,
+            )?;
+            println!("deleted curated memory {} ({})", entry.name, entry.scope.as_str());
+            Ok(())
+        }
+    }
+}
+
+fn experience(args: AgentMemoryExperienceArgs) -> Result<(), String> {
+    let (cwd, roots, config_root) = workspace_context();
+    let registry = ee_agent_orchestrator::user_experience::ExperienceRegistry::discover(
+        &cwd,
+        &roots,
+        config_root.as_deref(),
+    );
+    match args.action {
+        AgentMemoryExperienceAction::List { domain } => {
+            let domain = domain.as_deref();
+            let mut entries: Vec<_> = registry
+                .iter()
+                .filter(|entry| domain.is_none_or(|domain| entry.domain == domain))
+                .collect();
+            entries.sort_by(|left, right| {
+                left.domain.cmp(&right.domain).then_with(|| left.seq.cmp(&right.seq))
+            });
+            for entry in &entries {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    entry.domain,
+                    entry.seq,
+                    entry.scope.as_str(),
+                    entry.confidence.as_str(),
+                    entry.task
+                );
+            }
+            println!("{} experience entr(ies)", entries.len());
+            Ok(())
+        }
+        AgentMemoryExperienceAction::Delete { domain, seq, yes } => {
+            if !yes {
+                return Err(format!(
+                    "refusing to delete experience entry {domain}/{seq}; rerun with --yes"
+                ));
+            }
+            let entry = ee_agent_orchestrator::user_experience::delete_entry(
+                &cwd,
+                &roots,
+                config_root.as_deref(),
+                &domain,
+                seq,
+            )?;
+            println!(
+                "deleted experience entry {}/{} ({})",
+                entry.domain,
+                entry.seq,
+                entry.scope.as_str()
+            );
+            Ok(())
+        }
+    }
+}
+
+fn parse_memory_scope(
+    scope: &str,
+) -> Result<ee_agent_orchestrator::user_memories::UserMemoryScope, String> {
+    match scope.trim().to_ascii_lowercase().as_str() {
+        "user" => Ok(ee_agent_orchestrator::user_memories::UserMemoryScope::User),
+        "workspace" => Ok(ee_agent_orchestrator::user_memories::UserMemoryScope::Workspace),
+        other => Err(format!("memory scope must be \"user\" or \"workspace\", got {other:?}")),
+    }
+}
+
+fn workspace_context() -> (std::path::PathBuf, Vec<std::path::PathBuf>, Option<std::path::PathBuf>)
+{
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|path| crate::workspace_root::resolve_existing_workspace_root(&path).unwrap_or(path))
+        .unwrap_or_default();
+    let roots = canonical_roots(&cwd);
+    (cwd, roots, crate::config::xi_core_config_dir())
 }
 
 fn bounded_value(value: &str) -> String {

@@ -109,7 +109,7 @@ pub use agent_client_protocol::{RawJsonRpcMessage, RawJsonRpcParams};
 
 /// High-level SDK entry points (role traits, stdio transport, handlers).
 pub use agent_client_protocol::{
-    AcpAgent, Agent, Builder, ByteStreams, Channel, Client, ConnectTo, ConnectionTo,
+    AcpAgent, Agent, Builder, ByteStreams, Channel, Client, ConnectTo, ConnectionTo, DynConnectTo,
     HandleConnectionClose, HandleDispatchFrom, JsonRpcNotification, JsonRpcRequest,
     JsonRpcResponse, Lines, Responder, Role, RunWithConnectionTo, SentRequest, Stdio,
 };

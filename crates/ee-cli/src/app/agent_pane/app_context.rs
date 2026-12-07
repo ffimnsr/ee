@@ -606,6 +606,9 @@ impl App {
             ));
             return;
         }
+        if self.agents_memory_store_command(operation, argument) {
+            return;
+        }
         if !self.config.agents.workspace_memory.enabled {
             self.backend.status_message = Some(String::from(
                 "workspace memory disabled; explicitly set [agents.workspace_memory] enabled = true",
@@ -664,10 +667,220 @@ impl App {
             },
             _ => {
                 self.backend.status_message = Some(String::from(
-                    "usage: /memory enable|disable [--user] [--delete]|status|list|search <query>|show <key>|forget <key>|retract <key>|clear|export [--with-values]|import <path>",
+                    "usage: /memory enable|disable [--user] [--delete]|status|list|search <query>|show <key>|forget <key>|retract <key>|clear|export [--with-values]|import <path>|notes [show|delete]|curated [delete]|experience [delete]",
                 ))
             }
         }
+    }
+
+    /// Handles `/memory notes|curated|experience` without requiring the sqlite
+    /// workspace store to be enabled: these are file-backed stores the same
+    /// unified memory view reports.
+    fn agents_memory_store_command(&mut self, operation: &str, argument: &str) -> bool {
+        match operation {
+            "notes" => {
+                self.agents_memory_notes_command(argument);
+                true
+            }
+            "curated" => {
+                self.agents_memory_curated_command(argument);
+                true
+            }
+            "experience" => {
+                self.agents_memory_experience_command(argument);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn agents_memory_notes_command(&mut self, argument: &str) {
+        let mut parts = argument.split_whitespace();
+        match (parts.next(), parts.next(), parts.next()) {
+            (None, _, _) => {
+                let mut text = String::new();
+                for scope in self.project_knowledge.scopes() {
+                    match self.project_knowledge.read_notes(&scope) {
+                        Ok(result) => {
+                            for note in &result.notes {
+                                text.push_str(&format!(
+                                    "{scope}/{}\t{} byte(s)\t{}\n",
+                                    note.key,
+                                    note.bytes,
+                                    note.content.replace(['\n', '\r'], " ")
+                                ));
+                            }
+                        }
+                        Err(error) => text.push_str(&format!("{scope}\t<error: {error}>\n")),
+                    }
+                }
+                if text.is_empty() {
+                    text.push_str("no session notes are persisted\n");
+                }
+                text.push_str(
+                    "usage: /memory notes|notes show <scope> <key>|notes delete <scope> <key>",
+                );
+                self.push_workspace_memory_system(text);
+            }
+            (Some("show"), Some(scope), Some(key)) => {
+                match self.project_knowledge.read_note(scope, key) {
+                    Ok(note) => self.push_workspace_memory_system(format!(
+                        "note {scope}/{}\n{}",
+                        note.key, note.content
+                    )),
+                    Err(error) => {
+                        self.backend.status_message = Some(format!("note read failed: {error}"));
+                    }
+                }
+            }
+            (Some("delete"), Some(scope), Some(key)) => {
+                match self.project_knowledge.delete_note(scope, key) {
+                    Ok(_) => {
+                        self.backend.status_message = Some(format!("deleted note {scope}/{key}"))
+                    }
+                    Err(error) => {
+                        self.backend.status_message = Some(format!("note delete failed: {error}"))
+                    }
+                }
+            }
+            _ => {
+                self.backend.status_message = Some(String::from(
+                    "usage: /memory notes|notes show <scope> <key>|notes delete <scope> <key>",
+                ));
+            }
+        }
+    }
+
+    fn agents_memory_curated_command(&mut self, argument: &str) {
+        let (cwd, roots, config_root) = self.memory_store_context();
+        match argument.split_once(' ') {
+            None if argument.trim().is_empty() => {
+                let registry = ee_agent_orchestrator::user_memories::UserMemoryRegistry::discover(
+                    &cwd,
+                    &roots,
+                    config_root.as_deref(),
+                );
+                let mut entries: Vec<_> = registry.iter().collect();
+                entries.sort_by(|left, right| left.name.cmp(&right.name));
+                let mut text = String::new();
+                for entry in &entries {
+                    text.push_str(&format!(
+                        "{}\t{}\t{}\t{}\n",
+                        entry.name,
+                        entry.scope.as_str(),
+                        entry.importance.as_str(),
+                        entry.description
+                    ));
+                }
+                if text.is_empty() {
+                    text.push_str("no curated memory entries\n");
+                }
+                text.push_str("usage: /memory curated|curated delete <name>");
+                self.push_workspace_memory_system(text);
+            }
+            Some((operation, name)) if operation == "delete" && !name.trim().is_empty() => {
+                match ee_agent_orchestrator::user_memory_write::delete_any(
+                    &cwd,
+                    &roots,
+                    config_root.as_deref(),
+                    name.trim(),
+                    None,
+                ) {
+                    Ok(entry) => {
+                        self.backend.status_message = Some(format!(
+                            "deleted curated memory {} ({})",
+                            entry.name,
+                            entry.scope.as_str()
+                        ));
+                    }
+                    Err(error) => {
+                        self.backend.status_message =
+                            Some(format!("curated memory delete failed: {error}"));
+                    }
+                }
+            }
+            _ => {
+                self.backend.status_message =
+                    Some(String::from("usage: /memory curated|curated delete <name>"));
+            }
+        }
+    }
+
+    fn agents_memory_experience_command(&mut self, argument: &str) {
+        let (cwd, roots, config_root) = self.memory_store_context();
+        let mut parts = argument.split_whitespace();
+        match (parts.next(), parts.next()) {
+            (None, _) => {
+                let registry = ee_agent_orchestrator::user_experience::ExperienceRegistry::discover(
+                    &cwd,
+                    &roots,
+                    config_root.as_deref(),
+                );
+                let mut entries: Vec<_> = registry.iter().collect();
+                entries.sort_by(|left, right| {
+                    left.domain.cmp(&right.domain).then_with(|| left.seq.cmp(&right.seq))
+                });
+                let mut text = String::new();
+                for entry in &entries {
+                    text.push_str(&format!(
+                        "{}/{}\t{}\t{}\t{}\n",
+                        entry.domain,
+                        entry.seq,
+                        entry.scope.as_str(),
+                        entry.confidence.as_str(),
+                        entry.task
+                    ));
+                }
+                if text.is_empty() {
+                    text.push_str("no harness experience entries\n");
+                }
+                text.push_str("usage: /memory experience|experience delete <domain> <seq>");
+                self.push_workspace_memory_system(text);
+            }
+            (Some("delete"), Some(rest)) => {
+                let domain = rest.to_string();
+                let Some(seq) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+                    self.backend.status_message =
+                        Some(String::from("usage: /memory experience delete <domain> <seq>"));
+                    return;
+                };
+                match ee_agent_orchestrator::user_experience::delete_entry(
+                    &cwd,
+                    &roots,
+                    config_root.as_deref(),
+                    &domain,
+                    seq,
+                ) {
+                    Ok(entry) => {
+                        self.backend.status_message = Some(format!(
+                            "deleted experience entry {}/{} ({})",
+                            entry.domain,
+                            entry.seq,
+                            entry.scope.as_str()
+                        ));
+                    }
+                    Err(error) => {
+                        self.backend.status_message =
+                            Some(format!("experience delete failed: {error}"));
+                    }
+                }
+            }
+            _ => {
+                self.backend.status_message = Some(String::from(
+                    "usage: /memory experience|experience delete <domain> <seq>",
+                ));
+            }
+        }
+    }
+
+    fn memory_store_context(
+        &self,
+    ) -> (std::path::PathBuf, Vec<std::path::PathBuf>, Option<std::path::PathBuf>) {
+        (
+            self.working_dir.clone(),
+            self.agents_workspace_roots(),
+            crate::config::xi_core_config_dir(),
+        )
     }
 
     pub(super) fn agents_context_command(&mut self, args: &str) {
@@ -708,6 +921,57 @@ mod tests {
         std::env::set_current_dir(original).unwrap();
         drop(_cwd_lock);
         app
+    }
+
+    #[test]
+    fn memory_store_commands_delete_notes_curated_and_experience() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = app_with_workspace_memory(&temp, true);
+        app.project_knowledge = crate::app::agent_knowledge::ProjectKnowledge::new(Some(
+            temp.path().join("notes.json"),
+        ));
+        app.project_knowledge.save_note("scope", "note", "note body").unwrap();
+        app.agents_memory_notes_command("delete scope note");
+        assert!(app.project_knowledge.read_note("scope", "note").is_err());
+
+        let curated = temp.path().join(".agents/memories/curated.md");
+        std::fs::create_dir_all(curated.parent().unwrap()).unwrap();
+        std::fs::write(
+            &curated,
+            "---\nname: curated\ndescription: Curated\nimportance: normal\n---\n\nBody.\n",
+        )
+        .unwrap();
+        app.agents_memory_curated_command("delete curated");
+        assert!(!curated.exists(), "curated delete removes the workspace entry");
+
+        let entry = ee_agent_orchestrator::user_experience::ExperienceEntry {
+            seq: 1,
+            domain: String::from("rust"),
+            task: String::from("store cleanup"),
+            confidence: ee_agent_orchestrator::user_experience::ExperienceConfidence::Medium,
+            edits: vec![ee_agent_orchestrator::user_experience::EditRow {
+                component: String::from("tool_guidance.md"),
+                candidates: Vec::new(),
+                change: String::from("change"),
+                observed: String::from("observed"),
+                verdict: ee_agent_orchestrator::user_experience::EditVerdict::Helped,
+            }],
+            cue: None,
+            lesson: Some(String::from("lesson")),
+            evidence: None,
+            content: String::new(),
+            scope: ee_agent_orchestrator::user_experience::ExperienceScope::Workspace,
+            path: PathBuf::new(),
+            display_path: String::new(),
+        };
+        let entry_dir = ee_agent_orchestrator::user_experience::save_entry_at(
+            &temp.path().join(".agents/experience"),
+            &entry,
+            None,
+        )
+        .expect("experience entry");
+        app.agents_memory_experience_command("delete rust 1");
+        assert!(!entry_dir.exists(), "experience delete removes the entry directory");
     }
 
     #[test]

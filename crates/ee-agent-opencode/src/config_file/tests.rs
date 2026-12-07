@@ -64,6 +64,50 @@ fn disabled_and_variant_are_reported_per_model() {
 }
 
 #[test]
+fn typed_runtime_overrides_layer_over_the_file() {
+    let mut config = parse(&json!({
+        "models": {
+            "m": {
+                "variant": "low",
+                "headers": { "x-route": "file", "x-keep": "yes" },
+                "body": { "reasoning": { "effort": "low", "summary": "auto" } }
+            }
+        }
+    }))
+    .expect("parses");
+    let overrides = BTreeMap::from([(
+        String::from("m"),
+        ee_agent_protocol::provider_runtime::ModelRuntimeOverride {
+            disabled: Some(true),
+            variant: Some(String::from("high")),
+            headers: BTreeMap::from([(String::from("x-route"), String::from("typed"))]),
+            body: Some(json!({ "reasoning": { "effort": "high" } })),
+        },
+    )]);
+    config.apply_runtime_overrides(&overrides);
+
+    let resolved = config.resolve("m");
+    assert!(resolved.disabled, "typed disabled wins");
+    assert_eq!(resolved.variant.as_deref(), Some("high"), "typed variant wins");
+    assert_eq!(
+        resolved
+            .headers
+            .iter()
+            .find(|(name, _)| name == "x-route")
+            .map(|(_, value)| value.as_str()),
+        Some("typed")
+    );
+    assert_eq!(
+        resolved.headers.iter().find(|(name, _)| name == "x-keep").map(|(_, value)| value.as_str()),
+        Some("yes"),
+        "unmentioned file headers survive"
+    );
+    let body = resolved.body.expect("body");
+    assert_eq!(body["reasoning"]["effort"], "high", "typed body wins per field");
+    assert_eq!(body["reasoning"]["summary"], "auto", "unmentioned body fields survive");
+}
+
+#[test]
 fn endpoint_overrides_are_rejected_at_any_level() {
     let error = parse(&json!({ "base_url": "https://example.com" })).expect_err("rejected");
     assert!(error.contains("static catalog"), "{error}");

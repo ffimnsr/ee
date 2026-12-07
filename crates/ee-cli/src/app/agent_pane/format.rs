@@ -457,7 +457,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/config", "show or change advertised options"),
     ("/mcp", "show local MCP state"),
     (
-        "/memory enable|disable [--user] [--delete]|status|list|search <query>|show <key>|forget <key>|retract <key>|clear|export [--with-values]|import <path>",
+        "/memory enable|disable [--user] [--delete]|status|list|search <query>|show <key>|forget <key>|retract <key>|clear|export [--with-values]|import <path>|notes [show|delete]|curated [delete]|experience [delete]",
         "persist local canonical-workspace memory policy; deletion and mutations confirm once",
     ),
     (

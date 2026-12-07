@@ -508,7 +508,7 @@ impl Config {
     pub fn from_args_and_dotenv_with_file(
         args: Args,
         dotenv: &BTreeMap<String, String>,
-        file: crate::config_file::FileConfig,
+        mut file: crate::config_file::FileConfig,
     ) -> Result<Self, ConfigError> {
         let lookup = |name: &str| Self::env_or_dotenv(name, dotenv);
         // Typed `[agents.servers.<id>]` settings arrive through the canonical
@@ -518,6 +518,9 @@ impl Config {
             ee_agent_protocol::RuntimeOverrides::from_lookup(&lookup).map_err(|detail| {
                 ConfigError::InvalidOption { variable: String::from("EE_AGENT_*"), detail }
             })?;
+        // Typed per-model overrides are a higher-precedence layer over the
+        // deprecated provider JSON file.
+        file.apply_runtime_overrides(&runtime.model_overrides);
         let selected = args
             .model
             .clone()

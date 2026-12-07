@@ -15,6 +15,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 /// Selected model id.
 pub const MODEL_ENV: &str = "EE_AGENT_MODEL";
 /// Configured `[agents.servers.<id>]` id for the running provider process.
@@ -41,6 +43,16 @@ pub const SMALL_MODEL_ENV: &str = "EE_AGENT_SMALL_MODEL";
 pub const DISABLE_FREE_MODELS_ENV: &str = "EE_AGENT_DISABLE_FREE_MODELS";
 /// Provider organization id (OpenCode usage probe).
 pub const ORG_ID_ENV: &str = "EE_AGENT_ORG_ID";
+/// Typed per-model overrides encoded as a bounded JSON object.
+pub const MODEL_OVERRIDES_ENV: &str = "EE_AGENT_MODEL_OVERRIDES";
+/// Largest accepted typed per-model override block, in entries.
+pub const MAX_MODEL_OVERRIDES: usize = 4096;
+/// Largest accepted typed overrides payload, in bytes.
+pub const MAX_MODEL_OVERRIDES_BYTES: usize = 1024 * 1024;
+/// Largest accepted typed header name or value, in bytes.
+pub const MAX_OVERRIDE_HEADER_BYTES: usize = 4096;
+/// Largest accepted number of headers on one typed model override.
+pub const MAX_OVERRIDE_HEADERS: usize = 32;
 /// Opt-in git-worktree isolation for provider write subagents.
 pub const WORKTREE_ISOLATION_ENV: &str = "EE_WORKTREE_ISOLATION";
 /// Keep completed child worktrees for host apply instead of pruning them.
@@ -55,11 +67,76 @@ pub const LEGACY_OPENCODE_CONFIG_FILE: &str = "agent-opencode.json";
 /// Deprecated out-of-band OpenRouter configuration file name.
 pub const LEGACY_OPENROUTER_CONFIG_FILE: &str = "agent-openrouter.json";
 
-/// Runtime settings a host may pass to a built-in provider subprocess.
+/// Typed per-model provider override.
+///
+/// The host serializes this map into [`MODEL_OVERRIDES_ENV`] so a typed
+/// `[agents.servers.<id>.models.<model>]` block replaces the deprecated
+/// out-of-band provider JSON files for disabled models, variants, headers,
+/// and request-body overlays.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRuntimeOverride {
+    /// Exclude this model from flag, environment, and default selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    /// Reasoning variant appended when the selector carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Extra request headers for this model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Request-body fields deep-merged into this model's requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
+}
+
+impl ModelRuntimeOverride {
+    /// Whether this block changes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// Verifies one typed model override map is within the host contract bounds.
+pub fn validate_model_overrides(
+    overrides: &BTreeMap<String, ModelRuntimeOverride>,
+) -> Result<(), String> {
+    if overrides.len() > MAX_MODEL_OVERRIDES {
+        return Err(format!("{MODEL_OVERRIDES_ENV} has more than {MAX_MODEL_OVERRIDES} entries"));
+    }
+    for (model, entry) in overrides {
+        if model.trim().is_empty() {
+            return Err(format!("{MODEL_OVERRIDES_ENV} contains an empty model id"));
+        }
+        if entry.headers.len() > MAX_OVERRIDE_HEADERS {
+            return Err(format!(
+                "{MODEL_OVERRIDES_ENV}.{model} has more than {MAX_OVERRIDE_HEADERS} headers"
+            ));
+        }
+        for (name, value) in &entry.headers {
+            if name.trim().is_empty()
+                || name.len() > MAX_OVERRIDE_HEADER_BYTES
+                || value.len() > MAX_OVERRIDE_HEADER_BYTES
+            {
+                return Err(format!(
+                    "{MODEL_OVERRIDES_ENV}.{model}.headers contains an empty or oversized entry"
+                ));
+            }
+        }
+        if entry.variant.as_deref().is_some_and(|variant| variant.trim().is_empty()) {
+            return Err(format!("{MODEL_OVERRIDES_ENV}.{model}.variant must not be empty"));
+        }
+        if entry.body.as_ref().is_some_and(|body| !body.is_object()) {
+            return Err(format!("{MODEL_OVERRIDES_ENV}.{model}.body must be an object"));
+        }
+    }
+    Ok(())
+}
 ///
 /// Every field is optional: an unset knob keeps the provider's own default or
 /// legacy environment fallback.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RuntimeOverrides {
     /// Selected model id.
     pub model: Option<String>,
@@ -85,6 +162,8 @@ pub struct RuntimeOverrides {
     pub disable_free_models: Option<bool>,
     /// Provider organization id (OpenCode usage probe).
     pub org_id: Option<String>,
+    /// Typed per-model overrides keyed by exact provider model id.
+    pub model_overrides: BTreeMap<String, ModelRuntimeOverride>,
 }
 
 impl RuntimeOverrides {
@@ -119,6 +198,7 @@ impl RuntimeOverrides {
             small_model: trimmed(lookup(SMALL_MODEL_ENV)),
             disable_free_models: optional_bool(&mut lookup, DISABLE_FREE_MODELS_ENV)?,
             org_id: trimmed(lookup(ORG_ID_ENV)),
+            model_overrides: model_overrides_from_lookup(&mut lookup)?,
         };
         if let (Some(base), Some(max)) =
             (overrides.retry_base_delay_ms, overrides.retry_max_delay_ms)
@@ -169,7 +249,32 @@ impl RuntimeOverrides {
         if let Some(value) = &self.org_id {
             env.insert(String::from(ORG_ID_ENV), value.clone());
         }
+        if !self.model_overrides.is_empty()
+            && let Ok(encoded) = serde_json::to_string(&self.model_overrides)
+        {
+            env.insert(String::from(MODEL_OVERRIDES_ENV), encoded);
+        }
     }
+}
+
+fn model_overrides_from_lookup<F>(
+    lookup: &mut F,
+) -> Result<BTreeMap<String, ModelRuntimeOverride>, String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let Some(value) = trimmed(lookup(MODEL_OVERRIDES_ENV)) else {
+        return Ok(BTreeMap::new());
+    };
+    if value.len() > MAX_MODEL_OVERRIDES_BYTES {
+        return Err(format!("{MODEL_OVERRIDES_ENV} exceeds {MAX_MODEL_OVERRIDES_BYTES} bytes"));
+    }
+    let overrides: BTreeMap<String, ModelRuntimeOverride> =
+        serde_json::from_str(&value).map_err(|error| {
+            format!("{MODEL_OVERRIDES_ENV} is not a valid override object: {error}")
+        })?;
+    validate_model_overrides(&overrides)?;
+    Ok(overrides)
 }
 
 fn trimmed(value: Option<String>) -> Option<String> {
@@ -282,5 +387,50 @@ mod tests {
         let error = RuntimeOverrides::from_lookup(lookup(&[(RETRY_MAX_ATTEMPTS_ENV, "many")]))
             .expect_err("malformed retry count rejected");
         assert!(error.contains(RETRY_MAX_ATTEMPTS_ENV), "{error}");
+    }
+
+    #[test]
+    fn typed_model_overrides_round_trip_through_the_environment_contract() {
+        let encoded = serde_json::json!({
+            "vendor/model": {
+                "disabled": true,
+                "variant": "high",
+                "headers": { "x-route": "test" },
+                "body": { "reasoning": { "effort": "high" } }
+            }
+        })
+        .to_string();
+        let overrides = RuntimeOverrides::from_lookup(lookup(&[(MODEL_OVERRIDES_ENV, &encoded)]))
+            .expect("typed model overrides parse");
+        let model = overrides.model_overrides.get("vendor/model").expect("model entry");
+        assert_eq!(model.disabled, Some(true));
+        assert_eq!(model.variant.as_deref(), Some("high"));
+        assert_eq!(model.headers.get("x-route").map(String::as_str), Some("test"));
+
+        let mut env = BTreeMap::new();
+        overrides.apply_to_env(&mut env);
+        let encoded = env.get(MODEL_OVERRIDES_ENV).expect("overrides forwarded");
+        let decoded: BTreeMap<String, ModelRuntimeOverride> =
+            serde_json::from_str(encoded).expect("round-trip decode");
+        assert_eq!(decoded, overrides.model_overrides);
+    }
+
+    #[test]
+    fn rejects_malformed_or_unbounded_typed_model_overrides() {
+        let error = RuntimeOverrides::from_lookup(lookup(&[(MODEL_OVERRIDES_ENV, "{not json")]))
+            .expect_err("malformed override object rejected");
+        assert!(error.contains(MODEL_OVERRIDES_ENV), "{error}");
+
+        let error = RuntimeOverrides::from_lookup(lookup(&[(
+            MODEL_OVERRIDES_ENV,
+            r#"{"model":{"body":[1,2]}}"#,
+        )]))
+        .expect_err("non-object body rejected");
+        assert!(error.contains("body"), "{error}");
+
+        let oversized = "x".repeat(MAX_MODEL_OVERRIDES_BYTES + 1);
+        let error = RuntimeOverrides::from_lookup(lookup(&[(MODEL_OVERRIDES_ENV, &oversized)]))
+            .expect_err("oversized override payload rejected");
+        assert!(error.contains("exceeds"), "{error}");
     }
 }

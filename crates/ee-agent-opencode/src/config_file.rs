@@ -111,6 +111,37 @@ pub struct FileConfig {
 }
 
 impl FileConfig {
+    /// Applies typed `[agents.servers.<id>.models]` overrides on top of the
+    /// legacy file contents.
+    ///
+    /// Typed values win per field; headers merge by name and a typed body
+    /// deep-merges over the file's per-model body. This keeps the deprecated
+    /// JSON file usable as a lower-precedence layer instead of a requirement.
+    pub fn apply_runtime_overrides(
+        &mut self,
+        overrides: &BTreeMap<String, ee_agent_protocol::provider_runtime::ModelRuntimeOverride>,
+    ) {
+        for (model, override_entry) in overrides {
+            let entry = self.models.entry(model.clone()).or_default();
+            if let Some(disabled) = override_entry.disabled {
+                entry.disabled = disabled;
+            }
+            if let Some(variant) = &override_entry.variant {
+                entry.variant = Some(variant.clone());
+            }
+            for (name, value) in &override_entry.headers {
+                entry.overlay.headers.retain(|(existing, _)| existing != name);
+                entry.overlay.headers.push((name.clone(), value.clone()));
+            }
+            if let Some(body) = &override_entry.body {
+                match entry.overlay.body.as_mut() {
+                    Some(existing) => ee_chat_completions::deep_merge(existing, body),
+                    None => entry.overlay.body = Some(body.clone()),
+                }
+            }
+        }
+    }
+
     /// Resolves the effective overlay and variant for one model.
     #[must_use]
     pub fn resolve(&self, model_id: &str) -> ResolvedConfig {

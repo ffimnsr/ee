@@ -9,9 +9,9 @@ use std::path::PathBuf;
 
 use super::agents_settings::AgentEnvValue;
 use super::discovery::ConfigLayerKind;
-use super::raw::{AgentCompactionModeToml, AgentServerToml};
+use super::raw::{AgentCompactionModeToml, AgentModelOverrideToml, AgentServerToml};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AgentServerSettings {
     /// Optional frontend-only label shown in agent pickers.
     pub label: Option<String>,
@@ -236,8 +236,43 @@ pub(super) fn merge_agent_server(
                 existing.and_then(|s| s.runtime.disable_free_models.as_ref()),
             ),
             org_id: merged(&server.org_id, existing.and_then(|s| s.runtime.org_id.as_ref())),
+            model_overrides: merge_model_overrides(
+                server.models.as_ref(),
+                existing.map(|server| &server.runtime.model_overrides),
+            )?,
         },
     })
+}
+
+/// Merges typed per-model overrides across config layers.
+///
+/// The map is field-merged per model id: a higher layer only replaces the
+/// fields it names, while headers merge by header name and an omitted body
+/// keeps the lower layer's overlay.
+fn merge_model_overrides(
+    patch: Option<&BTreeMap<String, AgentModelOverrideToml>>,
+    existing: Option<&BTreeMap<String, ee_agent_protocol::provider_runtime::ModelRuntimeOverride>>,
+) -> Result<BTreeMap<String, ee_agent_protocol::provider_runtime::ModelRuntimeOverride>, String> {
+    let mut merged = existing.cloned().unwrap_or_default();
+    if let Some(patch) = patch {
+        for (model, entry) in patch {
+            let target = merged.entry(model.clone()).or_default();
+            if entry.disabled.is_some() {
+                target.disabled = entry.disabled;
+            }
+            if let Some(variant) = &entry.variant {
+                target.variant = Some(variant.clone());
+            }
+            for (name, value) in &entry.headers {
+                target.headers.insert(name.clone(), value.clone());
+            }
+            if let Some(body) = &entry.body {
+                target.body = Some(body.clone());
+            }
+        }
+    }
+    ee_agent_protocol::provider_runtime::validate_model_overrides(&merged)?;
+    Ok(merged)
 }
 
 fn merged<T: Clone>(patch: &Option<T>, existing: Option<&T>) -> Option<T> {

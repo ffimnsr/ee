@@ -174,6 +174,11 @@ impl ProjectKnowledge {
         Ok(note_result(key, content))
     }
 
+    /// Scope labels that currently hold at least one note.
+    pub(crate) fn scopes(&self) -> Vec<String> {
+        self.notes.keys().cloned().collect()
+    }
+
     /// Bounded note counts for inspection without exposing note content.
     pub(crate) fn status(&self) -> NotesStatus {
         NotesStatus {

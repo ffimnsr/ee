@@ -249,6 +249,93 @@ pub(crate) enum AgentMemoryCommands {
     Export(AgentMemoryExportArgs),
     /// Import a versioned export into this workspace
     Import(AgentMemoryImportArgs),
+    /// Persisted session notes: list, show, or delete
+    Notes(AgentMemoryNotesArgs),
+    /// Curated markdown memories: list or delete
+    Curated(AgentMemoryCuratedArgs),
+    /// Harness experience entries: list or delete
+    Experience(AgentMemoryExperienceArgs),
+}
+
+/// `ee do agent memory notes` subcommands.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMemoryNotesArgs {
+    #[command(subcommand)]
+    pub(crate) action: AgentMemoryNotesAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AgentMemoryNotesAction {
+    /// List notes across every scope
+    List,
+    /// Show one note
+    Show {
+        /// Note scope
+        scope: String,
+        /// Note key
+        key: String,
+    },
+    /// Delete one note from the persisted store
+    Delete {
+        /// Note scope
+        scope: String,
+        /// Note key
+        key: String,
+        /// Confirm the destructive change
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        yes: bool,
+    },
+}
+
+/// `ee do agent memory curated` subcommands.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMemoryCuratedArgs {
+    #[command(subcommand)]
+    pub(crate) action: AgentMemoryCuratedAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AgentMemoryCuratedAction {
+    /// List curated markdown memories
+    List,
+    /// Delete one curated memory entry
+    Delete {
+        /// Memory entry name
+        name: String,
+        /// Restrict deletion to the user or workspace scope
+        #[arg(long, value_name = "SCOPE")]
+        scope: Option<String>,
+        /// Confirm the destructive change
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        yes: bool,
+    },
+}
+
+/// `ee do agent memory experience` subcommands.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMemoryExperienceArgs {
+    #[command(subcommand)]
+    pub(crate) action: AgentMemoryExperienceAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AgentMemoryExperienceAction {
+    /// List harness experience entries
+    List {
+        /// Only list entries in this domain
+        #[arg(long, value_name = "DOMAIN")]
+        domain: Option<String>,
+    },
+    /// Delete one experience entry and its archived harness
+    Delete {
+        /// Experience domain
+        domain: String,
+        /// Entry sequence number
+        seq: u64,
+        /// Confirm the destructive change
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        yes: bool,
+    },
 }
 
 /// `ee do agent memory list` options.

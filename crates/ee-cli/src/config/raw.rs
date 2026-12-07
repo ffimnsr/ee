@@ -581,6 +581,26 @@ pub(crate) struct AgentServerToml {
     pub disable_free_models: Option<bool>,
     /// Provider organization id (OpenCode usage probe).
     pub org_id: Option<String>,
+    /// Typed per-model overrides keyed by exact provider model id. Replaces the
+    /// deprecated provider JSON files for disabled models, variants, headers,
+    /// and request-body overlays.
+    #[serde(default)]
+    pub models: Option<BTreeMap<String, AgentModelOverrideToml>>,
+}
+
+/// Typed per-model provider override for one `[agents.servers.<id>]` block.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AgentModelOverrideToml {
+    /// Exclude this model from flag, environment, and default selection.
+    pub disabled: Option<bool>,
+    /// Reasoning variant appended when the selector carries none.
+    pub variant: Option<String>,
+    /// Extra request headers for this model.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Request-body fields deep-merged into this model's requests.
+    pub body: Option<Value>,
 }
 
 /// Typed `/compact` strategy for a provider server.

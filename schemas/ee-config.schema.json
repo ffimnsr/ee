@@ -1106,6 +1106,17 @@
             "string",
             "null"
           ]
+        },
+        "models": {
+          "description": "Typed per-model overrides keyed by exact provider model id. Replaces the\ndeprecated provider JSON files for disabled models, variants, headers,\nand request-body overlays.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/AgentModelOverrideToml"
+          },
+          "default": null
         }
       },
       "additionalProperties": false
@@ -1118,6 +1129,38 @@
         "native",
         "auto"
       ]
+    },
+    "AgentModelOverrideToml": {
+      "description": "Typed per-model provider override for one `[agents.servers.<id>]` block.",
+      "type": "object",
+      "properties": {
+        "disabled": {
+          "description": "Exclude this model from flag, environment, and default selection.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "variant": {
+          "description": "Reasoning variant appended when the selector carries none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headers": {
+          "description": "Extra request headers for this model.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "body": {
+          "description": "Request-body fields deep-merged into this model's requests."
+        }
+      },
+      "additionalProperties": false
     },
     "RubberDuckToml": {
       "type": "object",

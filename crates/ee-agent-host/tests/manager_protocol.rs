@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use ee_agent_host::fake::{FakeAgent, FakeAgentScript, FakeAgentTransport};
 use ee_agent_host::{
     AgentManager, AgentManagerConfig, AgentProcessConfig, DenyAllHandler, FakeTransportFactory,
-    ProtocolPreference,
+    HandlerCapabilities, ProtocolPreference, RecordingHandler,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -140,6 +140,37 @@ async fn per_agent_protocol_override_selects_v2_initialize() {
 
     v2_connection.close().await;
     v1_connection.close().await;
+}
+
+#[tokio::test]
+async fn auto_reuses_one_process_when_initialize_is_replay_compatible() {
+    let fake = OneFake::new(v1_script());
+    let mut config = AgentManagerConfig::default();
+    config.agents.insert("reuse-agent".into(), AgentProcessConfig::new("unused"));
+    let handler = Arc::new(RecordingHandler::new(HandlerCapabilities {
+        session_config_boolean: true,
+        ..HandlerCapabilities::none()
+    }));
+    let (events, _rx) = mpsc::unbounded_channel();
+    config.fake_transports.insert("reuse-agent".into(), Arc::new(fake.clone()));
+    let manager = AgentManager::new(config, handler, events);
+
+    let connection = manager.connection("reuse-agent").await.expect("auto connection");
+    connection.wait_ready().await.expect("v1 fallback succeeds on the same process");
+    assert_eq!(
+        manager.negotiated_protocol_version("reuse-agent"),
+        Some(ee_agent_protocol::ProtocolVersion::V1)
+    );
+    let attempts = fake.handles();
+    assert_eq!(
+        attempts.len(),
+        1,
+        "replay-compatible v1 fallback must reuse the already-spawned process"
+    );
+    let initialize = attempts[0].requests_by_method("initialize");
+    assert_eq!(initialize.len(), 1, "the reused connection must not send a second initialize");
+    assert_eq!(initialize[0]["params"]["protocolVersion"], 2);
+    connection.close().await;
 }
 
 #[test]

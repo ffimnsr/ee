@@ -1,10 +1,11 @@
 //! Workspace-scoped create, update, and delete for file-backed memory entries.
 //!
-//! Mutations always target `<workspace-root>/.agents/memories/<name>.md`.
-//! Personal entries under `$XDG_CONFIG_HOME/ee/memories` stay read-only.
-//! Writes are atomic (`temp` file + rename) and containment-checked before
-//! the file is replaced, so a symlinked memory directory cannot escape the
-//! workspace root.
+//! Mutations always target `<workspace-root>/.agents/memories/<name>.md`
+//! or, for the host CLI with an explicit config root,
+//! `$XDG_CONFIG_HOME/ee/memories/<name>.md`. Agent tools only see the workspace
+//! plane. Writes are atomic (`temp` file + rename) and containment-checked
+//! before the file is replaced, so a symlinked memory directory cannot escape
+//! its scope root.
 //!
 //! The caller owns user approval: the `save_memory` and `delete_memory` tools
 //! ask for an elicitation before calling these helpers.
@@ -17,7 +18,8 @@ use serde::Serialize;
 
 use crate::user_memories::{
     MAX_MEMORY_CONTENT_BYTES, MAX_MEMORY_DESCRIPTION_CHARS, MAX_USER_MEMORIES, MemoryImportance,
-    UserMemoryEntry, UserMemoryRegistry, UserMemoryScope, WORKSPACE_MEMORY_DIR, normalize_tags,
+    USER_MEMORY_DIR, UserMemoryEntry, UserMemoryRegistry, UserMemoryScope, WORKSPACE_MEMORY_DIR,
+    normalize_tags,
 };
 
 /// One save request from the model.
@@ -168,19 +170,50 @@ pub fn delete(
     workspace_roots: &[PathBuf],
     name: &str,
 ) -> Result<UserMemoryEntry, String> {
+    delete_any(cwd, workspace_roots, None, name, Some(UserMemoryScope::Workspace))
+}
+
+/// Deletes one memory entry from the user or workspace scope.
+///
+/// The host CLI passes a config root and may target a personal entry; the
+/// agent-facing `delete_memory` tool keeps calling [`delete`], which always
+/// restricts deletion to the workspace plane.
+pub fn delete_any(
+    cwd: &Path,
+    workspace_roots: &[PathBuf],
+    config_root: Option<&Path>,
+    name: &str,
+    scope: Option<UserMemoryScope>,
+) -> Result<UserMemoryEntry, String> {
     let name = name.trim();
     let roots = resolve_workspace_roots(cwd, workspace_roots);
-    let registry = UserMemoryRegistry::discover(cwd, &roots, None);
-    let entry =
-        registry.get(name).ok_or_else(|| format!("unknown workspace memory entry {name:?}"))?;
-    let root = roots
-        .iter()
-        .find(|root| entry.path.starts_with(root))
-        .ok_or_else(|| format!("memory entry {name:?} is outside every workspace root"))?;
+    let registry = UserMemoryRegistry::discover(cwd, &roots, config_root);
+    let entry = registry.get(name).ok_or_else(|| format!("unknown memory entry {name:?}"))?;
+    if let Some(scope) = scope
+        && entry.scope != scope
+    {
+        return Err(format!(
+            "memory entry {name:?} is in the {} scope, not {}",
+            entry.scope.as_str(),
+            scope.as_str()
+        ));
+    }
+    let root = match entry.scope {
+        UserMemoryScope::User => config_root
+            .ok_or_else(|| format!("memory entry {name:?} requires a config root"))?
+            .join(USER_MEMORY_DIR),
+        UserMemoryScope::Workspace => roots
+            .iter()
+            .find(|root| entry.path.starts_with(root))
+            .ok_or_else(|| format!("memory entry {name:?} is outside every workspace root"))?
+            .join(WORKSPACE_MEMORY_DIR),
+    };
+    let canonical_root = fs::canonicalize(&root)
+        .map_err(|error| format!("cannot resolve {}: {error}", root.display()))?;
     let canonical = fs::canonicalize(&entry.path)
         .map_err(|error| format!("cannot resolve {}: {error}", entry.path.display()))?;
-    if !canonical.starts_with(root) {
-        return Err(format!("memory entry {name:?} escapes its workspace root"));
+    if !canonical.starts_with(&canonical_root) {
+        return Err(format!("memory entry {name:?} escapes its {} root", entry.scope.as_str()));
     }
     fs::remove_file(&canonical)
         .map_err(|error| format!("cannot delete {}: {error}", canonical.display()))?;
@@ -422,6 +455,41 @@ mod tests {
         assert!(!workspace.path().join(".agents/memories/testing.md").exists());
         let unknown = delete(workspace.path(), &roots(workspace.path()), "testing")
             .expect_err("already deleted");
-        assert!(unknown.contains("unknown workspace memory entry"));
+        assert!(unknown.contains("unknown memory entry"));
+    }
+
+    #[test]
+    fn host_cli_delete_any_reaches_the_user_scope_and_enforces_the_scope_filter() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let config = tempfile::tempdir().expect("config");
+        let user_path = config.path().join(USER_MEMORY_DIR).join("personal.md");
+        std::fs::create_dir_all(user_path.parent().expect("parent")).expect("dir");
+        std::fs::write(
+            &user_path,
+            "---\nname: personal\ndescription: Personal\nimportance: normal\n---\n\nPersonal body.\n",
+        )
+        .expect("write");
+
+        let mismatch = delete_any(
+            workspace.path(),
+            &roots(workspace.path()),
+            Some(config.path()),
+            "personal",
+            Some(UserMemoryScope::Workspace),
+        )
+        .expect_err("scope mismatch rejected");
+        assert!(mismatch.contains("user scope"), "{mismatch}");
+        assert!(user_path.is_file(), "a rejected delete must not remove the file");
+
+        let deleted = delete_any(
+            workspace.path(),
+            &roots(workspace.path()),
+            Some(config.path()),
+            "personal",
+            Some(UserMemoryScope::User),
+        )
+        .expect("user-scope delete");
+        assert_eq!(deleted.scope, UserMemoryScope::User);
+        assert!(!user_path.exists());
     }
 }

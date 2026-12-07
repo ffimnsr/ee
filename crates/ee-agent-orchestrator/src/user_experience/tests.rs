@@ -278,6 +278,30 @@ fn save_entry_writes_the_harness_tree_and_rebuilds_the_index() {
 }
 
 #[test]
+fn delete_entry_removes_the_entry_and_its_archived_harness() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let entry = sample_entry(1, "rust-crates", "add parser coverage");
+    let mut files = BTreeMap::new();
+    files.insert("guardrails.md".to_string(), "Never force-push.\n".to_string());
+    let harness = HarnessTree::new(files);
+    let dir = save_entry(workspace.path(), &entry, Some(&harness)).expect("saved");
+    assert!(dir.join(ENTRY_FILE).is_file());
+
+    let deleted =
+        delete_entry(workspace.path(), &[workspace.path().to_path_buf()], None, "rust-crates", 1)
+            .expect("deleted");
+    assert_eq!(deleted.seq, 1);
+    assert!(!dir.exists(), "entry dir and harness copy must be removed");
+    let registry = ExperienceRegistry::discover(workspace.path(), &[], None);
+    assert!(registry.is_empty(), "registry must no longer see the entry");
+    let index = std::fs::read_to_string(
+        workspace.path().join(WORKSPACE_EXPERIENCE_DIR).join("rust-crates").join(INDEX_FILE),
+    )
+    .expect("index");
+    assert!(!index.contains("add parser coverage"), "index must be rebuilt");
+}
+
+#[test]
 fn rendered_entry_roundtrips_through_the_loader() {
     let workspace = tempfile::tempdir().expect("workspace");
     let entry = sample_entry(3, "rust", "roundtrip task");

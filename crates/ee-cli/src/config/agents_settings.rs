@@ -16,9 +16,9 @@ use super::discovery::ConfigLayerKind;
 #[cfg(feature = "agents")]
 use super::discovery::{ConfigEnvironment, ConfigScope};
 use super::raw::{
-    AgentApprovalToml, AgentCompactionModeToml, AgentProcessSandboxToml, AgentSandboxToml,
-    AgentServerToml, AgentTerminalSandboxToml, AgentsToml, RubberDuckToml, SandboxLimitsToml,
-    WorkspaceMemoryToml,
+    AgentApprovalToml, AgentCompactionModeToml, AgentModelOverrideToml, AgentProcessSandboxToml,
+    AgentSandboxToml, AgentServerToml, AgentTerminalSandboxToml, AgentsToml, RubberDuckToml,
+    SandboxLimitsToml, WorkspaceMemoryToml,
 };
 use super::rubber_duck::{RubberDuckModeSetting, RubberDuckSettings};
 use super::secret_value::ConfigSecretValue;
@@ -540,7 +540,7 @@ pub(super) fn merge_agent_approval(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AgentsSettings {
     /// Whether agents mode is enabled. On by default: the pane opens and
     /// reports that no agent is configured until `[agents.servers.<id>]`
@@ -803,6 +803,24 @@ pub(super) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
                         small_model: server.runtime.small_model.clone(),
                         disable_free_models: server.runtime.disable_free_models,
                         org_id: server.runtime.org_id.clone(),
+                        models: (!server.runtime.model_overrides.is_empty()).then(|| {
+                            server
+                                .runtime
+                                .model_overrides
+                                .iter()
+                                .map(|(id, entry)| {
+                                    (
+                                        id.clone(),
+                                        AgentModelOverrideToml {
+                                            disabled: entry.disabled,
+                                            variant: entry.variant.clone(),
+                                            headers: entry.headers.clone(),
+                                            body: entry.body.clone(),
+                                        },
+                                    )
+                                })
+                                .collect()
+                        }),
                     },
                 )
             })
@@ -1065,6 +1083,7 @@ fn split_provider_env(command: &str, env: &BTreeMap<String, String>) -> Provider
             },
         ),
         org_id: take_string(&mut env, &["OPENCODE_ORG_ID"]),
+        model_overrides: BTreeMap::new(),
     };
     ProviderEnvSplit { env, runtime }
 }

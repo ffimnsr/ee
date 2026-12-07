@@ -804,6 +804,54 @@ pub fn save_entry_at(
     Ok(canonical_entry_dir)
 }
 
+/// Deletes one experience entry and its archived harness copy.
+///
+/// The entry's whole `entries/<seq>-<slug>` directory is removed (including
+/// `harness/`), then the domain index is rebuilt. Containment is checked
+/// against the user or workspace experience library root.
+pub fn delete_entry(
+    cwd: &Path,
+    workspace_roots: &[PathBuf],
+    config_root: Option<&Path>,
+    domain: &str,
+    seq: u64,
+) -> Result<ExperienceEntry, String> {
+    let registry = ExperienceRegistry::discover(cwd, workspace_roots, config_root);
+    let entry = registry
+        .iter()
+        .find(|entry| entry.domain == domain && entry.seq == seq)
+        .ok_or_else(|| format!("unknown experience entry {domain}/{seq}"))?;
+    let library_root = match entry.scope {
+        ExperienceScope::User => config_root
+            .ok_or_else(|| format!("experience entry {domain}/{seq} requires a config root"))?
+            .join(USER_EXPERIENCE_DIR),
+        ExperienceScope::Workspace => workspace_roots
+            .iter()
+            .map(|root| root.join(WORKSPACE_EXPERIENCE_DIR))
+            .find(|root| entry.path.starts_with(root))
+            .ok_or_else(|| {
+                format!("experience entry {domain}/{seq} is outside every workspace root")
+            })?,
+    };
+    let canonical_root = fs::canonicalize(&library_root)
+        .map_err(|error| format!("cannot resolve {}: {error}", library_root.display()))?;
+    let canonical_entry = fs::canonicalize(&entry.path)
+        .map_err(|error| format!("cannot resolve {}: {error}", entry.path.display()))?;
+    if !canonical_entry.starts_with(&canonical_root) {
+        return Err(format!(
+            "experience entry {domain}/{seq} escapes its {} library root",
+            entry.scope.as_str()
+        ));
+    }
+    let entry_dir = canonical_entry
+        .parent()
+        .ok_or_else(|| format!("experience entry {domain}/{seq} has no parent directory"))?;
+    fs::remove_dir_all(entry_dir)
+        .map_err(|error| format!("cannot delete {}: {error}", entry_dir.display()))?;
+    rebuild_index(&canonical_root.join(&entry.domain))?;
+    Ok(entry.clone())
+}
+
 /// Rebuilds `INDEX.md` for one domain from its entry files.
 #[must_use = "a failed rebuild returns a named error"]
 pub fn rebuild_index(domain_root: &Path) -> Result<(), String> {

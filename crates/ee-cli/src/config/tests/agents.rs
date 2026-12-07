@@ -670,6 +670,14 @@ chunk_timeout_ms = 3000
 retry_max_attempts = 4
 retry_base_delay_ms = 100
 retry_max_delay_ms = 2000
+
+[agents.servers.provider.models."test/model"]
+disabled = true
+variant = "high"
+headers = { x-route = "test" }
+
+[agents.servers.provider.models."test/model".body]
+reasoning = { effort = "high" }
 "#,
     )
     .unwrap();
@@ -686,6 +694,14 @@ retry_max_delay_ms = 2000
     assert_eq!(runtime.retry_max_attempts, Some(4));
     assert_eq!(runtime.retry_base_delay_ms, Some(100));
     assert_eq!(runtime.retry_max_delay_ms, Some(2000));
+    let model = runtime.model_overrides.get("test/model").expect("typed model override");
+    assert_eq!(model.disabled, Some(true));
+    assert_eq!(model.variant.as_deref(), Some("high"));
+    assert_eq!(model.headers.get("x-route").map(String::as_str), Some("test"));
+    assert_eq!(
+        model.body.as_ref().and_then(|body| body.pointer("/reasoning/effort")),
+        Some(&serde_json::json!("high"))
+    );
 
     let toml = agents_settings_to_toml(&settings.agents).expect("settings serialize");
     assert_eq!(toml.worktree_isolation, Some(true));
@@ -694,6 +710,11 @@ retry_max_delay_ms = 2000
     assert_eq!(server.base_url.as_deref(), Some("https://example.test/v1"));
     assert_eq!(server.compaction_mode, Some(AgentCompactionModeToml::Auto));
     assert_eq!(server.retry_max_delay_ms, Some(2000));
+    let model =
+        server.models.as_ref().and_then(|models| models.get("test/model")).expect("typed model");
+    assert_eq!(model.disabled, Some(true));
+    assert_eq!(model.variant.as_deref(), Some("high"));
+    assert_eq!(model.headers.get("x-route").map(String::as_str), Some("test"));
 }
 
 #[test]

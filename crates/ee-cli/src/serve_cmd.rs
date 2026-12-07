@@ -3,6 +3,12 @@
 //! This entrypoint never builds the editor: it resolves the same merged config
 //! layers and `secret://` references as the editor, builds the shared launch
 //! configs, and serves the pinned remote JSON-RPC protocol over stdio or WebSocket.
+//!
+//! Headless serving has no editor buffer/LSP surface, so it cannot bind the
+//! interactive `ee --mcp-proxy` listener itself. An embedding editor that runs
+//! this process beside its own proxy hands the listener over through
+//! `EE_SERVE_MCP_PROXY_SOCKET` / `EE_SERVE_MCP_PROXY_TOKEN`; the resulting stdio
+//! fallback entry is forwarded to every remote/harness session.
 
 use std::io;
 use std::path::PathBuf;
@@ -10,6 +16,41 @@ use std::sync::Arc;
 
 use ee_agent_host::AgentConnectionOptions;
 use ee_agent_remote::{RemoteHost, RemoteHostConfig, RemotePermissionMode};
+
+/// Parent-facing handoff for an editor-owned proxy listener.
+const SERVE_PROXY_SOCKET_ENV: &str = "EE_SERVE_MCP_PROXY_SOCKET";
+const SERVE_PROXY_TOKEN_ENV: &str = "EE_SERVE_MCP_PROXY_TOKEN";
+/// Child-facing names read by `ee --mcp-proxy`.
+const PROXY_SOCKET_ENV: &str = "EE_MCP_PROXY_SOCKET";
+const PROXY_TOKEN_ENV: &str = "EE_MCP_PROXY_TOKEN";
+
+/// Builds the stdio `ee --mcp-proxy` fallback entry from an editor-owned
+/// listener.
+///
+/// Headless `serve` has no editor buffer/LSP surface of its own, so it cannot
+/// bind this listener. When an embedding editor launches `serve` beside its
+/// proxy, it hands the socket and token over through
+/// [`SERVE_PROXY_SOCKET_ENV`]/[`SERVE_PROXY_TOKEN_ENV`]; every remote/harness
+/// session can then advertise the same fallback an interactive editor would.
+fn proxy_stdio_fallback_from(
+    socket: Option<&str>,
+    token: Option<&str>,
+) -> Option<ee_agent_protocol::McpServerStdio> {
+    let socket = socket?.trim();
+    let token = token?.trim();
+    if socket.is_empty() || token.is_empty() {
+        return None;
+    }
+    let command = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ee"));
+    Some(
+        ee_agent_protocol::McpServerStdio::new("ee", command)
+            .args(vec![String::from("--mcp-proxy")])
+            .env(vec![
+                ee_agent_protocol::EnvVariable::new(PROXY_SOCKET_ENV, socket),
+                ee_agent_protocol::EnvVariable::new(PROXY_TOKEN_ENV, token),
+            ]),
+    )
+}
 
 /// Resolved `ee do agent serve` options.
 #[derive(Debug, Clone)]
@@ -389,6 +430,14 @@ pub(crate) fn build_host_inputs(
         .map(|(id, _)| id.clone())
         .collect();
 
+    let ee_proxy_stdio_fallback = if settings.mcp.proxy.enabled {
+        let socket = std::env::var(SERVE_PROXY_SOCKET_ENV).ok();
+        let token = std::env::var(SERVE_PROXY_TOKEN_ENV).ok();
+        proxy_stdio_fallback_from(socket.as_deref(), token.as_deref())
+    } else {
+        None
+    };
+
     let config = RemoteHostConfig {
         agents: launches.agents,
         permission_rules,
@@ -402,6 +451,7 @@ pub(crate) fn build_host_inputs(
         elicitation,
         workspace_memory,
         ee_proxy_enabled: settings.mcp.proxy.enabled,
+        ee_proxy_stdio_fallback,
         mcp_servers,
         mcp_server_allowlists: settings
             .agents
@@ -673,5 +723,26 @@ mod tests {
         std::env::set_current_dir(&sub).unwrap();
         let roots = resolve_roots(Vec::new()).expect("default root");
         assert_eq!(roots, vec![root]);
+    }
+
+    #[test]
+    fn proxy_fallback_handoff_requires_socket_and_token() {
+        assert!(proxy_stdio_fallback_from(None, Some("token")).is_none());
+        assert!(proxy_stdio_fallback_from(Some("/tmp/proxy.sock"), None).is_none());
+        assert!(proxy_stdio_fallback_from(Some("  "), Some("token")).is_none());
+
+        let server = proxy_stdio_fallback_from(Some("/tmp/proxy.sock"), Some("token"))
+            .expect("fallback entry");
+        assert_eq!(server.name, "ee");
+        assert!(server.args.iter().any(|arg| arg == "--mcp-proxy"));
+        let socket = server
+            .env
+            .iter()
+            .find(|variable| variable.name == PROXY_SOCKET_ENV)
+            .expect("socket env");
+        assert_eq!(socket.value, "/tmp/proxy.sock");
+        let token =
+            server.env.iter().find(|variable| variable.name == PROXY_TOKEN_ENV).expect("token env");
+        assert_eq!(token.value, "token");
     }
 }
