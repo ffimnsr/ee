@@ -90,6 +90,9 @@ pub(super) fn validate_agent_server(id: &str, server: &AgentServerToml) -> Resul
         crate::secrets::resolve::validate_secret_value(value, false).map_err(|err| {
             format!("invalid secret reference in agents.servers.{id}.env.{key}: {err}")
         })?;
+        crate::config::validate_env_template(value).map_err(|err| {
+            format!("invalid environment template in agents.servers.{id}.env.{key}: {err}")
+        })?;
     }
     if let Some(protocol) = &server.protocol {
         AgentProtocol::parse(protocol)

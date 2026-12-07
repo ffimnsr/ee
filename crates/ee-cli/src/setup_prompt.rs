@@ -27,6 +27,22 @@ pub(crate) fn confirm(prompt: &str) -> Result<bool, String> {
     Ok(matches!(prompt_line(prompt)?.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
+/// Destructive-command gate: `--yes` skips the prompt; an interactive terminal
+/// gets one confirmation; non-interactive runs fail closed instead of silently
+/// deleting data.
+pub(crate) fn destructive_confirmed(yes: bool, prompt: &str) -> Result<bool, String> {
+    if yes {
+        return Ok(true);
+    }
+    use std::io::IsTerminal as _;
+    if !std::io::stdin().is_terminal() {
+        return Err(String::from(
+            "this destructive command requires `--yes` when stdin is not a terminal",
+        ));
+    }
+    confirm(prompt)
+}
+
 /// Prompts for an optional-or-required value, honoring defaults. Never
 /// returns `None` when required.
 pub(crate) fn prompt_value(

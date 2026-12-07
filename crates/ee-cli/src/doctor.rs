@@ -316,9 +316,11 @@ pub(crate) fn agent_diagnostics_report(
         servers.len()
     ));
     if settings.agents.enabled && servers.is_empty() {
-        report
-            .problems
-            .push(String::from("agents are enabled but no [agents.servers] are configured"));
+        // Fresh-install state is not a failure: the TUI opens a setup picker and
+        // the CLI wizard can configure an agent. Keep doctor exit 0 here.
+        report.lines.push(String::from(
+            "agents: no server configured; press Ctrl-K in the TUI or run `ee agent setup`",
+        ));
     }
     for (id, server) in servers {
         let protocol = server.protocol.preference();
@@ -384,12 +386,9 @@ pub(crate) fn agent_diagnostics_report(
     report
 }
 
-pub(crate) fn cmd_doctor(config_path: Option<&PathBuf>) {
-    print!("{}", doctor_report(config_path));
-    print!("{}", terminal_sandbox_report());
-    println!();
-    print_language_query_diagnostics();
-    println!();
+pub(crate) fn cmd_doctor(config_path: Option<&PathBuf>, json: bool) {
+    let base_report = doctor_report(config_path);
+    let sandbox_report = terminal_sandbox_report();
     #[cfg(feature = "agents")]
     let problems = {
         let settings = config::load_config(config_path.map(PathBuf::as_path));
@@ -398,6 +397,30 @@ pub(crate) fn cmd_doctor(config_path: Option<&PathBuf>) {
     };
     #[cfg(not(feature = "agents"))]
     let problems = Vec::new();
+    if json {
+        let payload = serde_json::json!({
+            "ok": problems.is_empty(),
+            "config_report": base_report,
+            "terminal_sandbox": sandbox_report,
+            "problems": problems,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                print_cli_error(&format!("cannot render doctor JSON: {error}"));
+                std::process::exit(1);
+            }
+        }
+        if !problems.is_empty() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    print!("{base_report}");
+    print!("{sandbox_report}");
+    println!();
+    print_language_query_diagnostics();
+    println!();
     if problems.is_empty() {
         println!("No problems detected.");
     } else {
@@ -411,6 +434,28 @@ pub(crate) fn cmd_doctor(config_path: Option<&PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_install_with_zero_servers_reports_a_hint_not_a_problem() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = crate::config::EditorSettings::default();
+        settings.agents.enabled = true;
+        settings.agents.servers.clear();
+
+        let report = agent_diagnostics_report(&settings, temp.path(), &Default::default());
+
+        assert!(
+            !report.problems.iter().any(|problem| problem.contains("no [agents.servers]")),
+            "zero servers must not fail doctor: {:?}",
+            report.problems
+        );
+        assert!(
+            report.lines.iter().any(|line| line
+                .contains("no server configured; press Ctrl-K in the TUI or run `ee agent setup`")),
+            "{:?}",
+            report.lines
+        );
+    }
 
     #[test]
     fn terminal_sandbox_report_names_the_backend() {

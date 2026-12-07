@@ -13,6 +13,7 @@ fn no_session_footer_uses_agent_status_background_without_mode_fallback() {
     drop(_cwd_lock);
 
     run_ex(&mut app, "agents");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     let backend = TestBackend::new(120, 24);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| ui(frame, &app)).unwrap();

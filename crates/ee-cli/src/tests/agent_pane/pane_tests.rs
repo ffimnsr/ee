@@ -314,7 +314,7 @@ fn pane_startup_is_inert_and_editor_modes_unchanged_while_closed() {
 // ── Prompt submission ────────────────────────────────────────────────────────
 
 #[test]
-fn enter_without_config_reports_needed_server_and_keeps_draft() {
+fn enter_without_config_opens_setup_picker_and_keeps_draft() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join(".ee.toml"), "[agents]\nenabled = true\n").unwrap();
     let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
@@ -327,11 +327,23 @@ fn enter_without_config_reports_needed_server_and_keeps_draft() {
     app.config.agents.default_agent = None;
 
     run_ex(&mut app, "agents");
+    assert_eq!(
+        app.picker.as_ref().map(|picker| picker.kind),
+        Some(crate::picker::PickerKind::AgentSetup),
+        "zero configured servers opens the setup picker"
+    );
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
     type_text(&mut app, "qwe");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
     let status = app.backend.status_message.clone().unwrap_or_default();
-    assert!(status.contains("no agent configured"), "unexpected status: {status}");
+    assert!(status.contains("no agent session yet"), "unexpected status: {status}");
     assert_eq!(app.agents.pending_draft, "qwe");
     assert!(app.agents.threads.is_empty());
+    assert_eq!(
+        app.picker.as_ref().map(|picker| picker.kind),
+        Some(crate::picker::PickerKind::AgentSetup),
+        "submitting without a session reopens onboarding"
+    );
 }

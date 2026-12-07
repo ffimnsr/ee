@@ -162,8 +162,8 @@ fn mode_slash_command_opens_expanded_composer_picker() {
         "footer must update after /mode plan: {rendered:#?}"
     );
     assert!(
-        rendered[composer_row - 1].contains("agent:agent"),
-        "footer must show the stable agent label, not the server id: {rendered:#?}"
+        rendered[composer_row - 1].contains("agent:fake"),
+        "footer must show the configured agent id: {rendered:#?}"
     );
 }
 

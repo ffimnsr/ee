@@ -226,10 +226,41 @@ impl App {
             "" | "status" if rest.is_empty() => self.permissions_summary(),
             "grant" if rest.is_empty() => self.workspace_trust_grant(),
             "revoke" if rest.is_empty() => self.workspace_trust_revoke_all(),
+            "workspace" => match rest {
+                "" | "status" => self.permissions_summary(),
+                "grant" => self.workspace_trust_grant(),
+                "revoke" => self.workspace_trust_revoke_all(),
+                _ => self.permissions_notice("usage: /trust workspace [status|grant|revoke]"),
+            },
             "terminal" => self.terminal_trust_command(rest),
+            "rules" => self.agents_permissions_command(rest),
+            "approval" => self.agents_tool_approval_command(rest),
             _ => self.permissions_notice(
-                "usage: /trust [status|grant|revoke|terminal [status|grant|grant --unrestricted|revoke]]",
+                "usage: /trust [workspace [status|grant|revoke]|terminal ...|rules ...|approval [default|autopilot|bypass]]",
             ),
+        }
+    }
+
+    /// Host bridge tool approval mode, also reachable as `/trust approval`.
+    pub(super) fn agents_tool_approval_command(&mut self, args: &str) {
+        match args {
+            "" => match self.active_tool_approval_mode() {
+                Some(mode) => {
+                    self.backend.status_message =
+                        Some(format!("host tool approvals: {}", mode.label()));
+                }
+                None => self.backend.status_message = Some(String::from("no active agent session")),
+            },
+            "default" => self
+                .set_active_tool_approval_mode(crate::app::agent_bridge::ToolApprovalMode::Default),
+            "autopilot" => self.set_active_tool_approval_mode(
+                crate::app::agent_bridge::ToolApprovalMode::Autopilot,
+            ),
+            "bypass" => self.request_bypass_tool_approvals(),
+            _ => {
+                self.backend.status_message =
+                    Some(String::from("usage: /trust approval [default|autopilot|bypass]"));
+            }
         }
     }
 
@@ -275,7 +306,7 @@ impl App {
         );
     }
 
-    fn apply_workspace_trust_live(&mut self, trusted: bool) {
+    pub(crate) fn apply_workspace_trust_live(&mut self, trusted: bool) {
         if let Err(error) = self.reload_all_trust_state() {
             eprintln!("ee: warning: trust state reload failed: {error}");
         }

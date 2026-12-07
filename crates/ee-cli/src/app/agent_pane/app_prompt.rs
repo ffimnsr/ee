@@ -86,7 +86,7 @@ impl App {
                 true
             }
             "new" | "new_thread" => {
-                self.agents_new_session(args);
+                self.agents_new_session_or_setup(args);
                 true
             }
             "archive" => {
@@ -191,11 +191,24 @@ impl App {
                 true
             }
             "mcp" => {
-                if matches!(args, "" | "tools" | "prompts" | "resources" | "close") {
+                let command = args.split_whitespace().next().unwrap_or_default();
+                if matches!(
+                    command,
+                    "" | "tools"
+                        | "prompts"
+                        | "resources"
+                        | "close"
+                        | "trust"
+                        | "inspect"
+                        | "diff"
+                        | "reload"
+                        | "prompt"
+                ) {
                     self.agents_mcp_command(args);
                 } else {
-                    self.backend.status_message =
-                        Some(String::from("usage: /mcp [tools|prompts|resources|close]"));
+                    self.backend.status_message = Some(String::from(
+                        "usage: /mcp [tools|prompts|resources|close|reload|inspect <server>|trust <server>|diff <server>|prompt <server>/<name> [key=value ...]]",
+                    ));
                 }
                 true
             }
@@ -277,12 +290,13 @@ impl App {
                 self.agents_queue_command(args);
                 true
             }
-            "details" => {
-                self.agents_set_transcript_detail(args);
-                true
-            }
             "transcript" => {
                 self.agents_transcript_command(args);
+                true
+            }
+            "details" => {
+                // Compatibility alias: canonical subcommand is `/transcript details`.
+                self.agents_set_transcript_detail(args);
                 true
             }
             "draft" => {
@@ -305,6 +319,7 @@ impl App {
                 self.agents_require_advertised_provider_command(command)
             }
             "permissions" => {
+                // Compatibility alias: canonical form is `/trust rules ...`.
                 self.agents_permissions_command(args);
                 true
             }
@@ -313,29 +328,8 @@ impl App {
                 true
             }
             "approval" => {
-                match args {
-                    "" => match self.active_tool_approval_mode() {
-                        Some(mode) => {
-                            self.backend.status_message =
-                                Some(format!("host tool approvals: {}", mode.label()));
-                        }
-                        None => {
-                            self.backend.status_message =
-                                Some(String::from("no active agent session"))
-                        }
-                    },
-                    "default" => self.set_active_tool_approval_mode(
-                        crate::app::agent_bridge::ToolApprovalMode::Default,
-                    ),
-                    "autopilot" => self.set_active_tool_approval_mode(
-                        crate::app::agent_bridge::ToolApprovalMode::Autopilot,
-                    ),
-                    "bypass" => self.request_bypass_tool_approvals(),
-                    _ => {
-                        self.backend.status_message =
-                            Some(String::from("usage: /approval [default|autopilot|bypass]"));
-                    }
-                }
+                // Compatibility alias: canonical form is `/trust approval ...`.
+                self.agents_tool_approval_command(args);
                 true
             }
             _ => false,
@@ -581,13 +575,21 @@ impl App {
     }
 
     fn submit_without_session(&mut self) {
+        if self.agents.pending_workspace_trust.is_some() {
+            self.backend.status_message =
+                Some(String::from("answer workspace trust first: [y]es / [n]o / [s]ession only"));
+            return;
+        }
         self.ensure_agents_host();
         let Some(agent_id) = self.default_agent_id() else {
-            let message = String::from(
-                "no agent configured; add [agents.servers.<id>] in .ee.toml, then run /new_thread",
-            );
-            self.agents.error = Some(message.clone());
-            self.backend.status_message = Some(message);
+            if self.config.agents.servers.is_empty() {
+                self.open_agent_setup_picker();
+            } else {
+                self.open_agent_server_picker();
+            }
+            self.backend.status_message = Some(String::from(
+                "no agent session yet; pick a detected agent or an ACP registry agent",
+            ));
             return;
         };
         if !self

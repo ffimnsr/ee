@@ -70,14 +70,11 @@ fn init_config_writes_fully_commented_local_template_without_overwriting() {
 
     assert_eq!(path, env.cwd.join(".ee.toml"));
     assert!(contents.lines().all(|line| line.is_empty() || line.starts_with('#')));
-    assert!(contents.contains("# [lsp.servers.example]"));
-    assert!(contents.contains("# [languages.example.grammar.source.crate]"));
     assert!(contents.contains("# [agents.servers.assistant]"));
-    assert!(
-        contents.contains("backend = \"searxng\" # or \"exa\", \"brave_llm_context\", \"tavily\"")
-    );
-    assert!(contents.contains("provider_secret_reference = \"secret://web-search-api-key\""));
-    assert!(contents.contains("# [mcp.servers.example]"));
+    assert!(contents.contains("# [mcp.proxy]"));
+    assert!(contents.contains("# [agents.sandbox.agent_process]"));
+    assert!(contents.contains("${VAR} expands in [agents.servers] env at launch"));
+    assert!(!contents.contains("web_context"));
 
     let error = init_config_with_env(ConfigScope::Local, &env).unwrap_err();
     assert_eq!(error, format!("Config already exists: {}", path.display()));

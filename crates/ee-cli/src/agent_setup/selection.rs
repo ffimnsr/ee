@@ -51,7 +51,9 @@ fn candidate_choices(candidates: &[SetupCandidate]) -> Vec<(String, String)> {
 
 fn candidate_label(candidate: &SetupCandidate) -> String {
     match candidate {
-        SetupCandidate::Local(candidate) => format!("{} (local)", candidate.file_name),
+        SetupCandidate::Local(candidate) => {
+            format!("{} (detected: {})", candidate.display_name, candidate.file_name)
+        }
         SetupCandidate::Registry(agent) => {
             format!("{} {} (ACP Registry)", agent.name, agent.version)
         }
@@ -62,9 +64,9 @@ fn candidate_label(candidate: &SetupCandidate) -> String {
 mod tests {
     use std::path::PathBuf;
 
+    use crate::agent_discovery::{DiscoveredAgent, DiscoveredKind};
     use crate::agent_registry::RegistryAgent;
 
-    use super::super::AgentCandidate;
     use super::*;
 
     #[test]
@@ -74,8 +76,12 @@ mod tests {
         )
         .unwrap();
         let candidates = [
-            SetupCandidate::Local(AgentCandidate {
-                path: PathBuf::from("/tmp/ee-agent-zulu"),
+            SetupCandidate::Local(DiscoveredAgent {
+                id: String::from("zulu"),
+                display_name: String::from("zulu"),
+                command: PathBuf::from("/tmp/ee-agent-zulu"),
+                args: Vec::new(),
+                kind: DiscoveredKind::EeAgent,
                 file_name: String::from("ee-agent-zulu"),
             }),
             SetupCandidate::Registry(Box::new(registry)),
@@ -84,7 +90,7 @@ mod tests {
         assert_eq!(
             candidate_choices(&candidates),
             vec![
-                (String::from("0"), String::from("ee-agent-zulu (local)")),
+                (String::from("0"), String::from("zulu (detected: ee-agent-zulu)")),
                 (String::from("1"), String::from("Alpha 1.0.0 (ACP Registry)")),
             ]
         );

@@ -6,7 +6,9 @@ use super::constants::{AGENT_TERMINAL_OUTPUT_TAIL_BYTES, AGENT_TERMINAL_STOP_ALL
 use super::format::{
     owned_terminal_summary_line, parse_config_option_value, prompt_blocks_with_context,
 };
-use super::state::{AgentPaneLayout, PendingThreadAction, TerminalStopConfirmation};
+use super::state::{
+    AgentPaneLayout, PendingThreadAction, TerminalStopConfirmation, WorkspaceTrustResume,
+};
 use super::thread_ui::{ExternalEditorRequest, ThreadUiState};
 impl App {
     /// Full agents command dispatch (feature enabled).  Returns `true` when
@@ -40,7 +42,7 @@ impl App {
                 true
             }
             "agents_new" => {
-                self.agents_new_session(tail);
+                self.agents_new_session_or_setup(tail);
                 true
             }
             "agents_threads" => {
@@ -137,6 +139,13 @@ impl App {
             self.agents.layout = AgentPaneLayout::Full;
         }
         self.enter_agent_focus();
+        if self.agents.workspace_trust_undecided
+            && !self.workspace_trusted()
+            && self.agents.pending_workspace_trust.is_none()
+        {
+            self.request_workspace_trust(WorkspaceTrustResume::OpenPicker);
+            return true;
+        }
         self.ensure_agents_host();
         // MCP health/prompt browsing start lazily when the pane opens.
         self.start_mcp_servers();
@@ -150,9 +159,7 @@ impl App {
         {
             let Some(agent_id) = self.default_agent_id() else {
                 if self.config.agents.servers.is_empty() {
-                    let message = String::from("no agent configured (add `[agents.servers.<id>]`)");
-                    self.agents.error = Some(message.clone());
-                    self.backend.status_message = Some(message);
+                    self.open_agent_setup_picker();
                 } else {
                     self.open_agent_server_picker();
                 }
@@ -524,12 +531,11 @@ impl App {
         }
     }
 
-    /// Switches the session model between turns (`/model`; `/agent` aliases it).
+    /// Switches the session model between turns (`/model`).
     pub(crate) fn agents_model_command(&mut self, args: &str) {
         let model_id = args.trim();
         if model_id.is_empty() || model_id.contains(char::is_whitespace) {
-            self.backend.status_message =
-                Some(String::from("usage: /model [model-id] (alias: /agent [model-id])"));
+            self.backend.status_message = Some(String::from("usage: /model [model-id]"));
             return;
         }
         let Some(active) = self.agents.active_thread_index() else {
@@ -606,6 +612,9 @@ impl App {
         match args {
             "open" => self.agents_open_exported_transcript(),
             "export" => self.agents_export_transcript(),
+            "details" | "details on" => self.agents_set_transcript_detail("on"),
+            "details off" => self.agents_set_transcript_detail("off"),
+            "details toggle" => self.agents_set_transcript_detail("toggle"),
             "" | "toggle" | "raw" | "grouped" => {
                 let Some(active) = self.agents.active_thread_index() else {
                     self.backend.status_message = Some(String::from("no active agent session"));
@@ -624,8 +633,9 @@ impl App {
                 ));
             }
             _ => {
-                self.backend.status_message =
-                    Some(String::from("usage: /transcript [raw|grouped|toggle|open|export]"));
+                self.backend.status_message = Some(String::from(
+                    "usage: /transcript [raw|grouped|toggle|details on|off|toggle|open|export]",
+                ));
             }
         }
     }

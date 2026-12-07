@@ -719,7 +719,7 @@ impl App {
         };
         self.agents_scroll_to_response_anchor(active, selected, true);
         self.backend.status_message = Some(format!(
-            "agent response {position}/{total} selected; /copy copies it, agent_fork_selected_response forks from it"
+            "agent response {position}/{total} selected; /copy copies it and /fork captures it from the selected response"
         ));
     }
 

@@ -113,6 +113,9 @@ impl App {
         // Focused agents pane owns all keys (feature `agents`).
         #[cfg(feature = "agents")]
         if self.agents_focused() {
+            if self.handle_agent_trust_key(key) {
+                return;
+            }
             if let Some(action) = self.lookup_action(key, Mode::Agent, None)
                 && self.handle_agent_keybinding_action(action)
             {

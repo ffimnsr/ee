@@ -691,6 +691,7 @@ mod composer_tests;
 mod footer_tests;
 mod mention_tests;
 mod mode_config_tests;
+mod onboarding_tests;
 mod pane_tests;
 mod permissions_tests;
 mod phase_six_tests;

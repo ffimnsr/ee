@@ -93,10 +93,14 @@ fn cli_long_version_includes_build_metadata() {
 
 #[test]
 fn cli_allows_utility_names_as_file_paths() {
-    let cli = crate::Cli::try_parse_from(["ee", "doctor", "validate", "completions"]).unwrap();
+    let cli =
+        crate::Cli::try_parse_from(["ee", "--", "doctor", "validate", "completions"]).unwrap();
 
     assert!(cli.command.is_none());
     assert_eq!(cli.files, ["doctor", "validate", "completions"].map(PathBuf::from));
+
+    let cli = crate::Cli::try_parse_from(["ee", "doctor"]).unwrap();
+    assert!(matches!(cli.command, Some(crate::Commands::Doctor(_))));
 }
 
 #[test]

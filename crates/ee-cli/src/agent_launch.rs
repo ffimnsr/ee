@@ -248,6 +248,29 @@ pub(crate) fn resolve_agent_launches(
             server.env.iter().map(|(key, value)| (key.clone(), value.raw.clone())).collect()
         };
         let mut env = env;
+        // `${VAR}` templates expand here, at launch time: user-layer values
+        // always expand; workspace-layer templates require a trusted workspace
+        // and a missing variable fails this server closed. Resolved secret
+        // values are never re-expanded.
+        let mut template_error = None;
+        for (key, value) in &server.env {
+            if crate::secrets::is_secret_reference_text(&value.raw) {
+                continue;
+            }
+            match crate::mcp_resolver::expand_env_templates(value, workspace_policy) {
+                Ok(expanded) => {
+                    env.insert(key.clone(), expanded);
+                }
+                Err(error) => {
+                    template_error = Some(format!("agents.servers.{id}.env.{key}: {error}"));
+                    break;
+                }
+            }
+        }
+        if let Some(error) = template_error {
+            resolved.failures.insert(id.clone(), error);
+            continue;
+        }
         // Provider adapters read their configured server id so `/harness` can
         // spawn the CLI with `--agent <id>` instead of the default agent.
         env.insert(
@@ -414,6 +437,70 @@ mod tests {
             mcp_servers: None,
             runtime: ee_agent_protocol::RuntimeOverrides::default(),
         }
+    }
+
+    #[test]
+    fn agent_env_templates_expand_only_when_the_layer_is_allowed() {
+        let key = String::from("EE_AGENT_TEMPLATE_TEST");
+        let _guard = crate::tests::helpers::EnvVarGuard::set("EE_AGENT_TEMPLATE_TEST", "value");
+        let user = BTreeMap::from([(
+            key.clone(),
+            ConfigSecretValue {
+                layer: ConfigLayerKind::UserXdg,
+                raw: String::from("${EE_AGENT_TEMPLATE_TEST}"),
+            },
+        )]);
+        let workspace = BTreeMap::from([(
+            key.clone(),
+            ConfigSecretValue {
+                layer: ConfigLayerKind::Ancestor,
+                raw: String::from("${EE_AGENT_TEMPLATE_TEST}"),
+            },
+        )]);
+
+        let servers = BTreeMap::from([(String::from("user"), server(user))]);
+        let resolved = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            false,
+            None,
+            WorkspaceRefPolicy::Deny,
+            &AgentSandboxResolution::Disabled,
+        );
+        assert_eq!(
+            resolved.agents.get("user").unwrap().env.get(&key),
+            Some(&String::from("value")),
+            "user-layer templates expand without workspace trust"
+        );
+
+        let servers = BTreeMap::from([(String::from("workspace"), server(workspace))]);
+        let denied = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            false,
+            None,
+            WorkspaceRefPolicy::Deny,
+            &AgentSandboxResolution::Disabled,
+        );
+        assert!(denied.agents.is_empty());
+        assert!(
+            denied.failures.get("workspace").is_some_and(|error| error.contains("not trusted")),
+            "{:?}",
+            denied.failures
+        );
+
+        let resolved = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            true,
+            None,
+            WorkspaceRefPolicy::Resolve,
+            &AgentSandboxResolution::Disabled,
+        );
+        assert_eq!(
+            resolved.agents.get("workspace").unwrap().env.get(&key),
+            Some(&String::from("value"))
+        );
     }
 
     #[test]

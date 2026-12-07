@@ -97,7 +97,7 @@ pub(crate) fn resolve_mcp_values(
 /// (`Ancestor`) values require a trusted workspace before the process
 /// environment is read; a missing variable fails that server closed. Values
 /// are never logged.
-fn expand_env_templates(
+pub(crate) fn expand_env_templates(
     value: &ConfigSecretValue,
     workspace_refs: WorkspaceRefPolicy,
 ) -> Result<String, String> {

@@ -27,8 +27,9 @@ pub(crate) mod cli;
 
 #[cfg(test)]
 use cli::trust_prompt_text;
+#[allow(unused_imports)]
 pub(crate) use cli::{
-    StartupTrust, cmd_trust_grant, cmd_trust_revoke, cmd_trust_status, ensure_workspace_trust,
+    StartupTrust, cmd_trust_grant, cmd_trust_revoke, cmd_trust_status, startup_trust_notice,
     workspace_root_for_cli,
 };
 

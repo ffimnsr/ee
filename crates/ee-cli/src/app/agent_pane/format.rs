@@ -394,6 +394,12 @@ pub(super) fn agent_mode_ids(thread: &AgentThreadUi) -> Vec<String> {
 
 pub(super) const LOCAL_AGENT_SLASH_COMMANDS: &[&str] = ee_agent_protocol::TUI_LOCAL_COMMAND_NAMES;
 
+/// Compatibility aliases still accepted by the parser but hidden from help and
+/// tab completion; their canonical forms are `/new`, `/transcript`, and
+/// `/trust`.
+const HIDDEN_LOCAL_SLASH_ALIASES: &[&str] =
+    &["new_thread", "export", "details", "approval", "permissions"];
+
 /// Provider-owned configuration aliases accepted only when the active session
 /// explicitly advertises an ACP option with the matching id.
 pub(super) const PROVIDER_CONFIG_ALIASES: &[&str] = &["model", "effort", "fast", "personality"];
@@ -429,7 +435,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/diff", "open bounded workspace diff"),
     ("/copy [N]", "copy selected, latest, or Nth completed assistant response"),
     ("/rename <name>", "set persisted local session name"),
-    ("/new, /new_thread", "start a fresh provider session"),
+    ("/new", "start a fresh provider session"),
     ("/clear", "clear visible local scrollback; provider context stays"),
     (
         "/archive",
@@ -441,7 +447,6 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
         "create non-active seeded session; N limits seed to the Nth-last response",
     ),
     ("/sessions", "switch session"),
-    ("/export", "write redacted Markdown transcript"),
     ("/stop [terminal-id|all]", "cancel turn or stop owned direct-child terminal"),
     ("/model [model-id]", "pick or switch the session model between turns"),
     ("/agent [agent-id]", "pick a configured agent server or start a new session with one"),
@@ -455,22 +460,17 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/thoughts", "on|off|toggle"),
     ("/reload", "reload config layers, agent launch settings, and MCP servers live"),
     ("/config", "show or change advertised options"),
-    ("/mcp", "show local MCP state"),
+    (
+        "/mcp",
+        "tools|prompts|resources|reload|inspect <server>|trust <server>|diff <server>|prompt <server>/<name> [key=value ...]|close",
+    ),
     (
         "/memory enable|disable [--user] [--delete]|status|list|search <query>|show <key>|forget <key>|retract <key>|clear|export [--with-values]|import <path>|notes [show|delete]|curated [delete]|experience [delete]",
         "persist local canonical-workspace memory policy; deletion and mutations confirm once",
     ),
     (
-        "/approval",
-        "default|autopilot|bypass for host bridge tool prompts only; ACP permission prompts use [agents.permissions]; see wiki/agent-trust.md#permit-mechanisms-at-a-glance",
-    ),
-    (
-        "/permissions",
-        "list|inspect|disable|enable|revoke|reload|reset|test|preview host bridge rules; ACP saved permits are separate; see wiki/agent-trust.md#permit-mechanisms-at-a-glance",
-    ),
-    (
         "/trust",
-        "status|grant|revoke|terminal [status|grant|grant --unrestricted|revoke] workspace decision, secrets, plugins, grammars, repo-defined servers, and the one terminal authority",
+        "workspace [status|grant|revoke]|terminal [status|grant|grant --unrestricted|revoke]|rules [...]|approval [default|autopilot|bypass] — one trust surface",
     ),
     ("/context", "list|status|add|remove|clear session snapshots"),
     ("/mention <path>", "attach redacted file snapshot to next prompt only"),
@@ -481,8 +481,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
         "select agent-advertised mode; ask and plan share the read-only tool policy (plan only adds planning), write allows writes/execute/delegates, unclassified custom ids fail closed for trusted writes",
     ),
     ("/queue <message>", "run message after current turn; /queue list manages follow-ups"),
-    ("/details", "on|off|toggle sanitized transcript tool detail"),
-    ("/transcript", "raw|grouped|toggle|open|export local transcript"),
+    ("/transcript", "raw|grouped|toggle|details on|off|toggle|open|export local transcript"),
     ("/draft", "restore|clear long prompt draft; Ctrl-S stash, Ctrl-Shift-E edit"),
     ("/keys", "show Agents TUI keyboard shortcuts"),
     ("/quit, /q", "close Agents pane"),
@@ -650,7 +649,11 @@ pub(crate) fn agent_slash_command_names<'a>(
     config_options: &'a [SessionConfigOption],
     external_rubber_duck: bool,
 ) -> Vec<&'a str> {
-    let mut names = LOCAL_AGENT_SLASH_COMMANDS.to_vec();
+    let mut names = LOCAL_AGENT_SLASH_COMMANDS
+        .iter()
+        .copied()
+        .filter(|name| !HIDDEN_LOCAL_SLASH_ALIASES.contains(name))
+        .collect::<Vec<_>>();
     if external_rubber_duck {
         names.push("rubber-duck");
     }
@@ -808,68 +811,14 @@ mod tests {
 
     #[test]
     fn agent_slash_command_names_include_local_and_advertised_commands() {
-        assert_eq!(
-            agent_slash_command_names(
-                &[compact_command(), AvailableCommand::new("quit", "")],
-                &[],
-                false,
-            ),
-            vec![
-                "quit",
-                "q",
-                "quit_full",
-                "qf",
-                "help",
-                "status",
-                "doctor",
-                "init",
-                "review",
-                "security-review",
-                "diff",
-                "copy",
-                "rename",
-                "new",
-                "new_thread",
-                "archive",
-                "delete",
-                "fork",
-                "sessions",
-                "export",
-                "stop",
-                "steer",
-                "resume",
-                "discard",
-                "reconnect",
-                "login",
-                "logout",
-                "next",
-                "prev",
-                "clear",
-                "layout",
-                "thoughts",
-                "config",
-                "reload",
-                "mcp",
-                "memory",
-                "approval",
-                "trust",
-                "permissions",
-                "context",
-                "mention",
-                "add-dir",
-                "tasks",
-                "ps",
-                "mode",
-                "model",
-                "agent",
-                "queue",
-                "details",
-                "transcript",
-                "draft",
-                "keys",
-                "compact",
-            ]
-        );
+        let commands = [compact_command(), AvailableCommand::new("quit", "")];
+        let names = agent_slash_command_names(&commands, &[], false);
+        for expected in ["help", "new", "trust", "transcript", "mcp", "compact"] {
+            assert!(names.contains(&expected), "{expected} missing from {names:?}");
+        }
+        for hidden in HIDDEN_LOCAL_SLASH_ALIASES {
+            assert!(!names.contains(hidden), "hidden alias {hidden} leaked into {names:?}");
+        }
     }
 
     #[test]

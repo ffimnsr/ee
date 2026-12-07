@@ -243,6 +243,17 @@ pub(crate) struct PendingThreadAction {
     pub(crate) reply: std_mpsc::Receiver<Result<String, String>>,
 }
 
+/// What to do after the inline workspace-trust answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WorkspaceTrustResume {
+    /// Open the detected-agent or configured-server picker.
+    OpenPicker,
+    /// Start a session for this configured agent.
+    StartSession(String),
+    /// Nothing pending; only record the decision.
+    Idle,
+}
+
 /// All agents-pane UI state; `Default` is the closed, inert startup state.
 pub(crate) struct AgentPaneState {
     pub(crate) layout: AgentPaneLayout,
@@ -330,6 +341,39 @@ pub(crate) struct AgentPaneState {
     /// Session ids that already emitted `ThreadCreated` (event may beat the
     /// new-session reply; both orders are handled).
     pub(crate) created_sessions: BTreeSet<String>,
+    /// Detected executables backing the zero-config setup picker. Bounded by
+    /// discovery; cleared when the picker is confirmed.
+    pub(crate) setup_candidates: Vec<crate::agent_discovery::DiscoveredAgent>,
+    /// Registry agents backing the "browse ACP registry" picker page.
+    pub(crate) setup_registry_candidates: Vec<crate::agent_registry::RegistryAgent>,
+    /// Background registry fetch started from the setup picker.
+    pub(crate) setup_registry_pending:
+        Option<std_mpsc::Receiver<Result<Vec<crate::agent_registry::RegistryAgent>, String>>>,
+    /// Background manifest/registry preparation for one selected setup row.
+    pub(crate) setup_install_pending:
+        Option<std_mpsc::Receiver<Result<crate::agent_setup::PreparedTuiAgent, String>>>,
+    /// Server id waiting for an inline workspace-trust answer (y/n).
+    pub(crate) setup_trust_pending: Option<String>,
+    /// Workspace trust was undecided when agents were first used. The pane
+    /// asks inline instead of blocking the startup stdin prompt.
+    pub(crate) workspace_trust_undecided: bool,
+    /// Action to resume after the inline trust answer.
+    pub(crate) pending_workspace_trust: Option<WorkspaceTrustResume>,
+    /// `[s]ession` answer: trust this workspace for this process only without
+    /// writing a host-local decision.
+    pub(crate) session_workspace_trust: bool,
+    /// Test-only replacement for filesystem discovery so onboarding tests stay
+    /// deterministic and never scan the developer's `$PATH`.
+    #[cfg(test)]
+    pub(crate) test_discovered_agents: Option<Vec<crate::agent_discovery::DiscoveredAgent>>,
+    /// Test-only config write result so onboarding tests never touch the real
+    /// user config layer.
+    #[cfg(test)]
+    pub(crate) test_setup_config_write: Option<Result<PathBuf, String>>,
+    /// Test-only server inserted after the stubbed config write instead of
+    /// reloading the merged configuration from disk.
+    #[cfg(test)]
+    pub(crate) test_setup_server: Option<crate::config::AgentServerSettings>,
     /// Reconnect in flight: `session/update` notifications that arrive before
     /// the reconnect reply (the load replays the conversation while the
     /// thread is not registered yet) are buffered here and applied after
@@ -455,6 +499,20 @@ impl Default for AgentPaneState {
             previous_editor_mode: None,
             host: None,
             created_sessions: BTreeSet::new(),
+            setup_candidates: Vec::new(),
+            setup_registry_candidates: Vec::new(),
+            setup_registry_pending: None,
+            setup_install_pending: None,
+            setup_trust_pending: None,
+            workspace_trust_undecided: false,
+            pending_workspace_trust: None,
+            session_workspace_trust: false,
+            #[cfg(test)]
+            test_discovered_agents: None,
+            #[cfg(test)]
+            test_setup_config_write: None,
+            #[cfg(test)]
+            test_setup_server: None,
             pending_replay: HashMap::new(),
             bridge_tx,
             bridge_rx,

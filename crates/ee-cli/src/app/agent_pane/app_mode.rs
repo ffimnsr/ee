@@ -352,7 +352,7 @@ impl App {
         false
     }
 
-    pub(super) fn active_tool_approval_mode(
+    pub(crate) fn active_tool_approval_mode(
         &self,
     ) -> Option<crate::app::agent_bridge::ToolApprovalMode> {
         let active = self.agents.active_thread_index()?;
@@ -360,7 +360,7 @@ impl App {
         Some(self.agents.approval_modes.get(session_id).copied().unwrap_or_default())
     }
 
-    pub(super) fn set_active_tool_approval_mode(
+    pub(crate) fn set_active_tool_approval_mode(
         &mut self,
         mode: crate::app::agent_bridge::ToolApprovalMode,
     ) {
@@ -390,7 +390,7 @@ impl App {
         self.backend.status_message = Some(summary);
     }
 
-    pub(super) fn request_bypass_tool_approvals(&mut self) {
+    pub(crate) fn request_bypass_tool_approvals(&mut self) {
         let Some(active) = self.agents.active_thread_index() else {
             self.backend.status_message = Some(String::from("no active agent session"));
             return;

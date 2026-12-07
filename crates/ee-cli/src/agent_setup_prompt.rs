@@ -11,7 +11,7 @@ use ee_agent_protocol::setup::{SetupChoice, SetupInput, SetupManifest};
 
 use crate::secrets;
 use crate::setup_prompt::{
-    confirm, prompt_fuzzy_pick, prompt_searchable_selection, prompt_selection, prompt_value,
+    prompt_fuzzy_pick, prompt_searchable_selection, prompt_selection, prompt_value,
     read_hidden_value,
 };
 
@@ -24,8 +24,9 @@ use crate::setup_prompt::{
 pub(crate) fn collect_setup_values(
     manifest: &SetupManifest,
     fetch_remote: impl Fn(&str, &BTreeMap<String, String>) -> Result<Vec<SetupChoice>, String>,
+    advanced: bool,
 ) -> Result<BTreeMap<String, String>, String> {
-    collect_setup_values_with(manifest, fetch_remote, false)
+    collect_setup_values_with(manifest, fetch_remote, false, advanced)
 }
 
 /// Collects values for an agent that will serve as the EE-level critic.
@@ -36,14 +37,16 @@ pub(crate) fn collect_setup_values(
 pub(crate) fn collect_setup_values_for_critic(
     manifest: &SetupManifest,
     fetch_remote: impl Fn(&str, &BTreeMap<String, String>) -> Result<Vec<SetupChoice>, String>,
+    advanced: bool,
 ) -> Result<BTreeMap<String, String>, String> {
-    collect_setup_values_with(manifest, fetch_remote, true)
+    collect_setup_values_with(manifest, fetch_remote, true, advanced)
 }
 
 fn collect_setup_values_with(
     manifest: &SetupManifest,
     fetch_remote: impl Fn(&str, &BTreeMap<String, String>) -> Result<Vec<SetupChoice>, String>,
     for_critic: bool,
+    advanced: bool,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut env_values = BTreeMap::new();
     let mut selected_inputs = BTreeMap::new();
@@ -56,6 +59,7 @@ fn collect_setup_values_with(
         &mut selected_inputs,
         &fetch_remote,
         for_critic,
+        advanced,
     )?;
 
     Ok(env_values)
@@ -124,8 +128,9 @@ fn collect_manifest_inputs(
     selected_inputs: &mut BTreeMap<String, String>,
     fetch_remote: &impl Fn(&str, &BTreeMap<String, String>) -> Result<Vec<SetupChoice>, String>,
     for_critic: bool,
+    advanced: bool,
 ) -> Result<(), String> {
-    let include_advanced = should_collect_advanced(manifest, for_critic)?;
+    let include_advanced = should_collect_advanced(manifest, for_critic, advanced)?;
     let mut last_section: Option<&str> = None;
 
     for input in &manifest.inputs {
@@ -152,29 +157,32 @@ fn collect_manifest_inputs(
     Ok(())
 }
 
-/// Asks once before prompting advanced knobs. Required advanced inputs cannot
-/// be hidden, so they force the gate open instead of producing an incomplete
-/// configuration.
-fn should_collect_advanced(manifest: &SetupManifest, for_critic: bool) -> Result<bool, String> {
-    let advanced = manifest
+/// Advanced knobs stay behind `--advanced` unless the agent marks one
+/// required. Required advanced inputs cannot be hidden, so they force the gate
+/// open instead of producing an incomplete configuration.
+fn should_collect_advanced(
+    manifest: &SetupManifest,
+    for_critic: bool,
+    advanced: bool,
+) -> Result<bool, String> {
+    let inputs = manifest
         .inputs
         .iter()
         .filter(|input| !(for_critic && is_critic_input(input)))
         .filter(|input| input.advanced)
         .collect::<Vec<_>>();
-    if advanced.is_empty() {
+    if inputs.is_empty() {
         return Ok(false);
     }
-    if advanced.iter().any(|input| input.required) {
+    if inputs.iter().any(|input| input.required) {
         println!("\nAdvanced options are required by this agent.");
         return Ok(true);
     }
-    let include =
-        confirm("Configure advanced options (timeouts, retries, paths, prompts)? [y/N]: ")?;
-    if !include {
-        println!("Keeping agent defaults for advanced options.");
+    if advanced {
+        return Ok(true);
     }
-    Ok(include)
+    println!("Keeping agent defaults for advanced options (use --advanced to configure them).");
+    Ok(false)
 }
 
 fn prompt_manifest_input(
@@ -263,7 +271,9 @@ fn choice_applies(choice: &SetupChoice, selected_inputs: &BTreeMap<String, Strin
 
 #[cfg(test)]
 mod tests {
-    use ee_agent_protocol::setup::{SetupChoiceWhen, SetupInputConfig};
+    use ee_agent_protocol::setup::{
+        SETUP_MANIFEST_SCHEMA_VERSION, SetupAgent, SetupChoiceWhen, SetupInputConfig, SetupManifest,
+    };
 
     use super::*;
 
@@ -301,6 +311,28 @@ mod tests {
             advanced: false,
             config: SetupInputConfig { env: String::from("OPENCODE_MODEL") },
         }
+    }
+
+    #[test]
+    fn advanced_inputs_stay_behind_the_cli_flag_unless_required() {
+        let mut manifest = SetupManifest {
+            schema_version: SETUP_MANIFEST_SCHEMA_VERSION,
+            agent: SetupAgent {
+                id: String::from("example"),
+                display_name: String::from("Example"),
+            },
+            env_vars: Vec::new(),
+            inputs: vec![input_with_choices()],
+        };
+        assert!(!should_collect_advanced(&manifest, false, false).unwrap());
+
+        manifest.inputs[0].advanced = true;
+        manifest.inputs[0].required = false;
+        assert!(!should_collect_advanced(&manifest, false, false).unwrap());
+        assert!(should_collect_advanced(&manifest, false, true).unwrap());
+
+        manifest.inputs[0].required = true;
+        assert!(should_collect_advanced(&manifest, false, false).unwrap());
     }
 
     #[test]

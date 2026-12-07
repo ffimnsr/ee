@@ -39,6 +39,26 @@ pub(crate) fn ensure_workspace_trust(
     )
 }
 
+/// Non-blocking startup gate for the TUI: never reads stdin. Returns a notice
+/// when a workspace feature is gated on an undecided workspace; the agents
+/// pane then offers the inline `[y]es / [n]o / [s]ession` prompt.
+pub(crate) fn startup_trust_notice(
+    config: &EditorSettings,
+    workspace_root: &Path,
+) -> Result<Option<String>, String> {
+    if !workspace_requires_trust(config, workspace_root) {
+        return Ok(None);
+    }
+    let store =
+        WorkspaceTrustStore::default_for(workspace_root).map_err(|error| error.to_string())?;
+    if store.decision().map_err(|error| error.to_string())?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(String::from(
+        "workspace trust is undecided; the agents pane asks inline with [y]es / [n]o / [s]ession only",
+    )))
+}
+
 pub(super) fn ensure_workspace_trust_with(
     config: &EditorSettings,
     workspace_root: &Path,

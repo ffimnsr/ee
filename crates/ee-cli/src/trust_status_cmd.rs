@@ -23,7 +23,7 @@ use crate::policy::{TrustRule, TrustStore};
 use crate::workspace_trust::WorkspaceTrustStore;
 
 /// `ee do trust` / `ee do trust status` entry point.
-pub(crate) fn cmd_trust_overview() -> io::Result<()> {
+pub(crate) fn cmd_trust_overview(json: bool) -> io::Result<()> {
     let workspace = crate::workspace_trust::workspace_root_for_cli()?;
     let state_dir = crate::logs::state_dir().ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "cannot resolve the user state directory")
@@ -39,6 +39,14 @@ pub(crate) fn cmd_trust_overview() -> io::Result<()> {
         acp_config_dir: crate::config::xi_core_config_dir().as_deref(),
         process_classifier: effective_authority::process_classifier(),
     })?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&overview)
+                .map_err(|error| io::Error::other(error.to_string()))?
+        );
+        return Ok(());
+    }
     print!("{}", render(&overview));
     Ok(())
 }

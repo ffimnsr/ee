@@ -248,6 +248,11 @@ impl App {
                 self.start_selected_agent_session(agent_id);
             }
             #[cfg(feature = "agents")]
+            crate::picker::PickerKind::AgentSetup => {
+                let Some(choice) = item.choice_index else { return };
+                self.confirm_agent_setup_row(choice);
+            }
+            #[cfg(feature = "agents")]
             crate::picker::PickerKind::AgentModels => {
                 // Model items carry the stable id in `detail`; the label is the
                 // human-readable choice name.

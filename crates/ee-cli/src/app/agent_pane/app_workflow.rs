@@ -23,66 +23,59 @@ use super::{current_effort, current_model_id};
 use crate::clipboard::ClipboardSelection;
 impl App {
     pub(super) fn agents_show_help(&mut self) {
-        let Some(active) = self.agents.active_thread_index() else {
-            self.backend.status_message = Some(String::from("no active agent session"));
-            return;
-        };
         let secrets = self.agents_secret_values();
-        let provider_commands = self.agents.threads[active]
-            .available_commands
+        let mut items = LOCAL_AGENT_SLASH_HELP
             .iter()
-            .map(|command| {
-                let description =
-                    ee_agent_host::redact::redact_secret_values(&command.description, &secrets);
-                if description.is_empty() {
-                    format!("/{}", command.name)
-                } else {
-                    format!("/{} — {description}", command.name)
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut local = LOCAL_AGENT_SLASH_HELP
-            .iter()
-            .map(|(command, usage)| format!("{command} — {usage}"))
+            .map(|(usage, description)| format!("Local  {usage} — {description}"))
             .collect::<Vec<_>>();
         if self.external_rubber_duck_available() {
-            local.push(String::from(
-                "/rubber-duck [question] — run configured manual external critic, then root synthesis",
+            items.push(String::from(
+                "Local  /rubber-duck [question] — run configured manual external critic, then root synthesis",
             ));
         }
-        let local = local.join("\n");
-        let provider_config = PROVIDER_CONFIG_ALIASES
-            .iter()
-            .copied()
-            .filter(|alias| {
+        if let Some(active) = self.agents.active_thread_index() {
+            for alias in PROVIDER_CONFIG_ALIASES.iter().copied().filter(|alias| {
                 self.agents.threads[active]
                     .host
                     .config_options()
                     .iter()
                     .any(|option| option.id.0.as_ref() == *alias)
-            })
-            .map(|alias| format!("/{alias} [value] — advertised provider config"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let provider = if provider_commands.is_empty() {
-            String::from("(none advertised)")
-        } else {
-            provider_commands.join("\n")
-        };
-        let provider_config = if provider_config.is_empty() {
-            String::from("(none advertised; use /config to inspect ACP options)")
-        } else {
-            provider_config
-        };
-        self.agents.threads[active].push_system(format!(
-            "Local slash commands:\n{local}\n\nCapability-gated provider config:\n{provider_config}\n\nProvider-owned slash commands (sent to agent):\n{provider}"
-        ));
-        self.backend.status_message = Some(String::from("slash help added to transcript"));
+            }) {
+                items.push(format!("Provider config  /{alias} [value] — advertised ACP option"));
+            }
+            for command in &self.agents.threads[active].available_commands {
+                let description =
+                    ee_agent_host::redact::redact_secret_values(&command.description, &secrets);
+                items.push(if description.is_empty() {
+                    format!("Provider  /{} — sent to the agent", command.name)
+                } else {
+                    format!("Provider  /{} — {description}", command.name)
+                });
+            }
+        }
+        self.open_picker(crate::picker::PickerState::new_help("Agent Commands", items));
+        self.backend.status_message =
+            Some(String::from("agent command help opened; type to search, Esc to close"));
     }
 
     pub(super) fn agents_show_status(&mut self) {
         let Some(active) = self.agents.active_thread_index() else {
-            self.backend.status_message = Some(String::from("no active agent session"));
+            let workspace = self.current_workspace_root();
+            let trust = self
+                .workspace_terminal_trust_store()
+                .and_then(|store| store.decision().ok())
+                .flatten()
+                .map_or("undecided", |decision| match decision {
+                    crate::workspace_trust::WorkspaceTrustDecision::Trusted => "trusted",
+                    crate::workspace_trust::WorkspaceTrustDecision::Untrusted => "untrusted",
+                });
+            self.backend.status_message = Some(format!(
+                "no active agent session; enabled={} servers={} default={} workspace={} trust={trust}; Ctrl-K opens the setup picker",
+                self.config.agents.enabled,
+                self.config.agents.servers.len(),
+                self.config.agents.default_agent.as_deref().unwrap_or("none"),
+                workspace.display(),
+            ));
             return;
         };
         let thread = &self.agents.threads[active];

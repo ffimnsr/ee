@@ -16,6 +16,8 @@ impl App {
             self.agents.trust_active_buffer.set(Some(active_buffer));
             self.refresh_workspace_trust_context_if_changed();
         }
+        // Onboarding workers must drain even when no agent host exists yet.
+        self.pump_agent_setup();
         // ACP preflight decisions must be recorded before a causally later
         // bridge request is evaluated, or a configured/saved allow prompts
         // twice. `PermissionAutoResolved` has no UI state, so it is safe to

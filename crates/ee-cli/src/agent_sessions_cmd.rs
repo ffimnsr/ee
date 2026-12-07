@@ -103,13 +103,16 @@ pub(crate) fn export(args: &AgentSessionsExportArgs) -> io::Result<()> {
     Ok(())
 }
 
-/// Deletes one transcript after an explicit `--yes`.
+/// Deletes one transcript after an explicit `--yes` or interactive confirmation.
 pub(crate) fn delete(args: &AgentSessionsDeleteArgs) -> io::Result<()> {
-    if !args.yes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "agent sessions delete requires --yes",
-        ));
+    if !crate::setup_prompt::destructive_confirmed(
+        args.yes,
+        &format!("Delete durable session {}? [y/N]: ", args.session),
+    )
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+    {
+        println!("cancelled");
+        return Ok(());
     }
     let root = archive_root()?;
     let record = resolve_session(&root, &args.session)?;

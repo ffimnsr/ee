@@ -161,10 +161,12 @@ fn list(manager: &AgentManager, args: AgentMemoryListArgs) -> Result<(), String>
 }
 
 fn clear(manager: &AgentManager, args: AgentMemoryClearArgs) -> Result<(), String> {
-    if !args.yes {
-        return Err(String::from(
-            "refusing to clear every stored fact; rerun `ee do agent memory clear --yes`",
-        ));
+    if !crate::setup_prompt::destructive_confirmed(
+        args.yes,
+        "Clear every stored fact in this workspace? [y/N]: ",
+    )? {
+        println!("cancelled");
+        return Ok(());
     }
     let result = manager
         .workspace_memory_clear_approved(WorkspaceMemoryMutationApproval::Approved)
@@ -187,11 +189,12 @@ fn show(manager: &AgentManager, args: AgentMemoryShowArgs) -> Result<(), String>
 }
 
 fn forget(manager: &AgentManager, args: AgentMemoryForgetArgs) -> Result<(), String> {
-    if !args.yes {
-        return Err(format!(
-            "refusing to delete every stored version of {}; rerun with --yes",
-            args.key
-        ));
+    if !crate::setup_prompt::destructive_confirmed(
+        args.yes,
+        &format!("Delete every stored version of {}? [y/N]: ", args.key),
+    )? {
+        println!("cancelled");
+        return Ok(());
     }
     let result = manager
         .workspace_memory_forget_approved(
@@ -204,8 +207,12 @@ fn forget(manager: &AgentManager, args: AgentMemoryForgetArgs) -> Result<(), Str
 }
 
 fn retract(manager: &AgentManager, args: AgentMemoryForgetArgs) -> Result<(), String> {
-    if !args.yes {
-        return Err(format!("refusing to retract {}; rerun with --yes", args.key));
+    if !crate::setup_prompt::destructive_confirmed(
+        args.yes,
+        &format!("Retract {}? [y/N]: ", args.key),
+    )? {
+        println!("cancelled");
+        return Ok(());
     }
     let result = manager
         .workspace_memory_retract_approved(
@@ -237,8 +244,12 @@ fn export(manager: &AgentManager, args: AgentMemoryExportArgs) -> Result<(), Str
 }
 
 fn import(manager: &AgentManager, args: AgentMemoryImportArgs) -> Result<(), String> {
-    if !args.yes {
-        return Err(format!("refusing to import {}; rerun with --yes", args.path.display()));
+    if !crate::setup_prompt::destructive_confirmed(
+        args.yes,
+        &format!("Import {} into this workspace? [y/N]: ", args.path.display()),
+    )? {
+        println!("cancelled");
+        return Ok(());
     }
     let text = std::fs::read_to_string(&args.path)
         .map_err(|error| format!("cannot read {}: {error}", args.path.display()))?;
@@ -291,8 +302,12 @@ fn notes_store(
             Ok(())
         }
         AgentMemoryNotesAction::Delete { scope, key, yes } => {
-            if !yes {
-                return Err(format!("refusing to delete note {scope}/{key}; rerun with --yes"));
+            if !crate::setup_prompt::destructive_confirmed(
+                yes,
+                &format!("Delete note {scope}/{key}? [y/N]: "),
+            )? {
+                println!("cancelled");
+                return Ok(());
             }
             knowledge.delete_note(&scope, &key).map_err(|error| error.to_string())?;
             println!("deleted note {scope}/{key}");
@@ -325,8 +340,12 @@ fn curated(args: AgentMemoryCuratedArgs) -> Result<(), String> {
             Ok(())
         }
         AgentMemoryCuratedAction::Delete { name, scope, yes } => {
-            if !yes {
-                return Err(format!("refusing to delete curated memory {name}; rerun with --yes"));
+            if !crate::setup_prompt::destructive_confirmed(
+                yes,
+                &format!("Delete curated memory {name}? [y/N]: "),
+            )? {
+                println!("cancelled");
+                return Ok(());
             }
             let scope = scope.as_deref().map(parse_memory_scope).transpose()?;
             let entry = ee_agent_orchestrator::user_memory_write::delete_any(
@@ -373,10 +392,12 @@ fn experience(args: AgentMemoryExperienceArgs) -> Result<(), String> {
             Ok(())
         }
         AgentMemoryExperienceAction::Delete { domain, seq, yes } => {
-            if !yes {
-                return Err(format!(
-                    "refusing to delete experience entry {domain}/{seq}; rerun with --yes"
-                ));
+            if !crate::setup_prompt::destructive_confirmed(
+                yes,
+                &format!("Delete experience entry {domain}/{seq}? [y/N]: "),
+            )? {
+                println!("cancelled");
+                return Ok(());
             }
             let entry = ee_agent_orchestrator::user_experience::delete_entry(
                 &cwd,

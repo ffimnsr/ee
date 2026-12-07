@@ -30,8 +30,6 @@ use crate::session;
 use crate::ui::{self, ui};
 use crate::workspace_trust;
 use crate::{INPUT_POLL_TIMEOUT, MAX_INPUT_EVENTS_PER_TICK};
-#[cfg(feature = "agents")]
-use crate::{harness_cmd, mcp_cmd, serve_cmd};
 
 fn is_repeated_arrow_motion(event: &Event) -> bool {
     let Event::Key(key) = event else { return false };
@@ -65,9 +63,8 @@ pub(crate) fn coalesce_input_events(events: Vec<Event>) -> Vec<Event> {
         .collect()
 }
 use crate::args::{
-    AgentCommands, AgentSessionsCommands, Cli, Commands, ConfigCommands, ConfigSetupCommands,
-    DoCommands, FileCommands, LanguageCommands, McpTrustCommands, PluginCommands, RuntimeCommands,
-    SchemaCommands, TrustCommands, WorkspaceTrustCommands,
+    AgentCommands, Cli, Commands, ConfigCommands, ConfigSetupCommands, DoCommands, FileCommands,
+    LanguageCommands, PluginCommands, RuntimeCommands, SchemaCommands,
 };
 use crate::config_cmd::{
     cmd_config_get, cmd_config_init, cmd_config_set, cmd_config_setup_agent, cmd_config_setup_mcp,
@@ -160,10 +157,19 @@ pub fn run_cli_checked() -> std::process::ExitCode {
 
 pub fn run_cli() -> io::Result<()> {
     let cli = Cli::parse();
-    let launch_agent_shell = matches!(
-        &cli.command,
-        Some(Commands::Do { command: DoCommands::Agent { command: AgentCommands::Shell } })
-    );
+    let mut launch_agent_shell = (cli.agent && cli.command.is_none())
+        || matches!(
+            &cli.command,
+            Some(Commands::Do { command: DoCommands::Agent { command: AgentCommands::Shell } })
+        );
+    #[cfg(feature = "agents")]
+    {
+        launch_agent_shell = launch_agent_shell
+            || matches!(
+                &cli.command,
+                Some(Commands::Agent(args)) if crate::cli_agent_cmd::opens_shell(args)
+            );
+    }
 
     // Apply --working-dir before any file or utility command resolution.
     if let Some(ref dir) = cli.working_dir {
@@ -197,18 +203,18 @@ pub fn run_cli() -> io::Result<()> {
     match cli.command {
         Some(Commands::Do { command }) => {
             match command {
-                DoCommands::Doctor => cmd_doctor(cli.config.as_ref()),
+                DoCommands::Doctor => cmd_doctor(cli.config.as_ref(), false),
                 DoCommands::Config { command } => match command {
                     ConfigCommands::Setup {
-                        command: ConfigSetupCommands::Agent { user, local },
-                    } => cmd_config_setup_agent(user || !local),
+                        command: ConfigSetupCommands::Agent { user, local, advanced },
+                    } => cmd_config_setup_agent(user || !local, advanced),
                     ConfigCommands::Setup { command: ConfigSetupCommands::Mcp { user, local } } => {
                         cmd_config_setup_mcp(user || !local)
                     }
-                    ConfigCommands::Init { global } => cmd_config_init(if global {
-                        config::ConfigScope::Global
-                    } else {
+                    ConfigCommands::Init { global: _, local } => cmd_config_init(if local {
                         config::ConfigScope::Local
+                    } else {
+                        config::ConfigScope::Global
                     }),
                     ConfigCommands::Show => cmd_config_show(),
                     ConfigCommands::Get { scope, key } => cmd_config_get(scope.scope(), &key),
@@ -216,180 +222,12 @@ pub fn run_cli() -> io::Result<()> {
                         cmd_config_set(scope.scope(), &key, &value)
                     }
                 },
-                DoCommands::Agent { command: AgentCommands::Shell } => {}
-                DoCommands::Agent { command: AgentCommands::Setup { user, local } } => {
-                    println!(
-                        "`ee do agent setup` is an alias of `ee do config setup agent`; \
-                         interactive wizards live under `ee do config setup`"
-                    );
-                    cmd_config_setup_agent(user || !local)
-                }
-                DoCommands::Agent {
-                    command:
-                        AgentCommands::Serve {
-                            stdio,
-                            listen,
-                            token_file,
-                            static_dir,
-                            static_file,
-                            allow_remote,
-                            allow_roots,
-                            permission_mode,
-                            audit_log,
-                            session_log_dir,
-                            headless_elicitation,
-                        },
-                } => {
-                    #[cfg(feature = "agents")]
-                    {
-                        serve_cmd::run(serve_cmd::ServeOptions {
-                            stdio,
-                            listen,
-                            token_file,
-                            static_dir,
-                            static_file,
-                            allow_remote,
-                            allow_roots,
-                            permission_mode,
-                            audit_log,
-                            session_log_dir,
-                            headless_elicitation,
-                        })
-                        .map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent serve ({error})"))
-                        })?;
-                    }
-                    #[cfg(not(feature = "agents"))]
-                    {
-                        let _ = (
-                            stdio,
-                            listen,
-                            token_file,
-                            static_dir,
-                            static_file,
-                            allow_remote,
-                            allow_roots,
-                            permission_mode,
-                            audit_log,
-                            session_log_dir,
-                            headless_elicitation,
-                        );
-                        eprintln!(
-                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
-                        );
-                        std::process::exit(1);
-                    }
-                }
-                DoCommands::Agent { command: AgentCommands::Memory { command } } => {
-                    #[cfg(feature = "agents")]
-                    {
-                        crate::agent_memory_cmd::run(command)
-                            .map_err(|error| io::Error::other(format!("agent memory ({error})")))?;
-                    }
-                    #[cfg(not(feature = "agents"))]
-                    {
-                        let _ = command;
-                        eprintln!(
-                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
-                        );
-                        std::process::exit(1);
-                    }
-                }
-                DoCommands::Agent { command: AgentCommands::Sessions { command } } => match command
-                {
-                    AgentSessionsCommands::List(args) => {
-                        crate::agent_sessions_cmd::list(&args).map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent sessions list ({error})"))
-                        })?;
-                    }
-                    AgentSessionsCommands::Inspect(args) => {
-                        crate::agent_sessions_cmd::inspect(&args).map_err(|error| {
-                            io::Error::new(
-                                error.kind(),
-                                format!("agent sessions inspect ({error})"),
-                            )
-                        })?;
-                    }
-                    AgentSessionsCommands::Export(args) => {
-                        crate::agent_sessions_cmd::export(&args).map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent sessions export ({error})"))
-                        })?;
-                    }
-                    AgentSessionsCommands::Delete(args) => {
-                        crate::agent_sessions_cmd::delete(&args).map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent sessions delete ({error})"))
-                        })?;
-                    }
-                    AgentSessionsCommands::Prune(args) => {
-                        crate::agent_sessions_cmd::prune(&args).map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent sessions prune ({error})"))
-                        })?;
-                    }
-                },
-                DoCommands::Agent {
-                    command:
-                        AgentCommands::ServeMcp {
-                            allow_roots,
-                            permission_mode,
-                            audit_log,
-                            session_log_dir,
-                            headless_elicitation,
-                        },
-                } => {
-                    #[cfg(feature = "agents")]
-                    {
-                        mcp_cmd::run(
-                            allow_roots,
-                            permission_mode,
-                            audit_log,
-                            session_log_dir,
-                            headless_elicitation,
-                        )
-                        .map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent serve-mcp ({error})"))
-                        })?;
-                    }
-                    #[cfg(not(feature = "agents"))]
-                    {
-                        let _ = (
-                            allow_roots,
-                            permission_mode,
-                            audit_log,
-                            session_log_dir,
-                            headless_elicitation,
-                        );
-                        eprintln!(
-                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
-                        );
-                        std::process::exit(1);
-                    }
-                }
-                DoCommands::Agent { command: AgentCommands::Mcp { command } } => {
-                    #[cfg(feature = "agents")]
-                    {
-                        crate::mcp_manage_cmd::run(command)?;
-                    }
-                    #[cfg(not(feature = "agents"))]
-                    {
-                        let _ = command;
-                        eprintln!(
-                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
-                        );
-                        std::process::exit(1);
-                    }
-                }
-                DoCommands::Agent { command: AgentCommands::Harness { command } } => {
-                    #[cfg(feature = "agents")]
-                    {
-                        harness_cmd::run(command)?;
-                    }
-                    #[cfg(not(feature = "agents"))]
-                    {
-                        let _ = command;
-                        eprintln!(
-                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
-                        );
-                        std::process::exit(1);
+                DoCommands::Agent { command } => {
+                    if matches!(
+                        crate::cli_agent_cmd::run(command)?,
+                        crate::cli_agent_cmd::Outcome::Handled
+                    ) {
+                        return Ok(());
                     }
                 }
                 DoCommands::Plugins { command } => match command {
@@ -478,20 +316,43 @@ pub fn run_cli() -> io::Result<()> {
                 },
                 DoCommands::Completions { shell, install } => cmd_completions(shell, install),
                 DoCommands::Secrets { command } => cmd_secrets(command),
-                DoCommands::Trust { command } => match command {
-                    None | Some(TrustCommands::Status) => {
-                        crate::trust_status_cmd::cmd_trust_overview()?
-                    }
-                    Some(TrustCommands::Workspace { command }) => run_workspace_trust(command)?,
-                    Some(TrustCommands::Terminal { command }) => {
-                        crate::workspace_trust::cli::run_terminal_trust(command)?
-                    }
-                    Some(TrustCommands::Mcp { command }) => run_mcp_trust(command)?,
-                },
+                DoCommands::Trust { command } => crate::trust_cmd::run(command, false)?,
             }
             if !launch_agent_shell {
                 return Ok(());
             }
+        }
+        #[cfg(feature = "agents")]
+        Some(Commands::Agent(args)) => match crate::cli_agent_cmd::run_top_level(args)? {
+            crate::cli_agent_cmd::Outcome::OpenShell => launch_agent_shell = true,
+            crate::cli_agent_cmd::Outcome::Handled => return Ok(()),
+        },
+        #[cfg(not(feature = "agents"))]
+        Some(Commands::Agent(_)) => {
+            eprintln!(
+                "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
+            );
+            return Ok(());
+        }
+        #[cfg(feature = "agents")]
+        Some(Commands::Ask(args)) => {
+            crate::ask_cmd::run(args)?;
+            return Ok(());
+        }
+        #[cfg(not(feature = "agents"))]
+        Some(Commands::Ask(_)) => {
+            eprintln!(
+                "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
+            );
+            return Ok(());
+        }
+        Some(Commands::Trust { command, json }) => {
+            crate::trust_cmd::run(command, json)?;
+            return Ok(());
+        }
+        Some(Commands::Doctor(args)) => {
+            cmd_doctor(cli.config.as_ref(), args.json);
+            return Ok(());
         }
         None => {}
     }
@@ -536,17 +397,16 @@ pub fn run_cli() -> io::Result<()> {
         let _ = app.backend.open_buffer(Some(path));
     }
 
-    // VS Code-style workspace trust: when agents are enabled and no decision
-    // is recorded, ask once whether the workspace is trusted. Non-interactive
-    // runs keep every grant fail-closed and surface the same guidance in the
-    // pane/status line.
-    match workspace_trust::ensure_workspace_trust(&app.config, &app.current_workspace_root()) {
-        Ok(workspace_trust::StartupTrust::NoAction) => {}
-        Ok(workspace_trust::StartupTrust::Notice(notice)) => {
-            eprintln!("ee: {notice}");
+    // Workspace trust is decided inline by the agents pane: startup never
+    // blocks on stdin. A gated workspace keeps every grant fail-closed until
+    // the pane asks [y]es / [n]o / [s]ession.
+    match workspace_trust::startup_trust_notice(&app.config, &app.current_workspace_root()) {
+        Ok(Some(notice)) => {
+            app.agents.workspace_trust_undecided = true;
             app.backend.status_message = Some(notice.clone());
             app.agents.startup_trust_notice = Some(notice);
         }
+        Ok(None) => {}
         Err(err) => eprintln!("ee: warning: {err}"),
     }
     // The prompt may have just recorded a decision, and the editor core was
@@ -569,47 +429,6 @@ pub fn run_cli() -> io::Result<()> {
     }
 
     run(&mut app, shutdown)
-}
-
-fn run_workspace_trust(command: WorkspaceTrustCommands) -> io::Result<()> {
-    match command {
-        WorkspaceTrustCommands::Grant => workspace_trust::cmd_trust_grant(),
-        WorkspaceTrustCommands::Revoke => workspace_trust::cmd_trust_revoke(),
-        WorkspaceTrustCommands::Status => workspace_trust::cmd_trust_status(),
-    }
-}
-
-fn run_mcp_trust(command: McpTrustCommands) -> io::Result<()> {
-    match command {
-        McpTrustCommands::Tools { server, json } => {
-            crate::mcp_trust::cmd_mcp_trust_tools(&server, json)
-        }
-        McpTrustCommands::Grant {
-            server,
-            transport,
-            all_tools,
-            read,
-            create,
-            write,
-            delete,
-            execute_tool,
-        } => crate::mcp_trust::cmd_mcp_trust_grant(&crate::mcp_trust::GrantOptions {
-            server: &server,
-            transport,
-            all_tools,
-            read: &read,
-            create: &create,
-            write: &write,
-            delete: &delete,
-            execute_tool: &execute_tool,
-        }),
-        McpTrustCommands::Revoke { server, transport } => {
-            crate::mcp_trust::cmd_mcp_trust_revoke(&server, transport)
-        }
-        McpTrustCommands::Status { server } => {
-            crate::mcp_trust::cmd_mcp_trust_status(server.as_deref())
-        }
-    }
 }
 
 fn run(app: &mut App, shutdown: Arc<AtomicBool>) -> io::Result<()> {

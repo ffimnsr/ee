@@ -24,11 +24,39 @@ pub(crate) fn run(command: AgentMcpCommands) -> io::Result<()> {
         AgentMcpCommands::Setup(args) => {
             crate::mcp_setup::run(args.user_scope()).map_err(io::Error::other)
         }
+        AgentMcpCommands::Trust(args) => {
+            crate::mcp_trust::cmd_mcp_trust_grant(&crate::mcp_trust::GrantOptions {
+                server: &args.id,
+                transport: args.transport,
+                all_tools: args.all_tools,
+                read: &args.read,
+                create: &args.create,
+                write: &args.write,
+                delete: &args.delete,
+                execute_tool: &args.execute_tool,
+            })
+        }
+        AgentMcpCommands::Revoke(args) => {
+            crate::mcp_trust::cmd_mcp_trust_revoke(&args.id, args.transport)
+        }
+        AgentMcpCommands::Inspect(args) => {
+            crate::mcp_trust::cmd_mcp_trust_tools(&args.id, args.json)
+        }
     }
 }
 
-fn scope(user: bool) -> ConfigScope {
-    if user { ConfigScope::Global } else { ConfigScope::Local }
+fn scope_from_local(local: bool) -> ConfigScope {
+    if local { ConfigScope::Local } else { ConfigScope::Global }
+}
+
+fn explicit_list_scope(args: &AgentMcpListArgs) -> Option<ConfigScope> {
+    if args.local {
+        Some(ConfigScope::Local)
+    } else if args.user {
+        Some(ConfigScope::Global)
+    } else {
+        None
+    }
 }
 
 fn scope_label(scope: ConfigScope) -> &'static str {
@@ -111,25 +139,47 @@ fn add(args: &AgentMcpAddArgs) -> io::Result<()> {
     }
     config::validate_mcp_server_shape(id, &server).map_err(invalid)?;
 
-    let scope = scope(args.user);
+    let scope = scope_from_local(args.local);
     let path = config::write_mcp_server(scope, id, &server).map_err(io::Error::other)?;
     println!("mcp server {id} written to {} ({})", path.display(), scope_label(scope));
     if id == "ee" {
-        println!("trust grants for the built-in server: ee do trust mcp grant --server ee");
+        println!("trust grants for the built-in server: ee agent mcp trust ee");
     } else {
         println!(
             "external MCP servers are forwarded to agents; pin their tools per workspace with \
-             `ee do trust mcp grant --server {id}`"
+             `ee agent mcp trust {id}`"
         );
     }
     Ok(())
 }
 
 fn list(args: &AgentMcpListArgs) -> io::Result<()> {
-    if args.user {
-        let scope = ConfigScope::Global;
+    if let Some(scope) = explicit_list_scope(args) {
         let servers = config::list_mcp_servers(scope).map_err(io::Error::other)?;
-        println!("MCP servers in user config layers:");
+        if args.json {
+            let rows = servers
+                .iter()
+                .map(|entry| {
+                    serde_json::json!({
+                        "id": entry.id,
+                        "transport": entry.transport.to_string(),
+                        "enabled": entry.enabled,
+                        "source": entry.source.display().to_string(),
+                        "format": entry.format.label(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "scope": scope_label(scope),
+                    "servers": rows,
+                }))
+                .map_err(|error| io::Error::other(error.to_string()))?
+            );
+            return Ok(());
+        }
+        println!("MCP servers in {} config layers:", scope_label(scope));
         if servers.is_empty() {
             println!("  (none)");
             return Ok(());
@@ -148,6 +198,40 @@ fn list(args: &AgentMcpListArgs) -> io::Result<()> {
     }
 
     let settings = config::load_config(None);
+    if args.json {
+        let rows = settings
+            .mcp
+            .servers
+            .iter()
+            .map(|(id, server)| {
+                let source = settings.mcp.origins.get(id).map(|path| path.display().to_string());
+                match server {
+                    McpServerSettings::Stdio { command, args, .. } => serde_json::json!({
+                        "id": id,
+                        "transport": "stdio",
+                        "command": command,
+                        "args": args.len(),
+                        "source": source,
+                    }),
+                    McpServerSettings::StreamableHttp { url, .. } => serde_json::json!({
+                        "id": id,
+                        "transport": "streamable_http",
+                        "url": sanitized_url(url),
+                        "source": source,
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "scope": "effective",
+                "servers": rows,
+            }))
+            .map_err(|error| io::Error::other(error.to_string()))?
+        );
+        return Ok(());
+    }
     if settings.mcp.servers.is_empty() {
         println!("no MCP servers configured");
         return Ok(());
@@ -177,7 +261,7 @@ fn remove(args: &AgentMcpRemoveArgs) -> io::Result<()> {
     if !validate_server_name(id) {
         return Err(invalid(format!("invalid mcp server id {id:?}")));
     }
-    let scope = scope(args.user);
+    let scope = scope_from_local(args.local);
     let entries = config::list_mcp_servers(scope).map_err(io::Error::other)?;
     let Some(entry) = entries.iter().find(|entry| entry.id == id) else {
         println!("no mcp server {id} in {} config", scope_label(scope));
@@ -209,15 +293,13 @@ fn remove(args: &AgentMcpRemoveArgs) -> io::Result<()> {
         );
     }
     if id == "ee" {
-        println!(
-            "pinned trust grants are separate; remove them with `ee do trust mcp revoke --server ee`"
-        );
+        println!("pinned trust grants are separate; remove them with `ee agent mcp revoke ee`");
     } else if let Ok(workspace) = crate::workspace_trust::workspace_root_for_cli()
         && let Ok(store) = crate::mcp_trust::McpTrustStore::default_for(&workspace)
         && store.load().is_ok_and(|trust| trust.grants().iter().any(|grant| grant.server == id))
     {
         println!(
-            "note: trust grants for `{id}` remain; revoke them with `ee do trust mcp revoke --server {id}`"
+            "note: trust grants for `{id}` remain; revoke them with `ee agent mcp revoke {id}`"
         );
     }
     Ok(())
@@ -337,6 +419,22 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn explicit_scope_honors_local_user_and_merged_listing() {
+        let local = AgentMcpListArgs { user: false, local: true, json: false };
+        assert_eq!(explicit_list_scope(&local), Some(ConfigScope::Local));
+        let user = AgentMcpListArgs { user: true, local: false, json: false };
+        assert_eq!(explicit_list_scope(&user), Some(ConfigScope::Global));
+        let merged = AgentMcpListArgs::default();
+        assert_eq!(explicit_list_scope(&merged), None);
+    }
+
+    #[test]
+    fn writes_default_to_user_scope_with_a_local_override() {
+        assert_eq!(scope_from_local(false), ConfigScope::Global);
+        assert_eq!(scope_from_local(true), ConfigScope::Local);
     }
 
     #[test]

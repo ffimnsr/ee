@@ -41,14 +41,14 @@ pub(crate) fn cmd_config_set(scope: config::ConfigScope, key: &str, value: &str)
 }
 
 #[cfg(feature = "agents")]
-pub(crate) fn cmd_config_setup_agent(user: bool) {
-    if let Err(error) = agent_setup::run(user) {
+pub(crate) fn cmd_config_setup_agent(user: bool, advanced: bool) {
+    if let Err(error) = agent_setup::run(user, advanced) {
         exit_cli_error_context("agent setup failed", &error);
     }
 }
 
 #[cfg(not(feature = "agents"))]
-pub(crate) fn cmd_config_setup_agent(_user: bool) {
+pub(crate) fn cmd_config_setup_agent(_user: bool, _advanced: bool) {
     exit_cli_message("agent setup unavailable (rebuild ee with `--features agents`)");
 }
 

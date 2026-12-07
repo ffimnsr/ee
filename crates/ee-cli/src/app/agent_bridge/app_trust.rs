@@ -426,6 +426,9 @@ impl App {
     pub(crate) fn workspace_secret_ref_policy(
         &self,
     ) -> crate::secrets::resolve::WorkspaceRefPolicy {
+        if self.agents.session_workspace_trust {
+            return crate::secrets::resolve::WorkspaceRefPolicy::Resolve;
+        }
         let root = self.current_workspace_root();
         #[cfg(test)]
         if let Some(base) = self.agents.test_trust_store_base.as_deref() {

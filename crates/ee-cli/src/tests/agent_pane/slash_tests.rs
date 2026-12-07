@@ -20,6 +20,7 @@ fn exit_slash_commands_work_without_a_configured_agent() {
     run_ex(&mut app, "agents");
     assert_eq!(app.agents.layout, AgentPaneLayout::Full);
     assert!(app.agents.threads.is_empty());
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     type_text(&mut app, "/quit");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -31,6 +32,7 @@ fn exit_slash_commands_work_without_a_configured_agent() {
     assert!(app.agents.threads.is_empty());
 
     run_ex(&mut app, "agents");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     type_text(&mut app, "/quit_full");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
@@ -92,6 +94,28 @@ fn local_slash_commands_control_agent_tui_without_forwarding_prompts() {
             .is_some_and(|message| message.contains("no MCP servers"))
     );
 
+    type_text(&mut app, "/mcp trust atlas");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|message| message.contains("no MCP servers")),
+        "{:?}",
+        app.backend.status_message
+    );
+
+    type_text(&mut app, "/mcp bogus");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|message| message.contains("usage: /mcp")),
+        "{:?}",
+        app.backend.status_message
+    );
+
     type_text(&mut app, "/stop");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(app.backend.status_message.as_deref(), Some("no running turn to stop"));
@@ -107,18 +131,41 @@ fn local_slash_commands_control_agent_tui_without_forwarding_prompts() {
 }
 
 #[test]
+fn unified_trust_and_transcript_subcommands_cover_legacy_aliases() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/trust approval");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let status = app.backend.status_message.clone().unwrap_or_default();
+    assert!(status.contains("host tool approvals"), "{status}");
+
+    type_text(&mut app, "/trust rules list");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let notices = app.agents.threads[0].system_notices().join("\n");
+    assert!(notices.contains("permission") || notices.contains("trust"), "{notices}");
+
+    type_text(&mut app, "/transcript details on");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.agents.threads[0].transcript_detail);
+    type_text(&mut app, "/transcript details off");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(!app.agents.threads[0].transcript_detail);
+}
+
+#[test]
 fn phase_one_slash_commands_are_local_and_safe() {
     let (mut app, _temp, fake) = fake_agents_app(base_script());
     open_pane_and_wait_ready(&mut app);
 
     type_text(&mut app, "/help");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    let help = app.agents.threads[0].system_notices().join("\n");
-    assert!(help.contains("Local slash commands:"));
-    assert!(help.contains(
-        "/approval — default|autopilot|bypass for host bridge tool prompts only; ACP permission prompts use [agents.permissions]; see wiki/agent-trust.md#permit-mechanisms-at-a-glance"
-    ));
-    assert!(help.contains("Provider-owned slash commands"));
+    let picker = app.picker.as_ref().expect("/help opens the searchable command picker");
+    assert_eq!(picker.kind, crate::picker::PickerKind::Help);
+    let rows = picker.visible_items_range(0, picker.visible_count());
+    assert!(rows.iter().any(|row| row.contains("Local") && row.contains("/help")));
+    assert!(rows.iter().any(|row| row.contains("/trust") && row.contains("workspace")));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     type_text(&mut app, "/status");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);

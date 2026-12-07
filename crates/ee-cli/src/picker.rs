@@ -38,6 +38,8 @@ pub(crate) enum PickerKind {
     #[cfg(feature = "agents")]
     AgentServers,
     #[cfg(feature = "agents")]
+    AgentSetup,
+    #[cfg(feature = "agents")]
     AgentModels,
     #[cfg(feature = "agents")]
     AgentMentions,
@@ -337,6 +339,20 @@ impl PickerState {
         Self {
             kind: PickerKind::AgentArchive,
             title: String::from("Sessions"),
+            query: String::new(),
+            cwd: PathBuf::from("."),
+            items,
+            filtered,
+            selected: 0,
+        }
+    }
+
+    #[cfg(feature = "agents")]
+    pub(crate) fn new_agent_setup(items: Vec<PickerItem>) -> Self {
+        let filtered = (0..items.len()).collect();
+        Self {
+            kind: PickerKind::AgentSetup,
+            title: String::from("Set Up an Agent"),
             query: String::new(),
             cwd: PathBuf::from("."),
             items,

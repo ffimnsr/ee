@@ -181,6 +181,36 @@ Run the bundled terminal frontend from source:
 cargo run -p ee-cli -- <path/to/file>
 ```
 
+### Canonical command surface
+
+The shallow verbs are canonical; the equivalent `ee do ...` tree remains as a compatibility path.
+
+```sh
+ee -a                         # open the agents TUI
+ee agent [PROMPT...]          # TUI, or one-shot prompt when text/stdin is present
+ee ask [--agent ID] "..."     # one-shot prompt; pipe stdin to add context
+ee doctor [--json]            # diagnostics; JSON exits non-zero on problems
+ee trust [--json]             # workspace, terminal, and MCP trust overview
+ee trust workspace|terminal|mcp ...
+
+ee agent setup [--local] [--advanced]
+ee agent list [--json]
+ee agent add ID --command BIN [--arg ...] [--env K=V] [--default] [--local]
+ee agent rm ID [--local]
+ee agent test ID [--json]
+ee agent mcp add ID --command/--url ... [--local]
+ee agent mcp list [--user|--local] [--json]
+ee agent mcp rm ID [--local]
+ee agent mcp setup [--local]
+ee agent mcp trust ID [--transport ...] [--all-tools|--read ...]
+ee agent mcp revoke ID [--transport ...]
+ee agent mcp inspect ID [--json]
+ee agent serve [--mcp]        # remote control plane, or MCP control plane
+ee agent serve-mcp            # hidden compatibility alias of serve --mcp
+```
+
+Agent and MCP writes target the user config layer by default; `--local` selects the workspace `.ee.toml` instead. Use `--` before file names that collide with a command, for example `ee -- doctor`.
+
 ## Runtime assets
 
 Runtime grammar lookup uses this precedence:
@@ -504,7 +534,7 @@ url = "https://example.com/mcp"
 timeout_ms = 5000
 ```
 
-Bridge approvals reuse the user's decision on the agent's own ACP permission prompt when ee itself validated the same operation: writes match canonical path plus exact content, terminals match validated argv, and the prompt shows those `ee verified` facts (or an unverifiable-payload note). `[agents.approval] alignment` selects `"exact"` (default), `"heuristic"` (host-global config only; an opaque payload then covers the next matching operation of the same class), or `"off"`; alignment never overrides mandatory-confirm rules or safeguards, and `/permissions` reports the alignment counters.
+Bridge approvals reuse the user's decision on the agent's own ACP permission prompt when ee itself validated the same operation: writes match canonical path plus exact content, terminals match validated argv, and the prompt shows those `ee verified` facts (or an unverifiable-payload note). `[agents.approval] alignment` selects `"exact"` (default), `"heuristic"` (host-global config only; an opaque payload then covers the next matching operation of the same class), or `"off"`; alignment never overrides mandatory-confirm rules or safeguards, and `/trust rules` (alias `/permissions`) reports the alignment counters.
 
 Agents ex commands are lowercase snake_case only: `:agents`, `:agents_close`, `:agents_stop`, `:agents_new [agent_id]`, and `:agents_clear`. CamelCase aliases are rejected. In focused Agents composer, `/new [agent_id]` starts and focuses a fresh chat thread; `/quit` closes pane while keeping sessions running. Without agent id, configured default or sole server is used; otherwise picker opens. Unknown ids are rejected without starting any agent. `Ctrl-K` toggles between the editor and the agents pane from either side in any mode: from the editor it opens the pane (returning to the same mode), from the pane it returns to the editor, closing the full-screen pane or just dropping focus in split layouts (`:agents_layout right|bottom`).
 
@@ -555,7 +585,7 @@ ee do agent sessions prune --older-than-days 30
 
 `--all` removes every inactive entry regardless of age. Live sessions named in
 `agent-sessions.json` are always protected, and symlinks are never followed.
-`/export` still writes a redacted Markdown snapshot for sharing or handing off a
+`/transcript export` (alias `/export`) still writes a redacted Markdown snapshot for sharing or handing off a single transcript.
 single transcript.
 
 ### Durable workspace memory

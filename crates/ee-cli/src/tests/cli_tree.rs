@@ -1,6 +1,135 @@
 use clap::{CommandFactory, Parser};
 
 #[test]
+fn canonical_top_level_surface_parses() {
+    let cli = crate::Cli::try_parse_from(["ee", "-a"]).unwrap();
+    assert!(cli.agent);
+    assert!(cli.command.is_none());
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs { command: None, prompt }))
+            if prompt.is_empty()
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "explain", "the", "diff"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs { command: None, prompt }))
+            if prompt == ["explain", "the", "diff"]
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "list", "--json"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::List(crate::AgentListArgs { json: true })),
+            ..
+        }))
+    ));
+
+    let cli = crate::Cli::try_parse_from([
+        "ee",
+        "agent",
+        "add",
+        "demo",
+        "--command",
+        "demo-agent",
+        "--arg",
+        "acp",
+        "--default",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Add(args)),
+            ..
+        })) if args.id == "demo"
+            && args.command == "demo-agent"
+            && args.args == ["acp"]
+            && args.default
+            && !args.local
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "rm", "demo"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Rm(args)),
+            ..
+        })) if args.id == "demo" && !args.local
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "mcp", "add", "demo", "--command", "srv"])
+        .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Mcp {
+                command: crate::AgentMcpCommands::Add(args)
+            }),
+            ..
+        })) if args.id == "demo" && !args.local
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "mcp", "list", "--local"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Mcp {
+                command: crate::AgentMcpCommands::List(crate::AgentMcpListArgs { local: true, .. })
+            }),
+            ..
+        }))
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "mcp", "trust", "demo"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Mcp {
+                command: crate::AgentMcpCommands::Trust(args)
+            }),
+            ..
+        })) if args.id == "demo"
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "ask", "--agent", "demo", "summarize"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Ask(crate::AskArgs { agent: Some(agent), prompt, .. }))
+            if agent == "demo" && prompt == ["summarize"]
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "doctor", "--json"]).unwrap();
+    assert!(matches!(cli.command, Some(crate::Commands::Doctor(crate::DoctorArgs { json: true }))));
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "serve", "--mcp"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Serve { mcp: true, .. }),
+            ..
+        }))
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "do", "config", "init", "--local"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Config {
+                command: crate::ConfigCommands::Init { global: false, local: true }
+            }
+        })
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "trust", "--json"]).unwrap();
+    assert!(matches!(cli.command, Some(crate::Commands::Trust { command: None, json: true })));
+}
+
+#[test]
 fn cli_utility_commands_live_under_do() {
     let cli = crate::Cli::try_parse_from(["ee", "do", "doctor"]).unwrap();
 
@@ -24,7 +153,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Config {
-                command: crate::ConfigCommands::Init { global: false }
+                command: crate::ConfigCommands::Init { global: false, .. }
             }
         })
     ));
@@ -35,7 +164,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Config {
-                command: crate::ConfigCommands::Init { global: true }
+                command: crate::ConfigCommands::Init { global: true, .. }
             }
         })
     ));
@@ -596,7 +725,6 @@ fn cli_utility_commands_live_under_do() {
         "agent",
         "mcp",
         "add",
-        "--id",
         "demo",
         "--command",
         "demo-server",
@@ -625,8 +753,7 @@ fn cli_utility_commands_live_under_do() {
         })
     ));
 
-    let cli =
-        crate::Cli::try_parse_from(["ee", "do", "agent", "mcp", "rm", "--id", "demo"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "do", "agent", "mcp", "rm", "demo"]).unwrap();
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Do {

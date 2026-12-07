@@ -148,7 +148,7 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
                 "{} [{}] | agent:{} | conn:{} | mode:{} |{} session:{} / {} | thoughts:{} | unread:{} | last:{}",
                 thread.nick,
                 state_label,
-                crate::app::agent_pane::AGENT_DISPLAY_NAME,
+                thread.agent_id,
                 connection,
                 current_mode,
                 extra,
@@ -220,9 +220,21 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
             ]));
         } else {
             lines.push(Line::from(Span::styled(
-                "-!- configure [agents.servers.<id>] in .ee.toml, then type /new_thread",
+                "-!- no agent session; Ctrl-K opens the setup picker (detected agents + ACP registry)",
                 theme_style(theme::FG_DIM),
             )));
+            if app.agents.pending_workspace_trust.is_some() {
+                lines.push(Line::from(Span::styled(
+                    "-!- workspace trust needed: [y]es trust / [n]o untrusted / [s]ession only",
+                    theme_style(theme::FG_WARNING),
+                )));
+            }
+            if app.agents.setup_trust_pending.is_some() {
+                lines.push(Line::from(Span::styled(
+                    "-!- workspace trust undecided; press y to trust, n to keep it untrusted, or s for this session",
+                    theme_style(theme::FG_DIM),
+                )));
+            }
         }
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), transcript_area);
         let footer_style = Style::default().fg(theme::FG_AGENT_STATUS).bg(theme::BG_AGENT_STATUS);

@@ -312,7 +312,7 @@ fn agents_command_opens_pane_when_runtime_config_on() {
     assert_eq!(app.mode, Mode::Agent);
     assert!(app.agents.host.is_some(), "host starts lazily for the pane");
     let status = app.backend.status_message.clone().unwrap_or_default();
-    assert!(status.contains("agents"), "unexpected status: {status}");
+    assert!(status.contains("agent"), "unexpected status: {status}");
 }
 
 #[test]

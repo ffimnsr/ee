@@ -30,8 +30,14 @@ mod acp_permissions;
 #[allow(dead_code)]
 mod agent_bootstrap;
 #[cfg(feature = "agents")]
+mod agent_discovery;
+#[cfg(feature = "agents")]
+mod agent_headless;
+#[cfg(feature = "agents")]
 #[allow(dead_code)]
 mod agent_launch;
+#[cfg(feature = "agents")]
+mod agent_manage_cmd;
 #[cfg(feature = "agents")]
 mod agent_memory_cmd;
 #[cfg(feature = "agents")]
@@ -47,12 +53,16 @@ mod agent_setup_prompt;
 #[allow(dead_code)]
 mod app;
 mod args;
+#[cfg(feature = "agents")]
+mod ask_cmd;
 #[allow(dead_code)]
 mod backend;
 #[allow(dead_code)]
 mod bench_alloc;
 #[allow(dead_code)]
 mod buffer;
+#[cfg(feature = "agents")]
+mod cli_agent_cmd;
 mod cli_error;
 #[allow(dead_code)]
 mod clipboard;
@@ -128,6 +138,7 @@ mod terminal;
 #[allow(dead_code)]
 mod text;
 mod theme;
+mod trust_cmd;
 mod trust_notice;
 mod trust_status_cmd;
 #[allow(dead_code)]
@@ -148,8 +159,9 @@ pub use entry::{run_cli as run, run_cli_checked as run_checked};
 
 #[cfg(test)]
 pub(crate) use args::{
-    AgentCommands, AgentMcpCommands, AgentSessionsCommands, Cli, Commands, ConfigCommands,
-    DoCommands, FileCommands, HarnessCommands, HarnessModeArg, LanguageCommands, McpTrustCommands,
+    AgentCliArgs, AgentCommands, AgentListArgs, AgentMcpCommands, AgentMcpListArgs,
+    AgentSessionsCommands, AskArgs, Cli, Commands, ConfigCommands, DoCommands, DoctorArgs,
+    FileCommands, HarnessCommands, HarnessModeArg, LanguageCommands, McpTrustCommands,
     McpTrustTransport, PluginCommands, RuntimeCommands, SecretsCommands, WorkspaceTrustCommands,
 };
 #[cfg(test)]
