@@ -372,7 +372,7 @@ pub(crate) fn cmd_doctor(config_path: Option<&PathBuf>) {
         println!("No problems detected.");
     } else {
         for problem in &problems {
-            eprintln!("problem: {problem}");
+            print_cli_error(problem);
         }
         std::process::exit(1);
     }

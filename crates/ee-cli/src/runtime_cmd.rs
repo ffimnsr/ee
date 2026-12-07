@@ -78,7 +78,7 @@ pub(crate) fn runtime_report_exit_code(report: &RuntimeHealthReport) -> i32 {
 }
 
 pub(crate) fn exit_with_runtime_operation_error(context: &str, error: RuntimeOperationError) -> ! {
-    eprintln!("{context}: {error}");
+    eprintln!("{}", render_cli_error_context(context, &error));
     std::process::exit(runtime_operation_exit_code(error.kind()));
 }
 
@@ -367,15 +367,17 @@ pub(crate) fn cmd_runtime(
         file_path,
         crate::workspace_trust::runtime_workspace_trusted(file_path),
     ) {
-        eprintln!("runtime config failed: {error}");
+        eprintln!("{}", render_cli_error_context("runtime config failed", &error));
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }
     let (first_line, content) = match file_path {
         Some(path) => match read_runtime_probe(path) {
             Ok(probe) => probe,
             Err(error) => {
-                eprintln!("Cannot inspect runtime inputs for {}: {error}", path.display());
-                std::process::exit(1);
+                exit_cli_error_context(
+                    &format!("cannot inspect runtime inputs for {}", path.display()),
+                    &error,
+                );
             }
         },
         None => (None, None),
@@ -402,7 +404,7 @@ pub(crate) fn cmd_runtime_languages(file_path: Option<&Path>) {
         file_path,
         crate::workspace_trust::runtime_workspace_trusted(file_path),
     ) {
-        eprintln!("runtime config failed: {error}");
+        eprintln!("{}", render_cli_error_context("runtime config failed", &error));
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }
     print!(
@@ -517,7 +519,7 @@ pub(crate) fn cmd_runtime_fetch(
         None,
         trust_workspace || crate::workspace_trust::runtime_workspace_trusted(None),
     ) {
-        eprintln!("runtime config failed: {error}");
+        eprintln!("{}", render_cli_error_context("runtime config failed", &error));
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }
     let source_root =
@@ -571,7 +573,7 @@ pub(crate) fn cmd_runtime_build(
         None,
         trust_workspace || crate::workspace_trust::runtime_workspace_trusted(None),
     ) {
-        eprintln!("runtime config failed: {error}");
+        eprintln!("{}", render_cli_error_context("runtime config failed", &error));
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }
     let source_root =
@@ -671,7 +673,7 @@ pub(crate) fn cmd_runtime_install(
         if let Err(error) =
             crate::runtime_pack::install(languages, all, pack, sha256, force, verbose)
         {
-            eprintln!("runtime install failed: {error}");
+            eprintln!("{}", render_cli_error_context("runtime install failed", &error));
             if let Some(hint) = error.hint() {
                 eprintln!("hint: {hint}");
             }
@@ -682,7 +684,10 @@ pub(crate) fn cmd_runtime_install(
     {
         let _ = (languages, all, pack, sha256, force, verbose);
         eprintln!(
-            "runtime install failed: this build was built without the `runtime-packs` feature"
+            "{}",
+            render_cli_error(
+                &"runtime install failed (this build was built without the `runtime-packs` feature)"
+            )
         );
         std::process::exit(EXIT_RUNTIME_ASSET);
     }

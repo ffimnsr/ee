@@ -209,6 +209,10 @@ pub(crate) fn parse_managed_document(
 /// Parses one unified-document `[rules]` section directly, without composing a
 /// synthetic legacy envelope. The section never carries its own schema version
 /// or workspace identity.
+///
+/// Older unified documents persisted `workspace_enabled` inside `[rules.policy]`
+/// before the gate moved to `[decision]`; accept and ignore it so those stores
+/// keep loading. New writes emit only `global_default`.
 pub(crate) fn parse_managed_section(
     section: &toml::Value,
     expected: WorkspaceIdentity,
@@ -223,7 +227,7 @@ pub(crate) fn parse_managed_section(
             )));
         }
     }
-    parse_managed_table(table, expected, false)
+    parse_managed_table(table, expected, true)
 }
 
 fn parse_managed_table(
@@ -620,4 +624,40 @@ fn serialize_rules_value(
 pub(crate) fn format_system_time(time: SystemTime) -> String {
     let datetime: chrono::DateTime<chrono::Utc> = time.into();
     datetime.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(text: &str) -> toml::Value {
+        toml::from_str(text).expect("section TOML")
+    }
+
+    #[test]
+    fn rules_section_accepts_legacy_workspace_enabled() {
+        let workspace = WorkspaceIdentity::from_canonical_root_bytes(b"/legacy-rules-section");
+        let document = parse_managed_section(
+            &section("[policy]\nglobal_default = \"confirm\"\nworkspace_enabled = false\n"),
+            workspace,
+        )
+        .expect("legacy unified rules section still parses");
+
+        assert_eq!(document.document.global_default, FallbackEffect::Confirm);
+        assert!(!document.document.workspace_enabled);
+        assert!(document.document.rules.is_empty());
+    }
+
+    #[test]
+    fn rules_section_rejects_unknown_policy_keys() {
+        let workspace = WorkspaceIdentity::from_canonical_root_bytes(b"/unknown-policy-key");
+        let result = parse_managed_section(
+            &section(
+                "[policy]\nglobal_default = \"confirm\"\nworkspace_enabled = false\nunexpected = true\n",
+            ),
+            workspace,
+        );
+
+        assert!(result.is_err(), "unknown policy keys must stay rejected");
+    }
 }

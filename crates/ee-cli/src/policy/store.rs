@@ -116,7 +116,7 @@ pub(crate) enum TrustStoreError {
 impl std::fmt::Display for TrustStoreError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TrustStoreError::Io(error) => write!(formatter, "trust store I/O error: {error}"),
+            TrustStoreError::Io(error) => write!(formatter, "cannot read trust store ({error})"),
             TrustStoreError::StateDirUnavailable => {
                 formatter.write_str("trust state directory unavailable")
             }
@@ -127,22 +127,22 @@ impl std::fmt::Display for TrustStoreError {
                 write!(formatter, "unsupported trust store schema version {version}")
             }
             TrustStoreError::ParseFailure(message) => {
-                write!(formatter, "trust store parse failure: {message}")
+                write!(formatter, "trust store contains invalid TOML ({message})")
             }
             TrustStoreError::ValidationFailure(message) => {
-                write!(formatter, "trust store validation failure: {message}")
+                write!(formatter, "trust store is invalid ({message})")
             }
             TrustStoreError::PermissionFailure(path) => {
                 write!(formatter, "unsafe trust store path: {}", path.display())
             }
             TrustStoreError::WriteFailure(error) => {
-                write!(formatter, "trust store write failure: {error}")
+                write!(formatter, "cannot write trust store ({error})")
             }
             TrustStoreError::RenameFailure(error) => {
-                write!(formatter, "trust store rename failure: {error}")
+                write!(formatter, "cannot replace trust store ({error})")
             }
             TrustStoreError::LockFailure(path) => {
-                write!(formatter, "trust store lock busy: {}", path.display())
+                write!(formatter, "trust store is busy ({})", path.display())
             }
             TrustStoreError::PlatformAclUnsupported => formatter.write_str(
                 "persistent trust requires verified owner-only access control, unavailable on this platform",
@@ -455,6 +455,16 @@ mod tests {
     use crate::policy::rules::{CommandRule, MatchMode, RawCommandRule};
     use crate::policy::{TrustEffect, TrustRule};
     use std::time::Duration;
+
+    #[test]
+    fn validation_errors_render_flat_friendly_text() {
+        let text = TrustStoreError::ValidationFailure(
+            "[policy] must contain exactly global_default".into(),
+        )
+        .to_string();
+
+        assert_eq!(text, "trust store is invalid ([policy] must contain exactly global_default)");
+    }
 
     #[test]
     fn persistent_deny_scope_allows_arbitrary_future_expiry_but_allow_does_not() {

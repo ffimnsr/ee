@@ -18,18 +18,15 @@ pub(crate) fn cmd_validate(config_path: Option<&PathBuf>) {
     };
 
     if paths.is_empty() {
-        eprintln!("No config files found in layered default search path.");
-        std::process::exit(1);
+        exit_cli_message("no config files found in the layered search path");
     }
 
     for path in paths {
         if !path.exists() {
-            eprintln!("Config file not found: {path:?}");
-            std::process::exit(1);
+            exit_cli_message(&format!("config file not found: {}", path.display()));
         }
         if let Err(err) = config::validate_config_file(&path) {
-            eprintln!("{err}");
-            std::process::exit(1);
+            exit_cli_error(&err);
         }
         println!("Config {path:?} is valid.");
     }
@@ -43,24 +40,21 @@ pub(crate) fn cmd_validate(config_path: Option<&PathBuf>) {
             println!("Middleware: {line}");
         }
         if invalid {
-            eprintln!("Middleware validation failed.");
-            std::process::exit(1);
+            exit_cli_message("middleware validation failed");
         }
     }
 }
 
 pub(crate) fn cmd_schema_generate(output: &Path) {
     if let Err(err) = config::write_config_schema(output) {
-        eprintln!("{err}");
-        std::process::exit(1);
+        exit_cli_error(&err);
     }
     println!("Generated config schema: {}", output.display());
 }
 
 pub(crate) fn cmd_schema_check(schema: &Path) {
     if let Err(err) = config::check_config_schema(schema) {
-        eprintln!("{err}");
-        std::process::exit(1);
+        exit_cli_error(&err);
     }
     println!("Config schema is up to date: {}", schema.display());
 }
@@ -72,14 +66,12 @@ pub(crate) fn cmd_completions(shell: Shell, install: bool) {
         return;
     }
     let Some(home) = dirs::home_dir() else {
-        eprintln!("ee: cannot resolve home directory for completion install");
-        std::process::exit(1);
+        exit_cli_message("cannot resolve the home directory for completion install");
     };
     match install_completion(shell, &mut cmd, &home) {
         Ok(message) => println!("{message}"),
         Err(error) => {
-            eprintln!("ee: completion install failed: {error}");
-            std::process::exit(1);
+            exit_cli_error_context("completion install failed", &error);
         }
     }
 }

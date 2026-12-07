@@ -491,7 +491,7 @@ impl App {
                     Ok(()) => Vec::new(),
                     Err(error) => {
                         eprintln!(
-                            "ee: agent transcript archive failed for {}: {error}",
+                            "warning: agent transcript archive failed for {} ({error})",
                             thread.session_id
                         );
                         thread.transcript.clone()
@@ -782,7 +782,7 @@ impl App {
             && let Err(error) = archive.delete_session(&removed.session_id)
         {
             eprintln!(
-                "ee: deleting the agent transcript journal for {} failed: {error}",
+                "warning: could not delete the agent transcript journal for {} ({error})",
                 removed.session_id
             );
         }
@@ -848,7 +848,7 @@ impl App {
                     };
                     if let Err(error) = archive.save(&archive_record, &legacy) {
                         eprintln!(
-                            "ee: agent transcript migration failed for {session_id}: {error}"
+                            "warning: agent transcript migration failed for {session_id} ({error})"
                         );
                     }
                 }

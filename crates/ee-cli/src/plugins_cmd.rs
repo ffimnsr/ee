@@ -156,8 +156,7 @@ pub(crate) fn cmd_plugins_list() {
     let discovery = configured_discovery();
     let mut manager = diagnostics_manager(discovery);
     if let Err(error) = manager.load() {
-        eprintln!("failed to discover plugins: {error}");
-        std::process::exit(1);
+        exit_cli_error_context("plugin discovery failed", &error);
     }
 
     println!("ee do plugins list");
@@ -227,8 +226,7 @@ pub(crate) fn cmd_plugins_validate(path: Option<&Path>) {
     let Some(path) = path else {
         let mut manager = diagnostics_manager(configured_discovery());
         if let Err(error) = manager.load() {
-            eprintln!("failed to discover plugins: {error}");
-            std::process::exit(1);
+            exit_cli_error_context("plugin discovery failed", &error);
         }
         print_diagnostics(&manager);
         if manager.diagnostics().is_empty() {
@@ -244,8 +242,7 @@ pub(crate) fn cmd_plugins_validate(path: Option<&Path>) {
             println!("Plugin {} {} is valid.", manifest.name, manifest.version);
         }
         Err(error) => {
-            eprintln!("invalid plugin manifest: {error}");
-            std::process::exit(1);
+            exit_cli_error_context("invalid plugin manifest", &error);
         }
     }
 }
@@ -255,12 +252,10 @@ pub(crate) fn cmd_plugins_schema(output: &Path) {
     if let Some(parent) = output.parent()
         && let Err(error) = std::fs::create_dir_all(parent)
     {
-        eprintln!("cannot create {}: {error}", parent.display());
-        std::process::exit(1);
+        exit_cli_error_context(&format!("cannot create {}", parent.display()), &error);
     }
     if let Err(error) = std::fs::write(output, format!("{schema}\n")) {
-        eprintln!("cannot write {}: {error}", output.display());
-        std::process::exit(1);
+        exit_cli_error_context(&format!("cannot write {}", output.display()), &error);
     }
     println!("Generated plugin manifest schema: {}", output.display());
 }

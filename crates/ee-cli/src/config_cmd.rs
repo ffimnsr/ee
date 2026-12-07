@@ -5,8 +5,7 @@ pub(crate) fn cmd_config_init(scope: config::ConfigScope) {
     match config::init_config(scope) {
         Ok(path) => println!("created config template: {}", path.display()),
         Err(err) => {
-            eprintln!("{err}");
-            std::process::exit(1);
+            exit_cli_error(&err);
         }
     }
 }
@@ -15,8 +14,7 @@ pub(crate) fn cmd_config_show() {
     match config::merged_config_document(None) {
         Ok(text) => print!("{text}"),
         Err(err) => {
-            eprintln!("{err}");
-            std::process::exit(1);
+            exit_cli_error(&err);
         }
     }
 }
@@ -25,12 +23,10 @@ pub(crate) fn cmd_config_get(scope: config::ConfigScope, key: &str) {
     match config::get_config_value(scope, key) {
         Ok(Some(value)) => println!("{value}"),
         Ok(None) => {
-            eprintln!("config key `{key}` not found");
-            std::process::exit(1);
+            exit_cli_message(&format!("config key `{key}` not found"));
         }
         Err(err) => {
-            eprintln!("{err}");
-            std::process::exit(1);
+            exit_cli_error(&err);
         }
     }
 }
@@ -39,8 +35,7 @@ pub(crate) fn cmd_config_set(scope: config::ConfigScope, key: &str, value: &str)
     match config::set_config_value(scope, key, value) {
         Ok(path) => println!("set {key} in {}", path.display()),
         Err(err) => {
-            eprintln!("{err}");
-            std::process::exit(1);
+            exit_cli_error(&err);
         }
     }
 }
@@ -48,27 +43,23 @@ pub(crate) fn cmd_config_set(scope: config::ConfigScope, key: &str, value: &str)
 #[cfg(feature = "agents")]
 pub(crate) fn cmd_config_setup_agent(user: bool) {
     if let Err(error) = agent_setup::run(user) {
-        eprintln!("agent setup failed: {error}");
-        std::process::exit(1);
+        exit_cli_error_context("agent setup failed", &error);
     }
 }
 
 #[cfg(not(feature = "agents"))]
 pub(crate) fn cmd_config_setup_agent(_user: bool) {
-    eprintln!("agent setup unavailable: rebuild ee with `--features agents`");
-    std::process::exit(1);
+    exit_cli_message("agent setup unavailable (rebuild ee with `--features agents`)");
 }
 
 #[cfg(feature = "agents")]
 pub(crate) fn cmd_config_setup_mcp(user: bool) {
     if let Err(error) = mcp_setup::run(user) {
-        eprintln!("mcp setup failed: {error}");
-        std::process::exit(1);
+        exit_cli_error_context("MCP setup failed", &error);
     }
 }
 
 #[cfg(not(feature = "agents"))]
 pub(crate) fn cmd_config_setup_mcp(_user: bool) {
-    eprintln!("mcp setup unavailable: rebuild ee with `--features agents`");
-    std::process::exit(1);
+    exit_cli_message("MCP setup unavailable (rebuild ee with `--features agents`)");
 }

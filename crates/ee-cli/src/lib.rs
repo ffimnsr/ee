@@ -53,6 +53,7 @@ mod backend;
 mod bench_alloc;
 #[allow(dead_code)]
 mod buffer;
+mod cli_error;
 #[allow(dead_code)]
 mod clipboard;
 #[allow(dead_code)]
@@ -141,7 +142,9 @@ mod workspace_trust;
 #[cfg(test)]
 mod tests;
 
-pub use entry::run_cli as run;
+pub(crate) use cli_error::*;
+
+pub use entry::{run_cli as run, run_cli_checked as run_checked};
 
 #[cfg(test)]
 pub(crate) use args::{

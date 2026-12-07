@@ -63,7 +63,7 @@ pub(crate) fn cmd_language_list(anchor_path: Option<&Path>) {
         anchor_path,
         crate::workspace_trust::runtime_workspace_trusted(anchor_path),
     ) {
-        eprintln!("language config failed: {error}");
+        eprintln!("{}", render_cli_error_context("language configuration failed", &error));
         std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
     }
     print!(

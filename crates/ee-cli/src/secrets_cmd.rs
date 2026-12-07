@@ -9,14 +9,14 @@ pub(crate) fn parse_secret_name(raw: &str) -> secrets::SecretName {
     match secrets::SecretName::new(raw) {
         Ok(name) => name,
         Err(e) => {
-            eprintln!("error: invalid secret name: {e}");
+            eprintln!("{}", render_cli_message(&format!("invalid secret name ({e})")));
             std::process::exit(secrets::cli::EXIT_SECRETS_USER_INPUT);
         }
     }
 }
 
 pub(crate) fn exit_secrets_error(err: secrets::SecretStoreError) {
-    eprintln!("error: {err}");
+    eprintln!("{}", render_cli_error(&err));
     std::process::exit(secrets::cli::exit_code(&secrets::cli::SecretsCliError::Store(err)));
 }
 
@@ -82,7 +82,7 @@ pub(crate) fn cmd_secrets(command: SecretsCommands) {
         }
     };
     if let Err(err) = result {
-        eprintln!("error: {err}");
+        eprintln!("{}", render_cli_error(&err));
         std::process::exit(secrets::cli::exit_code(&err));
     }
 }

@@ -16,8 +16,7 @@ pub(crate) fn cmd_file_line_check(path: &Path) {
     match count_file_line_feeds(path) {
         Ok(count) => println!("{count} {}", path.display()),
         Err(err) => {
-            eprintln!("Cannot count lines in {}: {err}", path.display());
-            std::process::exit(1);
+            exit_cli_error_context(&format!("cannot count lines in {}", path.display()), &err);
         }
     }
 }
@@ -145,8 +144,7 @@ pub(crate) fn cmd_file_head(path: &Path, lines: usize) {
             let _ = io::stdout().flush();
         }
         Err(err) => {
-            eprintln!("Cannot read head for {}: {err}", path.display());
-            std::process::exit(1);
+            exit_cli_error_context(&format!("cannot read head of {}", path.display()), &err);
         }
     }
 }
@@ -158,8 +156,7 @@ pub(crate) fn cmd_file_tail(path: &Path, lines: usize) {
             let _ = io::stdout().flush();
         }
         Err(err) => {
-            eprintln!("Cannot read tail for {}: {err}", path.display());
-            std::process::exit(1);
+            exit_cli_error_context(&format!("cannot read tail of {}", path.display()), &err);
         }
     }
 }

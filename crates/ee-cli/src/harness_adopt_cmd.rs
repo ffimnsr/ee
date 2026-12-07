@@ -172,7 +172,7 @@ fn validate_source(
     let verdict = validate_with_external_scripts(&source, None, &external);
     if !verdict.ok {
         for error in &verdict.errors {
-            eprintln!("ee: adopt rejected {} [{:?}] {}", error.file, error.rule, error.message);
+            eprintln!("error: adopt rejected {} [{:?}] {}", error.file, error.rule, error.message);
         }
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -180,7 +180,7 @@ fn validate_source(
         ));
     }
     for repair in &verdict.repairs_applied {
-        eprintln!("ee: adopt repair {} [{:?}] {}", repair.file, repair.rule, repair.detail);
+        eprintln!("warning: adopt repair {} [{:?}] {}", repair.file, repair.rule, repair.detail);
     }
     let adopted = managed_tree(&verdict.tree, include_memories);
     if adopted.is_empty() {

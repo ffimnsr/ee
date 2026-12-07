@@ -145,6 +145,19 @@ pub(crate) fn build_startup_app(launch: StartupLaunch) -> io::Result<(App, Vec<P
 
 // ── Editor entry point ────────────────────────────────────────────────────────
 
+/// Runs the CLI and converts a failed result into one friendly stderr line and
+/// a nonzero exit status. Errors raised inside a subcommand are already
+/// rendered by that handler; this covers failures returned through `run_cli`.
+pub fn run_cli_checked() -> std::process::ExitCode {
+    match run_cli() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{}", crate::render_cli_error(&error));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn run_cli() -> io::Result<()> {
     let cli = Cli::parse();
     let launch_agent_shell = matches!(
@@ -243,7 +256,7 @@ pub fn run_cli() -> io::Result<()> {
                             headless_elicitation,
                         })
                         .map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent serve: {error}"))
+                            io::Error::new(error.kind(), format!("agent serve ({error})"))
                         })?;
                     }
                     #[cfg(not(feature = "agents"))]
@@ -261,7 +274,9 @@ pub fn run_cli() -> io::Result<()> {
                             session_log_dir,
                             headless_elicitation,
                         );
-                        eprintln!("ee: agents feature is disabled in this build");
+                        eprintln!(
+                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
+                        );
                         std::process::exit(1);
                     }
                 }
@@ -269,12 +284,14 @@ pub fn run_cli() -> io::Result<()> {
                     #[cfg(feature = "agents")]
                     {
                         crate::agent_memory_cmd::run(command)
-                            .map_err(|error| io::Error::other(format!("agent memory: {error}")))?;
+                            .map_err(|error| io::Error::other(format!("agent memory ({error})")))?;
                     }
                     #[cfg(not(feature = "agents"))]
                     {
                         let _ = command;
-                        eprintln!("ee: agents feature is disabled in this build");
+                        eprintln!(
+                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
+                        );
                         std::process::exit(1);
                     }
                 }
@@ -282,27 +299,30 @@ pub fn run_cli() -> io::Result<()> {
                 {
                     AgentSessionsCommands::List(args) => {
                         crate::agent_sessions_cmd::list(&args).map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent sessions list: {error}"))
+                            io::Error::new(error.kind(), format!("agent sessions list ({error})"))
                         })?;
                     }
                     AgentSessionsCommands::Inspect(args) => {
                         crate::agent_sessions_cmd::inspect(&args).map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent sessions inspect: {error}"))
+                            io::Error::new(
+                                error.kind(),
+                                format!("agent sessions inspect ({error})"),
+                            )
                         })?;
                     }
                     AgentSessionsCommands::Export(args) => {
                         crate::agent_sessions_cmd::export(&args).map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent sessions export: {error}"))
+                            io::Error::new(error.kind(), format!("agent sessions export ({error})"))
                         })?;
                     }
                     AgentSessionsCommands::Delete(args) => {
                         crate::agent_sessions_cmd::delete(&args).map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent sessions delete: {error}"))
+                            io::Error::new(error.kind(), format!("agent sessions delete ({error})"))
                         })?;
                     }
                     AgentSessionsCommands::Prune(args) => {
                         crate::agent_sessions_cmd::prune(&args).map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent sessions prune: {error}"))
+                            io::Error::new(error.kind(), format!("agent sessions prune ({error})"))
                         })?;
                     }
                 },
@@ -326,7 +346,7 @@ pub fn run_cli() -> io::Result<()> {
                             headless_elicitation,
                         )
                         .map_err(|error| {
-                            io::Error::new(error.kind(), format!("agent serve-mcp: {error}"))
+                            io::Error::new(error.kind(), format!("agent serve-mcp ({error})"))
                         })?;
                     }
                     #[cfg(not(feature = "agents"))]
@@ -338,7 +358,9 @@ pub fn run_cli() -> io::Result<()> {
                             session_log_dir,
                             headless_elicitation,
                         );
-                        eprintln!("ee: agents feature is disabled in this build");
+                        eprintln!(
+                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
+                        );
                         std::process::exit(1);
                     }
                 }
@@ -350,7 +372,9 @@ pub fn run_cli() -> io::Result<()> {
                     #[cfg(not(feature = "agents"))]
                     {
                         let _ = command;
-                        eprintln!("ee: agents feature is disabled in this build");
+                        eprintln!(
+                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
+                        );
                         std::process::exit(1);
                     }
                 }
@@ -362,7 +386,9 @@ pub fn run_cli() -> io::Result<()> {
                     #[cfg(not(feature = "agents"))]
                     {
                         let _ = command;
-                        eprintln!("ee: agents feature is disabled in this build");
+                        eprintln!(
+                            "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
+                        );
                         std::process::exit(1);
                     }
                 }

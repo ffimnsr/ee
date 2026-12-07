@@ -195,7 +195,7 @@ impl App {
                 match WorkspaceSessionArchive::open(root, self.primary_workspace_identity()) {
                     Ok(archive) => Some(archive),
                     Err(error) => {
-                        eprintln!("ee: agent transcript archive unavailable: {error}");
+                        eprintln!("warning: agent transcript archive unavailable ({error})");
                         None
                     }
                 }
@@ -233,7 +233,7 @@ impl App {
                 };
                 if let Err(error) = archive.save(&archive_record, &record.transcript) {
                     eprintln!(
-                        "ee: agent transcript migration failed for {}: {error}",
+                        "warning: agent transcript migration failed for {} ({error})",
                         record.session_id
                     );
                 }
@@ -301,7 +301,10 @@ impl App {
             // A failed registry write must not be silent: the journal remains
             // canonical, but losing the metadata weakens restart recovery until
             // the next successful write.
-            eprintln!("ee: agent session registry write failed for {}: {error}", path.display());
+            eprintln!(
+                "warning: agent session registry write failed for {} ({error})",
+                path.display()
+            );
         }
     }
 
@@ -346,7 +349,7 @@ impl App {
                             Ok(()) => Vec::new(),
                             Err(error) => {
                                 eprintln!(
-                                    "ee: agent transcript save failed for {}: {error}",
+                                    "warning: agent transcript save failed for {} ({error})",
                                     thread.session_id
                                 );
                                 // Keep a full registry fallback rather than

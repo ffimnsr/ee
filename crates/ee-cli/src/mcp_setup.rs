@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::args::McpTrustTransport;
+use crate::cli_error::{print_cli_error, print_cli_error_context};
 use crate::config::{
     self, ConfigScope, McpConfigEntry, McpConfigFormat, McpServerToml, McpTransportToml,
 };
@@ -108,7 +109,7 @@ fn add_server(scope: ConfigScope) -> Result<(), String> {
                 .unwrap_or_default();
                 match split_args(&raw) {
                     Ok(args) => break args,
-                    Err(error) => eprintln!("{error}"),
+                    Err(error) => print_cli_error(&error),
                 }
             };
             let cwd = prompt_cwd()?;
@@ -185,7 +186,7 @@ fn offer_trust(server: &str) {
         execute_tool: &[],
     };
     if let Err(error) = cmd_mcp_trust_grant(&options) {
-        eprintln!("ee: trust not granted: {error}");
+        print_cli_error_context("MCP trust not granted", &error);
         eprintln!(
             "run `ee do trust mcp grant --server {server} --all-tools` from a trusted workspace"
         );
