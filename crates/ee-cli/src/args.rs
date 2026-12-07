@@ -239,6 +239,16 @@ pub(crate) enum AgentMemoryCommands {
     Prune,
     /// Delete every stored fact in this workspace
     Clear(AgentMemoryClearArgs),
+    /// Show one active fact by key
+    Show(AgentMemoryShowArgs),
+    /// Delete every stored version of one key
+    Forget(AgentMemoryForgetArgs),
+    /// Retract one active fact while preserving retained history
+    Retract(AgentMemoryForgetArgs),
+    /// Export this workspace's facts as versioned JSON
+    Export(AgentMemoryExportArgs),
+    /// Import a versioned export into this workspace
+    Import(AgentMemoryImportArgs),
 }
 
 /// `ee do agent memory list` options.
@@ -256,6 +266,50 @@ pub(crate) struct AgentMemoryListArgs {
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryClearArgs {
     /// Confirm deletion of every stored fact
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub(crate) yes: bool,
+}
+
+/// `ee do agent memory show` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMemoryShowArgs {
+    /// Exact fact key
+    #[arg(value_name = "KEY")]
+    pub(crate) key: String,
+    /// Print machine-readable JSON
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+/// `ee do agent memory forget|retract` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMemoryForgetArgs {
+    /// Exact fact key
+    #[arg(value_name = "KEY")]
+    pub(crate) key: String,
+    /// Confirm the destructive change
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub(crate) yes: bool,
+}
+
+/// `ee do agent memory export` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMemoryExportArgs {
+    /// Write JSON to this file instead of stdout
+    #[arg(long, value_name = "FILE")]
+    pub(crate) output: Option<PathBuf>,
+    /// Include fact values in the export
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub(crate) with_values: bool,
+}
+
+/// `ee do agent memory import` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentMemoryImportArgs {
+    /// Versioned export JSON file
+    #[arg(value_name = "FILE")]
+    pub(crate) path: PathBuf,
+    /// Confirm importing the file
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub(crate) yes: bool,
 }

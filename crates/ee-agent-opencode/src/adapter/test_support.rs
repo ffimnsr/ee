@@ -54,6 +54,7 @@ pub fn test_config(surface: OpenCodeSurface, model_id: &str) -> Config {
         route,
         api_key: Some(String::from(TEST_API_KEY)),
         critic_model: None,
+        org_id: None,
         rubber_duck: ee_agent_orchestrator::RubberDuckConfig::default(),
         reasoning_effort: None,
         system_prompt: String::from(DEFAULT_SYSTEM_PROMPT),

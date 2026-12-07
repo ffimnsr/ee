@@ -423,6 +423,10 @@ mod e2e {
         expires_at: SystemTime,
         max_uses: u64,
     ) {
+        crate::workspace_trust::WorkspaceTrustStore::at(state_dir, workspace)
+            .expect("workspace trust store")
+            .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+            .expect("trusted workspace");
         let store = TrustStore::at(state_dir, workspace).unwrap();
         let rule = TrustRule::Command(CommandRule {
             id: id.to_string(),
@@ -435,7 +439,7 @@ mod e2e {
             },
             executable: "git".to_string(),
             match_mode: MatchMode::ArgvExact,
-            argv: vec!["status".to_string()],
+            argv: vec!["stash".to_string()],
         });
         store
             .write(&TrustStoreDocument {
@@ -468,7 +472,7 @@ mod e2e {
         );
 
         let mut stream = connect_proxy(&app);
-        proxy_send(&mut stream, 1, terminal_frame("git", json!(["status"])));
+        proxy_send(&mut stream, 1, terminal_frame("git", json!(["stash"])));
         wait_until(&mut app, "granted terminal spawned", |app| {
             app.agents.terminals.tracked_count() == 1 && app.agents.approvals.is_empty()
         });
@@ -477,7 +481,7 @@ mod e2e {
 
         // Two hours of virtual time later the identical request prompts.
         app.trust_clock.advance(Duration::from_secs(7200));
-        proxy_send(&mut stream, 2, terminal_frame("git", json!(["status"])));
+        proxy_send(&mut stream, 2, terminal_frame("git", json!(["stash"])));
         wait_until(&mut app, "expired rule prompts", |app| !app.agents.approvals.is_empty());
         assert_eq!(app.agents.terminals.tracked_count(), 1, "no second terminal");
         run_ex(&mut app, "agents");
@@ -509,6 +513,10 @@ mod e2e {
         let state_dir = temp.path().join("state");
         fs::create_dir_all(&state_dir).unwrap();
         app.agents.test_trust_store_base = Some(state_dir.clone());
+        crate::workspace_trust::WorkspaceTrustStore::at(&state_dir, temp.path())
+            .expect("workspace trust store")
+            .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+            .expect("trusted workspace");
         let store = TrustStore::at(&state_dir, temp.path()).unwrap();
         let rule = TrustRule::Write(crate::policy::WriteRule {
             id: "write_audit".to_string(),
@@ -677,7 +685,7 @@ mod e2e {
         );
 
         let mut stream = connect_proxy(&app);
-        proxy_send(&mut stream, 1, terminal_frame("git", json!(["status"])));
+        proxy_send(&mut stream, 1, terminal_frame("git", json!(["stash"])));
         wait_until(&mut app, "granted terminal spawned", |app| {
             app.agents.terminals.tracked_count() == 1
         });

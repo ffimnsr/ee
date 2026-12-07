@@ -230,9 +230,17 @@ fn memory_transport_bridge(
 /// Standard initialize + session/new happy path. Mode-less agents must accept
 /// the TUI's explicit safe default before the session becomes ready.
 fn base_script() -> FakeAgentScript {
+    base_script_for_agent("ee-agent-opencode")
+}
+
+fn base_script_for_agent(agent_name: &str) -> FakeAgentScript {
     FakeAgentScript::new()
         .wait_for("initialize")
-        .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+        .respond(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {},
+            "agentInfo": { "name": agent_name, "version": "test" }
+        }))
         .wait_for("session/new")
         .respond(json!({ "sessionId": "s1" }))
         .wait_for("session/set_mode")
@@ -282,6 +290,7 @@ enabled = false
 
 fn openrouter_fixture_config() -> OpenRouterConfig {
     OpenRouterConfig {
+        dotenv: Default::default(),
         model: String::from("test/model"),
         model_family: Some(String::from("other:test-root")),
         rubber_duck_model: None,

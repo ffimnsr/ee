@@ -189,8 +189,8 @@ impl App {
             return;
         }
         let raw = Path::new(arg);
-        let absolute =
-            if raw.is_absolute() { raw.to_path_buf() } else { self.working_dir.join(raw) };
+        let workspace = self.current_workspace_root();
+        let absolute = if raw.is_absolute() { raw.to_path_buf() } else { workspace.join(raw) };
         let target = std::fs::canonicalize(&absolute).unwrap_or(absolute);
         let before = self.agents.external_read_roots.len();
         self.agents

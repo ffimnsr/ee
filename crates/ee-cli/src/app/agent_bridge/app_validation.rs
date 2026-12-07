@@ -466,7 +466,7 @@ impl App {
         let active_file = self
             .active_file_path()
             .and_then(|path| std::fs::canonicalize(path).ok())
-            .or_else(|| std::fs::canonicalize(&self.working_dir).ok());
+            .or_else(|| Some(self.current_workspace_root()));
         active_file.and_then(|path| roots.into_iter().find(|root| path.starts_with(root)))
     }
 

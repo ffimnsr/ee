@@ -328,6 +328,8 @@ pub struct Config {
     pub api_key: Option<String>,
     /// Critic model id for the rubber-duck second opinion, when configured.
     pub critic_model: Option<String>,
+    /// Provider organization id from typed config or the legacy file.
+    pub org_id: Option<String>,
     /// Rubber-duck mode; `manual` keeps the critic behind the slash command.
     pub rubber_duck: RubberDuckConfig,
     /// Reasoning effort sent through the routed dialect's documented field.
@@ -441,7 +443,8 @@ impl Config {
         if runtime.base_url.is_some() {
             return Err(ConfigError::UnsupportedBaseUrl);
         }
-        let disable_free_models = file.disable_free_models
+        let disable_free_models = runtime.disable_free_models.unwrap_or(false)
+            || file.disable_free_models
             || env_or_dotenv(DISABLE_FREE_MODELS_ENV, dotenv).is_some_and(|value| {
                 matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
             });
@@ -545,6 +548,7 @@ impl Config {
         // then reports "no critic model configured" instead of routing to it.
         let critic_model = args
             .critic_model
+            .or(runtime.small_model.clone())
             .or_else(|| env_or_dotenv(CRITIC_MODEL_ENV, dotenv))
             .filter(|value| !value.trim().is_empty())
             .or_else(|| file.small_model.clone())
@@ -556,6 +560,7 @@ impl Config {
             route,
             api_key: env_or_dotenv(API_KEY_ENV, dotenv),
             critic_model,
+            org_id: runtime.org_id.clone().or_else(|| file.org_id.clone()),
             rubber_duck: RubberDuckConfig {
                 mode: match args
                     .rubber_duck_mode
@@ -661,7 +666,7 @@ impl Config {
     /// API key.
     #[must_use]
     pub fn org_id(&self) -> Option<&str> {
-        self.file.org_id.as_deref()
+        self.org_id.as_deref()
     }
 
     /// Validates configured request headers.

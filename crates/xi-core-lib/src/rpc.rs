@@ -180,11 +180,22 @@ pub enum CoreNotification {
         /// current workspace root. Workspace plugins stay blocked otherwise.
         #[serde(default)]
         workspace_trusted: bool,
+        /// Canonical workspace root the trust decision binds to. Resolved by
+        /// the frontend so a subdirectory launch discovers the same
+        /// `.ee/plugins` root the trust store is keyed by.
+        #[serde(default)]
+        workspace_root: Option<PathBuf>,
     },
     /// Updates the workspace trust decision after a `/trust` grant or revoke
     /// without restarting the editor core. Rebuilds workspace plugin
     /// discovery so `.ee/plugins` is (un)blocked immediately.
-    SetWorkspaceTrust { trusted: bool },
+    SetWorkspaceTrust {
+        trusted: bool,
+        /// Canonical workspace root for the decision; omitted messages keep
+        /// the root established at `client_started`.
+        #[serde(default)]
+        workspace_root: Option<PathBuf>,
+    },
 }
 
 /// The requests which make up the base of the protocol.

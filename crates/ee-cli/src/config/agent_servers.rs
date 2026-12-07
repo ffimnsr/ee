@@ -227,6 +227,15 @@ pub(super) fn merge_agent_server(
                 &server.retry_max_delay_ms,
                 existing.and_then(|s| s.runtime.retry_max_delay_ms.as_ref()),
             ),
+            small_model: merged(
+                &server.small_model,
+                existing.and_then(|s| s.runtime.small_model.as_ref()),
+            ),
+            disable_free_models: merged(
+                &server.disable_free_models,
+                existing.and_then(|s| s.runtime.disable_free_models.as_ref()),
+            ),
+            org_id: merged(&server.org_id, existing.and_then(|s| s.runtime.org_id.as_ref())),
         },
     })
 }

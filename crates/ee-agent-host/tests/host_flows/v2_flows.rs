@@ -173,11 +173,11 @@ async fn v2_handshake_with_v2_agent_succeeds() {
     fake.join(TEST_TIMEOUT).await;
 }
 
-/// v2 capabilities and auth: elicitation modes the handler registers are
-/// advertised, while fs/terminal stay absent; a non-empty agent
-/// `authMethods` list maps to the v1-shaped logout capability.
+/// v2 capabilities and auth: the removed client fs/terminal/elicitation
+/// surfaces stay unadvertised; a non-empty agent `authMethods` list maps to the
+/// v1-shaped logout capability.
 #[tokio::test]
-async fn v2_advertises_elicitation_and_maps_auth_logout() {
+async fn v2_advertises_only_supported_client_capabilities_and_maps_auth_logout() {
     let script = FakeAgentScript::new().wait_for("initialize").respond(json!({
         "protocolVersion": 2,
         "info": { "name": "fake-agent-v2", "version": "1.0.0" },
@@ -190,12 +190,15 @@ async fn v2_advertises_elicitation_and_maps_auth_logout() {
 
     let initialize = fake.requests_by_method("initialize").pop().expect("initialize sent");
     let capabilities = &initialize["params"]["capabilities"];
-    assert!(capabilities["elicitation"]["form"].is_object());
-    assert!(capabilities["elicitation"]["url"].is_object());
+    assert!(
+        capabilities.get("elicitation").is_none(),
+        "v2 removed the client elicitation surface; never advertise it without a handler"
+    );
     assert!(capabilities.get("fs").is_none());
     assert!(capabilities.get("terminal").is_none());
 
     assert!(host.connection.supports_logout(), "v2 authMethods imply logout");
+    assert!(host.connection.supports_load_session(), "v2 resume covers session loading");
     assert!(host.connection.supports_session_list());
     assert!(host.connection.supports_session_resume());
     assert!(host.connection.supports_session_close());
@@ -793,16 +796,17 @@ async fn v2_auth_uses_login_and_logout_methods() {
 }
 
 /// v2 removed the v1 `session/set_mode` surface; the thread fails closed.
-/// (`session/load` is mapped to `session/resume` and covered above.)
+/// (`session/load` is mapped to `session/resume`, so resume support is
+/// present and covered above.)
 #[tokio::test]
-async fn v2_set_mode_fails_closed_and_load_capability_is_absent() {
+async fn v2_set_mode_fails_closed_while_resume_capability_is_present() {
     let script = v2_base_script();
     let (fake, host) = spawn_host_v2(script, Arc::new(DenyAllHandler)).await;
     let connection = ready_connection(&fake, &host).await;
     let thread =
         connection.new_session(vec![PathBuf::from("/work")], Vec::new(), None).await.unwrap();
 
-    assert!(!connection.supports_load_session());
+    assert!(connection.supports_load_session(), "v2 session/resume is the load-session equivalent");
 
     // session/set_mode is removed in v2; the thread falls back to the error.
     let error = thread.set_mode(SessionModeId::new("ask")).await.expect_err("set_mode must fail");

@@ -21,6 +21,7 @@ fn large_file_line_ending_detection_is_deferred_after_open() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
     let mut tmp = tempfile::NamedTempFile::new().unwrap();
@@ -56,6 +57,7 @@ fn normalize_line_endings_edit_updates_buffer_config() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -96,6 +98,7 @@ fn save_notification_reports_clear_vlf_status() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -152,6 +155,7 @@ fn save_notification_saves_editable_vlf_buffer() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -237,6 +241,7 @@ fn edit_notification_vlf_replace_range_updates_search_and_viewport() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -352,6 +357,7 @@ fn plugin_status_effects_forward_plugin_ui_updates() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 

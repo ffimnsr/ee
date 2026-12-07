@@ -432,6 +432,10 @@ pub struct Config {
     pub retry_base_delay: Duration,
     /// Retry backoff cap and cap for server Retry-After hints.
     pub retry_max_delay: Duration,
+    /// `.env` values loaded by the frontend before config resolution. They
+    /// back request options that are not typed fields so `.env` and process
+    /// env behave identically.
+    pub dotenv: std::collections::BTreeMap<String, String>,
     /// Durable checkpoint directory for orchestrator recovery.
     pub checkpoint_dir: Option<PathBuf>,
     /// Explicit durable session-log root; the default root is the normal
@@ -587,6 +591,7 @@ impl Config {
         let small_model = args
             .rubber_duck_model
             .clone()
+            .or(runtime.small_model.clone())
             .or_else(|| lookup("OPENROUTER_RUBBER_DUCK_MODEL"))
             .or_else(|| file.small_model.clone())
             .filter(|id| !file.resolve(base_model_id(id)).disabled);
@@ -608,6 +613,7 @@ impl Config {
             });
         let resolved = file.resolve(base_model_id(&model));
         Ok(Self {
+            dotenv: dotenv.clone(),
             model,
             model_family,
             rubber_duck: RubberDuckConfig {
@@ -792,6 +798,11 @@ impl Config {
     /// parsed `.env` map; empty values count as unset.
     pub fn env_or_dotenv(name: &str, dotenv: &BTreeMap<String, String>) -> Option<String> {
         ee_agent_acp_server::env_or_dotenv(name, dotenv)
+    }
+
+    /// Looks up one option with process env taking precedence over `.env`.
+    pub(crate) fn option(&self, name: &str) -> Option<String> {
+        Self::env_or_dotenv(name, &self.dotenv)
     }
 
     /// Model id without the optional `#variant` selector.

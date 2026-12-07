@@ -101,6 +101,10 @@ pub struct RemoteHostConfig {
     /// supports ACP-native MCP-over-ACP; otherwise they are forwarded as the
     /// standard `mcpServers` wire shape.
     pub mcp_servers: Vec<ee_agent_protocol::McpServer>,
+    /// Stdio `ee --mcp-proxy` fallback when this host runs alongside an
+    /// editor-owned proxy listener. `None` on hosts that only speak
+    /// ACP-native MCP-over-ACP.
+    pub ee_proxy_stdio_fallback: Option<ee_agent_protocol::McpServerStdio>,
     /// Per-agent MCP server allowlists. A missing agent entry forwards every
     /// configured server; an explicit empty list forwards none.
     pub mcp_server_allowlists: BTreeMap<String, Vec<String>>,
@@ -207,6 +211,7 @@ impl Default for RemoteHostConfig {
             protocols: BTreeMap::new(),
             ee_proxy_enabled: true,
             mcp_servers: Vec::new(),
+            ee_proxy_stdio_fallback: None,
             mcp_server_allowlists: BTreeMap::new(),
             workspace_memory: WorkspaceMemoryHostConfig::default(),
             permission_rules: Arc::new(PermissionRules::new(PermissionRuleset::empty())),
@@ -299,6 +304,7 @@ impl RemoteHostConfig {
             permission_rules,
             acp_permission_decider: self.acp_permission_decider.clone(),
             read_only_modes: self.read_only_modes.clone(),
+            mcp_pool: None,
             fake_transports: self.fake_transports.clone(),
         };
         #[cfg(not(feature = "test-utils"))]

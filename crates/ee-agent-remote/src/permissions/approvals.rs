@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ee_agent_host::{
-    AgentThread, PermissionEffect, PermissionRequestId, PermissionRequestInfo, PermissionRules,
+    AcpPermissionContext, AcpPermissionDecider, AcpPermissionDecision, AgentThread,
+    PermissionEffect, PermissionRequestId, PermissionRequestInfo, PermissionRules,
     PermissionTarget,
 };
 use ee_agent_protocol::{
@@ -83,6 +84,9 @@ struct ApprovalsInner {
     timeout: Duration,
     audit: AuditLog,
     rules: Arc<PermissionRules>,
+    /// Unified ACP policy shared with the editor path. When present, `rules`
+    /// mode resolves through it instead of the raw declarative ruleset.
+    acp_decider: Option<Arc<dyn AcpPermissionDecider>>,
     bus: EventBus,
     redactor: Redactor,
     state: Mutex<ApprovalState>,
@@ -152,8 +156,29 @@ impl RemoteApprovals {
                 timeout: timeout.max(Duration::from_millis(1)),
                 audit,
                 rules,
+                acp_decider: None,
                 bus,
                 redactor,
+                state: Mutex::new(ApprovalState::default()),
+            }),
+        }
+    }
+
+    /// Installs the unified ACP permission policy used by `rules` mode.
+    #[must_use]
+    pub fn with_acp_permission_decider(
+        self,
+        decider: Option<Arc<dyn AcpPermissionDecider>>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(ApprovalsInner {
+                mode: self.inner.mode,
+                timeout: self.inner.timeout,
+                audit: self.inner.audit.clone(),
+                rules: self.inner.rules.clone(),
+                acp_decider: decider,
+                bus: self.inner.bus.clone(),
+                redactor: self.inner.redactor.clone(),
                 state: Mutex::new(ApprovalState::default()),
             }),
         }
@@ -189,21 +214,43 @@ impl RemoteApprovals {
             return;
         }
         if self.inner.mode == RemotePermissionMode::Rules {
-            // No remote client is asked in rules mode. Evaluate the declarative
-            // rules once more and fail fast when they do not allow: waiting for
-            // an unanswerable 300 s timeout is not a decision.
-            let target = PermissionTarget::from_tool_call(&info.tool_call);
-            let allow = self.inner.rules.decide(&target) == PermissionEffect::Allow;
-            let outcome = if allow {
-                outcome_for(&info.options, PermissionDecision::Allow, None)
-            } else {
-                outcome_for(&info.options, PermissionDecision::Deny, None)
+            // No remote client is asked in rules mode. Evaluate the shared
+            // unified policy first (real operation categories, safeguards,
+            // workspace gates); only when no decider is installed does the
+            // legacy declarative ruleset decide. Either way the answer is
+            // persistent `AllowAlways` so a matching future request stays
+            // resolved instead of degrading to a one-time allow.
+            let decision = match self.inner.acp_decider.as_ref() {
+                Some(decider) => match decider.decide(&AcpPermissionContext {
+                    session_id: Some(&info.session_id),
+                    agent: None,
+                    tool_call: &info.tool_call,
+                    // The broker preflight already ran with the live session
+                    // mode; a request that reached the fallback is not
+                    // automatically side-effect safe, so keep writes on the
+                    // explicit path (which cannot prompt here -> deny).
+                    side_effects_allowed: false,
+                }) {
+                    AcpPermissionDecision::Allow => PermissionDecision::AllowAlways,
+                    AcpPermissionDecision::Deny => PermissionDecision::Deny,
+                    AcpPermissionDecision::Ask => PermissionDecision::Deny,
+                },
+                None => {
+                    let target = PermissionTarget::from_tool_call(&info.tool_call);
+                    if self.inner.rules.decide(&target) == PermissionEffect::Allow {
+                        PermissionDecision::AllowAlways
+                    } else {
+                        PermissionDecision::Deny
+                    }
+                }
             };
+            let allow = matches!(decision, PermissionDecision::AllowAlways);
+            let outcome = outcome_for(&info.options, decision, None);
             let _ = thread.respond_permission(info.request_id, outcome);
             self.inner.record_decision(
                 info.session_id.0.as_ref(),
                 "rules",
-                if allow { "allow" } else { "deny" },
+                if allow { "allow_always" } else { "deny" },
                 None,
                 &summary,
                 if allow { "rules allow" } else { "rules did not allow; failing closed" },

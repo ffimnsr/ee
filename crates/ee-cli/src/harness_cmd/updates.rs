@@ -35,6 +35,37 @@ pub(super) fn spawn_collector(
     host: RemoteHost,
     collector: Arc<EventCollector>,
 ) {
+    // The headless handler's write/terminal/network gate and ACP permission
+    // requests both broadcast through the host bus. Answer them here instead of
+    // waiting for the approval timeout (300 s) with no remote client attached.
+    let mut approvals = host.bus().subscribe();
+    let approval_host = host.clone();
+    tokio::spawn(async move {
+        while let Some(frame) = approvals.receiver.recv().await {
+            if frame.get("method").and_then(serde_json::Value::as_str)
+                != Some(ee_agent_remote::protocol::PERMISSION_REQUEST_APPROVAL)
+            {
+                continue;
+            }
+            let Some(request_id) = frame
+                .pointer("/params/requestId")
+                .or_else(|| frame.pointer("/params/request_id"))
+                .and_then(serde_json::Value::as_u64)
+            else {
+                continue;
+            };
+            // One-time allow: the harness run root has its own trust document,
+            // and an always-allow would persist authority for later runs.
+            if let Err(error) = approval_host.approvals().respond(
+                request_id,
+                PermissionDecision::Allow,
+                None,
+                "harness",
+            ) {
+                eprintln!("ee: warning: harness approval could not be answered: {error}");
+            }
+        }
+    });
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
             match event {
@@ -77,25 +108,6 @@ pub(super) fn spawn_collector(
                         .expect("failed")
                         .insert(session_id.to_string(), String::from("turn cancelled"));
                     collector.notify.notify_waiters();
-                }
-                AgentEvent::PermissionRequested { request, .. } => {
-                    // Rollouts and improver sessions run against isolated copies
-                    // under the run root and the run is explicitly invoked, so
-                    // this host answers every child session's approvals. Host
-                    // brokers number ACP requests from zero; the registry keys
-                    // entries by an internal id, so translate through
-                    // `respond_acp` instead of passing the raw id.
-                    if let Err(error) = host.approvals().respond_acp(
-                        request.request_id,
-                        // One-time allow: the harness run root has its own
-                        // trust document, and an always-allow would still be
-                        // persistent authority for later runs.
-                        PermissionDecision::Allow,
-                        None,
-                        "harness",
-                    ) {
-                        eprintln!("ee: warning: harness approval could not be answered: {error}");
-                    }
                 }
                 _ => {}
             }

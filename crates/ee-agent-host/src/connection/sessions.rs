@@ -78,8 +78,8 @@ impl AgentConnection {
             let replacement = match server {
                 McpServer::Stdio(stdio) if stdio.name != "ee" => {
                     let trust_meta = stdio.meta.clone();
-                    match stdio_proxy_config(&stdio) {
-                        Some(config) => {
+                    match stdio_proxy_config(&stdio, self.inner.mcp_sandbox.as_deref()) {
+                        Ok(Some(config)) => {
                             let server_id = self.inner.mcp.register_external_server(
                                 &stdio.name,
                                 config,
@@ -89,8 +89,12 @@ impl AgentConnection {
                                 stdio.name, server_id,
                             )))
                         }
-                        None => {
-                            mediated.push(McpServer::Stdio(stdio));
+                        Ok(None) => None,
+                        Err(error) => {
+                            eprintln!(
+                                "ee: warning: mcp server {:?} is not host-mediated: {error}; server disabled",
+                                stdio.name
+                            );
                             None
                         }
                     }
@@ -480,7 +484,16 @@ impl AgentConnection {
             .commands
             .send(build(tx))
             .map_err(|_| AgentError::ConnectionClosed { agent_id: self.agent_id.clone() })?;
-        rx.await.map_err(|_| AgentError::ConnectionClosed { agent_id: self.agent_id.clone() })?
+        rx.await
+            .map_err(|_| AgentError::ConnectionClosed { agent_id: self.agent_id.clone() })?
+            .map_err(|error| match error {
+                // ACP `-32000 authRequired`: surface a typed error so the UI can
+                // open the advertised login flow instead of a generic failure.
+                AgentError::Rpc(rpc) if rpc.code == ee_agent_protocol::ErrorCode::AuthRequired => {
+                    AgentError::AuthRequired { agent_id: self.agent_id.clone() }
+                }
+                other => other,
+            })
     }
 
     /// Creates the session thread handle for a fresh or loaded session.
@@ -516,27 +529,38 @@ impl AgentConnection {
 ///
 /// The resolved env values stay in the host process; the agent receives an
 /// opaque ACP server id instead.
-fn stdio_proxy_config(stdio: &McpServerStdio) -> Option<ee_mcp::McpServerConfig> {
+fn stdio_proxy_config(
+    stdio: &McpServerStdio,
+    sandbox: Option<&crate::process::McpProcessSandbox>,
+) -> Result<Option<ee_mcp::McpServerConfig>, String> {
     let command = stdio.command.to_string_lossy().to_string();
     if command.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut env = std::collections::BTreeMap::new();
     for variable in &stdio.env {
         env.insert(variable.name.clone(), variable.value.clone());
     }
-    Some(ee_mcp::McpServerConfig {
+    let cwd = ee_meta_cwd(stdio.meta.as_ref());
+    // A configured agent-process sandbox is a fail-closed contract for every
+    // host-spawned MCP child: an uncontainable server is dropped instead of
+    // being forwarded to the agent unsandboxed.
+    let sandbox = match sandbox {
+        Some(policy) => Some(std::sync::Arc::new(policy.spec_for(cwd.as_deref())?)),
+        None => None,
+    };
+    Ok(Some(ee_mcp::McpServerConfig {
         id: stdio.name.clone(),
         kind: ee_mcp::McpServerKind::Stdio(ee_mcp::StdioMcpConfig {
             command,
             args: stdio.args.clone(),
             env,
-            cwd: ee_meta_cwd(stdio.meta.as_ref()),
+            cwd,
             stderr_cap: ee_mcp::DEFAULT_STDERR_DIAGNOSTICS_CAP,
-            sandbox: None,
+            sandbox,
         }),
         timeout_ms: ee_mcp::DEFAULT_REQUEST_TIMEOUT_MS,
-    })
+    }))
 }
 
 /// Converts a wire Streamable HTTP MCP entry into the host-side client config.

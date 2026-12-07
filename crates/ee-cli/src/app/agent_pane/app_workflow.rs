@@ -136,32 +136,6 @@ impl App {
     /// Read-only local diagnostics. It never reconnects, resets, repairs, or starts services.
     pub(super) fn agents_doctor(&mut self) {
         let secrets = self.agents_secret_values();
-        let workspace = std::fs::canonicalize(&self.working_dir)
-            .unwrap_or_else(|_| self.working_dir.clone())
-            .display()
-            .to_string();
-        let configured_agents = self
-            .config
-            .agents
-            .servers
-            .iter()
-            .map(|(id, server)| {
-                let command = if server.args.is_empty() {
-                    server.command.clone()
-                } else {
-                    format!("{} {}", server.command, server.args.join(" "))
-                };
-                format!("{id}: {}", ee_agent_host::redact::redact_secret_values(&command, &secrets))
-            })
-            .collect::<Vec<_>>();
-        let persisted = self.load_persisted_agent_workspace();
-        let acp_agents = self
-            .config
-            .agents
-            .servers
-            .keys()
-            .map(|id| format!("{id}: {}", self.agent_protocol_detail(id)))
-            .collect::<Vec<_>>();
         let mut lines = vec![
             String::from("Agents TUI doctor (read-only)"),
             format!("feature: {}", self.agents_status_message()),
@@ -169,33 +143,6 @@ impl App {
                 "ACP support: {} (configured vs negotiated per agent below)",
                 ee_agent_host::supported_protocol_versions().0
             ),
-            if acp_agents.is_empty() {
-                String::from("ACP agents: none configured")
-            } else {
-                format!("ACP agents: {}", acp_agents.join("; "))
-            },
-            format!(
-                "workspace: {}",
-                ee_agent_host::redact::redact_secret_values(&workspace, &secrets)
-            ),
-            if configured_agents.is_empty() {
-                String::from("configured agent command: none")
-            } else {
-                format!("configured agent command: {}", configured_agents.join("; "))
-            },
-            format!(
-                "MCP configuration: {} server(s), proxy:{}",
-                self.config.mcp.servers.len(),
-                if self.config.mcp.proxy.enabled { "enabled" } else { "disabled" }
-            ),
-            match persisted {
-                Some(workspace) => format!(
-                    "session storage: {} workspace thread(s), active:{}",
-                    workspace.sessions.len(),
-                    workspace.active_session_id.as_deref().unwrap_or("none")
-                ),
-                None => String::from("session storage: no persisted workspace threads"),
-            },
             String::from(
                 "redaction: secret-like JSON keys and configured secret values are redacted; context snapshots stay session-local",
             ),

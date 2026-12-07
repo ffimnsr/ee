@@ -18,6 +18,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::policy::store_format;
 use crate::policy::store_layout;
 use crate::policy::{TrustStoreError, WorkspaceIdentity};
 use crate::secrets::resolve::WorkspaceRefPolicy;
@@ -186,18 +187,17 @@ impl WorkspaceTrustStore {
         &self,
         decision: WorkspaceTrustDecision,
     ) -> Result<(), TrustStoreError> {
-        let existing_terminal = self
-            .record()
-            .ok()
-            .flatten()
-            .filter(|record| record.decision == WorkspaceTrustDecision::Trusted)
-            .map_or(TerminalExecutionGrant::None, |record| record.terminal_execution);
-        let terminal_execution = if decision == WorkspaceTrustDecision::Trusted {
-            existing_terminal
-        } else {
-            TerminalExecutionGrant::None
-        };
-        self.write_record(decision, terminal_execution)
+        self.update_record_replacing_malformed(|record| {
+            let existing_terminal = record
+                .filter(|record| record.decision == WorkspaceTrustDecision::Trusted)
+                .map_or(TerminalExecutionGrant::None, |record| record.terminal_execution);
+            let terminal_execution = if decision == WorkspaceTrustDecision::Trusted {
+                existing_terminal
+            } else {
+                TerminalExecutionGrant::None
+            };
+            Ok((WorkspaceTrustRecord { decision, terminal_execution }, ()))
+        })
     }
 
     /// Records or clears the separate terminal execution opt-in. Granting
@@ -206,28 +206,42 @@ impl WorkspaceTrustStore {
     /// missing or untrusted document is a no-op so revocation never creates
     /// authority.
     pub(crate) fn set_terminal_execution(&self, granted: bool) -> Result<(), TrustStoreError> {
-        let Some(record) = self.record()? else {
-            if granted {
-                return Err(TrustStoreError::ValidationFailure(
-                    "workspace trust decision is not recorded; run `ee do trust workspace grant` first"
-                        .into(),
-                ));
-            }
-            return Ok(());
-        };
-        if granted && record.decision != WorkspaceTrustDecision::Trusted {
-            return Err(TrustStoreError::ValidationFailure(
-                "terminal execution requires a trusted workspace".into(),
-            ));
-        }
-        let terminal_execution = if !granted {
-            TerminalExecutionGrant::None
-        } else if record.terminal_execution == TerminalExecutionGrant::Unrestricted {
-            TerminalExecutionGrant::Unrestricted
-        } else {
-            TerminalExecutionGrant::Simple
-        };
-        self.write_record(record.decision, terminal_execution)
+        store_layout::update_section_optional(
+            &self.path,
+            &self.workspace,
+            store_layout::Section::Decision,
+            |current| {
+                let record = match current {
+                    Some(section) => Some(parse_decision_section(&section, self.workspace)?),
+                    None => None,
+                };
+                let Some(record) = record else {
+                    if granted {
+                        return Err(TrustStoreError::ValidationFailure(
+                            "workspace trust decision is not recorded; run `ee do trust workspace grant` first"
+                                .into(),
+                        ));
+                    }
+                    return Ok((None, ()));
+                };
+                if granted && record.decision != WorkspaceTrustDecision::Trusted {
+                    return Err(TrustStoreError::ValidationFailure(
+                        "terminal execution requires a trusted workspace".into(),
+                    ));
+                }
+                let terminal_execution = if !granted {
+                    TerminalExecutionGrant::None
+                } else if record.terminal_execution == TerminalExecutionGrant::Unrestricted {
+                    TerminalExecutionGrant::Unrestricted
+                } else {
+                    TerminalExecutionGrant::Simple
+                };
+                let section =
+                    decision_section_value(record.decision, terminal_execution, SystemTime::now());
+                parse_decision_section(&section, self.workspace)?;
+                Ok((Some(section), ()))
+            },
+        )
     }
 
     /// Records the unrestricted grant (`ee do trust terminal grant --unrestricted`).
@@ -235,32 +249,79 @@ impl WorkspaceTrustStore {
     /// requires a trusted workspace and never widens scope beyond native ACP
     /// v1 terminal requests.
     pub(crate) fn grant_terminal_execution_unrestricted(&self) -> Result<(), TrustStoreError> {
-        let Some(record) = self.record()? else {
-            return Err(TrustStoreError::ValidationFailure(
-                "workspace trust decision is not recorded; run `ee do trust workspace grant` first"
-                    .into(),
-            ));
-        };
-        if record.decision != WorkspaceTrustDecision::Trusted {
-            return Err(TrustStoreError::ValidationFailure(
-                "terminal execution requires a trusted workspace".into(),
-            ));
-        }
-        self.write_record(record.decision, TerminalExecutionGrant::Unrestricted)
+        self.update_record(|record| {
+            let Some(record) = record else {
+                return Err(TrustStoreError::ValidationFailure(
+                    "workspace trust decision is not recorded; run `ee do trust workspace grant` first"
+                        .into(),
+                ));
+            };
+            if record.decision != WorkspaceTrustDecision::Trusted {
+                return Err(TrustStoreError::ValidationFailure(
+                    "terminal execution requires a trusted workspace".into(),
+                ));
+            }
+            Ok((
+                WorkspaceTrustRecord {
+                    decision: record.decision,
+                    terminal_execution: TerminalExecutionGrant::Unrestricted,
+                },
+                (),
+            ))
+        })
     }
 
-    fn write_record(
+    /// One locked read-modify-write of the `[decision]` section.
+    fn update_record<T>(
         &self,
-        decision: WorkspaceTrustDecision,
-        terminal_execution: TerminalExecutionGrant,
-    ) -> Result<(), TrustStoreError> {
-        let section = decision_section_value(decision, terminal_execution, SystemTime::now());
-        parse_decision_section(&section, self.workspace)?;
-        store_layout::save_section(
+        operation: impl FnOnce(
+            Option<WorkspaceTrustRecord>,
+        ) -> Result<(WorkspaceTrustRecord, T), TrustStoreError>,
+    ) -> Result<T, TrustStoreError> {
+        self.update_record_with(false, operation)
+    }
+
+    /// Same as [`Self::update_record`], but a malformed existing section is
+    /// treated as absent. Recording an explicit decision replaces corrupt
+    /// state instead of wedging repair; read paths still fail closed.
+    fn update_record_replacing_malformed<T>(
+        &self,
+        operation: impl FnOnce(
+            Option<WorkspaceTrustRecord>,
+        ) -> Result<(WorkspaceTrustRecord, T), TrustStoreError>,
+    ) -> Result<T, TrustStoreError> {
+        self.update_record_with(true, operation)
+    }
+
+    fn update_record_with<T>(
+        &self,
+        replace_malformed: bool,
+        operation: impl FnOnce(
+            Option<WorkspaceTrustRecord>,
+        ) -> Result<(WorkspaceTrustRecord, T), TrustStoreError>,
+    ) -> Result<T, TrustStoreError> {
+        store_layout::update_section(
             &self.path,
             &self.workspace,
             store_layout::Section::Decision,
-            section,
+            |current| {
+                let record = match current {
+                    Some(section) => match parse_decision_section(&section, self.workspace) {
+                        Ok(record) => Some(record),
+                        Err(_) if replace_malformed => None,
+                        Err(error) => return Err(error),
+                    },
+                    None => None,
+                };
+                let (record, output) = operation(record)?;
+                let section = decision_section_value(
+                    record.decision,
+                    record.terminal_execution,
+                    SystemTime::now(),
+                );
+                parse_decision_section(&section, self.workspace)?;
+                Ok((section, output))
+            },
         )
     }
 }
@@ -346,6 +407,65 @@ pub(crate) fn legacy_decision_section(
 ) -> Result<toml::Value, TrustStoreError> {
     let record = parse_legacy_decision_document(bytes, expected)?;
     Ok(decision_section_value(record.decision, record.terminal_execution, SystemTime::now()))
+}
+
+/// Atomically resets the decision (untrusted), rules, and MCP grants for one
+/// workspace in a single locked write. Returns `(rules_cleared, mcp_cleared)`.
+/// Resets the unified trust document using the application state directory.
+pub(crate) fn reset_workspace_trust_document(
+    workspace_root: &Path,
+) -> Result<(usize, usize), TrustStoreError> {
+    let state_dir = crate::logs::state_dir().ok_or(TrustStoreError::StateDirUnavailable)?;
+    reset_workspace_trust_document_at(&state_dir, workspace_root)
+}
+
+/// Resets the unified trust document under an explicit state base. Callers
+/// that inject a store base (the TUI app in tests, embedded hosts) must use
+/// this so the revoke hits the same document every other store view reads.
+pub(crate) fn reset_workspace_trust_document_at(
+    state_dir: &Path,
+    workspace_root: &Path,
+) -> Result<(usize, usize), TrustStoreError> {
+    let workspace = store_layout::canonical_workspace_identity(workspace_root)?;
+    let path = store_layout::unified_document_path(state_dir, &workspace);
+    let now = SystemTime::now();
+    store_layout::update_document(&path, &workspace, |value| {
+        let table = value.as_table_mut().ok_or_else(|| {
+            TrustStoreError::ParseFailure("trust document must be a table".into())
+        })?;
+        let rule_count = match table.get("rules") {
+            Some(section) => {
+                store_format::parse_managed_section(section, workspace)?.document.rules.len()
+            }
+            None => 0,
+        };
+        let mcp_count = match table.get("mcp") {
+            Some(section) => crate::mcp_trust::section_grant_count(section, workspace)?,
+            None => 0,
+        };
+        let empty_rules = crate::policy::ManagedTrustDocument {
+            document: crate::policy::TrustStoreDocument {
+                workspace,
+                workspace_enabled: false,
+                rules: Vec::new(),
+                tool_defaults: Vec::new(),
+                category_defaults: Vec::new(),
+                global_default: crate::policy::FallbackEffect::Confirm,
+            },
+            rule_states: Vec::new(),
+        };
+        table.insert(String::from("rules"), store_format::serialize_rules_section(&empty_rules)?);
+        table.insert(
+            String::from("decision"),
+            decision_section_value(
+                WorkspaceTrustDecision::Untrusted,
+                TerminalExecutionGrant::None,
+                now,
+            ),
+        );
+        table.insert(String::from("mcp"), crate::mcp_trust::empty_section_value()?);
+        Ok((true, (rule_count, mcp_count)))
+    })
 }
 
 /// Workspace reference policy for one launch, fail closed: only an explicit

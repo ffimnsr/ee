@@ -52,7 +52,10 @@ use crate::route_plan::{
 /// unusable, so a broken configuration fails at startup instead of on the first
 /// billable request.
 pub(crate) fn openrouter_profile(config: &Config, model: &str) -> Result<EndpointProfile, String> {
-    let options = OpenRouterOptions::from_env(config.reasoning_effort.as_deref())?;
+    let options = OpenRouterOptions::from_lookup(
+        |name| config.option(name),
+        config.reasoning_effort.as_deref(),
+    )?;
     openrouter_profile_with_options(config, model, &options)
 }
 
@@ -290,6 +293,7 @@ mod tests {
 
     fn test_config() -> Config {
         Config {
+            dotenv: std::collections::BTreeMap::new(),
             model: String::from("test/model"),
             model_family: None,
             rubber_duck_model: None,

@@ -180,6 +180,12 @@ impl McpClientManager {
         self.configs.keys().cloned().collect()
     }
 
+    /// Whether this manager was configured for `server_id`.
+    #[must_use]
+    pub fn has_server(&self, server_id: &str) -> bool {
+        self.configs.contains_key(server_id)
+    }
+
     /// Lazily starts the connection for `server_id` (spawns the stdio
     /// subprocess or opens the HTTP transport, then runs `server/discover`).
     ///

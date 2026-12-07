@@ -19,7 +19,21 @@ impl App {
         self.backend
             .reload_editor_config()
             .map_err(|err| format!("config reload failed: {err}"))?;
-        self.reload_agents_host_config();
+        #[cfg(feature = "agents")]
+        {
+            // Trust first: the rebuilt rules/decider, workspace servers, and
+            // MCP gate all depend on the current decision. Notes persistence
+            // follows the reloaded config too.
+            if let Err(error) = self.reload_all_trust_state() {
+                eprintln!("ee: warning: trust reload failed: {error}");
+            }
+            self.project_knowledge.set_persist_path(
+                super::super::agent_knowledge::notes_persist_path(
+                    self.config.agents.workspace_memory.persist_notes,
+                ),
+            );
+            self.reload_agents_host_config();
+        }
         self.reload_mcp_host();
         Ok(String::from("config reloaded"))
     }

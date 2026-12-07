@@ -47,7 +47,7 @@ fn bare_at_tab_opens_the_mention_picker_and_inserts_the_selected_file() {
 
 #[test]
 fn external_agent_omits_orchestrator_only_mentions() {
-    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    let (mut app, temp, _fake) = fake_agents_app(base_script_for_agent("external-agent"));
     app.config.agents.servers.get_mut("fake").unwrap().command = String::from("external-agent");
     open_pane_and_wait_ready(&mut app);
     mention_fixture(&temp);

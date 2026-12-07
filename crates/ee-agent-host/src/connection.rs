@@ -124,7 +124,7 @@ impl ProtocolPreference {
 }
 
 /// Connection tuning knobs (tests use tiny timeouts).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConnectionOptions {
     /// Timeout for `initialize` negotiation.
     pub handshake_timeout: Duration,
@@ -148,6 +148,10 @@ pub struct AgentConnectionOptions {
     pub max_concurrent_prompts: usize,
     /// Connection-owned ee MCP tool exposure profile.
     pub ee_proxy_tool_profile: EeProxyToolProfile,
+    /// Workspace-scoped sandbox applied to host-spawned stdio MCP servers.
+    /// `None` means no containment is configured; a configured policy never
+    /// spawns an uncontained server because [`Self::spec_for`] fails closed.
+    pub mcp_sandbox: Option<Arc<crate::process::McpProcessSandbox>>,
 }
 
 impl Default for AgentConnectionOptions {
@@ -159,6 +163,7 @@ impl Default for AgentConnectionOptions {
             ee_proxy_enabled: true,
             max_concurrent_prompts: DEFAULT_MAX_CONCURRENT_PROMPTS,
             ee_proxy_tool_profile: EeProxyToolProfile::Full,
+            mcp_sandbox: None,
         }
     }
 }
@@ -262,6 +267,8 @@ pub(crate) struct AgentConnectionInner {
     pub threads: Arc<Mutex<HashMap<SessionId, Arc<ThreadShared>>>>,
     /// ACP-native MCP-over-ACP hosting for the ee proxy.
     pub mcp: McpOverAcpRegistry,
+    /// Workspace-scoped sandbox for host-spawned stdio MCP servers.
+    pub mcp_sandbox: Option<Arc<crate::process::McpProcessSandbox>>,
     /// The protocol version negotiated at `initialize` (set once the
     /// handshake succeeds); v2 turns end through `v2_turn_ends`.
     pub negotiated_protocol_version: Mutex<Option<ProtocolVersion>>,

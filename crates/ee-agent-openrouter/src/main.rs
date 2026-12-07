@@ -370,6 +370,7 @@ mod tests {
 
     fn config() -> Config {
         Config {
+            dotenv: std::collections::BTreeMap::new(),
             model: String::from("test/model"),
             model_family: None,
             rubber_duck_model: None,

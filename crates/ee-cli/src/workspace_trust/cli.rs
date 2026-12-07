@@ -181,16 +181,9 @@ pub(crate) fn cmd_trust_grant() -> io::Result<()> {
 pub(crate) fn cmd_trust_revoke() -> io::Result<()> {
     let workspace = workspace_root_for_cli()?;
     let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    store.set_decision(WorkspaceTrustDecision::Untrusted).map_err(io::Error::other)?;
-    let rules = crate::policy::TrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    let rules_cleared = rules
-        .load_for_management_at(std::time::SystemTime::now())
-        .map(|managed| managed.document.rules.len())
-        .unwrap_or(0);
-    rules.reset_at(std::time::SystemTime::now()).map_err(io::Error::other)?;
-    let mcp = crate::mcp_trust::McpTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    let mcp_cleared = mcp.load().map(|trust| trust.grants().len()).unwrap_or(0);
-    mcp.clear().map_err(io::Error::other)?;
+    let (rules_cleared, mcp_cleared) =
+        crate::workspace_trust::reset_workspace_trust_document(&workspace)
+            .map_err(io::Error::other)?;
     println!("workspace trust revoked for {}", workspace.display());
     println!(
         "cleared: decision -> untrusted, terminal execution, {rules_cleared} persistent rule(s), \

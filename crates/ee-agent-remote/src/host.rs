@@ -207,14 +207,17 @@ impl RemoteHost {
             redactor.clone(),
         );
         let audit = AuditLog::new(config.audit_path.clone(), config.audit_max_bytes);
-        let approvals = Arc::new(RemoteApprovals::with_redactor_and_rules(
-            config.permission_mode,
-            config.approval_timeout,
-            audit,
-            bus.clone(),
-            redactor.clone(),
-            config.permission_rules.clone(),
-        ));
+        let approvals = Arc::new(
+            RemoteApprovals::with_redactor_and_rules(
+                config.permission_mode,
+                config.approval_timeout,
+                audit,
+                bus.clone(),
+                redactor.clone(),
+                config.permission_rules.clone(),
+            )
+            .with_acp_permission_decider(config.acp_permission_decider.clone()),
+        );
         (redactor, bus, approvals)
     }
 

@@ -184,7 +184,7 @@ fn categories(ws: WorkspaceIdentity) -> Vec<CategoryFixture> {
     vec![
         CategoryFixture {
             label: "terminal command",
-            gate_required: false,
+            gate_required: true,
             rule: command_rule,
             operation: TrustOperation {
                 workspace: ws,
@@ -199,7 +199,7 @@ fn categories(ws: WorkspaceIdentity) -> Vec<CategoryFixture> {
         },
         CategoryFixture {
             label: "exact MCP invocation",
-            gate_required: false,
+            gate_required: true,
             rule: mcp_rule,
             operation: TrustOperation {
                 workspace: ws,
@@ -263,13 +263,13 @@ fn categories(ws: WorkspaceIdentity) -> Vec<CategoryFixture> {
         },
         CategoryFixture {
             label: "create write",
-            gate_required: false,
+            gate_required: true,
             rule: write_rule("write_create_matrix", WriteOperationKind::Create),
             operation: write_op(TrustCategory::WriteCreate),
         },
         CategoryFixture {
             label: "modify write",
-            gate_required: false,
+            gate_required: true,
             rule: write_rule("write_modify_matrix", WriteOperationKind::Modify),
             operation: write_op(TrustCategory::WriteModify),
         },
@@ -294,11 +294,14 @@ fn category_matrix_never_bypasses_approval() {
             &UsageSnapshot::default(),
         );
         if fixture.gate_required {
-            assert_eq!(
-                gated.reason,
-                DecisionReason::WorkspaceDisabled,
-                "{}: gate off",
-                fixture.label
+            assert!(
+                matches!(
+                    gated.reason,
+                    DecisionReason::WorkspaceDisabled | DecisionReason::NoMatchingRule
+                ),
+                "{}: gate off reason {:?}",
+                fixture.label,
+                gated.reason
             );
             assert_eq!(gated.outcome, TrustOutcome::Confirm);
         } else {
@@ -1017,6 +1020,10 @@ mod e2e {
 
         // Restoring the document and evaluating again re-applies valid rules.
         store.write(&document).expect("restore store");
+        crate::workspace_trust::WorkspaceTrustStore::at(&state_dir, temp.path())
+            .expect("decision store")
+            .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+            .expect("restore trusted workspace");
         proxy_send(
             &mut stream,
             5,

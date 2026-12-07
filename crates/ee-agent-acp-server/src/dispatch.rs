@@ -678,6 +678,28 @@ impl<P: AgentProvider> RequestDispatcher<P> {
     /// treated as opaque (parsed, not interpreted); the server serves a
     /// single page, so `next_cursor` stays unset.
     async fn session_list(&self, params: Value) -> Result<Value, RpcError> {
+        if self.negotiated.get() == Some(&ProtocolVersion::V2) {
+            let _request: v2::ListSessionsRequest = parse_params(params)?;
+            let sessions = self
+                .sessions
+                .list()
+                .into_iter()
+                .filter_map(|session| {
+                    let cwd = session.cwd?;
+                    Some(
+                        v2::SessionInfo::new(
+                            v2::SessionId::new(session.session_id.0.to_string()),
+                            cwd,
+                        )
+                        .additional_directories(
+                            session.additional_directories.into_iter().map(v2::AbsolutePath::new),
+                        )
+                        .title(session.title),
+                    )
+                })
+                .collect();
+            return to_value(v2::ListSessionsResponse::new(sessions));
+        }
         let _request: ListSessionsRequest = parse_params(params)?;
         let sessions = self
             .sessions
@@ -995,7 +1017,13 @@ impl<P: AgentProvider> RequestDispatcher<P> {
     /// provider finalizes it.  An active prompt or queued inbox work keeps the
     /// session alive and returns invalid params instead of losing state.
     async fn session_delete(&self, params: Value) -> Result<Value, RpcError> {
-        let request: DeleteSessionRequest = parse_params(params)?;
+        let is_v2 = self.negotiated.get() == Some(&ProtocolVersion::V2);
+        let request: DeleteSessionRequest = if is_v2 {
+            let request: v2::DeleteSessionRequest = parse_params(params)?;
+            DeleteSessionRequest::new(SessionId::new(request.session_id.0.to_string()))
+        } else {
+            parse_params(params)?
+        };
         if !self.sessions.contains(&request.session_id) {
             return Err(AcpServerError::UnknownSession(request.session_id).into_rpc_error());
         }
@@ -1013,7 +1041,11 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         }
         self.with_provider_timeout(self.provider.close_session(request.session_id.clone())).await?;
         self.sessions.remove(&request.session_id);
-        to_value(DeleteSessionResponse::new())
+        if is_v2 {
+            to_value(v2::DeleteSessionResponse::new())
+        } else {
+            to_value(DeleteSessionResponse::new())
+        }
     }
 
     /// v2 `auth/login`: the method id must have been advertised at

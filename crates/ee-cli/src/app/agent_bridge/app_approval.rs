@@ -494,9 +494,11 @@ impl App {
     pub(super) fn request_bridge_approval(&mut self, mut prompt: ApprovalPrompt) {
         if matches!(prompt.kind, ApprovalKind::TerminalCreate { .. })
             && self.config.agents.sandbox.terminal.mode != crate::config::TerminalSandboxMode::Off
-            && self.config.agents.sandbox.terminal.on_unavailable
-                == crate::config::SandboxUnavailable::Deny
             && !self.terminal_auto_dispatch_allowed(&prompt)
+            && (self.config.agents.sandbox.terminal.on_unavailable
+                == crate::config::SandboxUnavailable::Deny
+                || self.config.agents.sandbox.terminal.mode
+                    == crate::config::TerminalSandboxMode::All)
         {
             let reason = self.terminal_sandbox_deny_reason(&prompt);
             let _ = prompt

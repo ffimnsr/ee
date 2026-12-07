@@ -797,10 +797,7 @@ impl App {
         // safe: tests and embedded hosts can change or remove it concurrently.
         let mut request = request.clone();
         if request.cwd.is_none() {
-            request.cwd = Some(
-                std::fs::canonicalize(&self.working_dir)
-                    .unwrap_or_else(|_| self.working_dir.clone()),
-            );
+            request.cwd = Some(self.current_workspace_root());
         }
         let validation = self.validation_run_for_terminal(session_id, &request);
         let terminal_policy = &self.config.agents.sandbox.terminal;
@@ -828,8 +825,18 @@ impl App {
                 }
                 crate::config::SandboxUnavailable::Prompt => {
                     // An explicit approval may run in the persistent shell when
-                    // the sandbox is unavailable; a forced `mode = "all"`
-                    // dispatch fails at spawn instead.
+                    // the sandbox is unavailable, but a forced `mode = "all"`
+                    // can never run uncontained: reject before spawn instead of
+                    // failing after the approval round-trip.
+                    if sandbox_mode == crate::config::TerminalSandboxMode::All {
+                        let message = format!(
+                            "terminal sandbox unavailable; agents.sandbox.terminal.mode = \"all\" cannot run unsandboxed: {}",
+                            self.terminal_sandbox_deny_reason_for(&request)
+                        );
+                        self.backend.status_message = Some(message.clone());
+                        let _ = reply.send(Err(AgentError::PermissionDenied { reason: message }));
+                        return;
+                    }
                 }
             }
         }

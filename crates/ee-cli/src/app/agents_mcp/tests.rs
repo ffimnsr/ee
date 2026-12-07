@@ -389,7 +389,7 @@ fn stdio_forward_merges_cwd_and_trust_metadata() {
     let server = resolved_stdio();
     let grant = external_grant(&server, "mcp_server_atlas", external_tools());
     let trust = crate::policy::McpServerTrust::new(vec![grant.clone()]);
-    let entry = forward_entry(&server, Some(&trust));
+    let entry = forward_entry(&server, Some(&trust), None).expect("stdio entry");
     let McpServer::Stdio(stdio) = entry else { panic!("stdio entry") };
     let meta = stdio.meta.expect("meta present");
     let ee = meta.get("ee").and_then(serde_json::Value::as_object).expect("ee meta");
@@ -411,7 +411,7 @@ fn http_forward_carries_trust_metadata_without_url_or_headers() {
     let server = resolved_http();
     let grant = external_grant(&server, "mcp_server_remote", external_tools());
     let trust = crate::policy::McpServerTrust::new(vec![grant]);
-    let entry = forward_entry(&server, Some(&trust));
+    let entry = forward_entry(&server, Some(&trust), None).expect("http entry");
     let McpServer::Http(http) = entry else { panic!("http entry") };
     let meta = http.meta.expect("meta present");
     let manifest = meta.get("ee").and_then(|ee| ee.get("mcp_trust")).expect("mcp_trust manifest");
@@ -430,7 +430,7 @@ fn mismatched_fingerprint_or_missing_grant_gets_no_manifest() {
         "external-stdio:sha256:0000000000000000000000000000000000000000000000000000000000000000"
             .to_string();
     let trust = crate::policy::McpServerTrust::new(vec![grant]);
-    let entry = forward_entry(&server, Some(&trust));
+    let entry = forward_entry(&server, Some(&trust), None).expect("stdio entry");
     let McpServer::Stdio(stdio) = entry else { panic!("stdio entry") };
     let meta = stdio.meta.expect("cwd meta still present");
     assert!(
@@ -439,7 +439,7 @@ fn mismatched_fingerprint_or_missing_grant_gets_no_manifest() {
     );
 
     let empty = crate::policy::McpServerTrust::empty();
-    let entry = forward_entry(&server, Some(&empty));
+    let entry = forward_entry(&server, Some(&empty), None).expect("stdio entry");
     let McpServer::Stdio(stdio) = entry else { panic!("stdio entry") };
     assert!(
         stdio
@@ -458,7 +458,7 @@ fn builtin_ee_server_never_gets_an_external_manifest() {
     server.id = "ee".to_string();
     let grant = external_grant(&server, "mcp_server_ee", external_tools());
     let trust = crate::policy::McpServerTrust::new(vec![grant]);
-    let entry = forward_entry(&server, Some(&trust));
+    let entry = forward_entry(&server, Some(&trust), None).expect("stdio entry");
     let McpServer::Stdio(stdio) = entry else { panic!("stdio entry") };
     assert!(
         stdio

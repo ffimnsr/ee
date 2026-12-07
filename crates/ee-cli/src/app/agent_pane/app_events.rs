@@ -19,7 +19,7 @@ use crate::app::agent_bridge::{AgentPermissionPreview, V2CommandPermission};
 use crate::config::AgentAlignmentMode;
 
 use super::constants::AGENT_DISPLAY_NAME;
-use super::elicitation::ElicitationPrompt;
+use super::elicitation::{ElicitationPrompt, ElicitationReply};
 use super::format::{
     client_request_label, content_block_text, plan_entry_marker, plan_entry_priority_label,
     thread_display_name, tool_call_detail_from_state, tool_call_status_label,
@@ -636,7 +636,8 @@ impl App {
         // identity (if the payload normalizes) so a matching bridge prompt
         // can reuse the user's decision instead of asking twice, and render
         // what ee itself checked.
-        let agent_permission_key = self.agent_operation_key_for_tool_call(&request.tool_call);
+        let agent_permission_keys = self.agent_operation_keys_for_tool_call(&request.tool_call);
+        let agent_permission_key = agent_permission_keys.first().cloned();
         let agent_permission_class = self.agent_operation_class_for_tool_call(&request.tool_call);
         let preview = match agent_permission_key.as_ref() {
             Some(key) => AgentPermissionPreview::Verified(key.verified_summary()),
@@ -667,6 +668,7 @@ impl App {
                 options,
                 selected: 0,
                 agent_permission_key,
+                agent_permission_keys,
                 agent_permission_class,
                 preview,
             },
@@ -699,7 +701,7 @@ impl App {
                 agent_label.clone(),
                 request.message.clone(),
                 &mode.requested_schema,
-                reply,
+                ElicitationReply::Acp(reply),
             ),
             ElicitationMode::Url(mode) => ElicitationPrompt::from_url(
                 session_id.clone(),
@@ -708,7 +710,7 @@ impl App {
                 request.message.clone(),
                 mode.elicitation_id.0.to_string(),
                 mode.url.clone(),
-                reply,
+                ElicitationReply::Acp(reply),
             ),
             // Unknown modes fail closed with a typed error and a notice.
             _ => {
@@ -748,6 +750,86 @@ impl App {
             .clone()
             .unwrap_or_else(|| AgentPaneState::CONNECTION_SCOPED_INTERACTION_KEY.to_string());
         self.agents.elicitations.entry(key).or_default().push_back(prompt);
+    }
+
+    /// Presents a host-mediated MCP elicitation in the same inline form the
+    /// ACP agents use. Dropping `reply` would silently decline, so every
+    /// branch answers explicitly.
+    pub(crate) fn present_mcp_elicitation(&mut self, handle: ee_mcp::ElicitationHandle) {
+        let ee_mcp::ElicitationHandle { server_id, request, reply } = handle;
+        let label = format!("MCP {server_id}");
+        let prompt = match request {
+            ee_mcp::McpElicitRequestParams::FormElicitationParams {
+                message,
+                requested_schema,
+                ..
+            } => {
+                let schema = serde_json::to_value(&requested_schema)
+                    .and_then(serde_json::from_value::<ee_agent_protocol::ElicitationSchema>);
+                match schema {
+                    Ok(schema) => ElicitationPrompt::from_form(
+                        None,
+                        format!("mcp:{server_id}"),
+                        label.clone(),
+                        message,
+                        &schema,
+                        ElicitationReply::Mcp(reply),
+                    ),
+                    Err(error) => {
+                        let _ = reply.send(Err(ee_mcp::McpError::Protocol(format!(
+                            "unsupported elicitation schema from {server_id}: {error}"
+                        ))));
+                        self.backend.status_message = Some(format!(
+                            "mcp {server_id} elicitation rejected: unsupported schema"
+                        ));
+                        return;
+                    }
+                }
+            }
+            ee_mcp::McpElicitRequestParams::UrlElicitationParams {
+                message,
+                url,
+                elicitation_id,
+                ..
+            } => ElicitationPrompt::from_url(
+                None,
+                format!("mcp:{server_id}"),
+                label.clone(),
+                message,
+                elicitation_id,
+                url,
+                ElicitationReply::Mcp(reply),
+            ),
+            _ => {
+                let _ = reply.send(Err(ee_mcp::McpError::Protocol(String::from(
+                    "unsupported elicitation mode",
+                ))));
+                self.backend.status_message =
+                    Some(String::from("mcp elicitation rejected: unsupported mode"));
+                return;
+            }
+        };
+        let message = prompt.message.clone();
+        let url = prompt.url.clone();
+        let url_host = prompt.url_host.clone();
+        if let Some(active) = self.agents.active_thread_index() {
+            self.agents.threads[active].transcript.push(TranscriptItem::Elicitation {
+                agent: label,
+                message,
+                url,
+                url_host,
+                at: SystemTime::now(),
+            });
+            self.notify_unread(active);
+        }
+        if let Some(reason) = &prompt.unsupported_reason {
+            self.backend.status_message = Some(format!("mcp elicitation: {reason}"));
+        }
+        self.agents
+            .elicitations
+            .entry(AgentPaneState::CONNECTION_SCOPED_INTERACTION_KEY.to_string())
+            .or_default()
+            .push_back(prompt);
     }
 
     fn push_elicitation_notice(&mut self, session_id: Option<&str>, text: String) {
@@ -795,11 +877,19 @@ impl App {
         }
 
         let prompt_session_id = prompt.session_id.clone();
-        let _ = prompt.reply.send(Ok(ClientRequestResponse::CreateElicitation(
-            CreateElicitationResponse::new(ElicitationAction::Accept(
-                ElicitationAcceptAction::new(),
-            )),
-        )));
+        match prompt.reply {
+            ElicitationReply::Acp(sender) => {
+                let _ = sender.send(Ok(ClientRequestResponse::CreateElicitation(
+                    CreateElicitationResponse::new(ElicitationAction::Accept(
+                        ElicitationAcceptAction::new(),
+                    )),
+                )));
+            }
+            ElicitationReply::Mcp(sender) => {
+                let _ = sender
+                    .send(Ok(ee_mcp::McpElicitResult::new(ee_mcp::McpElicitationAction::Accept)));
+            }
+        }
         self.push_elicitation_notice(
             prompt_session_id.as_deref(),
             format!("elicitation completed: {elicitation_id}"),

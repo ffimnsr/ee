@@ -58,32 +58,36 @@ pub(crate) struct OpenRouterOptions {
 }
 
 impl OpenRouterOptions {
-    /// Parses every option from the process environment.
-    pub(crate) fn from_env(reasoning_effort: Option<&str>) -> Result<Self, String> {
+    /// Parses every option from an explicit lookup so `.env` values and the
+    /// process environment take the same path.
+    pub(crate) fn from_lookup(
+        lookup: impl Fn(&str) -> Option<String>,
+        reasoning_effort: Option<&str>,
+    ) -> Result<Self, String> {
         Self::parse(
             OptionSources {
-                provider: std::env::var("OPENROUTER_PROVIDER_PREFERENCES").ok(),
-                plugins: std::env::var("OPENROUTER_PLUGINS").ok(),
-                models: std::env::var("OPENROUTER_MODELS").ok(),
-                user: std::env::var("OPENROUTER_USER").ok(),
-                passthrough: std::env::var("OPENROUTER_OPTIONS_JSON").ok(),
-                include_usage: std::env::var("OPENROUTER_INCLUDE_USAGE").ok(),
-                reasoning_max_tokens: std::env::var("OPENROUTER_REASONING_MAX_TOKENS").ok(),
-                reasoning_field: std::env::var("OPENROUTER_REASONING_FIELD").ok(),
-                max_output_tokens: std::env::var("OPENROUTER_MAX_OUTPUT_TOKENS").ok(),
-                max_tokens_field: std::env::var("OPENROUTER_MAX_TOKENS_FIELD").ok(),
-                cache_policy: std::env::var(CACHE_POLICY_ENV).ok(),
-                cache_ttl: std::env::var(CACHE_TTL_ENV).ok(),
-                temperature: std::env::var("OPENROUTER_TEMPERATURE").ok(),
-                top_p: std::env::var("OPENROUTER_TOP_P").ok(),
-                top_k: std::env::var("OPENROUTER_TOP_K").ok(),
-                frequency_penalty: std::env::var("OPENROUTER_FREQUENCY_PENALTY").ok(),
-                presence_penalty: std::env::var("OPENROUTER_PRESENCE_PENALTY").ok(),
-                seed: std::env::var("OPENROUTER_SEED").ok(),
-                stop: std::env::var("OPENROUTER_STOP").ok(),
-                provider_options: std::env::var(PROVIDER_OPTIONS_ENV).ok(),
-                encoding: std::env::var(ENCODING_ENV).ok(),
-                query: std::env::var(QUERY_ENV).ok(),
+                provider: lookup("OPENROUTER_PROVIDER_PREFERENCES"),
+                plugins: lookup("OPENROUTER_PLUGINS"),
+                models: lookup("OPENROUTER_MODELS"),
+                user: lookup("OPENROUTER_USER"),
+                passthrough: lookup("OPENROUTER_OPTIONS_JSON"),
+                include_usage: lookup("OPENROUTER_INCLUDE_USAGE"),
+                reasoning_max_tokens: lookup("OPENROUTER_REASONING_MAX_TOKENS"),
+                reasoning_field: lookup("OPENROUTER_REASONING_FIELD"),
+                max_output_tokens: lookup("OPENROUTER_MAX_OUTPUT_TOKENS"),
+                max_tokens_field: lookup("OPENROUTER_MAX_TOKENS_FIELD"),
+                cache_policy: lookup(CACHE_POLICY_ENV),
+                cache_ttl: lookup(CACHE_TTL_ENV),
+                temperature: lookup("OPENROUTER_TEMPERATURE"),
+                top_p: lookup("OPENROUTER_TOP_P"),
+                top_k: lookup("OPENROUTER_TOP_K"),
+                frequency_penalty: lookup("OPENROUTER_FREQUENCY_PENALTY"),
+                presence_penalty: lookup("OPENROUTER_PRESENCE_PENALTY"),
+                seed: lookup("OPENROUTER_SEED"),
+                stop: lookup("OPENROUTER_STOP"),
+                provider_options: lookup(PROVIDER_OPTIONS_ENV),
+                encoding: lookup(ENCODING_ENV),
+                query: lookup(QUERY_ENV),
             },
             reasoning_effort,
         )
@@ -774,5 +778,15 @@ mod tests {
             options.body_extensions_for(OpenRouterApiKind::Chat)["provider"]["sort"],
             "throughput"
         );
+    }
+
+    #[test]
+    fn explicit_lookup_supplies_dotenv_options() {
+        let options = OpenRouterOptions::from_lookup(
+            |name| (name == "OPENROUTER_TEMPERATURE").then(|| String::from("0.4")),
+            None,
+        )
+        .expect("valid options");
+        assert_eq!(options.generation().temperature, Some(0.4));
     }
 }

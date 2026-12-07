@@ -373,20 +373,137 @@ fn verify_identity(
     Ok(())
 }
 
-/// Loads one section after ensuring the document is migrated; `None` means
-/// the document (or that section) does not exist yet. Migration and parse run
-/// under the document lock so two processes never race a legacy upgrade.
+/// Loads one section. A unified document is read without taking the lock and
+/// without creating the trust directory or a `.lock` file; only a document
+/// that still needs one-time legacy migration takes the exclusive lock.
 pub(crate) fn load_section(
     path: &Path,
     workspace: &WorkspaceIdentity,
     section: Section,
 ) -> Result<Option<toml::Value>, TrustStoreError> {
+    match parse_unified(path, workspace) {
+        Ok(Some(value)) if is_unified_document(&value) => {
+            return Ok(value.as_table().and_then(|table| table.get(section.key())).cloned());
+        }
+        Ok(_) => {}
+        Err(error) => return Err(error),
+    }
+    // A plain read of a workspace with no document and no legacy store must
+    // stay lock-free and side-effect free.
+    if !legacy_documents_present(path, workspace) {
+        return Ok(None);
+    }
     with_document_lock(path, || {
         migrate_if_needed(path, workspace)?;
         let Some(value) = parse_unified(path, workspace)? else {
             return Ok(None);
         };
         Ok(value.as_table().and_then(|table| table.get(section.key())).cloned())
+    })
+}
+
+/// Whether a non-unified (legacy rules) document or any legacy decision/MCP
+/// document exists for this workspace. Purely a `stat`: never creates a
+/// directory or lock file.
+fn legacy_documents_present(path: &Path, workspace: &WorkspaceIdentity) -> bool {
+    if fs::symlink_metadata(path).is_ok() {
+        return true;
+    }
+    let Some(base) = path.parent().and_then(Path::parent) else {
+        return false;
+    };
+    [LEGACY_DECISION_DIR, LEGACY_MCP_DIR].iter().any(|dir| {
+        fs::symlink_metadata(base.join(dir).join(format!("{}.toml", workspace.hex()))).is_ok()
+    })
+}
+
+fn is_unified_document(value: &toml::Value) -> bool {
+    value.as_table().is_some_and(|table| {
+        table.get("schema_version").and_then(toml::Value::as_integer)
+            == Some(UNIFIED_SCHEMA_VERSION as i64)
+            && table.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "schema_version" | "workspace" | "decision" | "rules" | "mcp"
+                )
+            })
+    })
+}
+
+/// Atomically reads, mutates, and replaces one section under a single document
+/// lock. This is the only TOCTOU-free mutation primitive; wrapper stores never
+/// load and save in separate critical sections.
+pub(crate) fn update_section<T>(
+    path: &Path,
+    workspace: &WorkspaceIdentity,
+    section: Section,
+    operation: impl FnOnce(Option<toml::Value>) -> Result<(toml::Value, T), TrustStoreError>,
+) -> Result<T, TrustStoreError> {
+    update_section_optional(path, workspace, section, |current| {
+        let (replacement, output) = operation(current)?;
+        Ok((Some(replacement), output))
+    })
+}
+
+/// [`update_section`] variant whose operation may decline to write (for
+/// example clearing a grant on a document that does not exist yet).
+pub(crate) fn update_section_optional<T>(
+    path: &Path,
+    workspace: &WorkspaceIdentity,
+    section: Section,
+    operation: impl FnOnce(Option<toml::Value>) -> Result<(Option<toml::Value>, T), TrustStoreError>,
+) -> Result<T, TrustStoreError> {
+    update_document(path, workspace, |value| {
+        let table = value.as_table_mut().ok_or_else(|| {
+            TrustStoreError::ParseFailure("trust document must be a table".into())
+        })?;
+        let current = table.get(section.key()).cloned();
+        let (replacement, output) = operation(current)?;
+        if let Some(replacement) = replacement {
+            table.insert(section.key().to_string(), replacement);
+            Ok((true, output))
+        } else {
+            Ok((false, output))
+        }
+    })
+}
+
+/// Atomically reads, mutates, and replaces the whole unified document under
+/// one document lock. Used by cross-section operations (revoke/reset) so the
+/// decision, rules, and MCP grants always change in exactly one write.
+pub(crate) fn update_document<T>(
+    path: &Path,
+    workspace: &WorkspaceIdentity,
+    operation: impl FnOnce(&mut toml::Value) -> Result<(bool, T), TrustStoreError>,
+) -> Result<T, TrustStoreError> {
+    with_document_lock(path, || {
+        migrate_if_needed(path, workspace)?;
+        let mut value = match parse_unified(path, workspace) {
+            Ok(Some(value)) => value,
+            Ok(None) => empty_document(workspace),
+            // Another workspace's document or an unsafe path is never overwritten.
+            Err(
+                error @ (TrustStoreError::IdentityMismatch | TrustStoreError::PermissionFailure(_)),
+            ) => return Err(error),
+            Err(TrustStoreError::Io(error)) => return Err(TrustStoreError::Io(error)),
+            // Corrupt content is replaced by the operation's new section.
+            Err(_) => empty_document(workspace),
+        };
+        let (write, output) = operation(&mut value)?;
+        if !write {
+            return Ok(output);
+        }
+        atomic_write(
+            path,
+            toml::to_string(&value)
+                .map_err(|error| {
+                    TrustStoreError::WriteFailure(io::Error::other(format!(
+                        "cannot serialize unified trust document: {error}"
+                    )))
+                })?
+                .as_bytes(),
+        )?;
+        Ok(output)
     })
 }
 
@@ -454,24 +571,10 @@ fn empty_document(workspace: &WorkspaceIdentity) -> toml::Value {
 /// upgraded in place and the legacy decision and MCP documents are folded
 /// in and removed.
 fn migrate_if_needed(path: &Path, workspace: &WorkspaceIdentity) -> Result<(), TrustStoreError> {
-    if let Some(value) = parse_unified(path, workspace)? {
-        // Shape-based detection: a legacy rules document also starts at
-        // `schema_version = 1`, so the version alone cannot identify the
-        // unified layout. A unified document carries only the identity table
-        // and the three section keys at the top level.
-        let unified = value.as_table().is_some_and(|table| {
-            table.get("schema_version").and_then(toml::Value::as_integer)
-                == Some(UNIFIED_SCHEMA_VERSION as i64)
-                && table.keys().all(|key| {
-                    matches!(
-                        key.as_str(),
-                        "schema_version" | "workspace" | "decision" | "rules" | "mcp"
-                    )
-                })
-        });
-        if unified {
-            return Ok(());
-        }
+    if let Some(value) = parse_unified(path, workspace)?
+        && is_unified_document(&value)
+    {
+        return Ok(());
     }
     let base = path
         .parent()

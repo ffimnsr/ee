@@ -74,12 +74,72 @@ pub(super) fn spawn_stdio(
     use rmcp::transport::child_process::TokioChildProcess;
     use std::process::Stdio;
 
-    let mut command = tokio::process::Command::new(&stdio.command);
-    command.args(&stdio.args);
-    for variable in &stdio.env {
-        command.env(&variable.name, &variable.value);
-    }
-    if let Some(cwd) = stdio_cwd(stdio) {
+    let spec = forwarded_sandbox_spec(stdio)?;
+    let mut command = if let Some(spec) = spec.as_ref() {
+        // A host-forwarded sandbox is a fail-closed contract: never spawn the
+        // server uncontained when the backend or spec cannot be applied.
+        let probe = ee_sandbox::cached_probe();
+        if !probe.available {
+            return Err(format!("mcp server {name:?}: sandbox unavailable: {}", probe.summary()));
+        }
+        let program = probe
+            .program
+            .clone()
+            .ok_or_else(|| format!("mcp server {name:?}: sandbox backend path is missing"))?;
+        let mut env: Vec<(String, String)> = std::env::vars().collect();
+        env.extend(
+            stdio.env.iter().map(|variable| (variable.name.clone(), variable.value.clone())),
+        );
+        let program_name = stdio.command.to_string_lossy();
+        #[cfg(target_os = "linux")]
+        let wrapped =
+            ee_sandbox::bwrap_direct_command(&program, spec, &program_name, &stdio.args, &env)
+                .map_err(|error| format!("mcp server {name:?}: sandbox setup failed: {error}"))?;
+        #[cfg(target_os = "macos")]
+        let wrapped = {
+            let temp = std::env::temp_dir().join(format!(
+                "ee-mcp-sandbox-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default()
+            ));
+            std::fs::create_dir_all(&temp)
+                .map_err(|error| format!("mcp server {name:?}: sandbox temp failed: {error}"))?;
+            ee_sandbox::seatbelt_direct_command(
+                &program,
+                spec,
+                &program_name,
+                &stdio.args,
+                &env,
+                &temp,
+            )
+            .map_err(|error| format!("mcp server {name:?}: sandbox setup failed: {error}"))?
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let wrapped = return Err(format!(
+            "mcp server {name:?}: sandboxing is supported only on Linux and macOS"
+        ));
+
+        let mut command = tokio::process::Command::new(&wrapped.program);
+        command.args(&wrapped.args);
+        command.env_clear();
+        if !wrapped.env.is_empty() {
+            command.envs(wrapped.env.iter().map(|(key, value)| (key, value)));
+        }
+        command
+    } else {
+        let mut command = tokio::process::Command::new(&stdio.command);
+        command.args(&stdio.args);
+        for variable in &stdio.env {
+            command.env(&variable.name, &variable.value);
+        }
+        command
+    };
+    if spec.is_none()
+        && let Some(cwd) = stdio_cwd(stdio)
+    {
         command.current_dir(cwd);
     }
     let (transport, stderr) = TokioChildProcess::builder(command)
@@ -112,6 +172,23 @@ pub(super) fn stdio_cwd(stdio: &McpServerStdio) -> Option<std::path::PathBuf> {
     let cwd = meta.get("ee").and_then(Value::as_object)?.get("cwd")?;
     let cwd = cwd.as_str()?;
     Some(std::path::PathBuf::from(cwd))
+}
+
+/// The resolved OS sandbox forwarded by the host in `_meta.ee.sandbox`.
+///
+/// An unparsable spec fails closed at spawn instead of running the server
+/// uncontained.
+fn forwarded_sandbox_spec(
+    stdio: &McpServerStdio,
+) -> Result<Option<ee_sandbox::SandboxSpec>, String> {
+    let Some(value) =
+        stdio.meta.as_ref().and_then(|meta| meta.get("ee")).and_then(|ee| ee.get("sandbox"))
+    else {
+        return Ok(None);
+    };
+    serde_json::from_value(value.clone()).map(Some).map_err(|error| {
+        format!("mcp server {:?}: forwarded sandbox spec is invalid: {error}", stdio.name)
+    })
 }
 
 /// Cancellation helper: resolves when the watch flips to `true`.  A dropped

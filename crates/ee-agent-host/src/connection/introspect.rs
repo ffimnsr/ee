@@ -44,10 +44,13 @@ impl AgentConnection {
         }
     }
 
-    /// Whether the agent advertises `session/load`.
+    /// Whether the agent can load an existing session. v2 removed
+    /// `session/load`; its baseline `session/resume` covers the same need, so
+    /// the v1-shaped load marker or the v2 resume marker both qualify.
     #[must_use]
     pub fn supports_load_session(&self) -> bool {
         self.agent_capabilities().is_some_and(|capabilities| capabilities.load_session)
+            || self.supports_session_resume()
     }
 
     /// The protocol version negotiated at `initialize`, once the handshake

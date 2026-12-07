@@ -12,6 +12,7 @@ fn edit_notification_vlf_replace_range_delete_and_insert_reuse_undo_group() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -101,6 +102,7 @@ fn vlf_save_does_not_mark_own_watcher_event_as_external_change() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -175,6 +177,7 @@ fn external_modification_after_vlf_save_is_still_detected() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -259,6 +262,7 @@ fn save_notification_save_as_keeps_vlf_mode_and_updates_buffer_path() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -342,6 +346,7 @@ fn save_notification_requires_explicit_vlf_save_as_policy() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -407,6 +412,7 @@ fn vlf_second_save_after_rebase_uses_new_base_file() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -502,6 +508,7 @@ fn save_notification_completes_async_and_appends_newline() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -556,6 +563,7 @@ fn finish_async_save_reports_cancelled_message() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 
@@ -602,6 +610,7 @@ fn finish_async_save_reports_failed_message() {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
 

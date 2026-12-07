@@ -50,7 +50,7 @@ impl CoreState {
         };
         let config_dir =
             self.config_manager.config_root().map(Path::to_path_buf).unwrap_or_default();
-        let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let workspace = self.workspace_root.clone();
 
         let mut discovery = DiscoveryOptions::new();
         for (index, path) in self.config_manager.get_plugin_paths().iter().enumerate() {

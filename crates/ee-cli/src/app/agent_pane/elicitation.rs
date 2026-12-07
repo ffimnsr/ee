@@ -93,10 +93,17 @@ pub(crate) struct ElicitationPrompt {
     pub(crate) selected_field: usize,
     /// 0 = accept, 1 = decline, 2 = cancel.
     pub(crate) selected_choice: usize,
-    /// Response channel; answering resolves the agent's pending request.
-    pub(crate) reply: tokio::sync::oneshot::Sender<ClientRequestResult>,
+    /// Response channel; answering resolves the pending request.
+    pub(crate) reply: ElicitationReply,
     /// Visible rejection reason for unsupported schema shapes or unsafe requests.
     pub(crate) unsupported_reason: Option<String>,
+}
+
+/// Response channel for either an ACP agent or a host-mediated MCP server.
+#[derive(Debug)]
+pub(crate) enum ElicitationReply {
+    Acp(tokio::sync::oneshot::Sender<ClientRequestResult>),
+    Mcp(tokio::sync::oneshot::Sender<Result<ee_mcp::McpElicitResult, ee_mcp::McpError>>),
 }
 
 impl ElicitationPrompt {
@@ -114,7 +121,7 @@ impl ElicitationPrompt {
         agent_label: String,
         message: String,
         schema: &ElicitationSchema,
-        reply: tokio::sync::oneshot::Sender<ClientRequestResult>,
+        reply: ElicitationReply,
     ) -> Self {
         let required: BTreeSet<String> =
             schema.required.clone().unwrap_or_default().into_iter().collect();
@@ -172,7 +179,7 @@ impl ElicitationPrompt {
         message: String,
         completion_id: String,
         url: String,
-        reply: tokio::sync::oneshot::Sender<ClientRequestResult>,
+        reply: ElicitationReply,
     ) -> Self {
         let url_host =
             Url::parse(&url).ok().and_then(|parsed| parsed.host_str().map(str::to_string));

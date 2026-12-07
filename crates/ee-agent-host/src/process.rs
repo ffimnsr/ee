@@ -25,6 +25,40 @@ pub const STDERR_MAX_LINE_BYTES: usize = 4096;
 /// Timeout for the stderr reader task to drain after process kill.
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Workspace-scoped OS sandbox template for host-spawned MCP servers.
+///
+/// The host keeps one template per connection and builds a concrete
+/// [`SandboxSpec`] for each server's resolved working directory. A template
+/// whose workspace/cwd cannot be contained fails closed: the server is never
+/// spawned unsandboxed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpProcessSandbox {
+    /// Canonical primary workspace root.
+    pub workspace: PathBuf,
+    /// Host-global sandbox policy.
+    pub policy: ee_sandbox::SandboxPolicy,
+}
+
+impl McpProcessSandbox {
+    /// Builds a template for `workspace`.
+    #[must_use]
+    pub fn new(workspace: PathBuf, policy: ee_sandbox::SandboxPolicy) -> Self {
+        Self { workspace, policy }
+    }
+
+    /// Builds one concrete spec for `cwd` (defaults to the workspace root).
+    ///
+    /// # Errors
+    ///
+    /// Returns the containment failure when the policy or cwd is invalid.
+    pub fn spec_for(&self, cwd: Option<&std::path::Path>) -> Result<SandboxSpec, String> {
+        let cwd = cwd.unwrap_or(&self.workspace);
+        self.policy.spec_for(&self.workspace, cwd).map_err(|error| {
+            format!("agents.sandbox.agent_process cannot contain this mcp cwd: {error}")
+        })
+    }
+}
+
 /// How to launch one agent subprocess (mirrors the resolved config model in
 /// `ee-cli`; the host owns the launch, not the config file).
 #[derive(Debug, Clone, PartialEq, Eq)]

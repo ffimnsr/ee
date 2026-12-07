@@ -280,8 +280,7 @@ impl App {
         request: &CreateTerminalRequest,
     ) -> Result<OperationIdentity, String> {
         let (executable, argv) = split_terminal_policy_command(&request.command, &request.args)?;
-        let primary =
-            std::fs::canonicalize(&self.working_dir).unwrap_or_else(|_| self.working_dir.clone());
+        let primary = self.current_workspace_root();
         let raw_cwd = request.cwd.as_deref().unwrap_or(&primary);
         resolve_command_cwd(raw_cwd, &self.canonical_workspace_roots())?;
         Ok(OperationIdentity::Command { executable, argv })
@@ -341,8 +340,7 @@ impl App {
         let primary = self
             .primary_workspace_root()
             .ok_or_else(|| String::from("primary workspace root is unavailable"))?;
-        let default_cwd =
-            std::fs::canonicalize(&self.working_dir).unwrap_or_else(|_| self.working_dir.clone());
+        let default_cwd = self.working_dir.clone();
         let (executable, argv) = parse_terminal_command(&request.command, &request.args)?;
         let raw_cwd = request.cwd.as_deref().unwrap_or(&default_cwd);
         let canonical_cwd = resolve_command_cwd(raw_cwd, &self.canonical_workspace_roots())?;
@@ -368,6 +366,17 @@ impl App {
             return TrustStore::at(base, &root).ok();
         }
         TrustStore::default_for(&root).ok()
+    }
+
+    /// Host-local state base backing every trust store view for the primary
+    /// workspace. Tests inject `test_trust_store_base` so resets and grants
+    /// touch the same isolated document the stores read.
+    pub(crate) fn workspace_trust_state_base(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(base) = self.agents.test_trust_store_base.as_deref() {
+            return Some(base.to_path_buf());
+        }
+        crate::logs::state_dir()
     }
 
     /// Host-local MCP server trust store for the primary workspace. Tests use
@@ -591,8 +600,7 @@ impl App {
         request: &CreateTerminalRequest,
     ) -> Option<&'static str> {
         let primary = self.primary_workspace_root()?;
-        let default_cwd =
-            std::fs::canonicalize(&self.working_dir).unwrap_or_else(|_| self.working_dir.clone());
+        let default_cwd = self.current_workspace_root();
         let raw_cwd = request.cwd.as_deref().unwrap_or(&default_cwd);
         let canonical_cwd = resolve_command_cwd(raw_cwd, &self.canonical_workspace_roots()).ok()?;
         if canonical_cwd != primary {

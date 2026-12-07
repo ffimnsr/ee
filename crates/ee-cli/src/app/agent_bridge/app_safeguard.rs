@@ -82,7 +82,8 @@ impl App {
     ) -> Option<SafeguardMatch> {
         match &prompt.kind {
             ApprovalKind::TerminalCreate { request } => {
-                let cwd = request.cwd.as_deref().unwrap_or(&self.working_dir);
+                let default_cwd = self.current_workspace_root();
+                let cwd = request.cwd.as_deref().unwrap_or(&default_cwd);
                 inspect_terminal_command(
                     &request.command,
                     &request.args,

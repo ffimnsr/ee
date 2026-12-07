@@ -1,4 +1,6 @@
 //! Connection-scoped MCP-over-ACP registry.
+use ee_mcp::McpClientManager;
+
 use super::*;
 
 /// One logical MCP connection: the ee proxy serve loop or a host-mediated
@@ -41,6 +43,9 @@ pub(crate) struct McpOverAcpRegistry {
     proxy_discovery: bool,
     workspace_memory: Arc<WorkspaceMemoryHost>,
     tool_profile: EeProxyToolProfile,
+    /// Long-lived external MCP client shared with the editor host, when one
+    /// was injected. External servers registered here reuse it.
+    external_pool: Mutex<Option<Arc<McpClientManager>>>,
 }
 
 impl McpOverAcpRegistry {
@@ -76,7 +81,21 @@ impl McpOverAcpRegistry {
             proxy_discovery: handler_capabilities.proxy_discovery,
             workspace_memory,
             tool_profile,
+            external_pool: Mutex::new(None),
         }
+    }
+
+    /// Wires the shared external MCP client used by future `mcp/connect`
+    /// calls. Kept separate so the constructor stays within the argument cap.
+    pub(crate) fn with_external_pool(mut self, pool: Option<Arc<McpClientManager>>) -> Self {
+        self.external_pool = Mutex::new(pool);
+        self
+    }
+
+    /// Replaces the shared external MCP client used by future `mcp/connect`
+    /// calls on this connection.
+    pub(crate) fn set_external_pool(&self, pool: Option<Arc<McpClientManager>>) {
+        *self.external_pool.lock().expect("external mcp pool poisoned") = pool;
     }
 
     /// The advertised ACP server id, when the proxy is armed.
@@ -156,9 +175,11 @@ impl McpOverAcpRegistry {
                 config.name,
                 self.next_connection_id.fetch_add(1, Ordering::Relaxed),
             ));
-            let connection = Arc::new(RegistryConnection::External(Arc::new(
-                ExternalMcpConnection::connect(&config),
-            )));
+            let connection =
+                Arc::new(RegistryConnection::External(Arc::new(ExternalMcpConnection::connect(
+                    &config,
+                    self.external_pool.lock().expect("external mcp pool poisoned").clone(),
+                ))));
             self.connections
                 .lock()
                 .expect("mcp connections poisoned")

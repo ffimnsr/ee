@@ -700,6 +700,55 @@ impl App {
         }
     }
 
+    /// Deletes one archived session and its durable transcript by position.
+    fn agents_delete_archived_session(&mut self, raw_index: &str) {
+        let Ok(index) = raw_index.parse::<usize>() else {
+            self.backend.status_message =
+                Some(String::from("usage: /archive delete <positive number>"));
+            return;
+        };
+        let Some(index) = index.checked_sub(1) else {
+            self.backend.status_message = Some(String::from("archived session not found"));
+            return;
+        };
+        let session_id = if index < self.agents.archived_threads.len() {
+            let thread = self.agents.archived_threads.remove(index);
+            self.agents.archived_persisted.retain(|record| record.session_id != thread.session_id);
+            thread.session_id
+        } else {
+            let persisted_index = index - self.agents.archived_threads.len();
+            let visible = self
+                .agents
+                .archived_persisted
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| {
+                    !self
+                        .agents
+                        .archived_threads
+                        .iter()
+                        .any(|thread| thread.session_id == record.session_id)
+                })
+                .map(|(position, _)| position)
+                .collect::<Vec<_>>();
+            let Some(position) = visible.get(persisted_index).copied() else {
+                self.backend.status_message = Some(String::from("archived session not found"));
+                return;
+            };
+            self.agents.archived_persisted.remove(position).session_id
+        };
+        let removed = self
+            .workspace_session_archive()
+            .and_then(|archive| archive.delete_session(&session_id).ok())
+            .unwrap_or(false);
+        self.persist_agent_workspace();
+        self.backend.status_message = Some(if removed {
+            format!("archived session deleted: {session_id}")
+        } else {
+            format!("archived session removed locally: {session_id}")
+        });
+    }
+
     pub(super) fn agents_archive_command(&mut self, args: &str) {
         let mut parts = args.split_whitespace();
         match (parts.next(), parts.next(), parts.next()) {
@@ -708,9 +757,11 @@ impl App {
             (Some("list"), None, _) => self.agents_list_archived_sessions(),
             (Some("restore"), Some(index), None) => self.agents_restore_archived_session(index),
             (Some("export"), Some(index), None) => self.agents_export_archived_session(index),
+            (Some("delete"), Some(index), None) => self.agents_delete_archived_session(index),
             _ => {
-                self.backend.status_message =
-                    Some(String::from("usage: /archive [save|list|restore <N>|export <N>]"))
+                self.backend.status_message = Some(String::from(
+                    "usage: /archive [save|list|restore <N>|export <N>|delete <N>]",
+                ))
             }
         }
     }

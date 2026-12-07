@@ -302,6 +302,9 @@ fn matching_rule<'a>(input: &PolicyInput<'a>, effect: TrustEffect) -> Option<&'a
         .rules
         .iter()
         .filter(|rule| rule.effect() == effect)
+        // Defense in depth: no persistent allow rule can match without the
+        // host-local workspace gate, even if a caller forgot to strip them.
+        .filter(|_rule| effect != TrustEffect::Allow || input.workspace_enabled)
         .filter(|rule| scope_matches(rule, input))
         .filter(|rule| rule.matches(input.operation))
         .min_by(|left, right| left.id().cmp(right.id()))

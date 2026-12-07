@@ -154,6 +154,11 @@ pub struct PolicyEngine {
     /// Exact optional dispatch allowlist. Used by immutable critic policy as a
     /// second gate matching model-visible tool discovery.
     allowed_tool_names: Option<BTreeSet<String>>,
+    /// Whether this engine belongs to a read-only session mode (`ask`/`plan`).
+    /// Read-only is an outer gate above any per-agent permission overlay: an
+    /// overlay `Allow` may select a class, never bypass the mode contract.
+    #[serde(default)]
+    read_only_mode: bool,
     /// Plugin gate consulted only after every mandatory check passed.
     #[serde(skip)]
     plugin_gate: Option<Arc<dyn PluginPolicyGate>>,
@@ -165,6 +170,7 @@ impl fmt::Debug for PolicyEngine {
             .debug_struct("PolicyEngine")
             .field("policy", &self.policy)
             .field("allowed_tool_names", &self.allowed_tool_names)
+            .field("read_only_mode", &self.read_only_mode)
             .field("plugin_gate", &self.plugin_gate.is_some())
             .finish()
     }
@@ -174,6 +180,7 @@ impl PartialEq for PolicyEngine {
     fn eq(&self, other: &Self) -> bool {
         self.policy == other.policy
             && self.allowed_tool_names == other.allowed_tool_names
+            && self.read_only_mode == other.read_only_mode
             && match (&self.plugin_gate, &other.plugin_gate) {
                 (None, None) => true,
                 (Some(left), Some(right)) => Arc::ptr_eq(left, right),
@@ -188,7 +195,20 @@ impl PolicyEngine {
     /// Creates an engine from a policy.
     #[must_use]
     pub fn new(policy: ToolPolicy) -> Self {
-        Self { policy, allowed_tool_names: None, plugin_gate: None }
+        Self { policy, allowed_tool_names: None, read_only_mode: false, plugin_gate: None }
+    }
+
+    /// Marks this engine as governing a read-only session mode.
+    #[must_use]
+    pub fn with_read_only_mode(mut self, read_only: bool) -> Self {
+        self.read_only_mode = read_only;
+        self
+    }
+
+    /// Whether read-only mode is the outer gate for this engine.
+    #[must_use]
+    pub fn is_read_only_mode(&self) -> bool {
+        self.read_only_mode
     }
 
     /// Installs the plugin gate consulted after mandatory checks.
@@ -299,7 +319,23 @@ impl PolicyEngine {
             return PolicyDecision::allowed();
         }
 
-        let decision = if overlay_allow {
+        // Read-only session modes are an outer gate: they outrank class
+        // allowances and any per-agent permission overlay. Knowledge writes
+        // and host-approved proxy/terminal effects returned above stay
+        // dispatchable by design.
+        if self.read_only_mode
+            && matches!(
+                tool.side_effect_class,
+                SideEffectClass::Write | SideEffectClass::Execute | SideEffectClass::Delegate
+            )
+        {
+            return PolicyDecision::denied(format!(
+                "read-only session mode denies {} tool {}",
+                tool.side_effect_class.as_str(),
+                tool.name
+            ));
+        }
+        let decision = if overlay_allow && !self.read_only_mode {
             PolicyDecision::allowed()
         } else {
             match tool.side_effect_class {
@@ -701,6 +737,28 @@ mod tests {
         let read =
             ToolDefinition::new("read_file", "reads").side_effect_class(SideEffectClass::Read);
         assert!(engine.check(&read, context).allow);
+    }
+
+    #[test]
+    fn read_only_mode_is_an_outer_gate_above_permission_allow() {
+        use crate::permission_rules::{PermissionEffect, PermissionRule, PermissionRuleset};
+        let ruleset = PermissionRuleset::new(vec![PermissionRule::new(
+            "write_file",
+            "*",
+            PermissionEffect::Allow,
+        )]);
+        let engine = PolicyEngine::new(ToolPolicy {
+            allow_write: true,
+            permission_rules: Some(ruleset),
+            ..ToolPolicy::default()
+        })
+        .with_read_only_mode(true);
+        let write =
+            ToolDefinition::new("write_file", "writes").side_effect_class(SideEffectClass::Write);
+        assert!(
+            !engine.check(&write, PolicyContext::default()).allow,
+            "a permission overlay must never bypass ask/plan read-only mode"
+        );
     }
 
     #[test]

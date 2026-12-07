@@ -149,7 +149,7 @@ fn raw_write_rule(
 // ── Matcher and gate semantics ───────────────────────────────────────────────
 
 #[test]
-fn write_rules_do_not_require_the_workspace_gate() {
+fn write_rules_require_the_workspace_gate() {
     let ws = identity(b"/work/root");
     let rule =
         write_rule("write_1", ws, WriteOperationKind::Create, "src/generated", 5, 65_536, 16_384);
@@ -162,7 +162,12 @@ fn write_rules_do_not_require_the_workspace_gate() {
         false,
         &UsageSnapshot::default(),
     );
-    assert_eq!(allowed.outcome, TrustOutcome::Allow, "writes are gate-independent like commands");
+    assert_eq!(
+        allowed.reason,
+        DecisionReason::NoMatchingRule,
+        "persistent write allows require the workspace gate"
+    );
+    assert_eq!(allowed.outcome, TrustOutcome::Confirm);
     // The gate alone never authorizes anything.
     let bare = decide(&op, &[], &SessionPolicy::default(), true, &UsageSnapshot::default());
     assert_eq!(bare.reason, DecisionReason::NoMatchingRule);
@@ -376,6 +381,10 @@ mod e2e {
         max_total_bytes: u64,
         max_file_bytes: u64,
     ) {
+        crate::workspace_trust::WorkspaceTrustStore::at(state_dir, workspace)
+            .expect("workspace trust store")
+            .set_decision(WorkspaceTrustDecision::Trusted)
+            .expect("trusted workspace");
         let store = TrustStore::at(state_dir, workspace).unwrap();
         let rule = write_rule(
             "write_seed",

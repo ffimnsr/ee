@@ -11,10 +11,7 @@
 use std::collections::HashMap;
 
 /// The wire name of the ee MCP proxy (ACP and stdio fallback).
-pub(crate) const EE_SERVER_NAME: &str = "ee";
-
-/// Namespace prefix for tools of external (non-ee) MCP servers.
-pub(crate) const EXTERNAL_MCP_TOOL_PREFIX: &str = "mcp_";
+pub(crate) const EE_SERVER_NAME: &str = ee_mcp::EE_PROXY_SERVER_NAME;
 
 /// One resolved model-facing tool name with its reversible dispatch target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,47 +27,16 @@ pub(crate) struct ResolvedToolName {
 /// Whether `name` contains characters some providers reject in tool names.
 #[must_use]
 pub(crate) fn has_disallowed_character(name: &str) -> bool {
-    name.chars().any(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    ee_mcp::has_disallowed_tool_name_character(name)
 }
 
-/// Replaces every character outside `[A-Za-z0-9_]` with `_`.
-fn sanitize_component(component: &str) -> String {
-    component
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' })
-        .collect()
-}
-
-/// Resolves the provider-facing name for one MCP tool.
-///
-/// - ee proxy tools keep their `ee_<tool>` names (already provider-friendly).
-/// - External tools become `mcp_<server>_<tool>`.
-///
-/// Returns `None` (fail closed) when any component is empty or sanitizes to
-/// an empty string.
+/// Resolves the provider-facing name for one MCP tool through the shared
+/// ee-mcp definition, so the TUI and orchestrator never diverge.
 #[must_use]
 pub(crate) fn resolve_tool_name(server_name: &str, tool_name: &str) -> Option<ResolvedToolName> {
-    if tool_name.is_empty() {
-        return None;
-    }
-    if server_name == EE_SERVER_NAME {
-        let display_name = sanitize_component(tool_name);
-        if display_name.is_empty() {
-            return None;
-        }
-        return Some(ResolvedToolName {
-            display_name,
-            server_id: EE_SERVER_NAME.to_string(),
-            original_name: tool_name.to_string(),
-        });
-    }
-    let server = sanitize_component(server_name);
-    let tool = sanitize_component(tool_name);
-    if server.is_empty() || tool.is_empty() {
-        return None;
-    }
+    let display_name = ee_mcp::provider_tool_name(server_name, tool_name)?;
     Some(ResolvedToolName {
-        display_name: format!("{EXTERNAL_MCP_TOOL_PREFIX}{server}_{tool}"),
+        display_name,
         server_id: server_name.to_string(),
         original_name: tool_name.to_string(),
     })

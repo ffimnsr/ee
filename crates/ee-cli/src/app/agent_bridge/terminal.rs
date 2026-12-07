@@ -380,36 +380,29 @@ impl AgentTerminals {
         let terminal_id = self.allocate_terminal_id();
 
         let command_line = terminal_command_line(request);
-        // Sandboxed auto-runs use a fresh per-command process: mounts and the
-        // private temp must not leak across commands or a persistent shell.
-        if let Some(spec) = sandbox {
-            let (output, readers, child) =
-                spawn_sandboxed_terminal_process(request, &command_line, cap, spec)?;
-            return self.register_terminal(
-                request,
-                owner_agent_id,
-                terminal_id,
-                output,
-                readers,
-                Some(child),
-                None,
-            );
-        }
-        // Reuse a persistent shell for this `(session, cwd)` when one is idle;
-        // fall back to a per-command process when the key already has the
-        // maximum busy shells.
+        // One terminal pipeline: with a configured sandbox both auto-approved
+        // and manually approved commands run inside the same contained
+        // persistent shell, so `cd`/env continuity never depends on how the
+        // command was approved. Non-Unix hosts keep the per-command process.
         #[cfg(unix)]
         let (output, output_readers, child, persistent) =
-            match self.shells.submit(request, &command_line, cap)? {
+            match self.shells.submit(request, &command_line, cap, sandbox)? {
                 Some((handle, output)) => (output, Vec::new(), None, Some(handle)),
                 None => {
-                    let (output, readers, child) =
-                        spawn_terminal_process(request, &command_line, cap)?;
+                    let (output, readers, child) = match sandbox {
+                        Some(spec) => {
+                            spawn_sandboxed_terminal_process(request, &command_line, cap, spec)?
+                        }
+                        None => spawn_terminal_process(request, &command_line, cap)?,
+                    };
                     (output, readers, Some(child), None)
                 }
             };
         #[cfg(not(unix))]
-        let (output, output_readers, child) = spawn_terminal_process(request, &command_line, cap)?;
+        let (output, output_readers, child) = match sandbox {
+            Some(spec) => spawn_sandboxed_terminal_process(request, &command_line, cap, spec)?,
+            None => spawn_terminal_process(request, &command_line, cap)?,
+        };
 
         self.register_terminal(
             request,

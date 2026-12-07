@@ -14,6 +14,7 @@ use crate::config::DEFAULT_API_URL;
 
 fn test_config() -> Config {
     Config {
+        dotenv: std::collections::BTreeMap::new(),
         model: String::from("test/model"),
         model_family: None,
         rubber_duck_model: None,

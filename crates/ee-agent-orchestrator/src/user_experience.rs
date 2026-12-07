@@ -255,12 +255,15 @@ pub struct ExperienceRegistry {
 }
 
 impl ExperienceRegistry {
-    /// Discovers entries from every workspace root and the user config root.
-    ///
-    /// Workspace entries win over user entries with the same `(domain, seq)`.
+    /// Discovers entries from the personal config root and every workspace
+    /// root. Trusted user entries win same `(domain, seq)` collisions; a
+    /// repository can add entries but never shadow the user's own.
     #[must_use]
     pub fn discover(cwd: &Path, workspace_roots: &[PathBuf], config_root: Option<&Path>) -> Self {
         let mut registry = Self::default();
+        if let Some(root) = config_root {
+            registry.load_root(&root.join(USER_EXPERIENCE_DIR), ExperienceScope::User);
+        }
         let mut seen = BTreeSet::new();
         for workspace in std::iter::once(cwd).chain(workspace_roots.iter().map(PathBuf::as_path)) {
             let workspace = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
@@ -269,9 +272,6 @@ impl ExperienceRegistry {
             }
             registry
                 .load_root(&workspace.join(WORKSPACE_EXPERIENCE_DIR), ExperienceScope::Workspace);
-        }
-        if let Some(root) = config_root {
-            registry.load_root(&root.join(USER_EXPERIENCE_DIR), ExperienceScope::User);
         }
         registry.warnings.sort();
         registry.warnings.dedup();
@@ -385,11 +385,11 @@ impl ExperienceRegistry {
             match load_entry_file(&file, &canonical_root, scope) {
                 Ok(entry) => {
                     if let Some(existing) = self.entries.get(&(entry.domain.clone(), entry.seq))
-                        && existing.scope == ExperienceScope::Workspace
-                        && entry.scope == ExperienceScope::User
+                        && existing.scope == ExperienceScope::User
+                        && entry.scope == ExperienceScope::Workspace
                     {
                         self.warn(format!(
-                            "ignoring user experience {}/{}: workspace entry wins",
+                            "ignoring workspace experience {}/{}: trusted user entry wins",
                             entry.domain, entry.seq
                         ));
                         continue;

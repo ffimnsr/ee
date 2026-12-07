@@ -528,10 +528,12 @@ impl AgentProvider for OrchestratorProvider {
             let global_config_root = crate::prompt::skills::user_config_root_from_env();
             // Declarative middleware is active only while a valid workspace or
             // user file exists; a missing file clears it for following turns.
+            // An untrusted workspace contributes no hooks at all.
             runtime.set_middleware_spec(crate::middleware::discover(
                 &workspace,
                 &workspace_roots,
                 global_config_root.as_deref(),
+                ee_agent_acp_server::dotenv::workspace_trusted(),
             ));
             runtime.reload_user_agents(&workspace, &workspace_roots, global_config_root.as_deref());
             runtime.reload_user_commands(

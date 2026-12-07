@@ -253,26 +253,18 @@ impl App {
     }
 
     fn workspace_trust_revoke_all(&mut self) {
-        let Some(decision_store) = self.workspace_terminal_trust_store() else {
+        let Some(workspace) = self.primary_workspace_root() else {
+            self.permissions_notice("workspace trust store unavailable; nothing changed");
+            return;
+        };
+        let Some(state_base) = self.workspace_trust_state_base() else {
             self.permissions_notice("workspace trust store unavailable; nothing changed");
             return;
         };
         if let Err(error) =
-            decision_store.set_decision(crate::workspace_trust::WorkspaceTrustDecision::Untrusted)
+            crate::workspace_trust::reset_workspace_trust_document_at(&state_base, &workspace)
         {
             self.permissions_notice(&format!("workspace trust unchanged: {error}"));
-            return;
-        }
-        if let Some(store) = self.rules_trust_store()
-            && let Err(error) = store.reset_at(self.trust_clock.now())
-        {
-            self.permissions_notice(&format!("workspace revoke incomplete: {error}"));
-            return;
-        }
-        if let Some(mcp_store) = self.mcp_trust_store()
-            && let Err(error) = mcp_store.clear()
-        {
-            self.permissions_notice(&format!("workspace revoke incomplete: {error}"));
             return;
         }
         self.clear_session_trust_state();
@@ -287,7 +279,8 @@ impl App {
         if let Err(error) = self.reload_all_trust_state() {
             eprintln!("ee: warning: trust state reload failed: {error}");
         }
-        if let Err(error) = self.backend.set_workspace_trust(trusted) {
+        let root = self.current_workspace_root();
+        if let Err(error) = self.backend.set_workspace_trust(trusted, Some(root.clone())) {
             eprintln!("ee: warning: workspace plugin trust update failed: {error}");
         }
         if let Err(error) = crate::config::configure_runtime_loader_for_file(
@@ -296,13 +289,12 @@ impl App {
         ) {
             eprintln!("ee: warning: runtime grammar trust update failed: {error}");
         }
-        // A host already built without trusted workspace servers cannot gain
-        // them in place. Rebuild it only when no live session would be lost.
-        if trusted && self.agents.host.is_some() && self.agents.threads.is_empty() {
-            self.agents.host = None;
-            self.ensure_agents_host();
-            self.start_mcp_servers();
-        }
+        // Apply the rebuilt rules/decider and close revoked workspace agents on
+        // live connections instead of rebuilding the host (which would lose
+        // every session). Repo MCP servers are live-stopped and restarted with
+        // the new trust gate; a revoke leaves only user-defined servers.
+        self.reload_agents_host_config();
+        self.reload_mcp_host();
         self.agents.trust_generation.replace(None);
     }
 
@@ -574,32 +566,21 @@ impl App {
     }
 
     fn permissions_reset(&mut self) {
-        let Some(store) = self.rules_trust_store() else {
+        let Some(workspace) = self.primary_workspace_root() else {
             self.permissions_notice("trust store unavailable; policy unchanged");
             return;
         };
-        if let Err(error) = store.reset_at(self.trust_clock.now()) {
+        let Some(state_base) = self.workspace_trust_state_base() else {
+            self.permissions_notice("trust store unavailable; policy unchanged");
+            return;
+        };
+        // One locked write resets the decision, rules/defaults, MCP server
+        // grants, and terminal grant together; a partial reset can never leave
+        // prompt-free authority behind.
+        if let Err(error) =
+            crate::workspace_trust::reset_workspace_trust_document_at(&state_base, &workspace)
+        {
             self.permissions_notice(&format!("reset failed; prior policy kept: {error}"));
-            return;
-        }
-        if let Some(mcp_store) = self.mcp_trust_store()
-            && let Err(error) = mcp_store.clear()
-        {
-            self.permissions_notice(&format!(
-                "workspace rules reset; mcp server grants unchanged: {error}"
-            ));
-            return;
-        }
-        // Symmetric with `ee do trust workspace revoke`: reset returns the
-        // workspace decision to explicit `untrusted` and clears the terminal
-        // grant before any in-memory state is dropped.
-        if let Some(decision_store) = self.workspace_terminal_trust_store()
-            && let Err(error) = decision_store
-                .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Untrusted)
-        {
-            self.permissions_notice(&format!(
-                "workspace rules and mcp grants reset; workspace decision unchanged: {error}"
-            ));
             return;
         }
         self.clear_session_trust_state();

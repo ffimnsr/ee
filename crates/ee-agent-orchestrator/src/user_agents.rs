@@ -215,16 +215,18 @@ pub struct UserAgentRegistry {
 
 impl UserAgentRegistry {
     /// Discovers agents from the personal config root and every workspace
-    /// root. Workspace definitions override personal ones with the same name.
+    /// root. Trusted user definitions win same-name collisions; a repository
+    /// can add agents but never shadow the user's own.
     ///
     /// Discovery is bounded and never fails: unreadable roots contribute
     /// nothing, and malformed files become warnings.
     #[must_use]
     pub fn discover(cwd: &Path, workspace_roots: &[PathBuf], config_root: Option<&Path>) -> Self {
         let mut registry = Self::default();
+        if let Some(root) = config_root {
+            registry.load_root(&root.join("agents"), UserAgentScope::User);
+        }
         let mut seen_workspaces = std::collections::BTreeSet::new();
-        // Workspace roots load first so personal agents cannot consume the
-        // 32-agent budget before higher-precedence project files are seen.
         for workspace in std::iter::once(cwd).chain(workspace_roots.iter().map(PathBuf::as_path)) {
             let workspace = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
             if !seen_workspaces.insert(workspace.clone()) {
@@ -232,9 +234,6 @@ impl UserAgentRegistry {
             }
             registry
                 .load_root(&workspace.join(".agents").join("agents"), UserAgentScope::Workspace);
-        }
-        if let Some(root) = config_root {
-            registry.load_root(&root.join("agents"), UserAgentScope::User);
         }
         registry.warnings.sort();
         registry.warnings.dedup();
@@ -313,11 +312,11 @@ impl UserAgentRegistry {
             match load_agent_file(&file, &canonical_root, scope) {
                 Ok(Some(agent)) => {
                     if let Some(existing) = self.agents.get(&agent.name)
-                        && existing.scope == UserAgentScope::Workspace
-                        && agent.scope == UserAgentScope::User
+                        && existing.scope == UserAgentScope::User
+                        && agent.scope == UserAgentScope::Workspace
                     {
                         self.warn(format!(
-                            "ignoring user agent {}: project definition wins",
+                            "ignoring workspace agent {}: trusted user definition wins",
                             agent.name
                         ));
                         continue;
@@ -478,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_agent_overrides_user_agent_with_same_name() {
+    fn user_agent_wins_over_workspace_agent_with_same_name() {
         let workspace = tempfile::tempdir().expect("workspace");
         let user = tempfile::tempdir().expect("user");
         write_agent(user.path(), "agents/reviewer.md", REVIEWER);
@@ -489,9 +488,13 @@ mod tests {
         );
         let registry = UserAgentRegistry::discover(workspace.path(), &[], Some(user.path()));
         let agent = registry.get("reviewer").expect("reviewer discovered");
-        assert_eq!(agent.scope, UserAgentScope::Workspace);
-        assert_eq!(agent.description, "Workspace reviewer");
-        assert!(agent.prompt.contains("Workspace body"));
+        assert_eq!(agent.scope, UserAgentScope::User);
+        assert_eq!(agent.description, "Project reviewer");
+        assert!(!agent.prompt.contains("Workspace body"));
+        assert!(
+            registry.warnings().iter().any(|warning| warning.contains("user definition wins")),
+            "shadowing attempt is reported"
+        );
     }
 
     #[test]

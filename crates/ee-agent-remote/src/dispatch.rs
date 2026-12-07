@@ -180,7 +180,12 @@ impl RemoteHost {
         }
         let thread = self
             .manager()
-            .new_session(&agent_id, roots, self.config().mcp_servers_for(&agent_id), None)
+            .new_session(
+                &agent_id,
+                roots,
+                self.config().mcp_servers_for(&agent_id),
+                self.config().ee_proxy_stdio_fallback.clone(),
+            )
             .await
             .map_err(RemoteError::from)?;
         if let Some(mode) = params.mode {
@@ -214,7 +219,7 @@ impl RemoteHost {
                 cwd.clone(),
                 additional,
                 self.config().mcp_servers_for(&agent_id),
-                None,
+                self.config().ee_proxy_stdio_fallback.clone(),
             )
             .await
             .map_err(RemoteError::from)?;

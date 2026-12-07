@@ -172,11 +172,15 @@ pub struct UserCommandRegistry {
 }
 
 impl UserCommandRegistry {
-    /// Discovers command templates from every workspace root and the personal
-    /// config root. Workspace definitions override personal ones.
+    /// Discovers command templates from the personal config root and every
+    /// workspace root. Trusted user definitions win same-name collisions; a
+    /// repository can add commands but never shadow the user's own.
     #[must_use]
     pub fn discover(cwd: &Path, workspace_roots: &[PathBuf], config_root: Option<&Path>) -> Self {
         let mut registry = Self::default();
+        if let Some(root) = config_root {
+            registry.load_root(&root.join("commands"), UserAgentScope::User);
+        }
         let mut seen_workspaces = std::collections::BTreeSet::new();
         for workspace in std::iter::once(cwd).chain(workspace_roots.iter().map(PathBuf::as_path)) {
             let workspace =
@@ -186,9 +190,6 @@ impl UserCommandRegistry {
             }
             registry
                 .load_root(&workspace.join(".agents").join("commands"), UserAgentScope::Workspace);
-        }
-        if let Some(root) = config_root {
-            registry.load_root(&root.join("commands"), UserAgentScope::User);
         }
         registry.warnings.sort();
         registry.warnings.dedup();
@@ -258,11 +259,11 @@ impl UserCommandRegistry {
             match load_command_file(&file, &canonical_root, scope) {
                 Ok(command) => {
                     if let Some(existing) = self.commands.get(&command.name)
-                        && existing.scope == UserAgentScope::Workspace
-                        && command.scope == UserAgentScope::User
+                        && existing.scope == UserAgentScope::User
+                        && command.scope == UserAgentScope::Workspace
                     {
                         self.warn(format!(
-                            "ignoring user command {}: project definition wins",
+                            "ignoring workspace command {}: trusted user definition wins",
                             command.name
                         ));
                         continue;
@@ -451,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_command_overrides_user_command() {
+    fn user_command_wins_over_workspace_command() {
         let workspace = tempfile::tempdir().expect("workspace");
         let user = tempfile::tempdir().expect("user");
         write_command(user.path(), "commands/release.md", "---\n---\nuser $ARGUMENTS\n");
@@ -462,8 +463,12 @@ mod tests {
         );
         let registry = UserCommandRegistry::discover(workspace.path(), &[], Some(user.path()));
         let command = registry.get("release").expect("release discovered");
-        assert_eq!(command.scope, UserAgentScope::Workspace);
-        assert!(command.template.starts_with("project"));
+        assert_eq!(command.scope, UserAgentScope::User);
+        assert!(command.template.starts_with("user"));
+        assert!(
+            registry.warnings().iter().any(|warning| warning.contains("user definition wins")),
+            "shadowing attempt is reported"
+        );
     }
 
     #[test]

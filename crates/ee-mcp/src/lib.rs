@@ -60,6 +60,7 @@ pub mod manager;
 pub mod proxy;
 pub mod registry;
 pub mod tool_governance;
+pub mod tool_names;
 pub mod transport;
 pub mod trust;
 
@@ -70,7 +71,7 @@ pub use config::{
 };
 pub use discovery::{CapabilitySnapshot, DiscoveryCache, DiscoverySnapshot};
 pub use error::McpError;
-pub use events::{McpEvent, McpServerState};
+pub use events::{ElicitationHandle, McpEvent, McpServerState};
 pub use handler::{EeClientHandler, ElicitationBroker};
 pub use manager::{McpClientManager, McpSubscription, NamespacedPrimitive};
 pub use proxy::{
@@ -98,10 +99,18 @@ pub use registry::{
     NamespacedPrompt, NamespacedResource, NamespacedTool, PrimitiveRegistry, PrimitiveSummary,
     prompt_text,
 };
+pub use rmcp::model::{
+    ElicitRequestParams as McpElicitRequestParams, ElicitResult as McpElicitResult,
+    ElicitationAction as McpElicitationAction,
+};
 pub use tool_governance::{
     AGENT_KNOWLEDGE_WRITE_TOOL_NAMES, EE_TOOL_SCHEMA_VERSION, STABLE_TOOL_NAMES, ToolGovernance,
     ToolTransport, critic_read_only_tool_names, governance, is_agent_knowledge_write_tool,
     supports_transport, tool_names_for_transport,
+};
+pub use tool_names::{
+    EE_PROXY_SERVER_NAME, EXTERNAL_MCP_TOOL_PREFIX, has_disallowed_tool_name_character,
+    provider_tool_name,
 };
 
 /// The newest MCP protocol version implemented by the ee MCP client.

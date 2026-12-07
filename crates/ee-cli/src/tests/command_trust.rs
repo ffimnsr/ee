@@ -444,6 +444,10 @@ mod e2e {
         argv: &[&str],
         max_uses: u64,
     ) -> String {
+        crate::workspace_trust::WorkspaceTrustStore::at(state_dir, workspace)
+            .expect("workspace trust store")
+            .set_decision(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
+            .expect("trusted workspace");
         let store = TrustStore::at(state_dir, workspace).unwrap();
         let ws = *store.workspace();
         let id = format!("cmd_seed_{executable}_{}", argv.join("_"));
@@ -507,8 +511,9 @@ mod e2e {
         let terminal_id = reply["result"]["value"].as_str().expect("terminal id").to_string();
         assert!(terminal_id.starts_with("term-"), "reply: {reply}");
 
-        // Different argv: prompts (never auto-allowed).
-        proxy_send(&mut stream, 2, terminal_frame("git", json!(["diff"])));
+        // Different argv outside the curated safe-read profile: prompts
+        // (never auto-allowed).
+        proxy_send(&mut stream, 2, terminal_frame("git", json!(["stash"])));
         wait_until(&mut app, "diff approval queued", |app| !app.agents.approvals.is_empty());
         assert_eq!(app.agents.terminals.tracked_count(), 1, "no terminal spawned");
         run_ex(&mut app, "agents");
@@ -736,10 +741,10 @@ mod e2e {
         let state_dir = temp.path().join("state");
         fs::create_dir_all(&state_dir).unwrap();
         app.agents.test_trust_store_base = Some(state_dir.clone());
-        let rule_id = seed_rule(&state_dir, temp.path(), "git", &["status"], 1);
+        let rule_id = seed_rule(&state_dir, temp.path(), "git", &["stash"], 1);
 
         let mut stream = connect_proxy(&app);
-        proxy_send(&mut stream, 1, terminal_frame("git", json!(["status"])));
+        proxy_send(&mut stream, 1, terminal_frame("git", json!(["stash"])));
         wait_until(&mut app, "first use spawned", |app| {
             app.agents.terminals.tracked_count() == 1 && app.agents.approvals.is_empty()
         });
@@ -755,7 +760,7 @@ mod e2e {
         let _ = proxy_recv(&mut stream);
 
         // Budget exhausted: the identical request prompts again.
-        proxy_send(&mut stream, 2, terminal_frame("git", json!(["status"])));
+        proxy_send(&mut stream, 2, terminal_frame("git", json!(["stash"])));
         wait_until(&mut app, "re-prompt after exhaustion", |app| !app.agents.approvals.is_empty());
         assert_eq!(app.agents.terminals.tracked_count(), 1, "no second terminal");
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE); // Deny

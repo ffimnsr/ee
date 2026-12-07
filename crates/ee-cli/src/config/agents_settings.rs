@@ -800,6 +800,9 @@ pub(super) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
                         retry_max_attempts: server.runtime.retry_max_attempts,
                         retry_base_delay_ms: server.runtime.retry_base_delay_ms,
                         retry_max_delay_ms: server.runtime.retry_max_delay_ms,
+                        small_model: server.runtime.small_model.clone(),
+                        disable_free_models: server.runtime.disable_free_models,
+                        org_id: server.runtime.org_id.clone(),
                     },
                 )
             })
@@ -1052,6 +1055,16 @@ fn split_provider_env(command: &str, env: &BTreeMap<String, String>) -> Provider
             &mut env,
             &["OPENCODE_RETRY_MAX_DELAY_MS", "OPENROUTER_RETRY_MAX_DELAY_MS"],
         ),
+        small_model: take_string(
+            &mut env,
+            &["OPENCODE_CRITIC_MODEL", "OPENROUTER_RUBBER_DUCK_MODEL"],
+        ),
+        disable_free_models: take_string(&mut env, &["OPENCODE_DISABLE_FREE_MODELS"]).map(
+            |value| {
+                matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+            },
+        ),
+        org_id: take_string(&mut env, &["OPENCODE_ORG_ID"]),
     };
     ProviderEnvSplit { env, runtime }
 }

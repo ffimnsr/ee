@@ -153,6 +153,10 @@ pub struct CoreState {
     /// Frontend-recorded workspace trust decision. Workspace plugin roots
     /// stay blocked until this is true.
     workspace_trusted: bool,
+    /// Canonical workspace root the trust decision binds to. Resolved by the
+    /// frontend (nearest git root) so plugin discovery never keys off the
+    /// process working directory.
+    workspace_root: PathBuf,
     /// A weak reference to the main state container, stashed so that
     /// it can be passed to plugins.
     self_ref: Option<WeakXiCore>,

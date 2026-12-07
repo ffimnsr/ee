@@ -224,14 +224,18 @@ impl App {
     fn active_agent_supports_orchestrator_mentions(&self) -> bool {
         let Some(active) = self.agents.active_thread_index() else { return false };
         let Some(thread) = self.agents.threads.get(active) else { return false };
-        let Some(server) = self.config.agents.servers.get(thread.agent_id.as_str()) else {
+        // Capability comes from the live ACP `initialize` agent info, not the
+        // configured binary name. A renamed or wrapped first-party provider
+        // keeps mention support; a third-party agent never gains it by name.
+        let Some(info) = self
+            .agents
+            .host
+            .as_ref()
+            .and_then(|host| host.manager.negotiated_agent_info(&thread.agent_id))
+        else {
             return false;
         };
-        let stem = Path::new(&server.command)
-            .file_stem()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or_default();
-        matches!(stem, "ee-agent-opencode" | "ee-agent-openrouter")
+        matches!(info.name.as_str(), "ee-agent-opencode" | "ee-agent-openrouter")
     }
 
     fn mention_picker_file_paths(&self) -> Vec<String> {

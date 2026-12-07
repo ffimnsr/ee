@@ -12,7 +12,7 @@ use ratatui::layout::Rect;
 use super::super::*;
 
 use super::constants::AGENTS_SCROLL_PAGE;
-use super::elicitation::ElicitationFieldValue;
+use super::elicitation::{ElicitationFieldValue, ElicitationReply};
 impl App {
     /// Confirms the selected permission option.
     fn confirm_permission(&mut self) {
@@ -43,13 +43,15 @@ impl App {
             let mode = self.config.agents.approval.alignment;
             if mode != crate::config::AgentAlignmentMode::Off {
                 let now = self.trust_clock.now();
-                if let Some(key) = prompt.agent_permission_key.clone() {
-                    self.agents.agent_permissions.record_agent_option(
-                        &prompt.session_id,
-                        key,
-                        option.kind,
-                        now,
-                    );
+                if !prompt.agent_permission_keys.is_empty() {
+                    for key in prompt.agent_permission_keys.clone() {
+                        self.agents.agent_permissions.record_agent_option(
+                            &prompt.session_id,
+                            key,
+                            option.kind,
+                            now,
+                        );
+                    }
                 } else if let Some((decision, once)) = grant_for_option_kind(option.kind) {
                     // No ee-validated identity: `heuristic` records a real
                     // class grant; `exact` records a counting-only candidate
@@ -108,6 +110,7 @@ impl App {
             return;
         };
         let session_id = prompt.session_id.clone();
+        let mut mcp_content = None;
         let response = match action {
             ElicitationAction::Accept(_) => {
                 if prompt.url.is_some() {
@@ -116,11 +119,14 @@ impl App {
                     )))
                 } else {
                     match prompt.content_map() {
-                        Ok(content) => Ok(ClientRequestResponse::CreateElicitation(
-                            CreateElicitationResponse::new(ElicitationAction::Accept(
-                                ElicitationAcceptAction::new().content(content),
-                            )),
-                        )),
+                        Ok(content) => {
+                            mcp_content = serde_json::to_value(&content).ok();
+                            Ok(ClientRequestResponse::CreateElicitation(
+                                CreateElicitationResponse::new(ElicitationAction::Accept(
+                                    ElicitationAcceptAction::new().content(content),
+                                )),
+                            ))
+                        }
                         Err(error) => {
                             let message = format!("elicitation blocked locally: {error}");
                             self.agents.error = Some(message.clone());
@@ -142,7 +148,27 @@ impl App {
                 ElicitationAction::Cancel,
             ))),
         };
-        let _ = prompt.reply.send(response);
+        let mcp_result = match action {
+            ElicitationAction::Accept(_) => {
+                let result = ee_mcp::McpElicitResult::new(ee_mcp::McpElicitationAction::Accept);
+                Ok(match mcp_content {
+                    Some(content) => result.with_content(content),
+                    None => result,
+                })
+            }
+            ElicitationAction::Decline => {
+                Ok(ee_mcp::McpElicitResult::new(ee_mcp::McpElicitationAction::Decline))
+            }
+            _ => Ok(ee_mcp::McpElicitResult::new(ee_mcp::McpElicitationAction::Cancel)),
+        };
+        match prompt.reply {
+            ElicitationReply::Acp(sender) => {
+                let _ = sender.send(response);
+            }
+            ElicitationReply::Mcp(sender) => {
+                let _ = sender.send(mcp_result);
+            }
+        };
         if let Some(thread_index) =
             session_id.as_deref().and_then(|id| self.agents.thread_index(id))
             && let Some(thread) = self.agents.threads.get_mut(thread_index)

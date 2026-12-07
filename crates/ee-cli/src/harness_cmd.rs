@@ -55,6 +55,37 @@ fn select_writable_mode(
         .find(|mode| !read_only_modes.contains(mode))
 }
 
+/// Selects a writable v2 mode config option. Matches the same contract as
+/// [`select_writable_mode`] but reads `SessionConfigOptionCategory::Mode`
+/// selects, which is how ACP v2 advertises modes.
+fn select_writable_config_mode(
+    options: &[ee_agent_protocol::SessionConfigOption],
+    read_only_modes: &BTreeSet<String>,
+) -> Option<(String, String)> {
+    let option = options.iter().find(|option| {
+        matches!(option.category, Some(ee_agent_protocol::SessionConfigOptionCategory::Mode))
+    })?;
+    let ee_agent_protocol::SessionConfigKind::Select(select) = &option.kind else {
+        return None;
+    };
+    let values: Vec<String> = match &select.options {
+        ee_agent_protocol::SessionConfigSelectOptions::Ungrouped(list) => {
+            list.iter().map(|entry| entry.value.0.to_string()).collect()
+        }
+        ee_agent_protocol::SessionConfigSelectOptions::Grouped(groups) => groups
+            .iter()
+            .flat_map(|group| group.options.iter())
+            .map(|entry| entry.value.0.to_string())
+            .collect(),
+        _ => return None,
+    };
+    let selected = values
+        .iter()
+        .find(|value| value.as_str() == "write")
+        .or_else(|| values.iter().find(|value| !read_only_modes.contains(*value)))?;
+    Some((option.id.0.to_string(), selected.clone()))
+}
+
 /// Runs one `ee do agent harness` subcommand.
 pub(crate) fn run(command: HarnessCommands) -> io::Result<()> {
     match command {
@@ -244,17 +275,16 @@ fn start_host(
     requested_agent: Option<&str>,
 ) -> io::Result<(RemoteHost, Arc<ee_agent_remote::HeadlessHandler>, String)> {
     // Isolation boundary: every rollout/improver session runs under the run
-    // root, and the candidate `.agents` tree is mounted in its own copied
-    // workspace there. The run root comes first so the saved-permission store
-    // and workspace trust lookups bind there, never to the user's real
-    // workspace; the user's workspace is only another allowed root until the
-    // filter below drops it.
+    // root, while `.ee.toml` and the workspace trust decision come from the
+    // real workspace config root. The run root contains only a copied
+    // candidate `.agents` tree, so config/trust never bind to it.
     let (mut config, options) = crate::serve_cmd::build_host_inputs(
-        vec![run_root.to_path_buf(), workspace.to_path_buf()],
+        vec![run_root.to_path_buf()],
         Some(RemotePermissionMode::Ask.as_str().to_string()),
         Some(run_root.join("agent-audit.log")),
         Some(run_root.join("agent-sessions")),
         None,
+        Some(workspace),
     )
     .map_err(|error| io::Error::new(error.kind(), format!("agent host: {error}")))?;
     let isolated_root = std::fs::canonicalize(run_root).unwrap_or_else(|_| run_root.to_path_buf());
@@ -609,7 +639,29 @@ impl HostChannel {
 
     async fn apply_session_mode(&self, session: &SessionNewResult) -> Result<(), HarnessError> {
         let Some(modes) = session.modes.as_ref() else {
-            // Agents that advertise no mode list keep their default mode.
+            // ACP v2 advertises modes as a `configOptions` Mode select instead
+            // of the v1 mode state; select a writable value through it.
+            if let Some((config_id, value)) =
+                select_writable_config_mode(&session.config_options, &self.read_only_modes)
+            {
+                self.host
+                    .dispatch(
+                        Method::SessionSetConfigOption,
+                        Some(serde_json::json!({
+                            "sessionId": session.session_id,
+                            "configId": config_id,
+                            "value": value,
+                        })),
+                    )
+                    .await
+                    .map_err(|error| {
+                        HarnessError::Channel(format!(
+                            "cannot apply harness session mode config option {config_id:?}={value:?}: {error}"
+                        ))
+                    })?;
+                return Ok(());
+            }
+            // Agents that advertise neither surface keep their default mode.
             return Ok(());
         };
         let Some(mode) = select_writable_mode(modes, &self.read_only_modes) else {

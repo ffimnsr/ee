@@ -13,6 +13,51 @@ use crate::wire::{
 
 use super::{DeltaSink, StreamAttempt};
 
+/// Shared allowance state for buffered and streaming attempts.
+#[derive(Default)]
+struct RetryState {
+    retries: u32,
+    timeouts: u32,
+    unreachable_since: Option<Instant>,
+}
+
+impl RetryState {
+    /// Returns the delay before the next attempt, or `None` when the failure
+    /// is permanent or the policy budget is exhausted.
+    fn next_delay(
+        &mut self,
+        policy: &RetryPolicy,
+        error: &ProviderError,
+    ) -> Option<std::time::Duration> {
+        if !is_retryable(error) {
+            return None;
+        }
+        let unreachable = is_unreachable(error);
+        if unreachable {
+            // Unreachable failures do not spend the general allowance; an
+            // outage usually outlasts it and every attempt fails before
+            // reaching the provider.
+            let since = *self.unreachable_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= policy.unreachable_window {
+                return None;
+            }
+            Some(unreachable_delay(policy, self.retries))
+        } else {
+            if self.retries >= policy.max_attempts {
+                return None;
+            }
+            if is_timeout(error) {
+                self.timeouts += 1;
+                if self.timeouts > policy.max_timeout_retries {
+                    return None;
+                }
+            }
+            self.retries += 1;
+            Some(retry_delay(policy, self.retries.saturating_sub(1), retry_after_of(error)))
+        }
+    }
+}
+
 /// Runs a buffered attempt under a retry policy.
 ///
 /// Only rate-limited and transient failures are retried, and only while the
@@ -29,41 +74,16 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, ProviderError>>,
 {
-    let mut retries = 0u32;
-    let mut timeouts = 0u32;
-    let mut unreachable_since: Option<Instant> = None;
+    let mut state = RetryState::default();
     loop {
         match attempt().await {
-            Err(error) if is_retryable(&error) => {
-                let unreachable = is_unreachable(&error);
-                if unreachable {
-                    // Unreachable failures do not spend the general allowance;
-                    // an outage usually outlasts it and every attempt fails
-                    // before reaching the provider.
-                    let since = *unreachable_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= policy.unreachable_window {
-                        return Err(error);
-                    }
-                } else {
-                    if retries >= policy.max_attempts {
-                        return Err(error);
-                    }
-                    if is_timeout(&error) {
-                        timeouts += 1;
-                        if timeouts > policy.max_timeout_retries {
-                            return Err(error);
-                        }
-                    }
-                    retries += 1;
-                }
-                let delay = if unreachable {
-                    unreachable_delay(policy, retries)
-                } else {
-                    retry_delay(policy, retries.saturating_sub(1), retry_after_of(&error))
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                let Some(delay) = state.next_delay(policy, &error) else {
+                    return Err(error);
                 };
                 tokio::time::sleep(delay).await;
             }
-            other => return other,
         }
     }
 }
@@ -82,9 +102,7 @@ pub async fn with_stream_retry<T>(
     sink: DeltaSink<'_>,
     attempt: &mut dyn StreamAttempt<T>,
 ) -> Result<T, ProviderError> {
-    let mut retries = 0u32;
-    let mut timeouts = 0u32;
-    let mut unreachable_since: Option<Instant> = None;
+    let mut state = RetryState::default();
     loop {
         let mut started = false;
         let result = {
@@ -101,31 +119,8 @@ pub async fn with_stream_retry<T>(
             Err(error) if started => return Err(error),
             Err(error) => error,
         };
-        let unreachable = is_unreachable(&error);
-        if !is_retryable(&error) {
+        let Some(delay) = state.next_delay(policy, &error) else {
             return Err(error);
-        }
-        if unreachable {
-            let since = *unreachable_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= policy.unreachable_window {
-                return Err(error);
-            }
-        } else {
-            if retries >= policy.max_attempts {
-                return Err(error);
-            }
-            if is_timeout(&error) {
-                timeouts += 1;
-                if timeouts > policy.max_timeout_retries {
-                    return Err(error);
-                }
-            }
-            retries += 1;
-        }
-        let delay = if unreachable {
-            unreachable_delay(policy, retries)
-        } else {
-            retry_delay(policy, retries.saturating_sub(1), retry_after_of(&error))
         };
         tokio::time::sleep(delay).await;
     }

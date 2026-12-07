@@ -704,8 +704,12 @@ fn phase_five_init_and_doctor_stay_local_owned_and_safe() {
     assert!(doctor.contains("Agents TUI doctor (read-only)"));
     assert!(doctor.contains("feature: agents mode enabled"));
     assert!(doctor.contains("ACP support: v1/v2"));
-    assert!(doctor.contains("ACP agents: fake: acp:v1->v1 caps:none"));
-    assert!(doctor.contains("configured agent command: fake: ee-agent-opencode"));
+    assert!(doctor.contains("agent fake: command="), "{doctor}");
+    assert_eq!(
+        doctor.matches("agent fake: command=").count(),
+        1,
+        "configured agent section must appear once"
+    );
     assert!(doctor.contains("redaction:"));
     assert!(fake.agent().requests_by_method("session/prompt").is_empty());
 

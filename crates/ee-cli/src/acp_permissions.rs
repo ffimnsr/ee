@@ -13,8 +13,8 @@ use ee_agent_host::{
 use serde::Serialize;
 
 use crate::policy::{
-    ACP_PERMISSION_IDENTITY_VERSION, AcpPermissionRule, RuleMutation, TrustEffect, TrustRule,
-    TrustRuleScope, TrustStore,
+    ACP_PERMISSION_IDENTITY_VERSION, AcpPermissionRule, TrustEffect, TrustRule, TrustRuleScope,
+    TrustStore,
 };
 use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
 
@@ -104,32 +104,9 @@ impl WorkspaceAcpPermissionStore {
             PermissionEffect::Deny => TrustEffect::Deny,
             PermissionEffect::Ask => return Ok(()),
         };
-        let managed = self.trust.load_for_management_at(now).map_err(|error| error.to_string())?;
-        let existing = managed.document.rules.iter().find(|existing| {
-            let TrustRule::AcpPermission(existing) = existing.untemplated() else {
-                return false;
-            };
-            existing.effect == saved_effect
-                && existing.action == rule.action
-                && existing.resource == rule.resource
-                && existing.scope.agent == rule.agent
-                && existing.identity_version == ACP_PERMISSION_IDENTITY_VERSION
-        });
-        if let Some(existing) = existing {
-            if managed.state(existing.id()).is_none_or(|state| !state.enabled) {
-                self.trust
-                    .mutate_rule_at(existing.id(), RuleMutation::Enable, now)
-                    .map_err(|error| error.to_string())?;
-            }
-            return Ok(());
-        }
         let saved = TrustRule::AcpPermission(AcpPermissionRule {
             id: generate_rule_id(),
-            effect: match rule.effect {
-                PermissionEffect::Allow => TrustEffect::Allow,
-                PermissionEffect::Deny => TrustEffect::Deny,
-                PermissionEffect::Ask => return Ok(()),
-            },
+            effect: saved_effect,
             scope: TrustRuleScope {
                 workspace: *self.trust.workspace(),
                 agent: rule.agent.clone(),
@@ -142,7 +119,46 @@ impl WorkspaceAcpPermissionStore {
             legacy: false,
             pattern: false,
         });
-        self.trust.add_rule(saved).map_err(|error| error.to_string())?;
+        self.trust
+            .update_managed_at(now, |managed| {
+                let existing = managed.document.rules.iter().find(|existing| {
+                    let TrustRule::AcpPermission(existing) = existing.untemplated() else {
+                        return false;
+                    };
+                    existing.effect == saved_effect
+                        && existing.action == rule.action
+                        && existing.resource == rule.resource
+                        && existing.scope.agent == rule.agent
+                        && existing.identity_version == ACP_PERMISSION_IDENTITY_VERSION
+                });
+                if let Some(existing) = existing {
+                    let id = existing.id().to_string();
+                    if managed.state(&id).is_none_or(|state| !state.enabled) {
+                        if let Some(state) =
+                            managed.rule_states.iter_mut().find(|state| state.rule_id == id)
+                        {
+                            state.enabled = true;
+                        } else {
+                            managed.rule_states.push(crate::policy::RuleState {
+                                rule_id: id,
+                                enabled: true,
+                                created_at: "unknown".into(),
+                                source: "legacy".into(),
+                            });
+                        }
+                    }
+                    return Ok(());
+                }
+                managed.document.rules.push(saved.clone());
+                managed.rule_states.push(crate::policy::RuleState {
+                    rule_id: saved.id().to_string(),
+                    enabled: true,
+                    created_at: "acp".into(),
+                    source: "acp".into(),
+                });
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
         Ok(())
     }
 }
@@ -243,6 +259,7 @@ fn validate_target(field: &str, value: &str, max_chars: usize) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::RuleMutation;
     use ee_agent_host::{PermissionRuleset, PermissionSideEffect, PermissionTarget};
     use std::fs;
 

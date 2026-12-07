@@ -112,6 +112,7 @@ struct TestHost {
 
 fn test_config() -> Config {
     Config {
+        dotenv: Default::default(),
         model: String::from("test/model"),
         model_family: None,
         rubber_duck_model: None,

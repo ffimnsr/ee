@@ -1004,3 +1004,37 @@ fn tool_call_details_stay_collapsed_until_toggled_during_active_turn() {
         app.backend.status_message.as_deref().is_some_and(|status| status.contains("exported"))
     );
 }
+
+#[test]
+fn mcp_elicitation_uses_the_inline_form_and_replies() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    let request: ee_mcp::McpElicitRequestParams = serde_json::from_value(json!({
+        "mode": "form",
+        "message": "pick a name",
+        "requestedSchema": {
+            "type": "object",
+            "properties": { "name": { "type": "string", "title": "Name" } },
+            "required": ["name"]
+        }
+    }))
+    .expect("MCP elicitation request");
+    let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
+    app.present_mcp_elicitation(ee_mcp::ElicitationHandle {
+        server_id: String::from("tools"),
+        request,
+        reply,
+    });
+    let prompt = app.agents.elicitation().expect("inline MCP form");
+    assert_eq!(prompt.agent_label, "MCP tools");
+    assert_eq!(prompt.fields.len(), 1);
+
+    // Empty required field cannot be accepted; Esc declines instead.
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    let result = reply_rx.try_recv().expect("explicit reply").expect("mcp result");
+    assert!(matches!(
+        result.action,
+        ee_mcp::McpElicitationAction::Decline | ee_mcp::McpElicitationAction::Cancel
+    ));
+    assert!(app.agents.elicitation().is_none());
+}

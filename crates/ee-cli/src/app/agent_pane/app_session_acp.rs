@@ -297,6 +297,13 @@ impl App {
             return;
         };
         let agent_id = thread.agent_id.clone();
+        self.agents_login_for_agent(&agent_id, args);
+    }
+
+    /// Authenticates one configured agent without requiring a live thread.
+    /// Used by `/login` and by the automatic prompt after `-32000`.
+    pub(super) fn agents_login_for_agent(&mut self, agent_id: &str, args: &str) {
+        let agent_id = agent_id.to_string();
         let methods = self
             .agents
             .host

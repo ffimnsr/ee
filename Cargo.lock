@@ -1546,6 +1546,7 @@ dependencies = [
  "ee-mcp",
  "ee-plugin-api",
  "ee-plugin-runtime",
+ "ee-sandbox",
  "futures",
  "globset",
  "ignore",
@@ -1766,6 +1767,7 @@ dependencies = [
 name = "ee-sandbox"
 version = "0.11.20"
 dependencies = [
+ "serde",
  "tempfile",
 ]
 

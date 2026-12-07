@@ -632,12 +632,10 @@ impl App {
     }
 
     pub(super) fn proxy_git_repository(&self) -> Result<crate::git::GitRepository, AgentError> {
-        let root = self
-            .active_root_path()
-            .or_else(|| std::fs::canonicalize(&self.working_dir).ok())
-            .ok_or_else(|| {
-                AgentError::HandlerError(String::from("active workspace root is unavailable"))
-            })?;
+        let root =
+            self.active_root_path().or_else(|| Some(self.current_workspace_root())).ok_or_else(
+                || AgentError::HandlerError(String::from("active workspace root is unavailable")),
+            )?;
         crate::git::GitRepository::discover(&root)
             .map_err(|error| {
                 AgentError::HandlerError(format!("Git repository discovery failed: {error}"))

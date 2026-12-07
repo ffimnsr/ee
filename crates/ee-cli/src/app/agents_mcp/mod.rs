@@ -210,6 +210,9 @@ pub(crate) struct McpPaneState {
     pub(crate) error: Option<String>,
     /// Lazy MCP client host (None until the pane opens with servers).
     pub(crate) host: Option<McpHostBridge>,
+    /// Long-lived client shared with the agent host so ACP-mediated external
+    /// servers reuse this manager instead of spawning a duplicate child.
+    pub(crate) shared_manager: Option<Arc<McpClientManager>>,
     /// Pending per-server tool refreshes (server id → reply).
     pub(crate) pending_tools: BTreeMap<String, std_mpsc::Receiver<Result<Vec<String>, String>>>,
     /// Pending tools browse list (tools kind only).
@@ -279,11 +282,15 @@ pub(crate) use crate::mcp_resolver::{raw_server_settings, resolve_mcp_values};
 ///
 /// External trust metadata is merged into the same `_meta.ee` object as the
 /// stdio `cwd` extension; the manifest never contains env/header values, URL
-/// credentials, or secrets.
+/// credentials, or secrets. When `sandbox` is configured, the exact spec the
+/// host would enforce is forwarded so an agent that spawns the server itself
+/// applies the same containment; an uncontainable server is dropped rather
+/// than forwarded unsandboxed.
 pub(crate) fn forward_entry(
     server: &ResolvedMcpServer,
     trust: Option<&crate::policy::McpServerTrust>,
-) -> McpServer {
+    sandbox: Option<&ee_agent_host::McpProcessSandbox>,
+) -> Option<McpServer> {
     let forwarded =
         trust.map(|trust| trust_forward::external_trust(server, trust)).unwrap_or_default();
     match &server.settings {
@@ -303,6 +310,30 @@ pub(crate) fn forward_entry(
                     serde_json::Value::String(cwd.display().to_string()),
                 );
             }
+            if let Some(policy) = sandbox {
+                let spec = match policy.spec_for(cwd.as_deref()) {
+                    Ok(spec) => spec,
+                    Err(error) => {
+                        eprintln!(
+                            "ee: warning: mcp server {:?} cannot be contained: {error}; server disabled",
+                            server.id
+                        );
+                        return None;
+                    }
+                };
+                let encoded = serde_json::to_value(spec).map_err(|error| {
+                    format!("mcp server {:?} sandbox cannot be serialized: {error}", server.id)
+                });
+                match encoded {
+                    Ok(value) => {
+                        ee_meta.insert(String::from("sandbox"), value);
+                    }
+                    Err(error) => {
+                        eprintln!("ee: warning: {error}; server disabled");
+                        return None;
+                    }
+                }
+            }
             if let Some(manifest) = forwarded.manifest {
                 ee_meta.insert(String::from("mcp_trust"), manifest);
             }
@@ -317,7 +348,7 @@ pub(crate) fn forward_entry(
                 meta.insert(String::from("ee"), serde_json::Value::Object(ee_meta));
                 stdio = stdio.meta(meta);
             }
-            McpServer::Stdio(stdio)
+            Some(McpServer::Stdio(stdio))
         }
         crate::config::McpServerSettings::StreamableHttp { url, .. } => {
             let header_values = server
@@ -339,7 +370,7 @@ pub(crate) fn forward_entry(
                 );
                 http = http.meta(meta);
             }
-            McpServer::Http(http)
+            Some(McpServer::Http(http))
         }
     }
 }

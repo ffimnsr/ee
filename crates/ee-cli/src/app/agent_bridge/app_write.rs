@@ -743,7 +743,8 @@ impl App {
         if relative_path.as_os_str().is_empty() || relative_path.is_absolute() {
             return Err(String::from("context path must be workspace-relative"));
         }
-        let root = std::fs::canonicalize(&self.working_dir)
+        let root = self.current_workspace_root();
+        let root = std::fs::canonicalize(&root)
             .map_err(|error| format!("cannot access workspace: {error}"))?;
         let canonical = std::fs::canonicalize(root.join(relative_path)).map_err(|error| {
             format!("cannot access context file {}: {error}", relative_path.display())

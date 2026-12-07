@@ -33,7 +33,12 @@ pub(crate) fn cmd_validate(config_path: Option<&PathBuf>) {
 
     #[cfg(feature = "agents")]
     {
-        let cwd = std::env::current_dir().unwrap_or_default();
+        let cwd = std::env::current_dir()
+            .ok()
+            .map(|path| {
+                crate::workspace_root::resolve_existing_workspace_root(&path).unwrap_or(path)
+            })
+            .unwrap_or_default();
         let (lines, invalid) =
             crate::doctor::middleware_report_lines(&cwd, config::xi_core_config_dir().as_deref());
         for line in lines {

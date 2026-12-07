@@ -105,17 +105,34 @@ impl AgentSandboxResolution {
             }
         }
     }
+
+    /// Template for host-spawned MCP servers. `None` only when the resolved
+    /// policy explicitly runs uncontained.
+    pub(crate) fn mcp_process_sandbox(&self) -> Option<ee_agent_host::McpProcessSandbox> {
+        match self {
+            Self::Enabled(template) => Some(ee_agent_host::McpProcessSandbox::new(
+                template.workspace.clone(),
+                template.policy.clone(),
+            )),
+            Self::Disabled | Self::Failed(_) => None,
+        }
+    }
 }
 
 /// Shared agent-process policy plus the host state/cache directories that
 /// agent sessions, harness runs, and helper processes need to write.
+///
+/// The state root (`$XDG_STATE_HOME/ee`) is deliberately never granted: it
+/// contains the host-local trust documents (`trust/`) and the remote audit
+/// log, which a sandboxed agent must not be able to mutate. Only explicit
+/// subdirectories that never contain trust or audit state are granted.
 pub(crate) fn agent_process_sandbox_policy(
     settings: &AgentProcessSandboxSettings,
 ) -> SandboxPolicy {
     let mut policy = settings.policy();
     for path in [
         dirs::data_local_dir().map(|dir| dir.join("ee").join("agent-sessions")),
-        dirs::state_dir().map(|dir| dir.join("ee")),
+        dirs::state_dir().map(|dir| dir.join("ee").join("config-warnings")),
         dirs::cache_dir().map(|dir| dir.join("ee")),
     ]
     .into_iter()
@@ -332,6 +349,53 @@ fn bool_env(value: bool) -> String {
     if value { String::from("1") } else { String::from("0") }
 }
 
+/// Forwards the host-global `[agents.rubber_duck]` mode and limits to the
+/// built-in providers that own a native critic. The EE-level external-agent
+/// backend remains host-owned; providers only receive limits they understand.
+pub(crate) fn apply_rubber_duck_settings(
+    resolved: &mut ResolvedAgentLaunches,
+    servers: &BTreeMap<String, AgentServerSettings>,
+    settings: &crate::config::RubberDuckSettings,
+) {
+    let mode = match settings.mode {
+        crate::config::RubberDuckModeSetting::Off => "off",
+        crate::config::RubberDuckModeSetting::Manual => "manual",
+        crate::config::RubberDuckModeSetting::Automatic => "automatic",
+    };
+    for (id, process) in &mut resolved.agents {
+        let Some(server) = servers.get(id) else { continue };
+        let stem = std::path::Path::new(&server.command)
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or_default();
+        match stem {
+            "ee-agent-opencode" => {
+                process.env.insert(String::from("OPENCODE_RUBBER_DUCK_MODE"), mode.to_string());
+            }
+            "ee-agent-openrouter" => {
+                process.env.insert(String::from("OPENROUTER_RUBBER_DUCK_MODE"), mode.to_string());
+                process.env.insert(
+                    String::from("OPENROUTER_RUBBER_DUCK_MAX_CALLS"),
+                    settings.max_calls.to_string(),
+                );
+                process.env.insert(
+                    String::from("OPENROUTER_RUBBER_DUCK_CONTEXT_BYTES"),
+                    settings.max_context_bytes.to_string(),
+                );
+                process.env.insert(
+                    String::from("OPENROUTER_RUBBER_DUCK_OUTPUT_BYTES"),
+                    settings.max_output_bytes.to_string(),
+                );
+                process.env.insert(
+                    String::from("OPENROUTER_RUBBER_DUCK_TIMEOUT_MS"),
+                    settings.timeout_ms.to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::config::ConfigLayerKind;
@@ -502,6 +566,35 @@ mod tests {
     }
 
     #[test]
+    fn agent_process_policy_never_grants_the_trust_store_or_audit_log() {
+        let settings = crate::config::AgentProcessSandboxSettings::default();
+        let policy = agent_process_sandbox_policy(&settings);
+        let Some(state) = dirs::state_dir() else {
+            return;
+        };
+        let state_ee = state.join("ee");
+        assert!(
+            !policy.write_paths.iter().any(|path| path == &state_ee),
+            "the state root must never be granted: {:?}",
+            policy.write_paths
+        );
+        let trust_dir = state_ee.join("trust");
+        let audit = state_ee.join("remote-audit.jsonl");
+        for path in &policy.write_paths {
+            assert!(
+                !trust_dir.starts_with(path),
+                "grant {} covers the trust store",
+                path.display()
+            );
+            assert!(
+                !audit.starts_with(path),
+                "grant {} covers the remote audit log",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
     fn failed_agent_sandbox_fails_every_launch_closed() {
         let servers = BTreeMap::from([(String::from("a"), server(BTreeMap::new()))]);
         let sandbox = AgentSandboxResolution::Failed(String::from("sandbox unavailable"));
@@ -590,5 +683,46 @@ mod tests {
             &AgentSandboxResolution::Disabled,
         );
         assert!(allowed.agents.contains_key("a"));
+    }
+
+    #[test]
+    fn rubber_duck_settings_reach_builtin_provider_envs_only() {
+        let mut opencode = server(BTreeMap::new());
+        opencode.command = String::from("/usr/bin/ee-agent-opencode");
+        let mut openrouter = server(BTreeMap::new());
+        openrouter.command = String::from("/usr/bin/ee-agent-openrouter");
+        let mut third_party = server(BTreeMap::new());
+        third_party.command = String::from("/usr/bin/claude");
+        let servers = BTreeMap::from([
+            (String::from("oc"), opencode),
+            (String::from("or"), openrouter),
+            (String::from("third"), third_party),
+        ]);
+        let mut resolved = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            true,
+            None,
+            WorkspaceRefPolicy::Deny,
+            &AgentSandboxResolution::Disabled,
+        );
+        let settings = crate::config::RubberDuckSettings {
+            mode: crate::config::RubberDuckModeSetting::Automatic,
+            external_agent_id: Some(String::from("critic-agent")),
+            max_calls: 7,
+            max_context_bytes: 1024,
+            max_output_bytes: 512,
+            timeout_ms: 5_000,
+        };
+        apply_rubber_duck_settings(&mut resolved, &servers, &settings);
+
+        let oc = &resolved.agents["oc"].env;
+        assert_eq!(oc.get("OPENCODE_RUBBER_DUCK_MODE").map(String::as_str), Some("automatic"));
+        let or = &resolved.agents["or"].env;
+        assert_eq!(or.get("OPENROUTER_RUBBER_DUCK_MODE").map(String::as_str), Some("automatic"));
+        assert_eq!(or.get("OPENROUTER_RUBBER_DUCK_MAX_CALLS").map(String::as_str), Some("7"));
+        assert_eq!(or.get("OPENROUTER_RUBBER_DUCK_TIMEOUT_MS").map(String::as_str), Some("5000"));
+        assert!(!resolved.agents["third"].env.contains_key("OPENCODE_RUBBER_DUCK_MODE"));
+        assert!(!resolved.agents["third"].env.contains_key("OPENROUTER_RUBBER_DUCK_MODE"));
     }
 }

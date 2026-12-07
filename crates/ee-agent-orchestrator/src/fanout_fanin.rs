@@ -89,13 +89,17 @@ impl FanOutFanInCoordinator {
     /// Builds delegation requests for the ready children of `parent` in
     /// stable task-id order.  Each request's prompt is the child task
     /// description (falling back to its title); context snapshots and write
-    /// scopes are left empty for the caller to fill.
+    /// scopes are left empty for the caller to fill. The parent session id and
+    /// policy snapshot are carried into every request so a child bridge
+    /// request and its policy intersection never lose the parent's identity.
     #[must_use]
     pub fn plan_requests(
         &self,
         parent: &TaskId,
         role: SubagentRole,
         scope: Option<WorkspaceScope>,
+        parent_session_id: &str,
+        parent_policy: Option<&crate::policy::ToolPolicy>,
     ) -> Vec<SubagentRequest> {
         self.ready_children(parent)
             .into_iter()
@@ -114,8 +118,8 @@ impl FanOutFanInCoordinator {
                     scope: scope.clone(),
                     write_scope: Vec::new(),
                     model_id: None,
-                    parent_session_id: String::new(),
-                    parent_policy: None,
+                    parent_session_id: parent_session_id.to_string(),
+                    parent_policy: parent_policy.cloned(),
                 }
             })
             .collect()
@@ -370,7 +374,7 @@ mod tests {
         assert_eq!(ready[1].id, children[1].id);
 
         let role = crate::subagent_roles::BuiltinSubagentRole::Summarizer.role();
-        let requests = coordinator.plan_requests(&root, role.clone(), None);
+        let requests = coordinator.plan_requests(&root, role.clone(), None, "", None);
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].child_task_id, children[0].id);
         assert_eq!(requests[1].child_task_id, children[1].id);
@@ -388,6 +392,8 @@ mod tests {
         let requests = coordinator.plan_requests(
             &root,
             crate::subagent_roles::BuiltinSubagentRole::Summarizer.role(),
+            None,
+            "",
             None,
         );
 
@@ -455,6 +461,8 @@ mod tests {
             &root,
             crate::subagent_roles::BuiltinSubagentRole::Summarizer.role(),
             None,
+            "",
+            None,
         );
 
         let spawn = {
@@ -492,6 +500,8 @@ mod tests {
             &root,
             crate::subagent_roles::BuiltinSubagentRole::Summarizer.role(),
             None,
+            "",
+            None,
         );
         let spawn = move |request: SubagentRequest| async move {
             Ok(completed(
@@ -514,6 +524,8 @@ mod tests {
         let requests = coordinator.plan_requests(
             &root,
             crate::subagent_roles::BuiltinSubagentRole::Summarizer.role(),
+            None,
+            "",
             None,
         );
         let spawn = {
@@ -548,6 +560,8 @@ mod tests {
         let requests = coordinator.plan_requests(
             &root,
             crate::subagent_roles::BuiltinSubagentRole::Summarizer.role(),
+            None,
+            "",
             None,
         );
         let first = children[0].id.clone();
@@ -610,6 +624,8 @@ mod tests {
                 &root,
                 crate::subagent_roles::BuiltinSubagentRole::Implementer.role(),
                 None,
+                "",
+                None,
             )
             .into_iter()
             .map(|mut request| {
@@ -664,6 +680,8 @@ mod tests {
                 &root,
                 crate::subagent_roles::BuiltinSubagentRole::Implementer.role(),
                 None,
+                "",
+                None,
             )
             .into_iter()
             .map(|mut request| {
@@ -710,6 +728,8 @@ mod tests {
                 &root,
                 crate::subagent_roles::BuiltinSubagentRole::Implementer.role(),
                 None,
+                "",
+                None,
             )
             .into_iter()
             .enumerate()
@@ -753,6 +773,8 @@ mod tests {
         let requests = coordinator.plan_requests(
             &root,
             crate::subagent_roles::BuiltinSubagentRole::Summarizer.role(),
+            None,
+            "",
             None,
         );
         let spawn = move |_request: SubagentRequest| async move {

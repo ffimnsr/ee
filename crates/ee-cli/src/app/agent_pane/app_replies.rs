@@ -170,6 +170,11 @@ impl App {
         };
         self.agents.error = Some(attributed.clone());
         self.backend.status_message = Some(attributed);
+        // `-32000 authRequired`: open the advertised login flow immediately
+        // instead of leaving the user at a generic session-start failure.
+        if message.contains("requires authentication") {
+            self.agents_login_for_agent(&key.agent_id, "");
+        }
     }
 
     /// Keeps a session whose reconnect failed reachable from the archive list

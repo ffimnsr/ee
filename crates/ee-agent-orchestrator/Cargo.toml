@@ -23,6 +23,7 @@ ee-agent-acp-server.workspace = true
 # the in-process fake MCP server used by MCP bridge tests.
 ee-mcp.workspace = true
 ee-agent-protocol.workspace = true
+ee-sandbox = { path = "../ee-sandbox" }
 ee-plugin-api.workspace = true
 ee-plugin-runtime.workspace = true
 base64.workspace = true

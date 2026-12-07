@@ -79,7 +79,9 @@ pub use permission_rules::{
     PermissionSideEffect, PermissionTarget, SAVED_PERMISSIONS_FILE, SavedPermissionStore,
     load_saved_permissions, saved_permissions_path, wildcard_match,
 };
-pub use process::{AgentProcessConfig, STDERR_MAX_LINE_BYTES, STDERR_MAX_LINES, StderrCapture};
+pub use process::{
+    AgentProcessConfig, McpProcessSandbox, STDERR_MAX_LINE_BYTES, STDERR_MAX_LINES, StderrCapture,
+};
 pub use reducer::{
     MessageKind, ReducedMessage, SessionState, ToolCallState, UsageInfo, apply_update,
 };

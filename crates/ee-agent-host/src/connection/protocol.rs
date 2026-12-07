@@ -328,25 +328,16 @@ pub(super) fn build_client_builder_v2(
 
 /// The v2 client-side capabilities advertised during `initialize`.
 ///
-/// ACP v2 removed the client filesystem and terminal surfaces, so only the
-/// elicitation modes the handler actually registers are advertised.  A
-/// non-empty `authMethods` list on the agent side is what advertises logout
+/// ACP v2 removed the client filesystem, terminal, and elicitation request
+/// surfaces, so nothing is advertised there (a conforming v2 agent never sends
+/// those requests; a non-conforming one gets method-not-found).
+///
+/// A non-empty `authMethods` list on the agent side is what advertises logout
 /// support in v2; the client has no auth capability field to send.
 pub(super) fn client_capabilities_v2(
-    handler_capabilities: &HandlerCapabilities,
+    _handler_capabilities: &HandlerCapabilities,
 ) -> v2::ClientCapabilities {
-    let mut capabilities = v2::ClientCapabilities::new();
-    if handler_capabilities.elicitation_form || handler_capabilities.elicitation_url {
-        let mut elicitation = v2::ElicitationCapabilities::new();
-        if handler_capabilities.elicitation_form {
-            elicitation = elicitation.form(v2::ElicitationFormCapabilities::new());
-        }
-        if handler_capabilities.elicitation_url {
-            elicitation = elicitation.url(v2::ElicitationUrlCapabilities::new());
-        }
-        capabilities = capabilities.elicitation(elicitation);
-    }
-    capabilities
+    v2::ClientCapabilities::new()
 }
 
 /// The client-side capabilities advertised during `initialize`, derived from

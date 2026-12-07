@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn mcp_host_worker(
     runtime: tokio::runtime::Runtime,
-    manager: McpClientManager,
+    manager: Arc<McpClientManager>,
     proxy: Option<ProxyInfo>,
     bridge_tx: std_mpsc::Sender<BridgeUiMessage>,
     mut rx: tokio_mpsc::UnboundedReceiver<McpHostCommand>,
@@ -170,7 +170,7 @@ pub(crate) struct McpHostBridge {
 
 impl McpHostBridge {
     pub(super) fn new(
-        manager: McpClientManager,
+        manager: Arc<McpClientManager>,
         events: tokio_mpsc::UnboundedReceiver<McpEvent>,
         proxy: Option<ProxyInfo>,
         bridge_tx: std_mpsc::Sender<BridgeUiMessage>,

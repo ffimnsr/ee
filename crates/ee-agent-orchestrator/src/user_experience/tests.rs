@@ -119,7 +119,7 @@ fn incomplete_lesson_is_skipped_with_a_warning() {
 }
 
 #[test]
-fn workspace_entry_wins_over_user_entry_with_the_same_key() {
+fn user_entry_wins_over_workspace_entry_with_the_same_key() {
     let workspace = tempfile::tempdir().expect("workspace");
     let user = tempfile::tempdir().expect("user");
     write_entry(
@@ -139,8 +139,12 @@ fn workspace_entry_wins_over_user_entry_with_the_same_key() {
     let registry = ExperienceRegistry::discover(workspace.path(), &[], Some(user.path()));
     assert_eq!(registry.len(), 1);
     let entry = registry.iter().next().expect("entry");
-    assert_eq!(entry.scope, ExperienceScope::Workspace);
-    assert_eq!(entry.cue.as_deref(), Some("ws cue"));
+    assert_eq!(entry.scope, ExperienceScope::User);
+    assert_eq!(entry.cue.as_deref(), Some("user cue"));
+    assert!(
+        registry.warnings().iter().any(|warning| warning.contains("user entry wins")),
+        "shadowing attempt is reported"
+    );
 }
 
 #[test]

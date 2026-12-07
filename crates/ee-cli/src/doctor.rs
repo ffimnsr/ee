@@ -74,7 +74,12 @@ pub(crate) fn doctor_report(config_path: Option<&PathBuf>) -> String {
     writeln!(&mut report, "  middleware").unwrap();
     #[cfg(feature = "agents")]
     {
-        let cwd = std::env::current_dir().unwrap_or_default();
+        let cwd = std::env::current_dir()
+            .ok()
+            .map(|path| {
+                crate::workspace_root::resolve_existing_workspace_root(&path).unwrap_or(path)
+            })
+            .unwrap_or_default();
         let (lines, _) =
             middleware_report_lines(&cwd, crate::config::xi_core_config_dir().as_deref());
         for line in lines {
@@ -89,7 +94,12 @@ pub(crate) fn doctor_report(config_path: Option<&PathBuf>) -> String {
     #[cfg(feature = "agents")]
     {
         let settings = config::load_config(config_path.map(PathBuf::as_path));
-        let cwd = std::env::current_dir().unwrap_or_default();
+        let cwd = std::env::current_dir()
+            .ok()
+            .map(|path| {
+                crate::workspace_root::resolve_existing_workspace_root(&path).unwrap_or(path)
+            })
+            .unwrap_or_default();
         let diagnostics = agent_diagnostics_report(&settings, &cwd, &Default::default());
         for line in diagnostics.lines {
             writeln!(&mut report, "  {line}").unwrap();
@@ -130,10 +140,23 @@ pub(crate) fn middleware_report_lines(
     cwd: &std::path::Path,
     config_root: Option<&std::path::Path>,
 ) -> (Vec<String>, bool) {
+    middleware_report_lines_with_trust(
+        cwd,
+        config_root,
+        crate::workspace_trust::workspace_path_is_trusted(cwd),
+    )
+}
+
+fn middleware_report_lines_with_trust(
+    cwd: &std::path::Path,
+    config_root: Option<&std::path::Path>,
+    workspace_trusted: bool,
+) -> (Vec<String>, bool) {
     let diagnostics = ee_agent_orchestrator::middleware::diagnose(
         cwd,
         std::slice::from_ref(&cwd.to_path_buf()),
         config_root,
+        workspace_trusted,
     );
     let mut lines = Vec::new();
     let mut invalid = false;
@@ -141,7 +164,13 @@ pub(crate) fn middleware_report_lines(
         lines.push(String::from("none configured"));
     }
     for file in &diagnostics.files {
-        if let Some(error) = &file.error {
+        if file.gated {
+            lines.push(format!(
+                "{} [{}] [trust-gated] workspace is not trusted",
+                file.path.display(),
+                file.scope.label()
+            ));
+        } else if let Some(error) = &file.error {
             invalid = true;
             lines.push(format!(
                 "{} [{}] [invalid] {error}",
@@ -296,7 +325,7 @@ pub(crate) fn agent_diagnostics_report(
         report.lines.push(format!(
             "agent {id}: command={} protocol={protocol:?} roots=workspace:{}",
             ee_agent_host::redact::redact_secret_values(&server.command, &[]),
-            if settings.agents.workspace_servers.contains(id) { "no" } else { "yes" }
+            if settings.agents.workspace_servers.contains(id) { "yes" } else { "no" }
         ));
     }
     for (id, message) in extra_failures {
@@ -346,10 +375,11 @@ pub(crate) fn agent_diagnostics_report(
     for line in middleware {
         report.lines.push(format!("middleware: {line}"));
     }
-    if !legacy_agent_config_notes(dirs::config_dir().as_deref()).is_empty() {
-        report
-            .problems
-            .push(String::from("deprecated out-of-band agent configuration files exist"));
+    for note in legacy_agent_config_notes(dirs::config_dir().as_deref()) {
+        // Typed `[agents.servers.<id>]` values now own every field these files
+        // used to configure. Keep the file visible as a migration hint without
+        // failing doctor for an otherwise healthy setup.
+        report.lines.push(format!("legacy config: {note}"));
     }
     report
 }
@@ -433,7 +463,7 @@ mod tests {
         std::fs::write(config.join("middleware.toml"), "warn_no_artifact_after_calls = 5\n")
             .unwrap();
 
-        let (lines, invalid) = middleware_report_lines(&workspace, Some(&config));
+        let (lines, invalid) = middleware_report_lines_with_trust(&workspace, Some(&config), true);
         assert!(!invalid);
         assert!(lines.iter().any(|line| line.contains("[user]")), "{lines:?}");
         assert!(lines.iter().any(|line| line.contains("[workspace]")), "{lines:?}");
@@ -442,7 +472,7 @@ mod tests {
         assert!(effective.contains("verify_after_write"), "{effective}");
 
         std::fs::write(workspace.join(".agents/middleware.toml"), "unknown = true\n").unwrap();
-        let (lines, invalid) = middleware_report_lines(&workspace, Some(&config));
+        let (lines, invalid) = middleware_report_lines_with_trust(&workspace, Some(&config), true);
         assert!(invalid, "{lines:?}");
         assert!(lines.iter().any(|line| line.contains("[invalid]")), "{lines:?}");
     }

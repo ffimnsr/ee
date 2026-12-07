@@ -7,11 +7,15 @@ impl CoreState {
         config_dir: Option<PathBuf>,
         extras_dir: Option<PathBuf>,
         workspace_trusted: bool,
+        workspace_root: Option<PathBuf>,
     ) -> Self {
         #[cfg(feature = "notify")]
         let mut watcher = FileWatcher::new(peer.clone());
 
         let config_manager = ConfigManager::new(config_dir, extras_dir);
+        let workspace_root = workspace_root
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
 
         let plugins_dir = config_manager.get_plugins_dir();
         if let Some(p) = plugins_dir.as_ref() {
@@ -30,6 +34,7 @@ impl CoreState {
             width_cache: RefCell::new(WidthCache::new()),
             config_manager,
             workspace_trusted,
+            workspace_root,
             self_ref: None,
             pending_views: Vec::new(),
             pending_line_ending_verifications: Vec::new(),
@@ -46,11 +51,15 @@ impl CoreState {
     /// Applies a workspace trust change after the first-open decision: the
     /// workspace plugin root is re-discovered, so trusting a workspace does
     /// not require an editor restart and revoking trust unloads its plugins.
-    pub(crate) fn set_workspace_trust(&mut self, trusted: bool) {
-        if self.workspace_trusted == trusted {
+    pub(crate) fn set_workspace_trust(&mut self, trusted: bool, workspace_root: Option<PathBuf>) {
+        let root_changed = workspace_root.as_ref().is_some_and(|root| root != &self.workspace_root);
+        if self.workspace_trusted == trusted && !root_changed {
             return;
         }
         self.workspace_trusted = trusted;
+        if let Some(root) = workspace_root {
+            self.workspace_root = root;
+        }
         self.plugin_host = None;
         self.plugin_notifier = None;
         self.plugin_host_start();

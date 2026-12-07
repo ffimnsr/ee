@@ -55,6 +55,9 @@ pub(crate) struct PermissionPrompt {
     /// presented; `None` means the payload could not be normalized and the
     /// bridge always prompts for the follow-up execution.
     pub(crate) agent_permission_key: Option<crate::app::agent_bridge::AgentOperationKey>,
+    /// Every identity the agent's approval covers (primary plus a companion
+    /// `Patch` key for write payloads carrying an ordered edit list).
+    pub(crate) agent_permission_keys: Vec<crate::app::agent_bridge::AgentOperationKey>,
     /// Coarse operation class from the structured tool kind, used only by
     /// heuristic alignment.
     pub(crate) agent_permission_class: Option<crate::app::agent_bridge::AgentGrantClass>,

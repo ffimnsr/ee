@@ -63,6 +63,35 @@ impl ProjectKnowledge {
         knowledge
     }
 
+    /// Replaces the optional durable notes path while keeping the current
+    /// in-memory notes. Used by `/reload` when `persist_notes` changes.
+    ///
+    /// Enabling persistence loads existing notes from the new file and merges
+    /// any live rows that are not already present; disabling flushes the live
+    /// notes to the old file first so a config edit never loses them.
+    pub(crate) fn set_persist_path(&mut self, persist_path: Option<PathBuf>) {
+        if self.persist_path == persist_path {
+            return;
+        }
+        if persist_path.is_none() {
+            self.persist_notes();
+        }
+        if let Some(path) = &persist_path
+            && let Ok(contents) = std::fs::read_to_string(path)
+            && let Ok(persisted) =
+                serde_json::from_str::<BTreeMap<String, BTreeMap<String, String>>>(&contents)
+        {
+            for (scope, notes) in persisted {
+                let entry = self.notes.entry(scope).or_default();
+                for (key, value) in notes {
+                    entry.entry(key).or_insert(value);
+                }
+            }
+        }
+        self.persist_path = persist_path;
+        self.persist_notes();
+    }
+
     /// Best-effort durable snapshot of all scoped notes. Failures never fail
     /// the caller; they degrade to in-memory behavior with a warning.
     fn persist_notes(&self) {
@@ -441,6 +470,25 @@ mod tests {
             reloaded_again.read_note("scope-a", "decision").expect("decision").content,
             "reconsider bounded memory"
         );
+    }
+
+    #[test]
+    fn notes_persist_path_reloads_existing_and_flushes_on_disable() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("agent-notes.json");
+        {
+            let mut disk = ProjectKnowledge::new(Some(path.clone()));
+            disk.save_note("disk", "plan", "from disk").expect("save disk note");
+        }
+        let mut live = ProjectKnowledge::default();
+        live.save_note("live", "plan", "from memory").expect("save live note");
+        live.set_persist_path(Some(path.clone()));
+        assert_eq!(live.read_note("disk", "plan").expect("loaded").content, "from disk");
+        assert_eq!(live.read_note("live", "plan").expect("kept").content, "from memory");
+        live.set_persist_path(None);
+        let reloaded = ProjectKnowledge::new(Some(path));
+        assert_eq!(reloaded.read_note("disk", "plan").expect("disk").content, "from disk");
+        assert_eq!(reloaded.read_note("live", "plan").expect("live").content, "from memory");
     }
 
     #[test]

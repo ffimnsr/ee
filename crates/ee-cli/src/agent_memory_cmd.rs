@@ -8,7 +8,10 @@ use ee_agent_host::{
     AgentManager, AgentManagerConfig, DenyAllHandler, WorkspaceMemoryMutationApproval,
 };
 
-use crate::args::{AgentMemoryClearArgs, AgentMemoryCommands, AgentMemoryListArgs};
+use crate::args::{
+    AgentMemoryClearArgs, AgentMemoryCommands, AgentMemoryExportArgs, AgentMemoryForgetArgs,
+    AgentMemoryImportArgs, AgentMemoryListArgs, AgentMemoryShowArgs,
+};
 use crate::config::WorkspaceMemorySettings;
 
 pub(crate) fn run(command: AgentMemoryCommands) -> Result<(), String> {
@@ -22,7 +25,7 @@ pub(crate) fn run(command: AgentMemoryCommands) -> Result<(), String> {
 fn build_manager(settings: &WorkspaceMemorySettings) -> Result<AgentManager, String> {
     let roots = std::env::current_dir()
         .ok()
-        .and_then(|path| std::fs::canonicalize(path).ok())
+        .and_then(|path| crate::workspace_root::resolve_existing_workspace_root(&path).ok())
         .into_iter()
         .collect::<Vec<_>>();
     let host_config = settings.to_host_config(roots);
@@ -58,6 +61,11 @@ fn run_with_manager(
             Ok(())
         }
         AgentMemoryCommands::Clear(args) => clear(manager, args),
+        AgentMemoryCommands::Show(args) => show(manager, args),
+        AgentMemoryCommands::Forget(args) => forget(manager, args),
+        AgentMemoryCommands::Retract(args) => retract(manager, args),
+        AgentMemoryCommands::Export(args) => export(manager, args),
+        AgentMemoryCommands::Import(args) => import(manager, args),
     }
 }
 
@@ -66,7 +74,10 @@ fn status(
     settings: &WorkspaceMemorySettings,
     notes: crate::app::agent_knowledge::NotesStatus,
 ) -> Result<(), String> {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|path| crate::workspace_root::resolve_existing_workspace_root(&path).unwrap_or(path))
+        .unwrap_or_default();
     let roots = canonical_roots(&cwd);
     let config_root = crate::config::xi_core_config_dir();
     println!("{}", status_text(manager, settings, notes, &cwd, &roots, config_root.as_deref()));
@@ -154,6 +165,84 @@ fn clear(manager: &AgentManager, args: AgentMemoryClearArgs) -> Result<(), Strin
         .workspace_memory_clear_approved(WorkspaceMemoryMutationApproval::Approved)
         .map_err(|error| error.to_string())?;
     println!("cleared {} fact(s) in this workspace", result.affected);
+    Ok(())
+}
+
+fn show(manager: &AgentManager, args: AgentMemoryShowArgs) -> Result<(), String> {
+    let fact = manager.workspace_memory_read(args.key).map_err(|error| error.to_string())?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&fact).map_err(|error| error.to_string())?);
+        return Ok(());
+    }
+    println!("key {}", fact.key);
+    println!("state {} authority {} freshness {}", fact.state, fact.authority, fact.freshness);
+    println!("updated {}", fact.updated_at);
+    println!("{}", bounded_value(&fact.value));
+    Ok(())
+}
+
+fn forget(manager: &AgentManager, args: AgentMemoryForgetArgs) -> Result<(), String> {
+    if !args.yes {
+        return Err(format!(
+            "refusing to delete every stored version of {}; rerun with --yes",
+            args.key
+        ));
+    }
+    let result = manager
+        .workspace_memory_forget_approved(
+            args.key.clone(),
+            WorkspaceMemoryMutationApproval::Approved,
+        )
+        .map_err(|error| error.to_string())?;
+    println!("forgot {} version(s) of {}", result.affected, args.key);
+    Ok(())
+}
+
+fn retract(manager: &AgentManager, args: AgentMemoryForgetArgs) -> Result<(), String> {
+    if !args.yes {
+        return Err(format!("refusing to retract {}; rerun with --yes", args.key));
+    }
+    let result = manager
+        .workspace_memory_retract_approved(
+            args.key.clone(),
+            WorkspaceMemoryMutationApproval::Approved,
+        )
+        .map_err(|error| error.to_string())?;
+    println!("retracted {} fact(s) for {}", result.affected, args.key);
+    Ok(())
+}
+
+fn export(manager: &AgentManager, args: AgentMemoryExportArgs) -> Result<(), String> {
+    let export = manager
+        .workspace_memory_export_approved(
+            args.with_values,
+            WorkspaceMemoryMutationApproval::Approved,
+        )
+        .map_err(|error| error.to_string())?;
+    let text = serde_json::to_string_pretty(&export).map_err(|error| error.to_string())?;
+    match args.output {
+        Some(path) => {
+            std::fs::write(&path, text.as_bytes())
+                .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+            println!("exported memory to {}", path.display());
+        }
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+fn import(manager: &AgentManager, args: AgentMemoryImportArgs) -> Result<(), String> {
+    if !args.yes {
+        return Err(format!("refusing to import {}; rerun with --yes", args.path.display()));
+    }
+    let text = std::fs::read_to_string(&args.path)
+        .map_err(|error| format!("cannot read {}: {error}", args.path.display()))?;
+    let export = serde_json::from_str(&text)
+        .map_err(|error| format!("invalid memory export {}: {error}", args.path.display()))?;
+    let result = manager
+        .workspace_memory_import_approved(export, WorkspaceMemoryMutationApproval::Approved)
+        .map_err(|error| error.to_string())?;
+    println!("imported {} fact(s) into this workspace", result.affected);
     Ok(())
 }
 
@@ -270,6 +359,68 @@ mod tests {
         );
         assert!(text.contains("curated markdown: 1 user + 1 workspace"), "{text}");
         assert!(text.contains("experience: 0 entries"), "{text}");
+    }
+
+    #[test]
+    fn show_export_import_and_forget_cover_cli_crud() {
+        let temp = tempdir().unwrap();
+        let manager = manager_with_memory(&temp);
+        manager
+            .workspace_memory_remember_approved(
+                "build.command",
+                "cargo test --quiet",
+                WorkspaceMemoryMutationApproval::Approved,
+            )
+            .unwrap();
+        let settings = WorkspaceMemorySettings { enabled: true, ..Default::default() };
+        let notes = crate::app::agent_knowledge::NotesStatus::default();
+        run_with_manager(
+            AgentMemoryCommands::Show(AgentMemoryShowArgs {
+                key: String::from("build.command"),
+                json: false,
+            }),
+            &manager,
+            &settings,
+            notes,
+        )
+        .unwrap();
+        let export_path = temp.path().join("memory.json");
+        run_with_manager(
+            AgentMemoryCommands::Export(AgentMemoryExportArgs {
+                output: Some(export_path.clone()),
+                with_values: true,
+            }),
+            &manager,
+            &settings,
+            notes,
+        )
+        .unwrap();
+        run_with_manager(
+            AgentMemoryCommands::Clear(AgentMemoryClearArgs { yes: true }),
+            &manager,
+            &settings,
+            notes,
+        )
+        .unwrap();
+        run_with_manager(
+            AgentMemoryCommands::Import(AgentMemoryImportArgs { path: export_path, yes: true }),
+            &manager,
+            &settings,
+            notes,
+        )
+        .unwrap();
+        assert_eq!(manager.workspace_memory_status().active_facts, 1);
+        run_with_manager(
+            AgentMemoryCommands::Forget(AgentMemoryForgetArgs {
+                key: String::from("build.command"),
+                yes: true,
+            }),
+            &manager,
+            &settings,
+            notes,
+        )
+        .unwrap();
+        assert_eq!(manager.workspace_memory_status().active_facts, 0);
     }
 
     #[test]

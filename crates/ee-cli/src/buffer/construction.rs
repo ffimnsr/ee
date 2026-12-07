@@ -22,7 +22,12 @@ impl BufferManager {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
-        let initial_path_trust = crate::workspace_trust::workspace_path_is_trusted(&trust_anchor);
+        // Canonical workspace root (nearest git root). The core keys plugin
+        // discovery by the same root the trust store binds to, so launching
+        // from a repository subdirectory never splits trust from discovery.
+        let workspace_root =
+            crate::workspace_root::resolve_workspace_root(&trust_anchor).unwrap_or(trust_anchor);
+        let initial_path_trust = crate::workspace_trust::workspace_path_is_trusted(&workspace_root);
 
         #[cfg(test)]
         {
@@ -57,6 +62,7 @@ impl BufferManager {
                 "config_dir": crate::config::xi_core_config_dir(),
                 "client_extras_dir": crate::config::xi_core_client_extras_dir(),
                 "workspace_trusted": initial_path_trust,
+                "workspace_root": workspace_root,
                 "capabilities": crate::plugin_ui::FrontendCapabilities::ee_cli().to_json(),
             }),
         )?;

@@ -221,17 +221,7 @@ impl TrustStore {
         let section =
             store_layout::load_section(&self.path, &self.workspace, store_layout::Section::Rules)?;
         let Some(section) = section else {
-            return Ok(ManagedTrustDocument {
-                document: TrustStoreDocument {
-                    workspace: self.workspace,
-                    workspace_enabled: false,
-                    rules: Vec::new(),
-                    tool_defaults: Vec::new(),
-                    category_defaults: Vec::new(),
-                    global_default: FallbackEffect::Confirm,
-                },
-                rule_states: Vec::new(),
-            });
+            return Ok(empty_managed(self.workspace));
         };
         let _ = now;
         store_format::parse_managed_section(&section, self.workspace)
@@ -274,6 +264,9 @@ impl TrustStore {
         }
         let section = store_format::serialize_rules_section_for(document)?;
         store_format::parse_managed_section(&section, self.workspace)?;
+        // A whole-document write is the explicit repair path: corrupt or
+        // unmigratable content is replaced by this section, while the other
+        // sections are preserved.
         store_layout::save_section(
             &self.path,
             &self.workspace,
@@ -285,24 +278,24 @@ impl TrustStore {
     /// Append-or-reuse: a rule whose stable id already exists is not
     /// duplicated; a new id is appended and persisted atomically.
     pub(crate) fn add_rule(&self, rule: TrustRule) -> Result<TrustStoreDocument, TrustStoreError> {
-        let mut managed = self.load_for_management_at(default_load_time())?;
-        if managed.document.rules.iter().any(|existing| existing.id() == rule.id()) {
-            return Ok(managed.document);
-        }
         let rule_id = rule.id().to_string();
         let source = rule
             .template_id()
             .map(|template| format!("template:{template}"))
             .unwrap_or_else(|| "user".into());
-        managed.document.rules.push(rule);
-        managed.rule_states.push(RuleState {
-            rule_id,
-            enabled: true,
-            created_at: store_format::format_system_time(default_load_time()),
-            source,
-        });
-        self.write_managed(&managed)?;
-        Ok(managed.document)
+        self.update_managed(|managed| {
+            if managed.document.rules.iter().any(|existing| existing.id() == rule.id()) {
+                return Ok(managed.document.clone());
+            }
+            managed.document.rules.push(rule.clone());
+            managed.rule_states.push(RuleState {
+                rule_id: rule_id.clone(),
+                enabled: true,
+                created_at: store_format::format_system_time(default_load_time()),
+                source: source.clone(),
+            });
+            Ok(managed.document.clone())
+        })
     }
 
     /// Appends a rule that is visible in management surfaces but disabled, so
@@ -313,20 +306,21 @@ impl TrustStore {
         source: &str,
         now: SystemTime,
     ) -> Result<TrustStoreDocument, TrustStoreError> {
-        let mut managed = self.load_for_management_at(now)?;
-        if managed.document.rules.iter().any(|existing| existing.same_matcher(&rule)) {
-            return Ok(managed.document);
-        }
         let rule_id = rule.id().to_string();
-        managed.document.rules.push(rule);
-        managed.rule_states.push(RuleState {
-            rule_id,
-            enabled: false,
-            created_at: store_format::format_system_time(now),
-            source: source.to_string(),
-        });
-        self.write_managed(&managed)?;
-        Ok(managed.document)
+        let source = source.to_string();
+        self.update_managed_at(now, move |managed| {
+            if managed.document.rules.iter().any(|existing| existing.same_matcher(&rule)) {
+                return Ok(managed.document.clone());
+            }
+            managed.document.rules.push(rule.clone());
+            managed.rule_states.push(RuleState {
+                rule_id: rule_id.clone(),
+                enabled: false,
+                created_at: store_format::format_system_time(now),
+                source: source.clone(),
+            });
+            Ok(managed.document.clone())
+        })
     }
 
     pub(crate) fn mutate_rule_at(
@@ -336,62 +330,99 @@ impl TrustStore {
         now: SystemTime,
     ) -> Result<ManagedTrustDocument, TrustStoreError> {
         validate_rule_id(rule_id).map_err(TrustStoreError::ValidationFailure)?;
-        let mut managed = self.load_for_management_at(now)?;
-        let position = managed
-            .document
-            .rules
-            .iter()
-            .position(|rule| rule.id() == rule_id)
-            .ok_or_else(|| TrustStoreError::ValidationFailure("stale rule id".into()))?;
-        match mutation {
-            RuleMutation::Revoke => {
-                managed.document.rules.remove(position);
-                managed.rule_states.retain(|state| state.rule_id != rule_id);
-            }
-            RuleMutation::Disable | RuleMutation::Enable => {
-                let enabled = mutation == RuleMutation::Enable;
-                if let Some(state) =
-                    managed.rule_states.iter_mut().find(|state| state.rule_id == rule_id)
-                {
-                    state.enabled = enabled;
-                } else {
-                    managed.rule_states.push(RuleState {
-                        rule_id: rule_id.to_string(),
-                        enabled,
-                        created_at: "unknown".into(),
-                        source: "legacy".into(),
-                    });
+        let rule_id = rule_id.to_string();
+        self.update_managed_at(now, move |managed| {
+            let position = managed
+                .document
+                .rules
+                .iter()
+                .position(|rule| rule.id() == rule_id)
+                .ok_or_else(|| TrustStoreError::ValidationFailure("stale rule id".into()))?;
+            match mutation {
+                RuleMutation::Revoke => {
+                    managed.document.rules.remove(position);
+                    managed.rule_states.retain(|state| state.rule_id != rule_id);
+                }
+                RuleMutation::Disable | RuleMutation::Enable => {
+                    let enabled = mutation == RuleMutation::Enable;
+                    if let Some(state) =
+                        managed.rule_states.iter_mut().find(|state| state.rule_id == rule_id)
+                    {
+                        state.enabled = enabled;
+                    } else {
+                        managed.rule_states.push(RuleState {
+                            rule_id: rule_id.clone(),
+                            enabled,
+                            created_at: "unknown".into(),
+                            source: "legacy".into(),
+                        });
+                    }
                 }
             }
-        }
-        self.write_managed(&managed)?;
-        Ok(managed)
+            Ok(managed.clone())
+        })
     }
 
     pub(crate) fn reset_at(
         &self,
         now: SystemTime,
     ) -> Result<ManagedTrustDocument, TrustStoreError> {
-        let mut managed = self.load_for_management_at(now)?;
-        managed.document.rules.clear();
-        managed.document.tool_defaults.clear();
-        managed.document.category_defaults.clear();
-        managed.document.global_default = FallbackEffect::Confirm;
-        managed.rule_states.clear();
-        self.write_managed(&managed)?;
-        Ok(managed)
+        self.update_managed_at(now, |managed| {
+            managed.document.rules.clear();
+            managed.document.tool_defaults.clear();
+            managed.document.category_defaults.clear();
+            managed.document.global_default = FallbackEffect::Confirm;
+            managed.rule_states.clear();
+            Ok(managed.clone())
+        })
     }
 
-    fn write_managed(&self, managed: &ManagedTrustDocument) -> Result<(), TrustStoreError> {
-        validate_managed(managed, self.workspace)?;
-        let section = store_format::serialize_rules_section(managed)?;
-        store_format::parse_managed_section(&section, self.workspace)?;
-        store_layout::save_section(
+    /// One locked read-modify-write of the rules section. `operation` receives
+    /// the current managed document and returns the caller's value; the
+    /// mutated section is validated and persisted before the lock is released.
+    fn update_managed<T>(
+        &self,
+        operation: impl FnOnce(&mut ManagedTrustDocument) -> Result<T, TrustStoreError>,
+    ) -> Result<T, TrustStoreError> {
+        self.update_managed_at(default_load_time(), operation)
+    }
+
+    pub(crate) fn update_managed_at<T>(
+        &self,
+        now: SystemTime,
+        operation: impl FnOnce(&mut ManagedTrustDocument) -> Result<T, TrustStoreError>,
+    ) -> Result<T, TrustStoreError> {
+        let _ = now;
+        store_layout::update_section(
             &self.path,
             &self.workspace,
             store_layout::Section::Rules,
-            section,
+            |current| {
+                let mut managed = match current {
+                    Some(section) => store_format::parse_managed_section(&section, self.workspace)?,
+                    None => empty_managed(self.workspace),
+                };
+                let output = operation(&mut managed)?;
+                validate_managed(&managed, self.workspace)?;
+                let section = store_format::serialize_rules_section(&managed)?;
+                store_format::parse_managed_section(&section, self.workspace)?;
+                Ok((section, output))
+            },
         )
+    }
+}
+
+fn empty_managed(workspace: WorkspaceIdentity) -> ManagedTrustDocument {
+    ManagedTrustDocument {
+        document: TrustStoreDocument {
+            workspace,
+            workspace_enabled: false,
+            rules: Vec::new(),
+            tool_defaults: Vec::new(),
+            category_defaults: Vec::new(),
+            global_default: FallbackEffect::Confirm,
+        },
+        rule_states: Vec::new(),
     }
 }
 

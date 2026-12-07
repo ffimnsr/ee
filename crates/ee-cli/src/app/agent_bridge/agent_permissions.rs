@@ -590,6 +590,31 @@ impl App {
         Some(AgentOperationKey::Write { path, content: content.to_string() })
     }
 
+    /// Every ee-validated identity one agent permission covers: the primary
+    /// operation key plus the companion patch key when a write payload carries
+    /// an ordered edit list, matching `record_auto_resolved_permission`.
+    pub(crate) fn agent_operation_keys_for_tool_call(
+        &self,
+        tool_call: &ToolCallUpdate,
+    ) -> Vec<AgentOperationKey> {
+        let Some(primary) = self.agent_operation_key_for_tool_call(tool_call) else {
+            return Vec::new();
+        };
+        let mut keys = vec![primary.clone()];
+        if matches!(primary, AgentOperationKey::Write { .. })
+            && let Some(raw_input) = tool_call.fields.raw_input.as_ref()
+            && let Some((path, edits)) = patch_edits_from_raw_input(raw_input)
+            && let Some(path) = self.agent_operation_write_path(&path)
+        {
+            for key in patch_permission_keys(path, None, edits) {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        keys
+    }
+
     fn filesystem_operation_key(
         &self,
         (operation, source, destination): (String, Option<PathBuf>, Option<PathBuf>),
@@ -790,28 +815,15 @@ impl App {
             return;
         };
         let now = self.trust_clock.now();
-        if let Some(key) = self.agent_operation_key_for_tool_call(tool_call) {
-            self.agents.agent_permissions.record_agent_option(
-                session_id,
-                key.clone(),
-                option_kind,
-                now,
-            );
-            // A patch permission covers both the bridge patch route (ordered
-            // edits) and the ACP fs-write route (final content).
-            if matches!(key, AgentOperationKey::Write { .. })
-                && let Some(raw_input) = tool_call.fields.raw_input.as_ref()
-                && let Some((path, edits)) = patch_edits_from_raw_input(raw_input)
-                && let Some(path) = self.agent_operation_write_path(&path)
-            {
-                for key in patch_permission_keys(path, None, edits) {
-                    self.agents.agent_permissions.record_agent_option(
-                        session_id,
-                        key,
-                        option_kind,
-                        now,
-                    );
-                }
+        let keys = self.agent_operation_keys_for_tool_call(tool_call);
+        if !keys.is_empty() {
+            for key in keys {
+                self.agents.agent_permissions.record_agent_option(
+                    session_id,
+                    key,
+                    option_kind,
+                    now,
+                );
             }
             return;
         }

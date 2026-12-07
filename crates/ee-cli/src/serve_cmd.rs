@@ -41,6 +41,7 @@ pub(crate) fn run(serve: ServeOptions) -> io::Result<()> {
         serve.audit_log,
         serve.session_log_dir,
         serve.headless_elicitation,
+        None,
     )?;
     let listen = serve.listen;
     let token_file = serve.token_file;
@@ -105,10 +106,12 @@ pub(crate) fn run(serve: ServeOptions) -> io::Result<()> {
 fn build_serve_acp_decider(
     settings: &crate::config::EditorSettings,
     roots: &[PathBuf],
+    trust_root: &std::path::Path,
     trusted: bool,
 ) -> Option<Arc<dyn ee_agent_host::AcpPermissionDecider>> {
     let primary_root = std::fs::canonicalize(roots.first()?).ok()?;
-    let store = crate::policy::TrustStore::default_for(&primary_root).ok()?;
+    let trust_root = std::fs::canonicalize(trust_root).ok()?;
+    let store = crate::policy::TrustStore::default_for(&trust_root).ok()?;
     let document = store.effective_at(std::time::SystemTime::now());
     let mut protected_paths = vec![store.path().to_path_buf()];
     if let Ok(vault) = crate::secrets::default_vault_path() {
@@ -116,7 +119,7 @@ fn build_serve_acp_decider(
     }
     let inputs = crate::app::AcpPolicyInputs {
         workspace: crate::policy::WorkspaceIdentity::from_canonical_root_bytes(
-            primary_root.as_os_str().as_encoded_bytes(),
+            trust_root.as_os_str().as_encoded_bytes(),
         ),
         primary_root: primary_root.clone(),
         workspace_roots: roots.to_vec(),
@@ -125,6 +128,34 @@ fn build_serve_acp_decider(
         trusted,
         document,
         configured: settings.agents.permissions.clone().unwrap_or(serde_json::Value::Null),
+        session: crate::policy::SessionPolicy::default(),
+        safe_read_enabled: trusted,
+        trusted_write_enabled: trusted,
+        workspace_execute_enabled: trusted
+            && crate::workspace_trust::WorkspaceTrustStore::default_for(&primary_root)
+                .ok()
+                .and_then(|store| store.terminal_execution().ok())
+                .unwrap_or(false),
+        workspace_execute_unrestricted: trusted
+            && crate::workspace_trust::WorkspaceTrustStore::default_for(&primary_root)
+                .ok()
+                .and_then(|store| store.terminal_execution_unrestricted().ok())
+                .unwrap_or(false),
+        mcp_server_trust: trusted
+            .then(|| {
+                crate::mcp_trust::McpTrustStore::default_for(&primary_root)
+                    .ok()
+                    .and_then(|store| store.load().ok())
+                    .map(|trust| {
+                        crate::policy::merge_builtin_auto_follow(
+                            &trust,
+                            crate::policy::WorkspaceIdentity::from_canonical_root_bytes(
+                                primary_root.as_os_str().as_encoded_bytes(),
+                            ),
+                        )
+                    })
+            })
+            .flatten(),
     };
     Some(Arc::new(inputs.build()))
 }
@@ -135,12 +166,27 @@ pub(crate) fn build_host_inputs(
     audit_log: Option<PathBuf>,
     session_log_dir: Option<PathBuf>,
     headless_elicitation: Option<String>,
+    config_root: Option<&std::path::Path>,
 ) -> io::Result<(RemoteHostConfig, AgentConnectionOptions)> {
     let roots = resolve_roots(allow_roots)?;
-    // Resolve from the primary workspace root so `--allow-root` selects the
-    // workspace `.ee.toml` layers; an explicit `--config` overrides the search
-    // process-wide before this call.
-    let settings = crate::config::load_config(Some(&roots[0]));
+    // Resolve from the explicit config root (harness) or the primary
+    // workspace root so `--allow-root` selects the workspace `.ee.toml`
+    // layers; an explicit `--config` overrides the search process-wide before
+    // this call.
+    let settings = crate::config::load_config(config_root.or(Some(&roots[0])));
+    // Trust-bound resources always follow the config root, never the isolated
+    // run root the harness serves from.
+    let trust_root = match config_root {
+        Some(root) => {
+            crate::workspace_root::resolve_existing_workspace_root(root).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("invalid config root {}: {error}", root.display()),
+                )
+            })?
+        }
+        None => roots[0].clone(),
+    };
     let elicitation = match headless_elicitation.as_deref() {
         Some(value) => ee_agent_remote::HeadlessElicitationPolicy::parse(value)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
@@ -162,10 +208,11 @@ pub(crate) fn build_host_inputs(
             saved.map(|store| store as Arc<dyn ee_agent_host::SavedPermissionStore>),
         )
     };
-    let workspace_policy = crate::workspace_trust::workspace_secret_policy(&roots[0]);
+    let workspace_policy = crate::workspace_trust::workspace_secret_policy(&trust_root);
     let workspace_trusted =
         workspace_policy == crate::secrets::resolve::WorkspaceRefPolicy::Resolve;
-    let acp_permission_decider = build_serve_acp_decider(&settings, &roots, workspace_trusted);
+    let acp_permission_decider =
+        build_serve_acp_decider(&settings, &roots, &trust_root, workspace_trusted);
     let workspace_memory = settings.agents.workspace_memory.to_host_config(roots.clone());
     let mut reference_roots = std::collections::BTreeMap::new();
     for (name, source) in &settings.agents.references {
@@ -175,6 +222,8 @@ pub(crate) fn build_host_inputs(
         }
         match source {
             crate::config::AgentReferenceSettings::Local(path) => {
+                // Relative references resolve against the served root so a
+                // harness run cannot read the real workspace through config.
                 let path = if path.is_absolute() { path.clone() } else { roots[0].join(path) };
                 match std::fs::canonicalize(&path) {
                     Ok(canonical) if canonical.is_dir() => {
@@ -248,6 +297,23 @@ pub(crate) fn build_host_inputs(
     // Workspace-layer entries stay inert until the workspace is trusted, and
     // agents that support ACP-native MCP-over-ACP receive opaque host-mediated
     // server ids so resolved env/header values never leave this process.
+    let agent_sandbox = crate::agent_launch::AgentSandboxResolution::from_settings(
+        roots.first().map(PathBuf::as_path),
+        &settings.agents.sandbox.agent_process,
+    );
+    let mcp_sandbox = agent_sandbox.mcp_process_sandbox();
+    let trust_identity = crate::policy::WorkspaceIdentity::from_canonical_root_bytes(
+        trust_root.as_os_str().as_encoded_bytes(),
+    );
+    let mcp_trust = if workspace_trusted {
+        crate::mcp_trust::McpTrustStore::default_for(&trust_root)
+            .ok()
+            .and_then(|store| store.load().ok())
+            .map(|trust| crate::policy::merge_builtin_auto_follow(&trust, trust_identity))
+    } else {
+        None
+    };
+    let mut mcp_secret_values = Vec::new();
     let mut mcp_servers = Vec::new();
     for (id, server_settings) in &settings.mcp.servers {
         if settings.mcp.workspace_servers.contains(id) && !workspace_trusted {
@@ -261,17 +327,21 @@ pub(crate) fn build_host_inputs(
             workspace_policy,
         ) {
             Ok(server) => {
-                mcp_servers.push(crate::app::agents_mcp::forward_entry(&server, None));
+                mcp_secret_values.extend(server.env.values().cloned());
+                mcp_secret_values.extend(server.headers.values().cloned());
+                if let Some(entry) = crate::app::agents_mcp::forward_entry(
+                    &server,
+                    mcp_trust.as_ref(),
+                    mcp_sandbox.as_ref(),
+                ) {
+                    mcp_servers.push(entry);
+                }
             }
             Err(error) => {
                 eprintln!("ee: warning: mcp server `{id}` skipped: {error}");
             }
         }
     }
-    let agent_sandbox = crate::agent_launch::AgentSandboxResolution::from_settings(
-        roots.first().map(PathBuf::as_path),
-        &settings.agents.sandbox.agent_process,
-    );
     let launches = crate::agent_launch::resolve_agent_launches(
         &settings.agents.servers,
         &settings.agents.workspace_servers,
@@ -291,6 +361,11 @@ pub(crate) fn build_host_inputs(
         &settings.agents.servers,
         settings.agents.worktree_isolation,
         settings.agents.keep_worktrees,
+    );
+    crate::agent_launch::apply_rubber_duck_settings(
+        &mut launches,
+        &settings.agents.servers,
+        &settings.agents.rubber_duck,
     );
     for (id, message) in &launches.failures {
         eprintln!("ee: warning: agent `{id}` launch aborted: {message}");
@@ -339,7 +414,13 @@ pub(crate) fn build_host_inputs(
                     .map(|servers| (id.clone(), servers.iter().cloned().collect()))
             })
             .collect(),
-        secret_values: launches.secret_values,
+        secret_values: {
+            let mut values = launches.secret_values;
+            values.extend(mcp_secret_values);
+            values.sort();
+            values.dedup();
+            values
+        },
         default_agent: settings.agents.default_agent.clone(),
         external_critic_agent: settings.agents.rubber_duck.external_agent_id.clone(),
         web_context_enabled: settings.agents.web_context.enabled,
@@ -356,6 +437,7 @@ pub(crate) fn build_host_inputs(
     };
     let options = AgentConnectionOptions {
         max_concurrent_prompts: settings.agents.max_concurrent_prompts,
+        mcp_sandbox: mcp_sandbox.map(Arc::new),
         ..AgentConnectionOptions::default()
     };
     Ok((config, options))

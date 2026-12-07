@@ -386,13 +386,40 @@ pub(super) async fn driver_loop(
                         let _ = tx.send(result);
                     }
                     ConnectionCommand::SetModel { request, tx } => {
-                        let result = request_with_timeout(
-                            &connection,
-                            request,
-                            request_timeout,
-                            "session/set_model",
-                        )
-                        .await;
+                        let result = if is_v2 {
+                            // ACP v2 removed `session/set_model`; the model is
+                            // a `model` config option. Fail closed when the
+                            // agent has not advertised it instead of sending a
+                            // v1-only method on the v2 wire.
+                            let v2_request = v2::SetSessionConfigOptionRequest::new(
+                                v2::SessionId::new(request.session_id.0.clone()),
+                                "model",
+                                v2::SessionConfigOptionValue::Id {
+                                    value: v2::SessionConfigValueId::new(
+                                        request.model_id.clone(),
+                                    ),
+                                },
+                            );
+                            match request_with_timeout::<v2::SetSessionConfigOptionRequest>(
+                                &connection,
+                                v2_request,
+                                request_timeout,
+                                "session/set_config_option",
+                            )
+                            .await
+                            {
+                                Ok(_) => Ok(ee_agent_protocol::SetSessionModelResponse::new()),
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            request_with_timeout(
+                                &connection,
+                                request,
+                                request_timeout,
+                                "session/set_model",
+                            )
+                            .await
+                        };
                         let _ = tx.send(result);
                     }
                     ConnectionCommand::Authenticate { request, tx } => {

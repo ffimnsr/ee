@@ -626,7 +626,8 @@ fn mode_policy(base: &PolicyEngine, mode: &SessionModeId) -> Result<PolicyEngine
             return Err(ProviderError::InvalidRequest(format!("unsupported session mode: {mode}")));
         }
     }
-    Ok(PolicyEngine::new(policy))
+    let read_only = matches!(mode.to_string().as_str(), ASK_MODE_ID | PLAN_MODE_ID);
+    Ok(PolicyEngine::new(policy).with_read_only_mode(read_only))
 }
 
 fn parse_plan_items(response: &str) -> Result<Vec<crate::plan_compiler::PlanInput>, ProviderError> {

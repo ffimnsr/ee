@@ -101,7 +101,8 @@ impl App {
         let Some(primary) = self.primary_workspace_root() else {
             return false;
         };
-        let raw_cwd = request.cwd.as_deref().unwrap_or(&self.working_dir);
+        let default_cwd = self.current_workspace_root();
+        let raw_cwd = request.cwd.as_deref().unwrap_or(&default_cwd);
         let Ok(canonical_cwd) =
             crate::policy::resolve_command_cwd(raw_cwd, &self.canonical_workspace_roots())
         else {
@@ -119,7 +120,7 @@ impl App {
         let workspace = self.primary_workspace_root().ok_or_else(|| {
             SandboxError::Invalid(String::from("primary workspace root is unavailable"))
         })?;
-        let cwd = request.cwd.clone().unwrap_or_else(|| self.working_dir.clone());
+        let cwd = request.cwd.clone().unwrap_or_else(|| self.current_workspace_root());
         let mut spec = SandboxSpec::new(&workspace, &cwd)?
             .with_network(policy.network)
             .with_read(policy.read)

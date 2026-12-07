@@ -120,9 +120,11 @@ impl McpTrustStore {
 
     /// Replaces the `[mcp]` section atomically.
     pub(crate) fn save(&self, trust: &McpServerTrust) -> Result<(), TrustStoreError> {
-        let section = mcp_section_value(trust)?;
-        parse_mcp_section(&section, self.workspace)?;
-        store_layout::save_section(&self.path, &self.workspace, store_layout::Section::Mcp, section)
+        let replacement = trust.clone();
+        self.update_trust(move |current| {
+            *current = replacement;
+            Ok(())
+        })
     }
 
     /// Adds one grant, replacing the previous grant for the same server and
@@ -131,28 +133,29 @@ impl McpTrustStore {
         if grant.workspace != self.workspace {
             return Err(TrustStoreError::IdentityMismatch);
         }
-        let mut trust = self.load()?;
-        let mut grants = trust.grants().to_vec();
-        let mut grant = grant;
-        if let Some(existing) = grants.iter().find(|existing| {
-            existing.server == grant.server
-                && existing.transport_identity == grant.transport_identity
-        }) {
-            // Legacy builtin execute pins are not carried forward: terminal
-            // execution authority now comes only from the workspace terminal
-            // grant. External grants still preserve their own execute pins.
-            if grant.origin == McpGrantOrigin::External {
-                grant.preserve_execute_pins(existing);
+        self.update_trust(move |trust| {
+            let mut grants = trust.grants().to_vec();
+            let mut grant = grant.clone();
+            if let Some(existing) = grants.iter().find(|existing| {
+                existing.server == grant.server
+                    && existing.transport_identity == grant.transport_identity
+            }) {
+                // Legacy builtin execute pins are not carried forward: terminal
+                // execution authority now comes only from the workspace terminal
+                // grant. External grants still preserve their own execute pins.
+                if grant.origin == McpGrantOrigin::External {
+                    grant.preserve_execute_pins(existing);
+                }
+                grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
             }
-            grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
-        }
-        grants.retain(|existing| {
-            !(existing.server == grant.server
-                && existing.transport_identity == grant.transport_identity)
-        });
-        grants.push(grant);
-        trust = McpServerTrust::new(grants);
-        self.save(&trust)
+            grants.retain(|existing| {
+                !(existing.server == grant.server
+                    && existing.transport_identity == grant.transport_identity)
+            });
+            grants.push(grant);
+            *trust = McpServerTrust::new(grants);
+            Ok(())
+        })
     }
 
     /// Removes matching grants and returns the number removed.
@@ -161,36 +164,46 @@ impl McpTrustStore {
         server: &str,
         transport_identity: Option<&str>,
     ) -> Result<usize, TrustStoreError> {
-        let trust = self.load()?;
-        let before = trust.grants().len();
-        let grants = trust
-            .grants()
-            .iter()
-            .filter(|grant| {
-                grant.server != server
-                    || transport_identity
-                        .is_some_and(|transport| grant.transport_identity != transport)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let removed = before.saturating_sub(grants.len());
-        if removed > 0 {
-            self.save(&McpServerTrust::new(grants))?;
-        }
-        Ok(removed)
+        let server = server.to_string();
+        let transport_identity = transport_identity.map(str::to_string);
+        self.update_trust_optional(move |trust| {
+            let before = trust.grants().len();
+            let grants = trust
+                .grants()
+                .iter()
+                .filter(|grant| {
+                    grant.server != server
+                        || transport_identity
+                            .as_deref()
+                            .is_some_and(|transport| grant.transport_identity != transport)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let removed = before.saturating_sub(grants.len());
+            if removed == 0 {
+                return Ok(None);
+            }
+            *trust = McpServerTrust::new(grants);
+            Ok(Some(removed))
+        })
+        .map(Option::unwrap_or_default)
     }
 
     /// Removes one grant by stable id and returns how many were removed.
     pub(crate) fn revoke_id(&self, id: &str) -> Result<usize, TrustStoreError> {
-        let trust = self.load()?;
-        let before = trust.grants().len();
-        let grants =
-            trust.grants().iter().filter(|grant| grant.id != id).cloned().collect::<Vec<_>>();
-        let removed = before.saturating_sub(grants.len());
-        if removed > 0 {
-            self.save(&McpServerTrust::new(grants))?;
-        }
-        Ok(removed)
+        let id = id.to_string();
+        self.update_trust_optional(move |trust| {
+            let before = trust.grants().len();
+            let grants =
+                trust.grants().iter().filter(|grant| grant.id != id).cloned().collect::<Vec<_>>();
+            let removed = before.saturating_sub(grants.len());
+            if removed == 0 {
+                return Ok(None);
+            }
+            *trust = McpServerTrust::new(grants);
+            Ok(Some(removed))
+        })
+        .map(Option::unwrap_or_default)
     }
 
     /// Removes terminal-execution pins for one server transport, preserving
@@ -200,54 +213,114 @@ impl McpTrustStore {
         server: &str,
         transport_identity: &str,
     ) -> Result<usize, TrustStoreError> {
-        let trust = self.load()?;
-        let mut grants = trust.grants().to_vec();
-        let mut removed = 0usize;
-        for grant in grants.iter_mut().filter(|grant| {
-            grant.server == server && grant.transport_identity == transport_identity
-        }) {
-            let before = grant.tools.len();
-            grant.tools.retain(|tool| tool.category != TrustCategory::Execute);
-            let removed_now = before.saturating_sub(grant.tools.len());
-            if removed_now > 0 {
-                grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
+        let server = server.to_string();
+        let transport_identity = transport_identity.to_string();
+        self.update_trust_optional(move |trust| {
+            let mut grants = trust.grants().to_vec();
+            let mut removed = 0usize;
+            for grant in grants.iter_mut().filter(|grant| {
+                grant.server == server && grant.transport_identity == transport_identity
+            }) {
+                let before = grant.tools.len();
+                grant.tools.retain(|tool| tool.category != TrustCategory::Execute);
+                let removed_now = before.saturating_sub(grant.tools.len());
+                if removed_now > 0 {
+                    grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
+                }
+                removed = removed.saturating_add(removed_now);
             }
-            removed = removed.saturating_add(removed_now);
-        }
-        if removed > 0 {
+            if removed == 0 {
+                return Ok(None);
+            }
             grants.retain(|grant| !grant.tools.is_empty());
-            self.save(&McpServerTrust::new(grants))?;
-        }
-        Ok(removed)
+            *trust = McpServerTrust::new(grants);
+            Ok(Some(removed))
+        })
+        .map(Option::unwrap_or_default)
     }
 
     /// Removes every terminal-execution pin for `server` across transports,
     /// preserving the other pinned tools. Returns how many pins were removed.
     pub(crate) fn revoke_execute_server(&self, server: &str) -> Result<usize, TrustStoreError> {
-        let trust = self.load()?;
-        let mut grants = trust.grants().to_vec();
-        let mut removed = 0usize;
-        for grant in grants.iter_mut().filter(|grant| grant.server == server) {
-            let before = grant.tools.len();
-            grant.tools.retain(|tool| tool.category != TrustCategory::Execute);
-            let removed_now = before.saturating_sub(grant.tools.len());
-            if removed_now > 0 {
-                grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
+        let server = server.to_string();
+        self.update_trust_optional(move |trust| {
+            let mut grants = trust.grants().to_vec();
+            let mut removed = 0usize;
+            for grant in grants.iter_mut().filter(|grant| grant.server == server) {
+                let before = grant.tools.len();
+                grant.tools.retain(|tool| tool.category != TrustCategory::Execute);
+                let removed_now = before.saturating_sub(grant.tools.len());
+                if removed_now > 0 {
+                    grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;
+                }
+                removed = removed.saturating_add(removed_now);
             }
-            removed = removed.saturating_add(removed_now);
-        }
-        if removed > 0 {
+            if removed == 0 {
+                return Ok(None);
+            }
             grants.retain(|grant| !grant.tools.is_empty());
-            self.save(&McpServerTrust::new(grants))?;
-        }
-        Ok(removed)
+            *trust = McpServerTrust::new(grants);
+            Ok(Some(removed))
+        })
+        .map(Option::unwrap_or_default)
     }
 
     /// Removes every grant document for this workspace. Used by explicit
     /// `/permissions reset confirm`.
     pub(crate) fn clear(&self) -> Result<(), TrustStoreError> {
-        self.save(&McpServerTrust::empty())
+        self.update_trust_optional(|trust| {
+            if trust.grants().is_empty() {
+                return Ok(None);
+            }
+            *trust = McpServerTrust::empty();
+            Ok(Some(()))
+        })
+        .map(|_| ())
     }
+
+    fn update_trust<T>(
+        &self,
+        operation: impl FnOnce(&mut McpServerTrust) -> Result<T, TrustStoreError>,
+    ) -> Result<T, TrustStoreError> {
+        self.update_trust_optional(|trust| operation(trust).map(Some))
+            .map(|output| output.expect("an infallible mcp update always writes"))
+    }
+
+    fn update_trust_optional<T>(
+        &self,
+        operation: impl FnOnce(&mut McpServerTrust) -> Result<Option<T>, TrustStoreError>,
+    ) -> Result<Option<T>, TrustStoreError> {
+        store_layout::update_section_optional(
+            &self.path,
+            &self.workspace,
+            store_layout::Section::Mcp,
+            |current| {
+                let mut trust = match current {
+                    Some(section) => parse_mcp_section(&section, self.workspace)?,
+                    None => McpServerTrust::empty(),
+                };
+                let Some(output) = operation(&mut trust)? else {
+                    return Ok((None, None));
+                };
+                let section = mcp_section_value(&trust)?;
+                parse_mcp_section(&section, self.workspace)?;
+                Ok((Some(section), Some(output)))
+            },
+        )
+    }
+}
+
+/// Counts grants in one `[mcp]` section without mutating anything.
+pub(crate) fn section_grant_count(
+    section: &toml::Value,
+    workspace: WorkspaceIdentity,
+) -> Result<usize, TrustStoreError> {
+    Ok(parse_mcp_section(section, workspace)?.grants().len())
+}
+
+/// Serializes the empty `[mcp]` section used by a full workspace reset.
+pub(crate) fn empty_section_value() -> Result<toml::Value, TrustStoreError> {
+    mcp_section_value(&McpServerTrust::empty())
 }
 
 /// Serializes grants into the current `[mcp]` section value.

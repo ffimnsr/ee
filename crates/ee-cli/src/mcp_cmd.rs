@@ -28,6 +28,7 @@ pub(crate) fn run(
         audit_log,
         session_log_dir,
         headless_elicitation,
+        None,
     )?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async move {

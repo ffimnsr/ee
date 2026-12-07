@@ -77,6 +77,12 @@ impl AgentConnection {
         self.inner.broker.set_decider(decider);
     }
 
+    /// Points ACP-mediated external servers at the editor's long-lived MCP
+    /// client so they do not spawn a duplicate child process.
+    pub fn set_mcp_pool(&self, pool: Option<Arc<ee_mcp::McpClientManager>>) {
+        self.inner.mcp.set_external_pool(pool);
+    }
+
     /// Resolves a pending permission request; returns `false` for stale or
     /// unknown ids (duplicate-response guard).
     pub fn respond_permission(

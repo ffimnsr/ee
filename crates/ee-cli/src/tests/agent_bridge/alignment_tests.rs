@@ -111,6 +111,7 @@ fn auto_resolved_acp_allow_prevents_the_bridge_double_prompt() {
     // decision must cover the bridge write instead of prompting again.
     app.config.agents.permissions = Some(serde_json::json!({ "*": "allow" }));
     app.config.agents.read_only_modes.clear();
+    crate::tests::helpers::trust_test_workspace(&mut app, temp.path());
     open_pane_and_wait_ready(&mut app);
 
     wait_until(&mut app, "auto-resolved bridge write", |_| {

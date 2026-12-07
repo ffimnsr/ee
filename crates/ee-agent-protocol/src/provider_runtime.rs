@@ -35,6 +35,12 @@ pub const RETRY_MAX_ATTEMPTS_ENV: &str = "EE_AGENT_RETRY_MAX_ATTEMPTS";
 pub const RETRY_BASE_DELAY_MS_ENV: &str = "EE_AGENT_RETRY_BASE_DELAY_MS";
 /// Retry backoff cap in milliseconds.
 pub const RETRY_MAX_DELAY_MS_ENV: &str = "EE_AGENT_RETRY_MAX_DELAY_MS";
+/// Optional critic/small model id.
+pub const SMALL_MODEL_ENV: &str = "EE_AGENT_SMALL_MODEL";
+/// Reject free catalog models for the primary route.
+pub const DISABLE_FREE_MODELS_ENV: &str = "EE_AGENT_DISABLE_FREE_MODELS";
+/// Provider organization id (OpenCode usage probe).
+pub const ORG_ID_ENV: &str = "EE_AGENT_ORG_ID";
 /// Opt-in git-worktree isolation for provider write subagents.
 pub const WORKTREE_ISOLATION_ENV: &str = "EE_WORKTREE_ISOLATION";
 /// Keep completed child worktrees for host apply instead of pruning them.
@@ -73,6 +79,12 @@ pub struct RuntimeOverrides {
     pub retry_base_delay_ms: Option<u64>,
     /// Retry backoff cap in milliseconds.
     pub retry_max_delay_ms: Option<u64>,
+    /// Optional critic/small model id.
+    pub small_model: Option<String>,
+    /// Whether free catalog models are rejected for the primary route.
+    pub disable_free_models: Option<bool>,
+    /// Provider organization id (OpenCode usage probe).
+    pub org_id: Option<String>,
 }
 
 impl RuntimeOverrides {
@@ -104,6 +116,9 @@ impl RuntimeOverrides {
             retry_max_attempts: optional_u32(&mut lookup, RETRY_MAX_ATTEMPTS_ENV)?,
             retry_base_delay_ms: optional_u64(&mut lookup, RETRY_BASE_DELAY_MS_ENV, false)?,
             retry_max_delay_ms: optional_u64(&mut lookup, RETRY_MAX_DELAY_MS_ENV, false)?,
+            small_model: trimmed(lookup(SMALL_MODEL_ENV)),
+            disable_free_models: optional_bool(&mut lookup, DISABLE_FREE_MODELS_ENV)?,
+            org_id: trimmed(lookup(ORG_ID_ENV)),
         };
         if let (Some(base), Some(max)) =
             (overrides.retry_base_delay_ms, overrides.retry_max_delay_ms)
@@ -145,11 +160,34 @@ impl RuntimeOverrides {
         if let Some(value) = self.retry_max_delay_ms {
             env.insert(String::from(RETRY_MAX_DELAY_MS_ENV), value.to_string());
         }
+        if let Some(value) = &self.small_model {
+            env.insert(String::from(SMALL_MODEL_ENV), value.clone());
+        }
+        if let Some(value) = self.disable_free_models {
+            env.insert(String::from(DISABLE_FREE_MODELS_ENV), value.to_string());
+        }
+        if let Some(value) = &self.org_id {
+            env.insert(String::from(ORG_ID_ENV), value.clone());
+        }
     }
 }
 
 fn trimmed(value: Option<String>) -> Option<String> {
     value.map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+}
+
+fn optional_bool<F>(lookup: &mut F, name: &str) -> Result<Option<bool>, String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let Some(value) = trimmed(lookup(name)) else {
+        return Ok(None);
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(Some(true)),
+        "0" | "false" | "no" | "off" => Ok(Some(false)),
+        _ => Err(format!("{name} must be a boolean, got {value:?}")),
+    }
 }
 
 fn optional_u64<F>(lookup: &mut F, name: &str, positive: bool) -> Result<Option<u64>, String>

@@ -37,6 +37,12 @@ pub(crate) struct UnifiedAcpPermissionPolicy {
     trusted: bool,
     document: TrustStoreDocument,
     configured: Vec<TrustRule>,
+    session: SessionPolicy,
+    safe_read_enabled: bool,
+    trusted_write_enabled: bool,
+    workspace_execute_enabled: bool,
+    workspace_execute_unrestricted: bool,
+    mcp_server_trust: Option<crate::policy::McpServerTrust>,
 }
 
 impl UnifiedAcpPermissionPolicy {
@@ -53,6 +59,12 @@ impl UnifiedAcpPermissionPolicy {
             trusted: inputs.trusted,
             document: inputs.document,
             configured,
+            session: inputs.session,
+            safe_read_enabled: inputs.safe_read_enabled,
+            trusted_write_enabled: inputs.trusted_write_enabled,
+            workspace_execute_enabled: inputs.workspace_execute_enabled,
+            workspace_execute_unrestricted: inputs.workspace_execute_unrestricted,
+            mcp_server_trust: inputs.mcp_server_trust,
         }
     }
 
@@ -69,6 +81,161 @@ impl UnifiedAcpPermissionPolicy {
                 class: target.side_effect.label().to_string(),
             },
         }
+    }
+
+    /// Maps the ACP tool call onto the shared operation vocabulary so the
+    /// command/write/read rules and grants apply to agent-owned prompts too.
+    fn real_operation(&self, context: &AcpPermissionContext<'_>) -> TrustOperation {
+        let target = PermissionTarget::from_tool_call(context.tool_call);
+        let fields = &context.tool_call.fields;
+        let (category, identity) = match fields.kind {
+            Some(ee_agent_protocol::ToolKind::Execute) => match command_parts(context.tool_call) {
+                Some((executable, argv, _cwd)) => {
+                    (TrustCategory::Execute, OperationIdentity::Command { executable, argv })
+                }
+                None => (
+                    TrustCategory::Execute,
+                    OperationIdentity::native_tool(&target.action)
+                        .unwrap_or(OperationIdentity::Unknown),
+                ),
+            },
+            Some(
+                ee_agent_protocol::ToolKind::Read
+                | ee_agent_protocol::ToolKind::Search
+                | ee_agent_protocol::ToolKind::Think
+                | ee_agent_protocol::ToolKind::Fetch,
+            ) => {
+                match path_argument(context.tool_call).and_then(|path| self.relative_path(&path)) {
+                    Some(relative_path) => (
+                        TrustCategory::Read,
+                        OperationIdentity::ReadPath { relative_path, byte_count: None },
+                    ),
+                    None => (
+                        TrustCategory::Read,
+                        OperationIdentity::native_tool(&target.action)
+                            .unwrap_or(OperationIdentity::Unknown),
+                    ),
+                }
+            }
+            Some(ee_agent_protocol::ToolKind::Edit) => {
+                match path_argument(context.tool_call).and_then(|path| self.relative_path(&path)) {
+                    Some(relative_path) => (
+                        TrustCategory::WriteModify,
+                        OperationIdentity::Write {
+                            relative_path,
+                            file_count: 1,
+                            total_bytes: None,
+                            max_file_bytes: None,
+                        },
+                    ),
+                    None => (
+                        TrustCategory::WriteModify,
+                        OperationIdentity::native_tool(&target.action)
+                            .unwrap_or(OperationIdentity::Unknown),
+                    ),
+                }
+            }
+            Some(ee_agent_protocol::ToolKind::Delete) => {
+                match path_argument(context.tool_call).and_then(|path| self.relative_path(&path)) {
+                    Some(source_path) => (
+                        TrustCategory::Delete,
+                        OperationIdentity::Filesystem {
+                            operation: crate::policy::FilesystemOperationKind::Delete,
+                            source_path: Some(source_path),
+                            destination_path: None,
+                        },
+                    ),
+                    None => (
+                        TrustCategory::Delete,
+                        OperationIdentity::native_tool(&target.action)
+                            .unwrap_or(OperationIdentity::Unknown),
+                    ),
+                }
+            }
+            Some(ee_agent_protocol::ToolKind::Move) => move_identity(context.tool_call, self)
+                .unwrap_or_else(|| {
+                    (
+                        TrustCategory::WriteModify,
+                        OperationIdentity::native_tool(&target.action)
+                            .unwrap_or(OperationIdentity::Unknown),
+                    )
+                }),
+            _ => (
+                match target.side_effect {
+                    PermissionSideEffect::Read => TrustCategory::Read,
+                    PermissionSideEffect::Write => TrustCategory::WriteModify,
+                    PermissionSideEffect::Execute => TrustCategory::Execute,
+                    _ => TrustCategory::Unknown,
+                },
+                OperationIdentity::native_tool(&target.action)
+                    .unwrap_or(OperationIdentity::Unknown),
+            ),
+        };
+        TrustOperation {
+            workspace: self.workspace,
+            agent: context.agent.map(str::to_string),
+            transport: TransportKind::Acp,
+            category,
+            identity,
+        }
+    }
+
+    fn relative_path(&self, path: &std::path::Path) -> Option<String> {
+        let absolute =
+            if path.is_absolute() { path.to_path_buf() } else { self.primary_root.join(path) };
+        let root =
+            std::fs::canonicalize(&self.primary_root).unwrap_or_else(|_| self.primary_root.clone());
+        let canonical = std::fs::canonicalize(&absolute).unwrap_or(absolute);
+        let relative = canonical.strip_prefix(&root).ok()?;
+        if relative.as_os_str().is_empty() {
+            return None;
+        }
+        Some(
+            relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
+    }
+
+    fn evaluate_operation(
+        &self,
+        operation: &TrustOperation,
+        rules: &[TrustRule],
+        built_in_deny: Option<SafeguardMatch>,
+    ) -> crate::policy::TrustDecision {
+        let usage = UsageSnapshot::new(std::collections::BTreeMap::new());
+        let tool_key = operation.tool_key();
+        evaluate(&PolicyInput {
+            session_id: "acp-preflight",
+            fingerprint: "acp-permission",
+            operation,
+            session: &self.session,
+            rules,
+            now: std::time::SystemTime::now(),
+            usage: &usage,
+            workspace_enabled: self.trusted,
+            safe_read_enabled: self.safe_read_enabled,
+            trusted_write_enabled: self.trusted_write_enabled,
+            workspace_execute_enabled: self.workspace_execute_enabled,
+            workspace_execute_unrestricted: self.workspace_execute_unrestricted,
+            mcp_server_trust: self.mcp_server_trust.as_ref(),
+            built_in_deny,
+            tool_default: self
+                .document
+                .tool_defaults
+                .iter()
+                .find(|rule| rule.tool == tool_key)
+                .map(|rule| rule.effect),
+            category_default: self
+                .document
+                .category_defaults
+                .iter()
+                .find(|rule| rule.category == operation.category)
+                .map(|rule| rule.effect),
+            global_default: Some(self.document.global_default),
+        })
     }
 
     fn safeguard(&self, tool_call: &ToolCallUpdate) -> Option<SafeguardMatch> {
@@ -102,68 +269,58 @@ impl UnifiedAcpPermissionPolicy {
 
 impl AcpPermissionDecider for UnifiedAcpPermissionPolicy {
     fn decide(&self, context: &AcpPermissionContext<'_>) -> AcpPermissionDecision {
-        let operation = self.operation(context);
         let target = PermissionTarget::from_tool_call(context.tool_call);
-        // Read-only or unclassified modes keep side effects on the explicit
-        // approval path. Deny rules below still win.
         let side_effects_blocked = !context.side_effects_allowed
             && !matches!(target.side_effect, PermissionSideEffect::Read);
         let mut rules = self.document.rules.clone();
         if self.trusted {
             rules.extend(self.configured.iter().cloned());
         } else {
-            // Untrusted workspaces keep host denies and bounded allows; the
-            // configured host-global patterns still apply (they are user
-            // authority, not repository authority).
-            rules.retain(|rule| {
-                !(rule.effect() == TrustEffect::Allow
-                    && rule.scope().expires_at.is_none()
-                    && rule.scope().max_uses.is_none())
-            });
-            rules.extend(self.configured.iter().cloned());
+            // Untrusted workspaces strip every persistent `Allow` rule and
+            // every configured allow pattern; only host denies and
+            // mandatory-confirm patterns stay active.
+            rules.retain(|rule| rule.effect() != TrustEffect::Allow);
+            rules.extend(
+                self.configured.iter().filter(|rule| rule.effect() != TrustEffect::Allow).cloned(),
+            );
         }
-        let usage = UsageSnapshot::new(std::collections::BTreeMap::new());
-        let session = SessionPolicy::default();
-        let document = &self.document;
-        let tool_key = operation.tool_key();
-        let decision = evaluate(&PolicyInput {
-            session_id: context.session_id.map(|id| id.0.as_ref()).unwrap_or("acp-preflight"),
-            fingerprint: "acp-permission",
-            operation: &operation,
-            session: &session,
-            rules: &rules,
-            now: std::time::SystemTime::now(),
-            usage: &usage,
-            workspace_enabled: self.trusted,
-            safe_read_enabled: false,
-            trusted_write_enabled: false,
-            workspace_execute_enabled: false,
-            workspace_execute_unrestricted: false,
-            mcp_server_trust: None,
-            built_in_deny: self.safeguard(context.tool_call),
-            tool_default: document
-                .tool_defaults
-                .iter()
-                .find(|rule| rule.tool == tool_key)
-                .map(|rule| rule.effect),
-            category_default: document
-                .category_defaults
-                .iter()
-                .find(|rule| rule.category == operation.category)
-                .map(|rule| rule.effect),
-            global_default: Some(document.global_default),
-        });
-        match decision.outcome {
+        let (acp_rules, real_rules): (Vec<TrustRule>, Vec<TrustRule>) = rules
+            .into_iter()
+            .partition(|rule| matches!(rule.untemplated(), TrustRule::AcpPermission(_)));
+        let acp_operation = self.operation(context);
+        let real_operation = self.real_operation(context);
+        let safeguard = self.safeguard(context.tool_call);
+        let acp_decision = self.evaluate_operation(&acp_operation, &acp_rules, safeguard);
+        let real_decision = self.evaluate_operation(&real_operation, &real_rules, safeguard);
+        let outcome = combine_outcomes(acp_decision.outcome, real_decision.outcome);
+        let reason = if real_decision.outcome != TrustOutcome::Confirm {
+            real_decision.reason
+        } else {
+            acp_decision.reason
+        };
+        match outcome {
             TrustOutcome::Deny => AcpPermissionDecision::Deny,
             TrustOutcome::Allow if side_effects_blocked => AcpPermissionDecision::Ask,
             TrustOutcome::Allow => AcpPermissionDecision::Allow,
             TrustOutcome::Confirm
-                if side_effects_blocked && decision.reason != DecisionReason::MandatoryConfirm =>
+                if side_effects_blocked && reason != DecisionReason::MandatoryConfirm =>
             {
                 AcpPermissionDecision::Ask
             }
             TrustOutcome::Confirm => AcpPermissionDecision::Ask,
         }
+    }
+}
+
+/// Deny wins over allow; either engine allowing is enough when the other has
+/// no matching rule (a saved ACP permit and a real command rule are additive).
+fn combine_outcomes(left: TrustOutcome, right: TrustOutcome) -> TrustOutcome {
+    if left == TrustOutcome::Deny || right == TrustOutcome::Deny {
+        TrustOutcome::Deny
+    } else if left == TrustOutcome::Allow || right == TrustOutcome::Allow {
+        TrustOutcome::Allow
+    } else {
+        TrustOutcome::Confirm
     }
 }
 
@@ -238,6 +395,26 @@ fn path_argument(tool_call: &ToolCallUpdate) -> Option<PathBuf> {
     fields.locations.as_ref()?.first().map(|location| location.path.clone())
 }
 
+fn move_identity(
+    tool_call: &ToolCallUpdate,
+    policy: &UnifiedAcpPermissionPolicy,
+) -> Option<(TrustCategory, OperationIdentity)> {
+    let source = path_argument(tool_call).and_then(|path| policy.relative_path(&path))?;
+    let input = tool_call.fields.raw_input.as_ref()?.as_object()?;
+    let destination = ["destination", "destination_path", "destinationPath", "new_path", "to"]
+        .into_iter()
+        .find_map(|key| input.get(key).and_then(serde_json::Value::as_str))
+        .and_then(|path| policy.relative_path(&PathBuf::from(path)))?;
+    Some((
+        TrustCategory::WriteModify,
+        OperationIdentity::Filesystem {
+            operation: crate::policy::FilesystemOperationKind::Rename,
+            source_path: Some(source),
+            destination_path: Some(destination),
+        },
+    ))
+}
+
 /// App-owned policy snapshot inputs, collected on the editor thread.
 pub(crate) struct AcpPolicyInputs {
     pub workspace: WorkspaceIdentity,
@@ -248,6 +425,12 @@ pub(crate) struct AcpPolicyInputs {
     pub trusted: bool,
     pub document: TrustStoreDocument,
     pub configured: serde_json::Value,
+    pub session: SessionPolicy,
+    pub safe_read_enabled: bool,
+    pub trusted_write_enabled: bool,
+    pub workspace_execute_enabled: bool,
+    pub workspace_execute_unrestricted: bool,
+    pub mcp_server_trust: Option<crate::policy::McpServerTrust>,
 }
 
 impl AcpPolicyInputs {
@@ -313,17 +496,47 @@ mod tests {
         document: TrustStoreDocument,
         configured: serde_json::Value,
     ) -> UnifiedAcpPermissionPolicy {
+        policy_with_trust(document, configured, true)
+    }
+
+    fn policy_with_trust(
+        document: TrustStoreDocument,
+        configured: serde_json::Value,
+        trusted: bool,
+    ) -> UnifiedAcpPermissionPolicy {
         AcpPolicyInputs {
             workspace: workspace(),
             primary_root: PathBuf::from("/workspace"),
             workspace_roots: vec![PathBuf::from("/workspace")],
             protected_paths: Vec::new(),
             home: None,
-            trusted: true,
+            trusted,
             document,
             configured,
+            session: SessionPolicy::default(),
+            safe_read_enabled: trusted,
+            trusted_write_enabled: trusted,
+            workspace_execute_enabled: false,
+            workspace_execute_unrestricted: false,
+            mcp_server_trust: None,
         }
         .build()
+    }
+
+    fn command_rule(effect: TrustEffect, executable: &str, argv: &[&str]) -> TrustRule {
+        TrustRule::Command(crate::policy::CommandRule {
+            id: format!("command_{executable}"),
+            effect,
+            scope: TrustRuleScope {
+                workspace: workspace(),
+                agent: None,
+                expires_at: None,
+                max_uses: None,
+            },
+            executable: executable.to_string(),
+            match_mode: crate::policy::MatchMode::ArgvExact,
+            argv: argv.iter().map(|value| (*value).to_string()).collect(),
+        })
     }
 
     fn decide(
@@ -392,6 +605,36 @@ mod tests {
     }
 
     #[test]
+    fn real_command_rules_apply_to_acp_execute_requests() {
+        let call = tool_call("run", "execute", serde_json::json!({ "command": "cargo test" }));
+        let decider = policy(
+            document(vec![command_rule(TrustEffect::Allow, "cargo", &["test"])]),
+            serde_json::Value::Null,
+        );
+        assert_eq!(decide(&decider, &call, true), AcpPermissionDecision::Allow);
+
+        let untrusted = policy_with_trust(
+            document(vec![command_rule(TrustEffect::Allow, "cargo", &["test"])]),
+            serde_json::Value::Null,
+            false,
+        );
+        assert_eq!(decide(&untrusted, &call, true), AcpPermissionDecision::Ask);
+    }
+
+    #[test]
+    fn real_command_deny_wins_over_saved_acp_allow() {
+        let call = tool_call("run", "execute", serde_json::json!({ "command": "cargo test" }));
+        let decider = policy(
+            document(vec![
+                rule(TrustEffect::Allow, "bash", "cargo test", None),
+                command_rule(TrustEffect::Deny, "cargo", &["test"]),
+            ]),
+            serde_json::Value::Null,
+        );
+        assert_eq!(decide(&decider, &call, true), AcpPermissionDecision::Deny);
+    }
+
+    #[test]
     fn built_in_safeguards_run_before_any_allow_rule() {
         let call = tool_call(
             "write",
@@ -407,6 +650,12 @@ mod tests {
             trusted: true,
             document: document(vec![rule(TrustEffect::Allow, "*", "*", None)]),
             configured: serde_json::Value::Null,
+            session: SessionPolicy::default(),
+            safe_read_enabled: true,
+            trusted_write_enabled: true,
+            workspace_execute_enabled: false,
+            workspace_execute_unrestricted: false,
+            mcp_server_trust: None,
         }
         .build();
         // The rule is exact (`*` is not a wildcard for persisted permits), but

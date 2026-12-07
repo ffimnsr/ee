@@ -552,11 +552,12 @@ pub fn run_cli() -> io::Result<()> {
     // The prompt may have just recorded a decision, and the editor core was
     // built before it ran. Push the effective decision so workspace plugins
     // and runtime grammar overrides apply in this session, not only after the
-    // first agent-pane pump.
-    #[cfg(feature = "agents")]
+    // first agent-pane pump. This sync is not agent-gated: plugins and grammar
+    // overrides exist in every build.
     {
-        let trusted = app.workspace_trusted();
-        if let Err(error) = app.backend.set_workspace_trust(trusted) {
+        let root = app.current_workspace_root();
+        let trusted = workspace_trust::runtime_workspace_trusted(Some(&root));
+        if let Err(error) = app.backend.set_workspace_trust(trusted, Some(root)) {
             eprintln!("ee: warning: workspace trust update failed: {error}");
         }
         if let Err(error) = crate::config::configure_runtime_loader_for_file(

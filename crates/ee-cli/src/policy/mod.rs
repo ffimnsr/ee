@@ -83,6 +83,7 @@ pub(crate) use command::{
 pub(crate) use evaluator::{
     EvaluationResult, PolicyInput, PrecedenceTraceStep, TraceStatus, evaluate, evaluate_with_trace,
 };
+#[allow(unused_imports)]
 pub(crate) use manager::RuleMutation;
 #[allow(unused_imports)]
 pub(crate) use mcp::{McpInvocation, generate_mcp_rule_id};

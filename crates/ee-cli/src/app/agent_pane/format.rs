@@ -433,7 +433,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/clear", "clear visible local scrollback; provider context stays"),
     (
         "/archive",
-        "browse sessions; /archive save archives current; restore <N>|export <N> by number",
+        "browse sessions; /archive save archives current; restore|export|delete <N> by number",
     ),
     ("/delete", "confirm local transcript deletion; provider session stays"),
     (

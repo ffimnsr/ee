@@ -26,6 +26,9 @@ pub enum AgentError {
     RequestTimeout { method: String },
     /// The agent answered with a JSON-RPC error.
     Rpc(RpcError),
+    /// The agent rejected a request because the session must authenticate
+    /// first (`-32000 authRequired`).
+    AuthRequired { agent_id: String },
     /// A prompt was submitted while another turn was still running.
     TurnAlreadyRunning,
     /// No turn is running for this session.
@@ -70,6 +73,9 @@ impl AgentError {
     pub fn into_rpc(self) -> RpcError {
         match self {
             Self::Rpc(error) => error,
+            Self::AuthRequired { agent_id } => RpcError::auth_required().data(
+                serde_json::json!({ "agentId": agent_id, "reason": "authentication required; run /login" }),
+            ),
             Self::PermissionDenied { reason } | Self::InvalidParams(reason) => {
                 RpcError::invalid_params().data(serde_json::json!({ "reason": reason }))
             }
@@ -112,6 +118,9 @@ impl fmt::Display for AgentError {
                 write!(f, "ACP request {method:?} timed out")
             }
             Self::Rpc(error) => write!(f, "agent returned JSON-RPC error: {error}"),
+            Self::AuthRequired { agent_id } => {
+                write!(f, "agent {agent_id:?} requires authentication; run /login to authenticate")
+            }
             Self::TurnAlreadyRunning => write!(f, "a prompt turn is already running"),
             Self::NoRunningTurn => write!(f, "no prompt turn is running"),
             Self::Cancelled => write!(f, "turn cancelled"),

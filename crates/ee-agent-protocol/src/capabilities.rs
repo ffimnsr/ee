@@ -135,6 +135,7 @@ pub const KNOWN_AGENT_CAPABILITY_NAMES: &[&str] = &[
     "promptCapabilities",
     "mcpCapabilities",
     "sessionCapabilities",
+    "session",
     "auth",
     "providers",
     "nes",

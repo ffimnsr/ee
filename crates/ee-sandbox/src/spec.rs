@@ -3,8 +3,11 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 /// Whether sandboxed commands may reach the network.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum NetworkAccess {
     /// No outbound or local network sockets.
     Deny,
@@ -33,7 +36,8 @@ impl NetworkAccess {
 }
 
 /// Filesystem read breadth for a sandbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ReadAccess {
     /// Read the host filesystem, writes are still restricted.
     Broad,
@@ -62,7 +66,7 @@ impl ReadAccess {
 }
 
 /// One validated sandbox request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxSpec {
     /// Canonical primary workspace root.
     pub workspace: PathBuf,
@@ -142,7 +146,7 @@ impl SandboxSpec {
 /// A policy is the resolved host-global config surface without the mode
 /// selector: callers decide whether to apply it, then build one
 /// [`SandboxSpec`] for the concrete workspace and working directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxPolicy {
     /// Read breadth.
     pub read: ReadAccess,

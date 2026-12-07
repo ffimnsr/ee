@@ -84,6 +84,9 @@ pub(super) struct ExternalMcpConfig {
 pub(super) struct ExternalMcpConnection {
     server_id: String,
     manager: Arc<McpClientManager>,
+    /// Whether this connection owns the manager and must shut it down; a
+    /// shared editor pool outlives individual agent connections.
+    owns_manager: bool,
     trust: Option<ExternalTrust>,
     started: tokio::sync::OnceCell<Result<(), String>>,
 }
@@ -99,13 +102,24 @@ impl std::fmt::Debug for ExternalMcpConnection {
 }
 
 impl ExternalMcpConnection {
-    /// Opens the host-side connection to `config`.
-    pub(super) fn connect(config: &ExternalMcpConfig) -> Self {
+    /// Opens the host-side connection to `config`, reusing `pool` when it
+    /// already manages this exact server id.
+    pub(super) fn connect(config: &ExternalMcpConfig, pool: Option<Arc<McpClientManager>>) -> Self {
+        if let Some(manager) = pool.filter(|pool| pool.has_server(&config.name)) {
+            return Self {
+                server_id: config.name.clone(),
+                manager,
+                owns_manager: false,
+                trust: config.trust.clone(),
+                started: tokio::sync::OnceCell::new(),
+            };
+        }
         let (events_tx, _events_rx) = mpsc::unbounded_channel::<McpEvent>();
         let configs = BTreeMap::from([(config.name.clone(), config.config.clone())]);
         Self {
             server_id: config.name.clone(),
             manager: Arc::new(McpClientManager::new(configs, events_tx)),
+            owns_manager: true,
             trust: config.trust.clone(),
             started: tokio::sync::OnceCell::new(),
         }
@@ -127,13 +141,23 @@ impl ExternalMcpConnection {
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
         self.ensure_started().await?;
-        if method == "tools/call"
-            && let Some(trust) = &self.trust
-            && let Some(name) = params
+        if method == "tools/call" {
+            // Fail closed: a host-mediated server without a pinned trust
+            // manifest may be discovered but never executed. This keeps an
+            // untrusted external server from becoming an unchecked tool route.
+            let trust = self.trust.as_ref().ok_or_else(|| {
+                format!(
+                    "mcp trust denied: external server {:?} has no host-pinned trust manifest",
+                    self.server_id
+                )
+            })?;
+            let name = params
                 .as_ref()
                 .and_then(|params| params.get("name"))
                 .and_then(serde_json::Value::as_str)
-        {
+                .ok_or_else(|| {
+                    String::from("mcp trust denied: tools/call is missing a tool name")
+                })?;
             trust.authorize(&self.manager, &self.server_id, name).await?;
         }
         self.manager
@@ -155,9 +179,62 @@ impl ExternalMcpConnection {
             .map_err(|error| error.to_string())
     }
 
-    /// Closes the host-side MCP connection.
+    /// Closes the host-side MCP connection. A shared pool is left running for
+    /// the editor and other agent connections.
     pub(super) fn close(&self) {
+        if !self.owns_manager {
+            return;
+        }
         let manager = Arc::clone(&self.manager);
         tokio::spawn(async move { manager.shutdown().await });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn external(name: &str) -> ExternalMcpConfig {
+        ExternalMcpConfig {
+            name: name.to_string(),
+            config: McpServerConfig {
+                id: name.to_string(),
+                kind: ee_mcp::McpServerKind::Stdio(ee_mcp::StdioMcpConfig {
+                    command: String::from("unused"),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                    cwd: None,
+                    stderr_cap: 1024,
+                    sandbox: None,
+                }),
+                timeout_ms: 1000,
+            },
+            trust: None,
+        }
+    }
+
+    fn manager(name: &str) -> Arc<McpClientManager> {
+        let (events, _events_rx) = mpsc::unbounded_channel::<McpEvent>();
+        Arc::new(McpClientManager::new(
+            BTreeMap::from([(name.to_string(), external(name).config)]),
+            events,
+        ))
+    }
+
+    #[test]
+    fn shared_pool_is_reused_and_never_shut_down_by_one_connection() {
+        let pool = manager("shared");
+        let connection = ExternalMcpConnection::connect(&external("shared"), Some(pool.clone()));
+        assert!(Arc::ptr_eq(&connection.manager, &pool));
+        assert!(!connection.owns_manager);
+        connection.close();
+    }
+
+    #[test]
+    fn pool_without_the_server_falls_back_to_an_owned_manager() {
+        let pool = manager("other");
+        let connection = ExternalMcpConnection::connect(&external("shared"), Some(pool.clone()));
+        assert!(!Arc::ptr_eq(&connection.manager, &pool));
+        assert!(connection.owns_manager);
     }
 }

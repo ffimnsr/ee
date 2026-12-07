@@ -1119,3 +1119,22 @@ fn context_slash_command_uses_unsaved_open_buffer_snapshot() {
     assert!(context.contains("unsaved text"), "{context}");
     assert!(!context.contains("disk text"), "{context}");
 }
+
+#[test]
+fn archive_delete_removes_an_archived_session() {
+    let script =
+        base_script().wait_for("session/prompt").respond(json!({ "stopReason": "end_turn" }));
+    let (mut app, _temp, _fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/archive save");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.agents.archived_threads.len(), 1);
+    assert!(app.agents.threads.is_empty());
+
+    type_text(&mut app, "/archive delete 1");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.agents.archived_threads.is_empty());
+    assert!(app.agents.archived_persisted.iter().all(|record| record.session_id != "s1"));
+    assert!(app.backend.status_message.as_deref().is_some_and(|message| message.contains("s1")));
+}

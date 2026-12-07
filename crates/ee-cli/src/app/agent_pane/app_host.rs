@@ -115,19 +115,36 @@ impl App {
     /// it before any ACP prompt so the preflight and bridge paths share one
     /// evaluator, safeguard order, precedence, and scope.
     fn build_acp_permission_decider(&self) -> Option<Arc<dyn ee_agent_host::AcpPermissionDecider>> {
-        let store = self.rules_trust_store()?;
-        let document = store.effective_at(self.trust_clock.now());
+        let workspace = self.primary_workspace_identity();
+        let document = self
+            .rules_trust_store()
+            .map(|store| store.effective_at(self.trust_clock.now()))
+            .unwrap_or_else(|| crate::policy::TrustStoreDocument {
+                workspace,
+                workspace_enabled: false,
+                rules: Vec::new(),
+                tool_defaults: Vec::new(),
+                category_defaults: Vec::new(),
+                global_default: crate::policy::FallbackEffect::Confirm,
+            });
         let primary_root = self.current_workspace_root();
         let primary_root = std::fs::canonicalize(&primary_root).unwrap_or(primary_root);
+        let workspace_trusted = self.workspace_trusted();
         let inputs = crate::app::agent_bridge::acp_policy::AcpPolicyInputs {
-            workspace: self.primary_workspace_identity(),
+            workspace,
             primary_root,
             workspace_roots: self.canonical_workspace_roots(),
             protected_paths: self.protected_state_paths(),
             home: dirs::home_dir(),
-            trusted: self.workspace_trusted(),
+            trusted: workspace_trusted,
             document,
             configured: self.config.agents.permissions.clone().unwrap_or(serde_json::Value::Null),
+            session: self.agents.approval_policy.clone(),
+            safe_read_enabled: workspace_trusted,
+            trusted_write_enabled: workspace_trusted,
+            workspace_execute_enabled: self.workspace_terminal_execution_granted(),
+            workspace_execute_unrestricted: self.workspace_terminal_unrestricted_granted(),
+            mcp_server_trust: self.effective_mcp_server_trust(),
         };
         Some(Arc::new(inputs.build()))
     }
@@ -329,10 +346,25 @@ impl App {
             ));
         let options = ee_agent_host::AgentConnectionOptions {
             max_concurrent_prompts: self.config.agents.max_concurrent_prompts,
+            mcp_sandbox: self
+                .resolved_agent_process_sandbox()
+                .mcp_process_sandbox()
+                .map(std::sync::Arc::new),
             ..ee_agent_host::AgentConnectionOptions::default()
         };
         let manager = AgentManager::with_options(config, handler, events_tx, options);
         self.agents.host = Some(AgentHostBridge::new(manager, events_rx));
+    }
+
+    /// Resolved agent-process containment for the primary workspace.
+    pub(crate) fn resolved_agent_process_sandbox(
+        &self,
+    ) -> crate::agent_launch::AgentSandboxResolution {
+        let primary_root = self.primary_workspace_root();
+        crate::agent_launch::AgentSandboxResolution::from_settings(
+            primary_root.as_deref(),
+            &self.config.agents.sandbox.agent_process,
+        )
     }
 
     /// Applies config edits to the live agent host. Launch/protocol changes
@@ -358,19 +390,15 @@ impl App {
             permission_rules: self.build_host_permission_rules(),
             acp_permission_decider: self.build_acp_permission_decider(),
             read_only_modes: self.config.agents.read_only_modes.clone(),
+            mcp_pool: self.agents.mcp.shared_manager.clone(),
             ..AgentManagerConfig::default()
         };
         // Host-local workspace trust: workspace-layer `secret://` references
         // resolve only for an explicitly trusted workspace (fail closed for
         // undecided, unreadable, or revoked decisions).
         let workspace_ref_policy = self.workspace_secret_ref_policy();
-        let primary_root = self.primary_workspace_root();
-        let agent_sandbox = crate::agent_launch::AgentSandboxResolution::from_settings(
-            primary_root.as_deref(),
-            &self.config.agents.sandbox.agent_process,
-        );
-        self.agents.launch_failures.clear();
         let workspace_trusted = self.workspace_trusted();
+        let agent_sandbox = self.resolved_agent_process_sandbox();
         let launches = {
             let store = self.agents.secret_store();
             let mut launches = crate::agent_launch::resolve_agent_launches(
@@ -392,8 +420,14 @@ impl App {
                 self.config.agents.worktree_isolation,
                 self.config.agents.keep_worktrees,
             );
+            crate::agent_launch::apply_rubber_duck_settings(
+                &mut launches,
+                &servers,
+                &self.config.agents.rubber_duck,
+            );
             launches
         };
+        self.agents.launch_failures.clear();
         for (id, message) in launches.failures {
             eprintln!("ee: warning: agent `{id}` launch aborted: {message}");
             self.agents.launch_failures.insert(id, message);

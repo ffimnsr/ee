@@ -1085,6 +1085,27 @@
           ],
           "format": "uint64",
           "minimum": 0
+        },
+        "small_model": {
+          "description": "Optional critic/small model id (provider native critic).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disable_free_models": {
+          "description": "Reject free catalog models for the primary route.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "org_id": {
+          "description": "Provider organization id (OpenCode usage probe).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

@@ -121,6 +121,7 @@ fn open_once(path: &Path) -> (OpenStageTimings, FixtureStats) {
             config_dir: None,
             client_extras_dir: None,
             workspace_trusted: false,
+            workspace_root: None,
         },
     );
     // Startup traffic (plugin/config notifications) is not part of the open.

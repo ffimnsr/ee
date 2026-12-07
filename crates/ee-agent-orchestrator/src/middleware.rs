@@ -127,10 +127,13 @@ impl MiddlewareSpec {
 pub struct MiddlewareFileReport {
     pub path: PathBuf,
     pub scope: MiddlewareScope,
-    /// Valid non-empty hook set, or `None` for an empty file.
+    /// Valid non-empty hook set, or `None` for an empty or trust-gated file.
     pub spec: Option<MiddlewareSpec>,
     /// Parse or validation failure; the file is ignored.
     pub error: Option<String>,
+    /// Workspace file that exists but is inert because the workspace is not
+    /// trusted. A gated file is neither invalid nor active.
+    pub gated: bool,
 }
 
 /// Origin of one middleware file.
@@ -165,18 +168,19 @@ pub fn diagnose(
     cwd: &Path,
     workspace_roots: &[PathBuf],
     user_config_root: Option<&Path>,
+    workspace_trusted: bool,
 ) -> MiddlewareDiagnostics {
     let mut files = Vec::new();
     if let Some(root) = user_config_root.and_then(canonical_dir) {
         let path = root.join(USER_MIDDLEWARE_FILE);
         if path.is_file() {
-            files.push(report(path, &root, MiddlewareScope::User));
+            files.push(report(path, &root, MiddlewareScope::User, true));
         }
     }
     for root in crate::prompt::skills::workspace_skill_roots(cwd, workspace_roots) {
         let path = root.join(WORKSPACE_MIDDLEWARE_FILE);
         if path.is_file() {
-            files.push(report(path, &root, MiddlewareScope::Workspace));
+            files.push(report(path, &root, MiddlewareScope::Workspace, workspace_trusted));
         }
     }
     let user = files
@@ -194,10 +198,20 @@ pub fn diagnose(
     MiddlewareDiagnostics { files, effective }
 }
 
-fn report(path: PathBuf, root: &Path, scope: MiddlewareScope) -> MiddlewareFileReport {
+fn report(
+    path: PathBuf,
+    root: &Path,
+    scope: MiddlewareScope,
+    allowed: bool,
+) -> MiddlewareFileReport {
+    if !allowed {
+        return MiddlewareFileReport { path, scope, spec: None, error: None, gated: true };
+    }
     match load(&path, root) {
-        Ok(spec) => MiddlewareFileReport { path, scope, spec, error: None },
-        Err(error) => MiddlewareFileReport { path, scope, spec: None, error: Some(error) },
+        Ok(spec) => MiddlewareFileReport { path, scope, spec, error: None, gated: false },
+        Err(error) => {
+            MiddlewareFileReport { path, scope, spec: None, error: Some(error), gated: false }
+        }
     }
 }
 
@@ -230,8 +244,9 @@ pub fn discover(
     cwd: &Path,
     workspace_roots: &[PathBuf],
     user_config_root: Option<&Path>,
+    workspace_trusted: bool,
 ) -> Option<MiddlewareSpec> {
-    let diagnostics = diagnose(cwd, workspace_roots, user_config_root);
+    let diagnostics = diagnose(cwd, workspace_roots, user_config_root, workspace_trusted);
     for file in &diagnostics.files {
         if let Some(error) = &file.error {
             warn_ignore(&file.path, error);
@@ -365,10 +380,10 @@ mod tests {
     #[test]
     fn absent_and_empty_files_emit_nothing() {
         let workspace = tempfile::tempdir().expect("workspace");
-        assert!(discover(workspace.path(), &[], None).is_none());
+        assert!(discover(workspace.path(), &[], None, false).is_none());
 
         write(&workspace.path().join(WORKSPACE_MIDDLEWARE_FILE), "# no hooks\n");
-        assert!(discover(workspace.path(), &[], None).is_none());
+        assert!(discover(workspace.path(), &[], None, false).is_none());
     }
 
     #[test]
@@ -377,13 +392,13 @@ mod tests {
         let path = workspace.path().join(WORKSPACE_MIDDLEWARE_FILE);
 
         write(&path, "not toml = [");
-        assert!(discover(workspace.path(), &[], None).is_none());
+        assert!(discover(workspace.path(), &[], None, false).is_none());
 
         write(&path, "unknown_hook = true\n");
-        assert!(discover(workspace.path(), &[], None).is_none());
+        assert!(discover(workspace.path(), &[], None, false).is_none());
 
         write(&path, "warn_no_artifact_after_calls = 0\n");
-        assert!(discover(workspace.path(), &[], None).is_none());
+        assert!(discover(workspace.path(), &[], None, false).is_none());
 
         let too_many_hints = (0..=MAX_ERROR_HINTS)
             .map(|index| {
@@ -393,7 +408,7 @@ mod tests {
             })
             .collect::<String>();
         write(&path, &too_many_hints);
-        assert!(discover(workspace.path(), &[], None).is_none());
+        assert!(discover(workspace.path(), &[], None, false).is_none());
     }
 
     #[test]
@@ -409,16 +424,32 @@ mod tests {
             "warn_no_artifact_after_calls = 9\n\n[[hint_on_error_signature]]\npattern = \"e0308\"\nhint = \"user hint\"\nmax_uses = 2\n",
         );
 
-        let found = discover(workspace.path(), &[], Some(user.path())).expect("spec");
+        let found = discover(workspace.path(), &[], Some(user.path()), true).expect("spec");
         assert_eq!(found.warn_no_artifact_after_calls, Some(9), "trusted user scalar wins");
         assert!(found.verify_after_write, "workspace may add a reminder");
         assert_eq!(found.hint_on_error_signature.len(), 2);
         assert_eq!(found.hint_on_error_signature[0].hint, "user hint");
         assert_eq!(found.hint_on_error_signature[1].hint, "new hint");
 
-        let diagnostics = diagnose(workspace.path(), &[], Some(user.path()));
+        let diagnostics = diagnose(workspace.path(), &[], Some(user.path()), true);
         assert_eq!(diagnostics.files.len(), 2);
         assert!(diagnostics.files.iter().all(|file| file.error.is_none()));
+    }
+
+    #[test]
+    fn untrusted_workspace_middleware_is_reported_but_inert() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        write(
+            &workspace.path().join(WORKSPACE_MIDDLEWARE_FILE),
+            "warn_no_artifact_after_calls = 2\n",
+        );
+        let diagnostics = diagnose(workspace.path(), &[], None, false);
+        assert_eq!(diagnostics.files.len(), 1);
+        assert!(diagnostics.files[0].gated, "workspace file is trust-gated");
+        assert!(diagnostics.files[0].spec.is_none());
+        assert!(diagnostics.files[0].error.is_none(), "gated is not invalid");
+        assert!(diagnostics.effective.is_none(), "no workspace hooks run untrusted");
+        assert!(discover(workspace.path(), &[], None, false).is_none());
     }
 
     #[test]

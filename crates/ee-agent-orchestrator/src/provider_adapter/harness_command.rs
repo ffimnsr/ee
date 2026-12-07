@@ -85,11 +85,20 @@ pub(super) async fn handle_harness_command(
             ))
         })?;
     // `/harness` spawns an `ee` child process, so it is an execute side
-    // effect. Route it through the same session policy before any process is
-    // created; a read-only session never shells out.
-    if !ctx.runtime.policy().policy().allow_execute {
-        return Err(ProviderError::InvalidRequest(String::from(
-            "`/harness` requires execute tools; the active session policy denies them",
+    // effect. Route it through the full session policy (`check_with_arguments`)
+    // before any process is created; a read-only mode or restrictive role can
+    // never shell out through the slash command.
+    let tool = crate::tools::ToolDefinition::new("harness", "Runs the ee harness CLI")
+        .side_effect_class(crate::tools::SideEffectClass::Execute);
+    let decision = ctx.runtime.policy().check_with_arguments(
+        &tool,
+        crate::policy::PolicyContext::default(),
+        &serde_json::json!({ "command": format!("/{HARNESS_COMMAND_NAME}") }),
+    );
+    if !decision.allow {
+        return Err(ProviderError::InvalidRequest(format!(
+            "`/{HARNESS_COMMAND_NAME}` denied by session policy: {}",
+            decision.reason.as_deref().unwrap_or("execute tools are not allowed")
         )));
     }
     let domain = super::reflect_command::resolve_domain(None, ctx.workspace)?;

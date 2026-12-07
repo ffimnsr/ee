@@ -89,10 +89,11 @@ impl App {
                 }
             }
         }
+        let sandbox = self.resolved_agent_process_sandbox().mcp_process_sandbox();
         resolved
             .iter()
             .filter(|server| allowed.as_ref().is_none_or(|ids| ids.contains(&server.id)))
-            .map(|server| forward_entry(server, trust.as_ref()))
+            .filter_map(|server| forward_entry(server, trust.as_ref(), sandbox.as_ref()))
             .collect()
     }
 
@@ -129,13 +130,18 @@ impl App {
         };
         self.agents.mcp.proxy = proxy.clone();
         let (events_tx, events_rx) = tokio_mpsc::unbounded_channel();
-        let manager = McpClientManager::new(configs, events_tx);
-        let bridge = McpHostBridge::new(manager, events_rx, proxy, self.agents.bridge_tx.clone());
+        let manager = Arc::new(McpClientManager::new(configs, events_tx));
+        self.agents.mcp.shared_manager = Some(manager.clone());
+        let bridge =
+            McpHostBridge::new(manager.clone(), events_rx, proxy, self.agents.bridge_tx.clone());
         #[cfg(test)]
         for (id, factory) in &self.agents.mcp.test_fake_transports {
             bridge.install_fake(id, factory.clone());
         }
         self.agents.mcp.host = Some(bridge);
+        if let Some(host) = &self.agents.host {
+            host.manager.set_mcp_pool(Some(manager));
+        }
     }
 
     /// Starts the MCP host lazily when the pane opens and servers exist.
@@ -197,11 +203,7 @@ impl App {
                 }
             }
             McpEvent::Elicitation(handle) => {
-                // No MCP elicitation form UI is wired yet; dropping the handle
-                // resolves the request as declined.
-                drop(handle);
-                self.backend.status_message =
-                    Some(String::from("MCP elicitation declined (no form UI is available)"));
+                self.present_mcp_elicitation(handle);
             }
             McpEvent::Diagnostics { server_id, message } => {
                 if let Some(server) = self.agents.mcp.servers.get_mut(&server_id) {
@@ -667,6 +669,8 @@ impl App {
         }
         self.agents.mcp.servers.clear();
         self.agents.mcp.browse = None;
+        self.agents.mcp.proxy = None;
+        self.agents.mcp.shared_manager = None;
         self.agents.mcp.proxy_mode = None;
     }
 }

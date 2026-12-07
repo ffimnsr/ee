@@ -24,11 +24,10 @@ impl App {
             );
             return document;
         }
-        document.rules.retain(|rule| {
-            !(rule.effect() == crate::policy::TrustEffect::Allow
-                && rule.scope().expires_at.is_none()
-                && rule.scope().max_uses.is_none())
-        });
+        // Untrusted workspaces strip every persistent `Allow` rule, including
+        // time/use-bounded ones: an untrusted repository must never inherit
+        // prompt-free authority from a stale or bounded document.
+        document.rules.retain(|rule| rule.effect() != crate::policy::TrustEffect::Allow);
         document
     }
 
@@ -119,7 +118,9 @@ impl App {
         self.agents.mcp_server_trust.replace(None);
         self.agents.launch_failures.clear();
         let trusted = self.workspace_trusted();
-        if let Err(error) = self.backend.set_workspace_trust(trusted) {
+        if let Err(error) =
+            self.backend.set_workspace_trust(trusted, Some(self.current_workspace_root()))
+        {
             eprintln!("ee: warning: workspace trust update failed: {error}");
         }
         if let Err(error) = crate::config::configure_runtime_loader_for_file(

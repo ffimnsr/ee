@@ -53,6 +53,21 @@ pub(super) async fn handle_adopt_command(
 ) -> Result<PromptResult, ProviderError> {
     let include_memories =
         parse_adopt_args(ctx.instructions).map_err(ProviderError::InvalidRequest)?;
+    // `/adopt` shells out to `ee`; require the same execute policy as
+    // `/harness` so a read-only session cannot create a process through it.
+    let tool = crate::tools::ToolDefinition::new("adopt", "Adopts an ee harness run")
+        .side_effect_class(crate::tools::SideEffectClass::Execute);
+    let decision = ctx.runtime.policy().check_with_arguments(
+        &tool,
+        crate::policy::PolicyContext::default(),
+        &serde_json::json!({ "command": format!("/{ADOPT_COMMAND_NAME}") }),
+    );
+    if !decision.allow {
+        return Err(ProviderError::InvalidRequest(format!(
+            "`/{ADOPT_COMMAND_NAME}` denied by session policy: {}",
+            decision.reason.as_deref().unwrap_or("execute tools are not allowed")
+        )));
+    }
     let run_root = ctx
         .session_log
         .as_ref()

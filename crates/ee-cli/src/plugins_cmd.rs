@@ -69,13 +69,20 @@ pub(crate) fn configured_plugin_paths() -> Vec<PathBuf> {
         .collect()
 }
 
+fn workspace_root() -> PathBuf {
+    std::env::current_dir()
+        .ok()
+        .map(|cwd| crate::workspace_root::resolve_existing_workspace_root(&cwd).unwrap_or(cwd))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 pub(crate) fn configured_discovery() -> DiscoveryOptions {
     let mut discovery = DiscoveryOptions::new();
     for (index, path) in configured_plugin_paths().iter().enumerate() {
         let kind = if index == 0 { RootKind::ClientExtra } else { RootKind::User };
         discovery.push_root(kind, path);
     }
-    let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let workspace = workspace_root();
     discovery.push_root(RootKind::Workspace, workspace.join(".ee").join("plugins"));
     discovery.trust_workspace(crate::workspace_trust::workspace_path_is_trusted(&workspace))
 }
@@ -97,7 +104,7 @@ pub(crate) fn workspace_plugin_manifest_count(root: &Path) -> usize {
 }
 
 fn diagnostics_manager(discovery: DiscoveryOptions) -> PluginManager {
-    let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let workspace = workspace_root();
     let config_dir = config::xi_core_config_dir().unwrap_or_default();
     let config =
         PluginManagerConfig::new(HostKind::Editor, config_dir, workspace).with_discovery(discovery);

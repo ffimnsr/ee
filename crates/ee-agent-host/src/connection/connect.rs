@@ -14,6 +14,7 @@ struct ConnectionStores {
     permission_rules: Arc<PermissionRules>,
     acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
     read_only_modes: std::collections::BTreeSet<String>,
+    mcp_pool: Option<Arc<ee_mcp::McpClientManager>>,
 }
 
 /// Caller-supplied connection bootstrap shared by the subprocess and fake
@@ -28,6 +29,7 @@ pub(crate) struct ConnectionBootstrap {
     pub(crate) permission_rules: Arc<PermissionRules>,
     pub(crate) acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
     pub(crate) read_only_modes: std::collections::BTreeSet<String>,
+    pub(crate) mcp_pool: Option<Arc<ee_mcp::McpClientManager>>,
 }
 
 impl AgentConnection {
@@ -57,6 +59,7 @@ impl AgentConnection {
             permission_rules: Arc::new(PermissionRules::default()),
             acp_permission_decider: None,
             read_only_modes: default_read_only_modes(),
+            mcp_pool: None,
         };
         Self::connect_process_with_preference(config, bootstrap).await
     }
@@ -124,6 +127,7 @@ impl AgentConnection {
             permission_rules,
             acp_permission_decider,
             read_only_modes,
+            mcp_pool,
         } = bootstrap;
         let mut process = AgentProcess::spawn(&config).await?;
         let stderr = process.take_stderr();
@@ -143,6 +147,7 @@ impl AgentConnection {
                 permission_rules,
                 acp_permission_decider,
                 read_only_modes,
+                mcp_pool,
             },
             handler,
             events,
@@ -176,6 +181,7 @@ impl AgentConnection {
                 permission_rules: Arc::new(PermissionRules::default()),
                 acp_permission_decider: None,
                 read_only_modes: default_read_only_modes(),
+                mcp_pool: None,
             },
             handler,
             events,
@@ -201,6 +207,7 @@ impl AgentConnection {
             permission_rules,
             acp_permission_decider,
             read_only_modes,
+            mcp_pool,
         } = bootstrap;
         Self::start_connection(
             agent_id,
@@ -210,6 +217,7 @@ impl AgentConnection {
                 permission_rules,
                 acp_permission_decider,
                 read_only_modes,
+                mcp_pool,
             },
             handler,
             events,
@@ -266,7 +274,9 @@ impl AgentConnection {
             permission_rules,
             acp_permission_decider,
             read_only_modes,
+            mcp_pool,
         } = stores;
+        let mcp_sandbox = options.mcp_sandbox.clone();
         let (commands_tx, commands_rx) = mpsc::unbounded_channel();
         let (state_tx, _state_rx) = watch::channel(AgentConnectionState::Starting);
         let (terminate_tx, terminate_rx) = watch::channel(false);
@@ -285,7 +295,8 @@ impl AgentConnection {
             threads.clone(),
             workspace_memory.clone(),
             options.ee_proxy_tool_profile,
-        );
+        )
+        .with_external_pool(mcp_pool.clone());
 
         let inner = Arc::new(AgentConnectionInner {
             agent_id: agent_id.clone(),
@@ -299,6 +310,7 @@ impl AgentConnection {
             process,
             threads,
             mcp,
+            mcp_sandbox,
             read_only_modes,
             active_url_elicitations: Mutex::new(HashMap::new()),
             completed_url_elicitations: Mutex::new(HashSet::new()),

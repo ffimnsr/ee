@@ -429,7 +429,7 @@ impl App {
     }
 
     fn workspace_memory_config_path(&self) -> PathBuf {
-        self.working_dir.join(".ee.toml")
+        self.current_workspace_root().join(".ee.toml")
     }
 
     fn persist_workspace_memory_switch(

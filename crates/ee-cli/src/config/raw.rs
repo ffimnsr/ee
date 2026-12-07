@@ -575,6 +575,12 @@ pub(crate) struct AgentServerToml {
     pub retry_base_delay_ms: Option<u64>,
     /// Retry backoff cap in milliseconds.
     pub retry_max_delay_ms: Option<u64>,
+    /// Optional critic/small model id (provider native critic).
+    pub small_model: Option<String>,
+    /// Reject free catalog models for the primary route.
+    pub disable_free_models: Option<bool>,
+    /// Provider organization id (OpenCode usage probe).
+    pub org_id: Option<String>,
 }
 
 /// Typed `/compact` strategy for a provider server.

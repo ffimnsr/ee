@@ -407,7 +407,6 @@ mod gate {
             "mk secrets",
             "mk lf extra",
             "mk lf | cat",
-            "mk lf > /tmp/out",
             "echo $HOME",
             "echo 'quoted'",
             "pwd; id",
@@ -418,6 +417,11 @@ mod gate {
                 "{command:?} must stay on the explicit prompt path"
             );
         }
+        assert_eq!(
+            app.v2_command_permission("test-session", "mk lf > /tmp/out", temp.path()),
+            V2CommandPermission::Deny,
+            "a redirect outside the workspace is a safeguard deny, not a downgraded ask"
+        );
         assert_eq!(
             app.v2_command_permission("test-session", "mk lf", Path::new("/")),
             V2CommandPermission::Ask,

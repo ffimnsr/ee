@@ -75,6 +75,10 @@ pub struct AgentManagerConfig {
     /// Agent modes that never receive implicit write/execution auto-approval.
     /// The host preflight consults this for the active session mode.
     pub read_only_modes: std::collections::BTreeSet<String>,
+    /// Long-lived external MCP client shared with the editor's MCP host. When
+    /// set, ACP-mediated external servers reuse its connections instead of
+    /// spawning a second child process.
+    pub mcp_pool: Option<Arc<ee_mcp::McpClientManager>>,
     /// Test-only: agent id → fake transport factory.  When present for an
     /// agent, the manager connects over the fake transport instead of
     /// spawning a subprocess.
@@ -92,6 +96,7 @@ impl Default for AgentManagerConfig {
             permission_rules: Arc::new(PermissionRules::default()),
             acp_permission_decider: None,
             read_only_modes: crate::connection::default_read_only_modes(),
+            mcp_pool: None,
             #[cfg(feature = "test-utils")]
             fake_transports: BTreeMap::new(),
         }
@@ -202,6 +207,18 @@ impl AgentManager {
         }
     }
 
+    /// Shares the editor's long-lived external MCP client with every live ACP
+    /// connection. External servers then reuse one child process instead of
+    /// spawning a duplicate per host.
+    pub fn set_mcp_pool(&self, pool: Option<Arc<ee_mcp::McpClientManager>>) {
+        self.config.write().expect("manager config poisoned").mcp_pool = pool.clone();
+        let connections: Vec<AgentConnection> =
+            self.connections.lock().expect("connections poisoned").values().cloned().collect();
+        for connection in connections {
+            connection.set_mcp_pool(pool.clone());
+        }
+    }
+
     fn permission_rules(&self) -> Arc<PermissionRules> {
         self.permission_rules.lock().expect("permission rules poisoned").clone()
     }
@@ -227,8 +244,13 @@ impl AgentManager {
 
     /// Replaces the resolved launch/protocol/MCP settings without restarting
     /// the process. Connections whose launch config changed (or that were
-    /// removed) are closed; unchanged live sessions stay connected.
+    /// removed) are closed; unchanged live sessions stay connected. Rebuilt
+    /// permission rules and the unified ACP decider are applied to every live
+    /// connection so a `/reload` or trust change takes effect immediately.
     pub async fn reconfigure(&self, config: AgentManagerConfig) {
+        let permission_rules = config.permission_rules.clone();
+        let acp_permission_decider = config.acp_permission_decider.clone();
+        let mcp_pool = config.mcp_pool.clone();
         let changed = {
             let mut guard = self.config.write().expect("manager config poisoned");
             let mut changed = Vec::new();
@@ -239,9 +261,23 @@ impl AgentManager {
             }
             changed
                 .extend(config.agents.keys().filter(|id| !guard.agents.contains_key(*id)).cloned());
+            let protocols_changed = config.protocols != guard.protocols;
+            let read_only_changed = config.read_only_modes != guard.read_only_modes;
+            let proxy_changed = config.ee_proxy_enabled != guard.ee_proxy_enabled;
             *guard = config;
+            if protocols_changed || read_only_changed || proxy_changed {
+                // Protocol preference, proxy arming, and the read-only mode set
+                // are captured when a connection starts. Reconnect every live
+                // connection so the change is not silently ignored.
+                changed
+                    .extend(self.connections.lock().expect("connections poisoned").keys().cloned());
+            }
             changed
         };
+        // Live connections keep their sessions but see the rebuilt authority.
+        self.set_permission_rules(permission_rules);
+        self.set_acp_permission_decider(acp_permission_decider);
+        self.set_mcp_pool(mcp_pool);
         for id in changed {
             self.close_agent(&id).await;
         }
@@ -508,6 +544,20 @@ impl AgentManager {
             .and_then(AgentConnection::agent_capabilities)
     }
 
+    /// Agent implementation metadata (ACP initialize `agentInfo`) from an
+    /// already-live connection. Returns `None` without starting the agent.
+    #[must_use]
+    pub fn negotiated_agent_info(
+        &self,
+        agent_id: &str,
+    ) -> Option<ee_agent_protocol::Implementation> {
+        self.connections
+            .lock()
+            .expect("connections poisoned")
+            .get(agent_id)
+            .and_then(AgentConnection::agent_info)
+    }
+
     /// Authentication methods advertised by an already-live connection.
     ///
     /// Returns an empty list without starting the agent when no connection
@@ -530,7 +580,7 @@ impl AgentManager {
     /// Fails when the agent is not configured or the subprocess cannot
     /// start.
     pub async fn connection(&self, agent_id: &str) -> Result<AgentConnection, AgentError> {
-        let mut options = self.options;
+        let mut options = self.options.clone();
         options.ee_proxy_enabled =
             self.config.read().expect("manager config poisoned").ee_proxy_enabled;
         self.connection_with_options(agent_id, options).await
@@ -780,7 +830,7 @@ impl AgentManager {
     }
 
     pub(crate) fn connection_options(&self) -> AgentConnectionOptions {
-        self.options
+        self.options.clone()
     }
 
     /// Builds a lazy isolated manager for one configured agent using a distinct
@@ -811,6 +861,7 @@ impl AgentManager {
             permission_rules: self.permission_rules(),
             acp_permission_decider: self.acp_permission_decider(),
             read_only_modes: snapshot.read_only_modes.clone(),
+            mcp_pool: snapshot.mcp_pool.clone(),
             #[cfg(feature = "test-utils")]
             fake_transports: snapshot
                 .fake_transports
@@ -961,6 +1012,7 @@ fn ee_agent_host_bootstrap(
             .expect("manager config poisoned")
             .read_only_modes
             .clone(),
+        mcp_pool: manager.config.read().expect("manager config poisoned").mcp_pool.clone(),
     }
 }
 
