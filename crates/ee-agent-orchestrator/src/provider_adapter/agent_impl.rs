@@ -1,6 +1,8 @@
 //! `impl AgentProvider for OrchestratorProvider`: ACP session surface.
 mod prompt;
+mod rubber_duck_prompt;
 use self::prompt::prompt_method;
+use self::rubber_duck_prompt::{ParsedManualRubberDuck, parse_manual_rubber_duck};
 use super::conversation::McpTurnCleanup;
 use super::conversation::default_model_labels;
 use super::conversation::emit_mcp_diagnostics;

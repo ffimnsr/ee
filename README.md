@@ -540,7 +540,7 @@ Agents ex commands are lowercase snake_case only: `:agents`, `:agents_close`, `:
 
 Distinct agent ids launch isolated connections/processes, including same ACP binary configured twice with different model args or env. Start exact ids with `/new <agent_id>`; use no argument for default/sole server or picker. Active session may change only provider-advertised config through `:agents_config_set <config_id> <value>`.
 
-Providers supporting contrasting-model critique may advertise exact `/rubber-duck [question]`. A configured `[agents.rubber_duck] external_agent_id` also enables this command in production Agents UI: EE starts one isolated ephemeral ACP critic session, verifies its bounded report, closes it, then asks root for one synthesis. Manual internal critique remains rollout default; automatic internal mode remains replay-gated, and external ACP critique remains manual-only without host-owned sandbox proof. Critique adds call/cost/latency and receives bounded, revision-checked, redacted workspace evidence. Internal critics have enforced read-only tools; external forwarding is read-only but agent-native tools remain outside EE control, shown as visible warning. Critic output stays advisory and never counts as validation evidence; root alone decides and writes. See [parallel agent sessions and rubber duck policy](docs/upgrades/parallel-agent-sessions.md) plus [agent configuration examples](wiki/config.md#agent-process-examples).
+One Rubber Duck is configured in one place, `[agents.rubber_duck]`. It selects exactly one critic route: a contrasting model on the active provider (`target = "model:<id>"` or `"auto"`) or another configured ACP agent (`target = "agent:<id>"`). `auto` prefers the active provider when it advertises `/rubber-duck`, otherwise it falls back to another configured agent. The host launches an isolated ephemeral ACP critic session for cross-provider routes, verifies the report, renders the full structured findings, then asks root for one synthesis. Review is unconstrained and read-only: there is no tool-call, iteration, model-call, finding, field, or response cap; only read-only policy, schema plus observed-evidence verification, cancellation, and an optional user-configured `timeout_ms` bound it. The default `auto` route needs no extra configuration. `/rubber-duck` auto-targets the uncommitted diff when the tree is dirty and the active plan or last assistant response when it is clean; `diff`, `plan`, `status`, and `use auto|off|agent:<id>|model:<id>` are session-local shorthands. `/status` reports the active `critic:<route>`. Critic output stays advisory and never counts as validation evidence; root alone decides and writes. See [agent configuration examples](wiki/config.md#agent-process-examples) and [parallel agent sessions and rubber duck policy](docs/upgrades/parallel-agent-sessions.md).
 
 ### Durable agent transcripts and session logs
 
@@ -903,16 +903,16 @@ external ACP agents stay out of scope) are documented once in
 
 ### OpenRouter root and rubber-duck models
 
-`OPENROUTER_MODEL` remains root/default model. Orchestrated mode can register independent critic adapter using explicit, non-secret identity metadata:
+`OPENROUTER_MODEL` remains root/default model. The one critic route is configured in `[agents.rubber_duck]`, not provider-prefixed variables. The host translates it into the canonical `EE_CRITIC_ENABLED`, `EE_CRITIC_MODEL`, and optional `EE_CRITIC_TIMEOUT_MS` contract for first-party providers:
 
-```sh
-export OPENROUTER_MODEL="anthropic/claude-sonnet-4"
-export OPENROUTER_MODEL_FAMILY="anthropic"
-export OPENROUTER_RUBBER_DUCK_MODEL="openai/gpt-5"
-export OPENROUTER_RUBBER_DUCK_MODEL_FAMILY="openai"
+```toml
+[agents.rubber_duck]
+enabled = true
+target = "model:openai/gpt-5" # or auto / agent:<id>
+# timeout_ms = 90000
 ```
 
-Known families: `openai`, `anthropic`, `google`, `deepseek`, `meta`, `mistral`, `qwen`, and `xai`. Custom families use `other:<identity>`. When `OPENROUTER_MODEL_FAMILY`/`OPENROUTER_RUBBER_DUCK_MODEL_FAMILY` is blank, ee derives it from the committed catalog row, so setup no longer requires hand-typing it; an explicit value still wins. Critic id and family must both resolve and must differ from root id/family. Invalid, partial, same-id, or same-family critic configuration prints bounded warning and keeps root agent usable without critic. Root and critic share safe immutable OpenRouter HTTP configuration and account API key, so both models can incur provider billing; API key never enters registry metadata.
+`auto` registers the first non-disabled contrasting vendor/model family from the provider catalog; `model:<id>` must be a documented catalog id whose vendor family differs from the root. Root and critic share safe immutable OpenRouter HTTP configuration and account API key, so both models can incur provider billing; API key never enters registry metadata. An unusable critic never stops the root agent: the provider starts root-only and `/rubber-duck status` reports why the route is unavailable.
 
 ### LLM session compaction (`/compact`)
 

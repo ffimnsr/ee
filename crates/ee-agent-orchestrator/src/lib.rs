@@ -188,6 +188,7 @@ pub mod context_planner;
 pub mod continuation;
 pub mod critic_observability;
 pub mod critique;
+pub mod critique_render;
 pub mod decision_log;
 pub mod delegation_quality;
 pub mod destructive_policy;
@@ -375,6 +376,7 @@ pub use critique::{
     CritiqueReportVerifier, CritiqueSeverity, CritiqueTarget, VerifiedCritiqueReport,
     build_critique_messages, critique_report_instructions,
 };
+pub use critique_render::{format_critique_findings, format_critique_status};
 pub use decision_log::{
     DECISION_DETAIL_MAX_CHARS, DEFAULT_MAX_DECISION_LOG_ENTRIES, DecisionEntry, DecisionKind,
     DecisionLog,
@@ -551,8 +553,8 @@ pub use rubber_duck_trigger::{
     RubberDuckTriggerSkipReason, WorkImpact,
 };
 pub use runtime::{
-    ManualRubberDuckTurn, OrchestratorRuntime, StrategicRecoveryContext, StrategicRecoveryTurn,
-    StrategicTurnOutcome,
+    ManualRubberDuckInput, ManualRubberDuckTurn, OrchestratorRuntime, StrategicRecoveryContext,
+    StrategicRecoveryTurn, StrategicTurnOutcome,
 };
 pub use sensitive_data::{SensitiveDataGuard, is_secret_like, redact_values};
 pub use session_log::{

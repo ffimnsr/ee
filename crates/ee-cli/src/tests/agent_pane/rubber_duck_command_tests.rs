@@ -1,0 +1,302 @@
+//! `/rubber-duck` shorthands, route switching, `/status`, and full findings.
+
+use std::time::Duration;
+
+use ee_agent_orchestrator::{
+    CRITIQUE_REPORT_SCHEMA_VERSION, CritiqueFinding, CritiqueReport, CritiqueSeverity,
+    CritiqueTarget, FindingConfidence, FindingEvidence, format_critique_findings,
+    format_critique_status,
+};
+use ee_agent_protocol::{RubberDuckCommand, RubberDuckReviewTarget, parse_rubber_duck_command};
+
+use super::*;
+use crate::app::agent_pane::RubberDuckRoute;
+
+fn start_alpha(app: &mut App) {
+    run_ex(app, "agents_new alpha");
+    wait_until(app, "alpha thread ready", |app| {
+        app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
+    });
+}
+
+fn advertise_rubber_duck(app: &mut App) {
+    app.agents.threads[0].available_commands.push(ee_agent_protocol::AvailableCommand::new(
+        "rubber-duck",
+        "provider-owned second opinion",
+    ));
+}
+
+fn submit(app: &mut App, text: &str) {
+    type_text(app, text);
+    press(app, KeyCode::Enter, KeyModifiers::NONE);
+}
+
+#[test]
+fn shorthands_parse_to_auto_diff_plan_and_user_question_targets() {
+    assert_eq!(
+        parse_rubber_duck_command(None),
+        Ok(RubberDuckCommand::Review { target: None, question: None })
+    );
+    assert_eq!(
+        parse_rubber_duck_command(Some("diff")),
+        Ok(RubberDuckCommand::Review {
+            target: Some(RubberDuckReviewTarget::Diff),
+            question: None,
+        })
+    );
+    assert_eq!(
+        parse_rubber_duck_command(Some("plan check ordering")),
+        Ok(RubberDuckCommand::Review {
+            target: Some(RubberDuckReviewTarget::Plan),
+            question: Some(String::from("check ordering")),
+        })
+    );
+    assert_eq!(
+        parse_rubber_duck_command(Some("why is auth failing?")),
+        Ok(RubberDuckCommand::Review {
+            target: None,
+            question: Some(String::from("why is auth failing?")),
+        })
+    );
+}
+
+#[test]
+fn use_switches_the_session_local_route_without_toml_edits() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+    start_alpha(&mut app);
+
+    submit(&mut app, "/rubber-duck use off");
+    assert!(!app.config.agents.rubber_duck.enabled);
+    assert_eq!(app.resolve_rubber_duck_route(), RubberDuckRoute::Disabled);
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|line| line.contains("rubber-duck target set: off")),
+        "{:?}",
+        app.backend.status_message
+    );
+
+    submit(&mut app, "/rubber-duck use agent:beta");
+    assert_eq!(
+        app.config.agents.rubber_duck.target,
+        crate::config::RubberDuckTarget::Agent(String::from("beta"))
+    );
+    assert_eq!(
+        app.resolve_rubber_duck_route(),
+        RubberDuckRoute::CrossProvider(String::from("beta"))
+    );
+
+    submit(&mut app, "/rubber-duck use auto");
+    assert_eq!(app.config.agents.rubber_duck.target, crate::config::RubberDuckTarget::Auto);
+    assert_eq!(
+        app.resolve_rubber_duck_route(),
+        RubberDuckRoute::CrossProvider(String::from("beta"))
+    );
+}
+
+#[test]
+fn invalid_use_targets_are_rejected_and_keep_the_previous_route() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+    start_alpha(&mut app);
+    submit(&mut app, "/rubber-duck use agent:beta");
+
+    submit(&mut app, "/rubber-duck use nope");
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|line| line.contains("usage: /rubber-duck use")),
+        "{:?}",
+        app.backend.status_message
+    );
+    assert_eq!(
+        app.config.agents.rubber_duck.target,
+        crate::config::RubberDuckTarget::Agent(String::from("beta"))
+    );
+
+    submit(&mut app, "/rubber-duck use agent:alpha");
+    assert!(
+        app.backend.status_message.as_deref().is_some_and(|line| line.contains("must differ")),
+        "{:?}",
+        app.backend.status_message
+    );
+    assert_eq!(
+        app.config.agents.rubber_duck.target,
+        crate::config::RubberDuckTarget::Agent(String::from("beta"))
+    );
+}
+
+#[test]
+fn model_target_requires_provider_support_then_notes_reload() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+    start_alpha(&mut app);
+
+    submit(&mut app, "/rubber-duck use model:openai/gpt-5");
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|line| line.contains("does not support same-provider critic models")),
+        "{:?}",
+        app.backend.status_message
+    );
+
+    advertise_rubber_duck(&mut app);
+    submit(&mut app, "/rubber-duck use model:openai/gpt-5");
+    assert_eq!(
+        app.config.agents.rubber_duck.target,
+        crate::config::RubberDuckTarget::Model(String::from("openai/gpt-5"))
+    );
+    assert_eq!(app.resolve_rubber_duck_route(), RubberDuckRoute::SameProvider);
+    assert!(
+        app.backend.status_message.as_deref().is_some_and(|line| line.contains("/reload")),
+        "{:?}",
+        app.backend.status_message
+    );
+}
+
+#[test]
+fn status_shows_route_target_and_timeout_without_noisy_banners() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+    start_alpha(&mut app);
+    app.config.agents.rubber_duck.timeout_ms = Some(5_000);
+
+    submit(&mut app, "/rubber-duck status");
+    let line = app.backend.status_message.as_deref().expect("status line");
+    assert!(line.contains("auto -> beta"), "{line}");
+    assert!(line.contains("target auto"), "{line}");
+    assert!(line.contains("timeout 5000ms"), "{line}");
+    assert!(line.contains("read-only"), "{line}");
+    assert!(!line.contains("estimated cost"), "{line}");
+}
+
+#[test]
+fn status_command_appends_the_resolved_critic_route_token() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+    start_alpha(&mut app);
+
+    submit(&mut app, "/status");
+    let line = app.backend.status_message.as_deref().expect("status line");
+    assert!(line.contains("critic:beta"), "{line}");
+}
+
+#[test]
+fn same_provider_shorthand_is_forwarded_to_the_provider_command() {
+    let script =
+        base_script().wait_for("session/prompt").respond(json!({ "stopReason": "end_turn" }));
+    let (mut app, _temp, fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+    advertise_rubber_duck(&mut app);
+
+    submit(&mut app, "/rubber-duck plan check ordering");
+    wait_until(&mut app, "provider received /rubber-duck", |_| {
+        fake.agent().requests_by_method("session/prompt").len() == 1
+    });
+    let prompt = fake.agent().requests_by_method("session/prompt")[0].clone();
+    assert_eq!(
+        prompt["params"]["prompt"][0]["text"].as_str(),
+        Some("/rubber-duck plan check ordering")
+    );
+}
+
+#[test]
+fn explicit_diff_targets_implementation_even_on_a_clean_tree() {
+    let (mut app, temp, _alpha, _beta) = two_fake_agents_app();
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+    commit_git_baseline(temp.path());
+
+    let alpha = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "alpha-root" }))
+            .wait_for("session/set_mode")
+            .respond(json!({}))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "alpha-root",
+                wire::agent_message_chunk("root-synthesis", "Diff reviewed; no findings."),
+            ))
+            .respond(json!({ "stopReason": "end_turn" })),
+    );
+    let report = r#"{"schema_version":1,"target":{"kind":"implementation"},"findings":[]}"#;
+    let beta = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "beta-critic" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "beta-critic",
+                wire::agent_message_chunk("critic-report", report),
+            ))
+            .respond(json!({ "stopReason": "end_turn" })),
+    );
+    app.agents.test_fake_transports.insert(String::from("alpha"), Arc::new(alpha));
+    app.agents.test_fake_transports.insert(String::from("beta"), Arc::new(beta.clone()));
+    app.config.agents.rubber_duck.target =
+        crate::config::RubberDuckTarget::Agent(String::from("beta"));
+
+    start_alpha(&mut app);
+    submit(&mut app, "/rubber-duck diff");
+    wait_until(&mut app, "root synthesis completed", |app| {
+        app.agents.threads[0]
+            .message_pairs()
+            .iter()
+            .any(|(_, text)| text.contains("Diff reviewed; no findings."))
+    });
+    let critic_prompt = beta.agent().requests_by_method("session/prompt");
+    assert_eq!(critic_prompt.len(), 1);
+    let prompt_text =
+        critic_prompt[0]["params"]["prompt"][0]["text"].as_str().expect("critic prompt text");
+    assert!(
+        prompt_text.contains("\"kind\":\"implementation\""),
+        "explicit diff must target implementation on a clean tree: {prompt_text}"
+    );
+}
+
+#[test]
+fn full_findings_render_every_field_and_citation_without_truncation() {
+    let issue = "x".repeat(2_048);
+    let report = CritiqueReport {
+        schema_version: CRITIQUE_REPORT_SCHEMA_VERSION,
+        target: CritiqueTarget::Plan,
+        findings: vec![CritiqueFinding {
+            key: String::from("plan-order"),
+            severity: CritiqueSeverity::Blocking,
+            issue: issue.clone(),
+            impact: String::from("user evidence can be lost"),
+            recommended_change: String::from("persist evidence before synthesis"),
+            confidence: FindingConfidence::High,
+            evidence: vec![
+                FindingEvidence::File(String::from("src/app.rs")),
+                FindingEvidence::Tool(String::from("read_file")),
+                FindingEvidence::Context(String::from("plan")),
+            ],
+        }],
+    };
+
+    let findings = format_critique_findings(&report);
+    assert!(findings.contains("[blocking] plan-order"), "{findings}");
+    assert!(findings.contains(&issue), "long issue must not be truncated");
+    assert!(findings.contains("impact: user evidence can be lost"), "{findings}");
+    assert!(findings.contains("recommended change: persist evidence"), "{findings}");
+    assert!(findings.contains("confidence: high"), "{findings}");
+    assert!(
+        findings.contains("evidence: file:src/app.rs, tool:read_file, context:plan"),
+        "{findings}"
+    );
+
+    let status = format_critique_status(
+        "beta",
+        &report,
+        Duration::from_millis(2_500),
+        false,
+        Some("read-only"),
+    );
+    assert!(status.contains("1 blocking, 0 non-blocking, 0 suggestions"), "{status}");
+    assert!(status.contains("2.5s"), "{status}");
+}

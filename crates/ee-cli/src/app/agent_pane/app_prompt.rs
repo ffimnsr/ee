@@ -56,10 +56,7 @@ impl App {
                 self.agents_submit_review_workflow(args, true);
                 true
             }
-            "rubber-duck" => {
-                self.agents_submit_rubber_duck(raw_args.trim_end());
-                true
-            }
+            "rubber-duck" => self.agents_submit_rubber_duck(raw_args.trim_end()),
             "diff" if args.is_empty() => {
                 self.open_workspace_git_diff();
                 true

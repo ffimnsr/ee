@@ -254,12 +254,32 @@ macro_rules! prompt_method {
             if let Some(command) = parse_slash_command(&prompt_text)
                 && command.name == RUBBER_DUCK_COMMAND_NAME
             {
+                let (target, question) =
+                    match parse_manual_rubber_duck(command.instructions.as_deref()) {
+                        ParsedManualRubberDuck::Review { target, question } => (target, question),
+                        ParsedManualRubberDuck::Message(message) => {
+                            let _ = sink.agent_message_chunk("rubber-duck", message);
+                            finish_provider_telemetry(
+                                &telemetry,
+                                ProviderTelemetryTurn {
+                                    turn_id: &telemetry_turn,
+                                    started_at: telemetry_started_at,
+                                    events: &runtime.event_snapshot()[telemetry_event_start..],
+                                    outcome: TelemetryTurnOutcome::Succeeded,
+                                    terminal_state: None,
+                                    evidence_ids: Vec::new(),
+                                    usage: None,
+                                },
+                            );
+                            return Ok(PromptResult::new(StopReason::EndTurn));
+                        }
+                    };
                 let history = model_history(&model_transcript);
                 record_user_message(&conversation, prompt_text.clone());
                 let turn = runtime
                     .run_manual_rubber_duck(
                         &session_id.to_string(),
-                        command.instructions,
+                        crate::ManualRubberDuckInput { target, question },
                         history,
                         sink,
                         client.clone(),

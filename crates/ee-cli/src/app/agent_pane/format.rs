@@ -690,16 +690,6 @@ pub(super) fn critic_context_revision(context: &str) -> String {
     hex
 }
 
-pub(super) fn external_critic_cost_micros(usage: Option<&serde_json::Value>) -> Option<u64> {
-    usage
-        .and_then(|value| value.get("cost"))
-        .and_then(serde_json::Value::as_f64)
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .map(|value| (value * 1_000_000.0).round())
-        .filter(|value| *value <= u64::MAX as f64)
-        .map(|value| value as u64)
-}
-
 pub(super) fn slash_command_draft(command_name: &str, rest: &str) -> String {
     if rest.trim().is_empty() {
         format!("/{command_name}")

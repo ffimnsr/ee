@@ -56,6 +56,7 @@ mod format;
 mod host;
 mod mention_catalog;
 mod pump;
+mod rubber_duck_command;
 mod rubber_duck_route;
 mod secret_values;
 mod state;

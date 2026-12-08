@@ -62,7 +62,14 @@ async fn manual_rubber_duck_uses_critic_then_one_no_tools_root_synthesis() {
     let (sink, client, mut rx) = plumbing();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
     let turn = runtime
-        .run_manual_rubber_duck("s-1", None, Vec::new(), sink, client, cancel_rx)
+        .run_manual_rubber_duck(
+            "s-1",
+            ManualRubberDuckInput { target: None, question: None },
+            Vec::new(),
+            sink,
+            client,
+            cancel_rx,
+        )
         .await
         .expect("manual critique succeeds");
 
@@ -85,6 +92,14 @@ async fn manual_rubber_duck_uses_critic_then_one_no_tools_root_synthesis() {
         }
     }
     assert!(update_text.contains("Plan unchanged"));
+    assert!(
+        update_text.contains("rubber-duck [same-provider critic-model]"),
+        "compact status names the selected critic: {update_text}"
+    );
+    assert!(
+        update_text.contains("0 blocking, 0 non-blocking, 0 suggestions"),
+        "status carries finding counts: {update_text}"
+    );
     assert!(!update_text.contains("schema_version"), "raw critic report stays hidden");
 }
 

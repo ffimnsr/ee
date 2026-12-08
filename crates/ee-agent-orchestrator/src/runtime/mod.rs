@@ -132,6 +132,13 @@ pub struct ManualRubberDuckTurn {
     pub timeline_summary: String,
 }
 
+/// Parsed explicit target and optional question for one manual critique.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualRubberDuckInput {
+    pub target: Option<CritiqueTarget>,
+    pub question: Option<String>,
+}
+
 /// Inputs shared by a fresh strategic recovery turn and a resumed one.
 /// Grouping this metadata keeps the production API narrow while retaining the
 /// exact provider identity and prompt planes used by checkpoint recovery.

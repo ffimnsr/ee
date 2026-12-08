@@ -8,11 +8,10 @@ use ee_agent_protocol::{ContentBlock, TextContent};
 use super::super::*;
 
 use super::app_events::session_update_replays_transcript;
-use super::format::external_critic_cost_micros;
 use super::state::{
     PendingSession, PersistedAgentSession, SessionLifecycleKey, SessionLifecycleResult,
 };
-use super::thread_ui::ThreadUiState;
+use super::thread_ui::{MessageRenderKind, ThreadUiState};
 impl App {
     /// Polls every pending lifecycle reply without serializing unrelated sessions.
     pub(super) fn pump_session_reply(&mut self) {
@@ -333,40 +332,32 @@ impl App {
 
         match outcome {
             ExternalCritiqueOutcome::Completed(completed) => {
-                if completed.stale {
-                    self.agents.threads[thread_index]
-                        .push_system(String::from("[stale: workspace changed during review]"));
-                }
-                let counts = ee_agent_host::finding_counts(&completed.report);
                 let report_json = completed
                     .report
                     .to_json()
-                    .unwrap_or_else(|_| String::from(r#"{"schema_version":1,"findings":[]}"#));
+                    .unwrap_or_else(|_| String::from(r#"{\"schema_version\":1,\"findings\":[]}"#));
                 let attribution = &completed.attribution;
-                let cost = external_critic_cost_micros(attribution.session_usage.as_ref())
-                    .map_or_else(|| String::from("unknown"), |value| format!("{value} micro-USD"));
-                let identity = match (
-                    attribution.implementation_name.as_deref(),
-                    attribution.implementation_version.as_deref(),
-                ) {
-                    (Some(name), Some(version)) => format!("{name} {version}"),
-                    (Some(name), None) => name.to_string(),
-                    _ => String::from("implementation metadata unavailable"),
-                };
-                let notice = format!(
-                    "external rubber duck completed via {} ({identity}); findings: {} blocking, {} non-blocking, {} suggestions; latency: {elapsed_ms}ms; estimated cost: {cost}",
-                    attribution.critic_agent_id,
-                    counts.blocking,
-                    counts.non_blocking,
-                    counts.suggestions,
+                let status = ee_agent_host::format_critique_status(
+                    &attribution.critic_agent_id,
+                    completed.report.report(),
+                    std::time::Duration::from_millis(elapsed_ms),
+                    completed.stale,
+                    Some("read-only; agent-native tools outside EE control"),
                 );
-                self.agents.threads[thread_index].push_system(notice.clone());
-                if let Some(warning) = &attribution.warning {
-                    self.agents.threads[thread_index].push_system(format!("warning: {warning}"));
+                self.agents.threads[thread_index].push_system(status.clone());
+                let findings = ee_agent_host::format_critique_findings(completed.report.report());
+                if !findings.is_empty() {
+                    self.agents.threads[thread_index].push_message(
+                        "rubber-duck",
+                        &findings,
+                        MessageRenderKind::Assistant,
+                        Some(String::from("rubber-duck-findings")),
+                        None,
+                    );
                 }
                 if self.agents.threads[thread_index].state != ThreadUiState::Ready {
                     self.backend.status_message =
-                        Some(format!("{notice}; root session unavailable for synthesis"));
+                        Some(format!("{status}; root session unavailable for synthesis"));
                     return;
                 }
                 let instruction = format!(
@@ -385,7 +376,7 @@ impl App {
                     vec![ContentBlock::Text(TextContent::new(instruction))],
                     None,
                 );
-                self.backend.status_message = Some(notice);
+                self.backend.status_message = Some(status);
             }
             ExternalCritiqueOutcome::Unavailable(reason) => {
                 let message = format!("external rubber duck skipped: {reason:?}");

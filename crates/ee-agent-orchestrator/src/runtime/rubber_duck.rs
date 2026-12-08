@@ -1,5 +1,6 @@
 //! `impl OrchestratorRuntime` methods: rubber_duck.
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use super::*;
 
@@ -22,23 +23,24 @@ impl OrchestratorRuntime {
     pub async fn run_manual_rubber_duck(
         &self,
         session_id: &str,
-        question: Option<String>,
+        input: ManualRubberDuckInput,
         history: Vec<ModelMessage>,
         sink: UpdateSink,
         client: ClientBridge,
         cancel: watch::Receiver<bool>,
     ) -> Result<ManualRubberDuckTurn, OrchestratorError> {
+        let ManualRubberDuckInput { target, question } = input;
         let validation =
             self.last_turn_validation.lock().expect("last turn validation poisoned").clone();
         let changed_files =
             self.last_turn_changed_files.lock().expect("last turn changed files poisoned").clone();
         let diff_excerpt = self.manual_turn_diff(session_id);
         let dirty = !changed_files.is_empty() || diff_excerpt.is_some();
-        let target = match &question {
+        let target = target.unwrap_or_else(|| match &question {
             Some(question) => CritiqueTarget::UserQuestion { question: question.clone() },
             None if dirty => CritiqueTarget::Implementation,
             None => CritiqueTarget::Plan,
-        };
+        });
         let goal = question.clone().unwrap_or_else(|| match &target {
             CritiqueTarget::Implementation => {
                 "Review current session work and identify overlooked risks or missing validation."
@@ -107,6 +109,7 @@ impl OrchestratorRuntime {
         let mut transcript = Transcript::new();
         transcript.messages = history.into_iter().rev().take(32).collect::<Vec<_>>();
         transcript.messages.reverse();
+        let started = Instant::now();
         let outcome = self
             .run_rubber_duck(
                 RubberDuckRequest {
@@ -150,17 +153,20 @@ impl OrchestratorRuntime {
             });
         };
         let counts = critique_finding_counts(completed.report.report());
-        let _ = sink.agent_thought_chunk(
-            "rubber-duck-selected",
-            format!(
-                "rubber duck selected {} (root {}); findings: {} blocking, {} non-blocking, {} suggestions",
-                completed.critic_model.id,
-                completed.active_model.id,
-                counts.0,
-                counts.1,
-                counts.2
-            ),
+        let status = crate::critique_render::format_critique_status(
+            &format!("same-provider {}", completed.critic_model.identity.model_id),
+            completed.report.report(),
+            started.elapsed(),
+            false,
+            Some("read-only"),
         );
+        sink.agent_message_chunk("rubber-duck-status", status)
+            .map_err(|error| OrchestratorError::ModelFailure(error.to_string()))?;
+        let findings = crate::critique_render::format_critique_findings(completed.report.report());
+        if !findings.is_empty() {
+            sink.agent_message_chunk("rubber-duck-findings", findings)
+                .map_err(|error| OrchestratorError::ModelFailure(error.to_string()))?;
+        }
 
         {
             let mut budget = self.budget.lock().expect("budget tracker poisoned");

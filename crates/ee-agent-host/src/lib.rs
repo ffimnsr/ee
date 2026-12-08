@@ -55,7 +55,7 @@ pub use ee_agent_memory::MemoryRetention;
 pub use ee_agent_orchestrator::{
     CritiqueTarget, ReportEvidence, ResolvedRubberDuckConfig, RubberDuckBackend, RubberDuckConfig,
     RubberDuckConfigError, RubberDuckConfigUnavailable, RubberDuckMode, VerifiedCritiqueReport,
-    finding_counts,
+    finding_counts, format_critique_findings, format_critique_status,
 };
 pub use error::AgentError;
 pub use events::{

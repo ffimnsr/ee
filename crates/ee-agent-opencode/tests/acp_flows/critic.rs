@@ -53,14 +53,12 @@ async fn rubber_duck_second_opinion_runs_the_configured_critic() {
         assert_eq!(result["stopReason"], "end_turn", "{label}");
         let selection = updates
             .iter()
-            .find(|params| params["update"]["messageId"] == "rubber-duck-selected")
+            .find(|params| params["update"]["messageId"] == "rubber-duck-status")
             .unwrap_or_else(|| panic!("{label} reports the selected critic: {updates:?}"));
-        // The runtime reports registry identities: the critic is the
-        // `rubber_duck` route, and the root is the `default` route.
         assert!(
-            selection["update"]["content"]["text"].as_str().is_some_and(|text| {
-                text.contains("rubber_duck") && text.contains("root default")
-            }),
+            selection["update"]["content"]["text"]
+                .as_str()
+                .is_some_and(|text| { text.contains(critic_model) && text.contains("0 blocking") }),
             "{label} reports the selected critic route: {selection}"
         );
         assert!(

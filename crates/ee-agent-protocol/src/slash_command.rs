@@ -180,6 +180,102 @@ pub fn is_rubber_duck_command(text: &str) -> bool {
     parse_slash_command(text).is_some_and(|command| command.name == RUBBER_DUCK_COMMAND_NAME)
 }
 
+/// Explicit review target selected by a `/rubber-duck` shorthand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RubberDuckReviewTarget {
+    /// Review current diff/implementation work.
+    Diff,
+    /// Review the active plan or last assistant response.
+    Plan,
+}
+
+/// Session-local target selected by `/rubber-duck use`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RubberDuckUseTarget {
+    /// Let the host prefer same-provider and fall back cross-provider.
+    Auto,
+    /// Disable the critic.
+    Off,
+    /// Route to another configured agent.
+    Agent(String),
+    /// Use a contrasting model on the active provider.
+    Model(String),
+}
+
+/// Parsed `/rubber-duck` grammar shared by the host and first-party providers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RubberDuckCommand {
+    /// Run a review. `target` is an explicit shorthand; `None` means auto.
+    Review { target: Option<RubberDuckReviewTarget>, question: Option<String> },
+    /// Show the resolved host route.
+    Status,
+    /// Apply a session-local host route override.
+    Use(RubberDuckUseTarget),
+}
+
+/// Parses `/rubber-duck` arguments.
+///
+/// `instructions` is the text after the command name. An empty value selects
+/// the automatic target. A leading `diff` or `plan` token selects an explicit
+/// target and leaves the remaining text as the optional question. `status`
+/// and `use` are exact host shorthands; every other text is a user question.
+///
+/// # Errors
+///
+/// Returns a user-facing usage message when `use` is malformed.
+pub fn parse_rubber_duck_command(instructions: Option<&str>) -> Result<RubberDuckCommand, String> {
+    let Some(text) = instructions.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(RubberDuckCommand::Review { target: None, question: None });
+    };
+    let (head, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let rest = rest.trim();
+    match head {
+        "status" if rest.is_empty() => Ok(RubberDuckCommand::Status),
+        "use" => parse_rubber_duck_use(rest).map(RubberDuckCommand::Use),
+        "diff" => Ok(RubberDuckCommand::Review {
+            target: Some(RubberDuckReviewTarget::Diff),
+            question: non_empty_question(rest),
+        }),
+        "plan" => Ok(RubberDuckCommand::Review {
+            target: Some(RubberDuckReviewTarget::Plan),
+            question: non_empty_question(rest),
+        }),
+        _ => Ok(RubberDuckCommand::Review { target: None, question: Some(text.to_string()) }),
+    }
+}
+
+fn parse_rubber_duck_use(value: &str) -> Result<RubberDuckUseTarget, String> {
+    const USAGE: &str = "usage: /rubber-duck use auto|off|agent:<id>|model:<id>";
+    let value = value.trim();
+    if value == "auto" {
+        return Ok(RubberDuckUseTarget::Auto);
+    }
+    if value == "off" {
+        return Ok(RubberDuckUseTarget::Off);
+    }
+    if let Some(agent_id) = value.strip_prefix("agent:") {
+        return validate_use_id("agent", agent_id).map(RubberDuckUseTarget::Agent);
+    }
+    if let Some(model_id) = value.strip_prefix("model:") {
+        return validate_use_id("model", model_id).map(RubberDuckUseTarget::Model);
+    }
+    Err(USAGE.into())
+}
+
+fn validate_use_id(kind: &str, value: &str) -> Result<String, String> {
+    if value.is_empty()
+        || value.chars().any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(format!("usage: /rubber-duck use {kind}:<id> requires a non-empty id"));
+    }
+    Ok(value.to_string())
+}
+
+fn non_empty_question(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 /// The `/compact` command advertised by providers through
 /// `available_commands_update`: name, description, and an unstructured input
 /// hint shown as a draft placeholder by clients.
@@ -450,6 +546,64 @@ mod tests {
                 instructions: Some("Why  this API? ".into()),
             })
         );
+    }
+
+    #[test]
+    fn rubber_duck_shorthands_parse_to_review_targets() {
+        assert_eq!(
+            parse_rubber_duck_command(None),
+            Ok(RubberDuckCommand::Review { target: None, question: None })
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("  ")),
+            Ok(RubberDuckCommand::Review { target: None, question: None })
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("diff")),
+            Ok(RubberDuckCommand::Review {
+                target: Some(RubberDuckReviewTarget::Diff),
+                question: None,
+            })
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("plan check migration ordering")),
+            Ok(RubberDuckCommand::Review {
+                target: Some(RubberDuckReviewTarget::Plan),
+                question: Some("check migration ordering".into()),
+            })
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("why does auth fail?")),
+            Ok(RubberDuckCommand::Review {
+                target: None,
+                question: Some("why does auth fail?".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn rubber_duck_status_and_use_parse_and_reject_invalid_targets() {
+        assert_eq!(parse_rubber_duck_command(Some("status")), Ok(RubberDuckCommand::Status));
+        assert_eq!(
+            parse_rubber_duck_command(Some("use auto")),
+            Ok(RubberDuckCommand::Use(RubberDuckUseTarget::Auto))
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("use off")),
+            Ok(RubberDuckCommand::Use(RubberDuckUseTarget::Off))
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("use agent:beta")),
+            Ok(RubberDuckCommand::Use(RubberDuckUseTarget::Agent("beta".into())))
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("use model:openai/gpt-5")),
+            Ok(RubberDuckCommand::Use(RubberDuckUseTarget::Model("openai/gpt-5".into())))
+        );
+        assert!(parse_rubber_duck_command(Some("use")).is_err());
+        assert!(parse_rubber_duck_command(Some("use nope")).is_err());
+        assert!(parse_rubber_duck_command(Some("use agent:")).is_err());
+        assert!(parse_rubber_duck_command(Some("use model:")).is_err());
     }
 
     #[test]

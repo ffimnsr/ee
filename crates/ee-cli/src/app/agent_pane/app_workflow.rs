@@ -19,7 +19,7 @@ use super::format::{
 };
 use super::state::PendingExternalCritic;
 use super::thread_ui::ThreadUiState;
-use super::{RubberDuckRoute, current_effort, current_model_id};
+use super::{current_effort, current_model_id};
 use crate::clipboard::ClipboardSelection;
 
 fn diff_text(value: &Option<serde_json::Value>) -> Option<String> {
@@ -42,7 +42,7 @@ impl App {
         );
         if self.rubber_duck_command_available() {
             items.push(String::from(
-                "/rubber-duck [question] — run the configured read-only critic route, then root synthesis",
+                "/rubber-duck [diff|plan|status|use auto|off|agent:<id>|model:<id>] [question] — one read-only critic route, then root synthesis",
             ));
         }
         if let Some(active) = self.agents.active_thread_index() {
@@ -86,6 +86,7 @@ impl App {
     }
 
     pub(super) fn agents_show_status(&mut self) {
+        let critic = self.resolve_rubber_duck_route().display_label();
         let Some(active) = self.agents.active_thread_index() else {
             let workspace = self.current_workspace_root();
             let trust = self
@@ -97,7 +98,7 @@ impl App {
                     crate::workspace_trust::WorkspaceTrustDecision::Untrusted => "untrusted",
                 });
             self.backend.status_message = Some(format!(
-                "no active agent session; enabled={} servers={} default={} workspace={} trust={trust}; Ctrl-K opens the setup picker",
+                "no active agent session; enabled={} servers={} default={} workspace={} trust={trust} critic:{critic}; Ctrl-K opens the setup picker",
                 self.config.agents.enabled,
                 self.config.agents.servers.len(),
                 self.config.agents.default_agent.as_deref().unwrap_or("none"),
@@ -134,7 +135,7 @@ impl App {
         let effort = current_effort(&snapshot.config_options, agent_config.as_ref())
             .unwrap_or_else(|| String::from("—"));
         let summary = format!(
-            "session:{} name:{} agent:{} connection:{} mode:{} mode-class:{} model:{} effort:{} approval:{} context:{}/{} bytes {} provider-commands:{}",
+            "session:{} name:{} agent:{} connection:{} mode:{} mode-class:{} model:{} effort:{} approval:{} context:{}/{} bytes {} provider-commands:{} critic:{}",
             thread.session_id,
             name,
             thread.agent_id,
@@ -148,6 +149,7 @@ impl App {
             context_bytes,
             self.mcp_status_summary(),
             thread.available_commands.len(),
+            critic,
         );
         self.agents.threads[active].push_system(summary.clone());
         self.backend.status_message = Some(summary);
@@ -231,27 +233,15 @@ impl App {
         );
     }
 
-    /// Routes `/rubber-duck` through the one resolved critic route.
-    pub(super) fn agents_submit_rubber_duck(&mut self, question: &str) {
-        match self.resolve_rubber_duck_route() {
-            RubberDuckRoute::Disabled => {
-                self.backend.status_message =
-                    Some(String::from("rubber duck disabled by configuration"));
-            }
-            RubberDuckRoute::Unavailable { reason } => {
-                self.backend.status_message = Some(format!("rubber duck unavailable: {reason}"));
-            }
-            RubberDuckRoute::SameProvider => {
-                self.agents_require_advertised_provider_command("rubber-duck");
-            }
-            RubberDuckRoute::CrossProvider(agent_id) => {
-                self.agents_submit_external_rubber_duck(&agent_id, question);
-            }
-        }
-    }
-
-    pub(super) fn agents_submit_external_rubber_duck(&mut self, agent_id: &str, question: &str) {
-        let question = question.trim();
+    pub(super) fn agents_submit_external_rubber_duck(
+        &mut self,
+        agent_id: &str,
+        target: Option<CritiqueTarget>,
+        question: Option<String>,
+    ) {
+        let question = question
+            .map(|question| question.trim().to_string())
+            .filter(|question| !question.is_empty());
         let Some(active) = self.agents.active_thread_index() else {
             self.backend.status_message = Some(String::from("no active agent session"));
             return;
@@ -286,14 +276,15 @@ impl App {
         }
         let root_session_id = self.agents.threads[active].session_id.clone();
 
-        let (context, observed_evidence, revision, dirty) = match self.external_critic_context() {
-            Ok(value) => value,
-            Err(error) => {
-                self.backend.status_message =
-                    Some(format!("external rubber duck context unavailable: {error}"));
-                return;
-            }
-        };
+        let (context, observed_evidence, revision, dirty) =
+            match self.external_critic_context_with_focus(question.as_deref()) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.backend.status_message =
+                        Some(format!("external rubber duck context unavailable: {error}"));
+                    return;
+                }
+            };
         let worktree_roots = match self.external_critic_roots() {
             Ok(roots) => roots,
             Err(error) => {
@@ -302,11 +293,11 @@ impl App {
                 return;
             }
         };
-        let target = if question.is_empty() {
-            if dirty { CritiqueTarget::Implementation } else { CritiqueTarget::Plan }
-        } else {
-            CritiqueTarget::UserQuestion { question: question.to_string() }
-        };
+        let target = target.unwrap_or_else(|| match question.as_deref() {
+            Some(question) => CritiqueTarget::UserQuestion { question: question.to_string() },
+            None if dirty => CritiqueTarget::Implementation,
+            None => CritiqueTarget::Plan,
+        });
         let request = ExternalCritiqueRequest {
             root_agent_id,
             target,
@@ -342,7 +333,7 @@ impl App {
             .timeout_ms
             .map_or_else(|| String::from("none"), |timeout| format!("{timeout}ms"));
         let notice = format!(
-            "external rubber duck selected: {agent_id}; extra provider/model call; timeout {timeout}; estimated cost unknown; manual-only; warning: {warning}"
+            "rubber-duck [{agent_id}] · running · timeout {timeout} · read-only; {warning}"
         );
         self.agents.threads[active].push_system(notice.clone());
         self.backend.status_message = Some(notice);
@@ -350,6 +341,13 @@ impl App {
 
     pub(crate) fn external_critic_context(
         &mut self,
+    ) -> Result<(String, ReportEvidence, String, bool), String> {
+        self.external_critic_context_with_focus(None)
+    }
+
+    fn external_critic_context_with_focus(
+        &mut self,
+        focus: Option<&str>,
     ) -> Result<(String, ReportEvidence, String, bool), String> {
         let review_context = self.proxy_review_context().map_err(|error| error.to_string())?;
         let files = review_context
@@ -381,6 +379,7 @@ impl App {
             "staged_diff": staged_diff,
             "conversation": conversation,
             "plan": plan,
+            "focus": focus,
         });
         let secrets = self.agents_secret_values();
         let redacted = ee_agent_host::redact::redact_json(&payload);
