@@ -831,6 +831,13 @@ impl App {
                 self.request_bridge_approval(prompt);
             }
             crate::app::agents_mcp::ProxyToolCall::Terminal(request) => {
+                // Run env-name validation before any approval prompt: an invalid
+                // or reserved name must never reach shell interpolation.
+                if let Err(error) = super::terminal::validate_terminal_env(&request) {
+                    self.backend.status_message = Some(error.to_string());
+                    let _ = reply.send(Err(error));
+                    return;
+                }
                 let always_allowed = self.command_invocation_for_request(&request).is_ok();
                 let mcp = self.mcp_invocation_for_tool("ee_terminal_create", json!({}), route);
                 let mut prompt = ApprovalPrompt::terminal(

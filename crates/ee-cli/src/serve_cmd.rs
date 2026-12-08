@@ -237,7 +237,9 @@ pub(crate) fn build_host_inputs(
     let mode = resolve_mode(
         permission_mode.as_deref().or(settings.agents.remote_permission_mode.as_deref()),
     );
-    let permission_rules = {
+    {
+        // Migrate legacy saved ACP permits into the unified trust document
+        // before the decider snapshot is built. No second rules engine exists.
         let saved = crate::app::agent_pane::acp_permission_store(&trust_root, None);
         if let Some(store) = saved.as_deref() {
             crate::app::agent_pane::import_legacy_acp_permissions(
@@ -245,11 +247,7 @@ pub(crate) fn build_host_inputs(
                 crate::config::xi_core_config_dir().as_deref(),
             );
         }
-        crate::app::agent_pane::host_permission_rules(
-            settings.agents.permissions.as_ref(),
-            saved.map(|store| store as Arc<dyn ee_agent_host::SavedPermissionStore>),
-        )
-    };
+    }
     let workspace_policy = crate::workspace_trust::workspace_secret_policy(&trust_root);
     let workspace_trusted =
         workspace_policy == crate::secrets::resolve::WorkspaceRefPolicy::Resolve;
@@ -370,13 +368,7 @@ pub(crate) fn build_host_inputs(
             workspace_policy,
         ) {
             Ok(server) => {
-                // Only secret-like keys feed value redaction; pushing toggles
-                // such as `1`/`true` would corrupt ordinary output.
-                for (name, value) in server.env.iter().chain(server.headers.iter()) {
-                    if ee_agent_host::redact::is_secret_key(name) {
-                        mcp_secret_values.push(value.clone());
-                    }
-                }
+                extend_mcp_secret_values(&server, &mut mcp_secret_values);
                 if let Ok(config) = crate::mcp_resolver::mcp_client_config(&server) {
                     mcp_pool_configs.insert(server.id.clone(), config);
                 } else {
@@ -449,7 +441,7 @@ pub(crate) fn build_host_inputs(
         }
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "no agents configured: add [agents.servers.<id>] to ee config or run `ee do agent setup`",
+            "no agents configured: add [agents.servers.<id>] to ee config or run `ee agent setup`",
         ));
     }
     let prompt_delivery_agents: std::collections::BTreeSet<String> = launches
@@ -469,7 +461,6 @@ pub(crate) fn build_host_inputs(
 
     let config = RemoteHostConfig {
         agents: launches.agents,
-        permission_rules,
         acp_permission_decider,
         read_only_modes: settings.agents.read_only_modes.clone(),
         prompt_delivery_agents,
@@ -631,9 +622,56 @@ fn to_io(error: ee_agent_remote::RemoteError) -> io::Error {
     io::Error::other(error.to_string())
 }
 
+/// Collects values that must be redacted from headless diagnostics.
+///
+/// Secret-like keys contribute their resolved values, and every value stored
+/// under `secret://`/`${SECRET_VAR}` resolution contributes regardless of the
+/// key name (a non-secret-looking header can still carry a resolved secret).
+fn extend_mcp_secret_values(
+    server: &crate::mcp_resolver::ResolvedMcpServer,
+    out: &mut Vec<String>,
+) {
+    for (name, value) in server.env.iter().chain(server.headers.iter()) {
+        if ee_agent_host::redact::is_secret_key(name) {
+            out.push(value.clone());
+        }
+    }
+    out.extend(server.secrets.iter().cloned());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_secret_redaction_includes_resolved_under_non_secret_keys() {
+        let server = crate::mcp_resolver::ResolvedMcpServer {
+            id: String::from("atlas"),
+            settings: crate::config::McpServerSettings::Stdio {
+                command: String::from("atlas"),
+                args: Vec::new(),
+                env: Default::default(),
+                cwd: None,
+            },
+            env: std::collections::BTreeMap::from([(
+                String::from("API_TOKEN"),
+                String::from("secret-value"),
+            )]),
+            headers: std::collections::BTreeMap::from([(
+                String::from("X-Plain"),
+                String::from("not-secret"),
+            )]),
+            secrets: vec![String::from("resolved-template-value")],
+        };
+        let mut values = Vec::new();
+        extend_mcp_secret_values(&server, &mut values);
+        assert!(values.iter().any(|value| value == "secret-value"));
+        assert!(
+            values.iter().any(|value| value == "resolved-template-value"),
+            "resolved references must be redacted under non-secret keys"
+        );
+        assert!(!values.iter().any(|value| value == "not-secret"));
+    }
 
     #[test]
     fn unknown_permission_modes_fall_back_to_ask() {

@@ -9,7 +9,6 @@
 //! growing, capped backoff between attempts on tokio's testable clock.
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use ee_agent_acp_server::{ClientBridge, UpdateSink};
 use serde::{Deserialize, Serialize};
@@ -52,52 +51,7 @@ pub fn classify_tool_error(kind: ToolErrorKind) -> RetryErrorClass {
     }
 }
 
-/// Exponential backoff with a hard cap, driven by tokio's clock so tests can
-/// pause and advance time deterministically.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BackoffStrategy {
-    /// Delay before the first retry (attempt 0).
-    pub base_delay: Duration,
-    /// Hard cap on any single delay.
-    pub max_delay: Duration,
-    /// Multiplier applied to the delay after every retry.
-    pub multiplier: u32,
-}
-
-impl Default for BackoffStrategy {
-    fn default() -> Self {
-        Self {
-            base_delay: Duration::from_millis(100),
-            max_delay: Duration::from_secs(2),
-            multiplier: 2,
-        }
-    }
-}
-
-impl BackoffStrategy {
-    /// Creates a strategy with the given base, cap, and multiplier.
-    #[must_use]
-    pub fn new(base_delay: Duration, max_delay: Duration, multiplier: u32) -> Self {
-        Self { base_delay, max_delay, multiplier }
-    }
-
-    /// Delay before the attempt-th retry: `base * multiplier^attempt`,
-    /// capped at `max_delay` (saturating, never overflowing).
-    #[must_use]
-    pub fn delay_for(&self, attempt: usize) -> Duration {
-        ee_agent_protocol::exponential_backoff(
-            self.base_delay,
-            self.max_delay,
-            self.multiplier,
-            u32::try_from(attempt).unwrap_or(u32::MAX),
-        )
-    }
-
-    /// Sleeps for the delay before the attempt-th retry.
-    pub async fn sleep_for(&self, attempt: usize) {
-        tokio::time::sleep(self.delay_for(attempt)).await;
-    }
-}
+pub use ee_agent_protocol::RetryBackoff as BackoffStrategy;
 
 /// Retry budget and classification for one tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,7 +140,7 @@ impl ToolRetrier {
             {
                 return Ok(result);
             }
-            self.policy.backoff.sleep_for(attempt).await;
+            tokio::time::sleep(self.policy.backoff.delay_for(attempt)).await;
             attempt += 1;
         }
     }

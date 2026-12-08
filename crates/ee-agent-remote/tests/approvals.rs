@@ -87,7 +87,6 @@ async fn harness(
         allowed_roots: vec![root.to_path_buf()],
         approval_timeout,
         request_timeout: TEST_TIMEOUT,
-        permission_rules: rules.clone(),
         acp_permission_decider: Some(Arc::new(RulesDecider(rules))),
         audit_path: Some(audit_path.clone()),
         ..RemoteHostConfig::default()

@@ -789,7 +789,7 @@ impl ValidationRunner {
                 tool_name: intent.name.clone(),
                 reason: kind.as_str().to_string(),
             });
-            self.retry_policy.backoff.sleep_for((attempts - 1) as usize).await;
+            tokio::time::sleep(self.retry_policy.backoff.delay_for((attempts - 1) as usize)).await;
         }
     }
 

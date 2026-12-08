@@ -206,12 +206,17 @@ pub(crate) struct AgentMcpTrustArgs {
     /// Transport to grant; defaults to all
     #[arg(long, value_enum, default_value = "all")]
     pub(crate) transport: McpTrustTransport,
-    /// Pin every advertised tool as `any` (Write mode)
+    /// Pin every advertised tool with annotation-derived classes; explicit
+    /// --read/... flags override individual tools
     #[arg(
         long = "all-tools",
         conflicts_with_all = ["create", "write", "delete", "execute_tool"]
     )]
     pub(crate) all_tools: bool,
+    /// Trust the canonical transport without per-tool schema pins; live tools
+    /// are classified from their annotations (external servers only)
+    #[arg(long, conflicts_with = "all_tools")]
+    pub(crate) unrestricted: bool,
     /// Pin exact tool names as read
     #[arg(long = "read", value_name = "TOOL")]
     pub(crate) read: Vec<String>,
@@ -800,13 +805,17 @@ pub(crate) enum McpTrustCommands {
         /// their configured transport; ACP applies to the built-in ee server.
         #[arg(long, value_enum, default_value = "all")]
         transport: McpTrustTransport,
-        /// External server only: pin every tool the server advertises now as
-        /// `any` (Write mode); --read refines exact tools for Ask/Plan.
+        /// External server only: pin every advertised tool with
+        /// annotation-derived classes; --read refines exact tools for Ask/Plan
         #[arg(
             long = "all-tools",
             conflicts_with_all = ["create", "write", "delete", "execute_tool"]
         )]
         all_tools: bool,
+        /// External server only: trust the canonical transport without
+        /// per-tool schema pins; live tools are classified from annotations
+        #[arg(long, conflicts_with = "all_tools")]
+        unrestricted: bool,
         /// External server: pin exact tool names as read (Ask/Plan/Write)
         #[arg(long = "read", value_name = "TOOL")]
         read: Vec<String>,

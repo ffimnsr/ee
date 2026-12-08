@@ -319,8 +319,19 @@ impl App {
     }
 
     /// Consumes the inline trust answer before the composer sees the key.
+    ///
+    /// A non-empty draft always wins over the y/n/s shortcut, and the active
+    /// thread prompt is rendered by the pane, so an input key can never be
+    /// swallowed by a hidden banner.
     pub(crate) fn handle_agent_trust_key(&mut self, key: KeyEvent) -> bool {
+        let draft_empty = match self.agents.active_thread_index() {
+            Some(index) => self.agents.threads[index].draft.trim().is_empty(),
+            None => self.agents.pending_draft.trim().is_empty(),
+        };
         if self.agents.setup_trust_pending.is_some() {
+            if !draft_empty {
+                return false;
+            }
             match key.code {
                 KeyCode::Char('y' | 'Y') => {
                     self.record_setup_workspace_trust(true);
@@ -344,6 +355,9 @@ impl App {
             }
         }
         if self.agents.pending_workspace_trust.is_none() {
+            return false;
+        }
+        if !draft_empty {
             return false;
         }
         match key.code {
@@ -480,7 +494,7 @@ impl App {
         self.backend.status_message = Some(text);
     }
 
-    /// Routes `/new` and `:agents_new` through setup when no server exists.
+    /// Routes `/new` through setup when no server exists.
     pub(super) fn agents_new_session_or_setup(&mut self, requested: &str) {
         if self.agents.pending_workspace_trust.is_some() {
             self.backend.status_message =

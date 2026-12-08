@@ -131,3 +131,84 @@ fn prune_removes_stale_provider_session_logs_but_keeps_live_ones() {
     assert!(!data.join("session-log").join("stale").exists());
     assert!(data.join("session-log").join("live").exists(), "live log is protected");
 }
+
+fn provider_log(data: &std::path::Path, session_id: &str) {
+    let store = ee_agent_orchestrator::SessionLogStore::from_config(
+        &ee_agent_orchestrator::SessionLogConfig::durable(data.join("session-log")),
+    )
+    .expect("provider log store");
+    store.log_for(session_id).record_turn_started("task-1").expect("provider record");
+}
+
+#[test]
+fn provider_only_sessions_are_visible_to_inspect_export_and_delete() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    provider_log(&data, "provider-only");
+
+    crate::agent_sessions_cmd::inspect_at(
+        &data,
+        &crate::args::AgentSessionsTargetArgs { session: String::from("provider"), json: false },
+    )
+    .expect("provider-only inspect");
+
+    let output = temp.path().join("provider.json");
+    crate::agent_sessions_cmd::export_at(
+        &data,
+        &crate::args::AgentSessionsExportArgs {
+            session: String::from("provider-only"),
+            output: Some(output.clone()),
+        },
+    )
+    .expect("provider-only export");
+    let exported: serde_json::Value =
+        serde_json::from_slice(&fs::read(&output).expect("export file")).expect("export JSON");
+    assert_eq!(exported["provider_session"], "provider-only");
+    assert!(
+        exported["provider_log"].as_str().is_some_and(|log| log.contains("task-1")),
+        "{exported}"
+    );
+
+    crate::agent_sessions_cmd::delete_at(
+        &data,
+        &crate::args::AgentSessionsDeleteArgs { session: String::from("provider-only"), yes: true },
+    )
+    .expect("provider-only delete");
+    assert!(!data.join("session-log").join("provider-only").exists());
+    assert!(
+        crate::agent_sessions_cmd::resolve_provider(&data, "provider-only").unwrap().is_none(),
+        "deleted provider sessions disappear from the unified lookup"
+    );
+}
+
+#[test]
+fn archived_and_provider_logs_merge_without_duplicate_list_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let archive = archive(&data, &workspace);
+    archive.save(&record("shared"), &[message("hi")]).unwrap();
+    provider_log(&data, "shared");
+    provider_log(&data, "provider-only");
+
+    let listing = crate::agent_sessions_cmd::list_at(
+        &data,
+        &crate::args::AgentSessionsListArgs { filter: None, json: true },
+    );
+    assert!(listing.is_ok());
+    let archived = crate::agent_sessions_cmd::resolve_archived(&data, "shared")
+        .unwrap()
+        .expect("archived session");
+    assert_eq!(archived.session_id, "shared");
+    let provider = crate::agent_sessions_cmd::resolve_provider(&data, "provider-only")
+        .unwrap()
+        .expect("provider session");
+    assert_eq!(provider, "provider-only");
+    assert!(
+        crate::agent_sessions_cmd::provider_session_ids(&data)
+            .unwrap()
+            .contains(&String::from("shared")),
+        "provider lookup remains available even when an archive exists"
+    );
+}

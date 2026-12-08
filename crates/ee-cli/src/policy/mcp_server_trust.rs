@@ -150,6 +150,9 @@ pub(crate) struct McpServerGrant {
     pub(crate) origin: McpGrantOrigin,
     /// External grants only: digest over the pinned tool manifest.
     pub(crate) manifest_digest: Option<String>,
+    /// External grants only: exact pins or annotation-driven unrestricted
+    /// trust for the canonical transport.
+    pub(crate) trust_mode: ee_mcp::trust::ExternalTrustMode,
 }
 
 /// Raw parts of one grant used by constructors and document loading.
@@ -162,6 +165,7 @@ pub(crate) struct McpGrantSpec {
     pub tools: Vec<McpServerToolGrant>,
     pub origin: McpGrantOrigin,
     pub manifest_digest: Option<String>,
+    pub trust_mode: ee_mcp::trust::ExternalTrustMode,
 }
 
 impl McpServerGrant {
@@ -183,6 +187,7 @@ impl McpServerGrant {
             tools,
             origin: McpGrantOrigin::Builtin,
             manifest_digest: None,
+            trust_mode: ee_mcp::trust::ExternalTrustMode::Pinned,
         })
     }
 
@@ -196,6 +201,31 @@ impl McpServerGrant {
         tools: Vec<McpServerToolGrant>,
         manifest_digest: String,
     ) -> Result<Self, String> {
+        Self::new_external_with_mode(
+            id,
+            workspace,
+            server,
+            transport_identity,
+            granted_at,
+            tools,
+            manifest_digest,
+            ee_mcp::trust::ExternalTrustMode::Pinned,
+        )
+    }
+
+    /// Builds an external grant with an explicit trust mode. `Unrestricted`
+    /// grants may carry zero pins.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_external_with_mode(
+        id: String,
+        workspace: WorkspaceIdentity,
+        server: String,
+        transport_identity: String,
+        granted_at: String,
+        tools: Vec<McpServerToolGrant>,
+        manifest_digest: String,
+        trust_mode: ee_mcp::trust::ExternalTrustMode,
+    ) -> Result<Self, String> {
         Self::from_spec(McpGrantSpec {
             id,
             workspace,
@@ -205,9 +235,11 @@ impl McpServerGrant {
             tools,
             origin: McpGrantOrigin::External,
             manifest_digest: Some(manifest_digest),
+            trust_mode,
         })
     }
 
+    /// Validates and builds one grant from its raw spec.
     pub(crate) fn from_spec(spec: McpGrantSpec) -> Result<Self, String> {
         let McpGrantSpec {
             id,
@@ -218,6 +250,7 @@ impl McpServerGrant {
             mut tools,
             origin,
             manifest_digest,
+            trust_mode,
         } = spec;
         crate::policy::rules::validate_rule_id(&id)?;
         validate_server(&server)?;
@@ -227,6 +260,9 @@ impl McpServerGrant {
             McpGrantOrigin::Builtin => {
                 if manifest_digest.is_some() {
                     return Err("builtin mcp grants cannot carry a manifest digest".to_string());
+                }
+                if trust_mode != ee_mcp::trust::ExternalTrustMode::Pinned {
+                    return Err("builtin mcp grants cannot use unrestricted trust".to_string());
                 }
             }
             McpGrantOrigin::External => {
@@ -253,7 +289,7 @@ impl McpServerGrant {
         if tools.windows(2).any(|pair| pair[0].tool == pair[1].tool) {
             return Err("mcp server grant contains a duplicate tool".to_string());
         }
-        if tools.is_empty() {
+        if tools.is_empty() && trust_mode != ee_mcp::trust::ExternalTrustMode::Unrestricted {
             return Err("mcp server grant needs at least one pinned tool".to_string());
         }
         for tool in &tools {
@@ -282,6 +318,7 @@ impl McpServerGrant {
             tools,
             origin,
             manifest_digest,
+            trust_mode,
         })
     }
 
@@ -308,6 +345,12 @@ impl McpServerGrant {
         };
         if self.server != *server || self.transport_identity != *transport_identity {
             return false;
+        }
+        if self.trust_mode == ee_mcp::trust::ExternalTrustMode::Unrestricted {
+            // Unrestricted external trust covers the live tool surface for the
+            // canonical transport; category-level Ask/Plan and permission
+            // rules still gate each operation upstream.
+            return true;
         }
         self.tools.iter().any(|pin| {
             pin.tool == *tool

@@ -269,11 +269,7 @@ async fn rollout_separation_holds() {
         RubberDuckRollout::ExternalManualSandboxGateRequired
     );
     let (rollout, checked) =
-        checked_in_rubber_duck_rollout_eligibility(&RubberDuckBackend::InternalModel {
-            model_id: "critic".into(),
-        })
-        .await
-        .unwrap();
+        checked_in_rubber_duck_rollout_eligibility(&RubberDuckBackend::Internal).await.unwrap();
     assert!(checked.passed);
     assert_eq!(rollout, RubberDuckRollout::AutomaticInternalEligible);
 }

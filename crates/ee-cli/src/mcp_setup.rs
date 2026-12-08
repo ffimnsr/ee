@@ -166,19 +166,30 @@ fn add_server(scope: ConfigScope) -> Result<(), String> {
              carries only `secret://` references, which resolve after the workspace is trusted."
         );
     }
-    if id != "ee" && confirm("Discover tools and grant trust for this server now? [y/N]: ")? {
-        offer_trust(&id);
+    if id != "ee" {
+        let choice = prompt_line(
+            "Grant trust for this server now? [Y]es (classify tool annotations) / [u]nrestricted / [n]o: ",
+        )
+        .unwrap_or_default();
+        match choice.trim().to_ascii_lowercase().as_str() {
+            "" | "y" | "yes" => offer_trust(&id, ee_mcp::trust::ExternalTrustMode::Pinned),
+            "u" | "unrestricted" => {
+                offer_trust(&id, ee_mcp::trust::ExternalTrustMode::Unrestricted)
+            }
+            _ => println!("mcp server `{id}` left untrusted"),
+        }
     }
     Ok(())
 }
 
-/// Offers whole-server external trust after a successful add. Failure keeps the
+/// Grants whole-server external trust after a successful add. Failure keeps the
 /// config written and prints the manual command instead of rolling back.
-fn offer_trust(server: &str) {
+fn offer_trust(server: &str, mode: ee_mcp::trust::ExternalTrustMode) {
     let options = GrantOptions {
         server,
         transport: McpTrustTransport::All,
-        all_tools: true,
+        all_tools: mode == ee_mcp::trust::ExternalTrustMode::Pinned,
+        unrestricted: mode == ee_mcp::trust::ExternalTrustMode::Unrestricted,
         read: &[],
         create: &[],
         write: &[],
@@ -188,7 +199,7 @@ fn offer_trust(server: &str) {
     if let Err(error) = cmd_mcp_trust_grant(&options) {
         print_cli_error_context("MCP trust not granted", &error);
         eprintln!(
-            "run `ee trust mcp grant --server {server} --all-tools` from a trusted workspace"
+            "run `ee agent mcp trust {server}` (or `--unrestricted`) from a trusted workspace"
         );
     }
 }

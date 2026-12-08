@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 /// Returns `base * multiplier^attempt`, capped at `max`.
 ///
 /// Saturating: a huge attempt never overflows and never exceeds `max`. A
@@ -33,6 +35,48 @@ pub fn exponential_backoff(
     delay.min(max)
 }
 
+/// Canonical bounded exponential-backoff policy shared by transport and tool
+/// retries. Crates must not re-implement the growth/cap rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryBackoff {
+    /// Delay before the first retry (attempt 0).
+    pub base_delay: Duration,
+    /// Hard cap on any single delay.
+    pub max_delay: Duration,
+    /// Multiplier applied after every retry.
+    pub multiplier: u32,
+}
+
+impl Default for RetryBackoff {
+    fn default() -> Self {
+        Self {
+            base_delay: Duration::from_millis(100),
+            max_delay: Duration::from_secs(2),
+            multiplier: 2,
+        }
+    }
+}
+
+impl RetryBackoff {
+    /// Creates a policy with the given base, cap, and multiplier.
+    #[must_use]
+    pub const fn new(base_delay: Duration, max_delay: Duration, multiplier: u32) -> Self {
+        Self { base_delay, max_delay, multiplier }
+    }
+
+    /// Delay before the attempt-th retry: `base * multiplier^attempt`,
+    /// capped at `max_delay` (saturating, never overflowing).
+    #[must_use]
+    pub fn delay_for(&self, attempt: usize) -> Duration {
+        exponential_backoff(
+            self.base_delay,
+            self.max_delay,
+            self.multiplier,
+            u32::try_from(attempt).unwrap_or(u32::MAX),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +98,13 @@ mod tests {
         let max = Duration::from_secs(1);
         assert_eq!(exponential_backoff(base, max, 0, 10), base);
         assert_eq!(exponential_backoff(base, max, 1, 10), base);
+    }
+
+    #[test]
+    fn retry_backoff_uses_the_shared_growth_rule() {
+        let policy = RetryBackoff::new(Duration::from_millis(100), Duration::from_secs(1), 2);
+        assert_eq!(policy.delay_for(0), Duration::from_millis(100));
+        assert_eq!(policy.delay_for(1), Duration::from_millis(200));
+        assert_eq!(policy.delay_for(9), Duration::from_secs(1));
     }
 }

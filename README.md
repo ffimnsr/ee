@@ -538,7 +538,7 @@ Bridge approvals reuse the user's decision on the agent's own ACP permission pro
 
 Agents ex commands are lowercase snake_case only: `:agents`, `:agents_close`, `:agents_stop`, `:agents_new [agent_id]`, and `:agents_clear`. CamelCase aliases are rejected. In focused Agents composer, `/new [agent_id]` starts and focuses a fresh chat thread; `/quit` closes pane while keeping sessions running. Without agent id, configured default or sole server is used; otherwise picker opens. Unknown ids are rejected without starting any agent. `Ctrl-K` toggles between the editor and the agents pane from either side in any mode: from the editor it opens the pane (returning to the same mode), from the pane it returns to the editor, closing the full-screen pane or just dropping focus in split layouts (`:agents_layout right|bottom`).
 
-Distinct agent ids launch isolated connections/processes, including same ACP binary configured twice with different model args or env. Start exact ids with `:agents_new <agent_id>`; use no argument for default/sole server or picker. Active session may change only provider-advertised config through `:agents_config_set <config_id> <value>`.
+Distinct agent ids launch isolated connections/processes, including same ACP binary configured twice with different model args or env. Start exact ids with `/new <agent_id>`; use no argument for default/sole server or picker. Active session may change only provider-advertised config through `:agents_config_set <config_id> <value>`.
 
 Providers supporting contrasting-model critique may advertise exact `/rubber-duck [question]`. A configured `[agents.rubber_duck] external_agent_id` also enables this command in production Agents UI: EE starts one isolated ephemeral ACP critic session, verifies its bounded report, closes it, then asks root for one synthesis. Manual internal critique remains rollout default; automatic internal mode remains replay-gated, and external ACP critique remains manual-only without host-owned sandbox proof. Critique adds call/cost/latency and receives bounded, revision-checked, redacted workspace evidence. Internal critics have enforced read-only tools; external forwarding is read-only but agent-native tools remain outside EE control, shown as visible warning. Critic output stays advisory and never counts as validation evidence; root alone decides and writes. See [parallel agent sessions and rubber duck policy](docs/upgrades/parallel-agent-sessions.md) plus [agent configuration examples](wiki/config.md#agent-process-examples).
 
@@ -821,13 +821,13 @@ boundaries are documented in [`wiki/agent-trust.md`](wiki/agent-trust.md).
 One explicit trust decision can cover the pinned tool surface of the built-in `ee` MCP server instead of approving each MCP write prompt:
 
 ```sh
-ee trust mcp grant --server ee
-ee trust mcp grant --server ee --transport stdio
-ee trust mcp status
-ee trust mcp revoke --server ee
+ee agent mcp trust ee
+ee agent mcp trust ee --transport stdio
+ee trust status
+ee agent mcp revoke ee
 ```
 
-`--server` is required for both grant and revoke: the command never infers a
+`<id>` is required for both trust and revoke: the command never infers a
 server or trusts every configured MCP server. `--transport all` (the
 default) means both stdio and ACP for the built-in `ee` server; external
 servers infer their transport from config, and `--execute-tool` is rejected
@@ -839,40 +839,50 @@ grant is the only terminal authority, so the built-in `ee_terminal_create`
 tool never adds MCP pins and external servers can never consume it. The
 built-in tool inventory is documented in [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
-External servers are discovered before granting so pins use the exact advertised names and schemas:
+External servers are discovered before granting. A bare `trust` call pins the exact advertised names and schema digests and auto-classifies each tool from its MCP annotations:
 
 ```sh
-# Inspect exact names, schema digests, and display-only annotations
+# Inspect exact names, schema digests, annotation classes, and hints
 # (readOnlyHint, destructiveHint, idempotentHint, openWorldHint)
-ee trust mcp tools --server atlas
-ee trust mcp tools --server atlas --json
+ee agent mcp inspect atlas
+ee agent mcp inspect atlas --json
 
-# Whole-server trust: every tool advertised now, Write mode only
-ee trust mcp grant --server atlas --all-tools
+# Bare trust: pin every advertised tool, classified from annotations
+# (destructive -> delete; readOnly -> read; explicit non-destructive
+#  create -> write_create; other non-destructive writes -> write_modify;
+#  unset/ambiguous -> any = Write mode only)
+ee agent mcp trust atlas
 
-# Whole-server trust plus Ask/Plan reads for selected tools
-ee trust mcp grant --server atlas --all-tools \
-  --read query_graph --read search_content
-
-# Explicit tiers: exact names only, no globs or wildcards
-ee trust mcp grant --server atlas \
+# Explicit tiers override auto-classification for named tools
+# (passing only tiers keeps the exact-pins-only behavior)
+ee agent mcp trust atlas \
   --read query_graph --create save_note --write edit_note --delete forget_fact
 
-# Execute needs an explicit per-tool opt-in unless --all-tools is used
-ee trust mcp grant --server atlas --execute-tool run_command
+# Execute needs an explicit per-tool opt-in; annotations never imply execute
+ee agent mcp trust atlas --execute-tool run_command
 
-# Status and revoke variants
-ee trust mcp status --server atlas
-ee trust mcp revoke --server atlas
+# Unrestricted: trust the canonical transport without per-tool schema pins;
+# live tools are still classified by annotations and Ask/Plan still gates
+# reads, writes, execute, and [agents.permissions] deny/ask rules
+ee agent mcp trust atlas --unrestricted
+
+# Recorded grants and revoke variants
+ee trust status
+ee agent mcp revoke atlas
 ```
+
+`--read`/`--create`/`--write`/`--delete`/`--execute-tool` always win for the
+tools they name. `--all-tools` is equivalent to bare trust plus optional read
+overrides. `--unrestricted` grants stay bound to the canonical transport
+fingerprint and workspace trust; a config repoint or revoke drops them.
 
 Execute tiers are granted with `--execute-tool <name>` on an external server
 grant; revoking the server grant removes every pinned tool including execute
 pins. External grants infer the configured transport; pass
 `--transport stdio` or `--transport streamable-http` to select one explicitly
-(`ee trust mcp status` reports the canonical `streamable_http` spelling),
-and `revoke --transport ...` filters the same way. Review `tools`/`diff` before
-re-running `grant --all-tools` (or `/mcp trust <id>`) to replace stale
+(`ee agent mcp inspect` reports the canonical `streamable_http` spelling),
+and `revoke --transport ...` filters the same way. Review `inspect` before
+re-running `trust --all-tools` (or `/mcp trust <id>`) to replace stale
 pins. Terminal execution is not an MCP server grant: the workspace terminal
 authority (`ee trust terminal grant`) covers the built-in
 `ee_terminal_create` tool and external MCP servers can never inherit it.

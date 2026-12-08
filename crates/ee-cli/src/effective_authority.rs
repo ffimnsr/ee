@@ -27,7 +27,7 @@ pub(crate) const APPROVAL_CLASSIFIER_MODEL_ENV: &str = "EE_APPROVAL_CLASSIFIER_M
 /// fallback. Secret values are never read.
 pub(crate) fn process_classifier() -> ClassifierMode {
     std::env::var(APPROVAL_CLASSIFIER_ENV)
-        .map(|value| ClassifierMode::parse(&value))
+        .map(|value| ClassifierMode::parse_or_off(&value))
         .unwrap_or(ClassifierMode::Off)
 }
 
@@ -66,6 +66,7 @@ pub(crate) struct McpAuthorityGrant {
     pub(crate) server: String,
     pub(crate) origin: &'static str,
     pub(crate) transport: String,
+    pub(crate) mode: &'static str,
     pub(crate) tools: usize,
     pub(crate) execute: bool,
     pub(crate) unrestricted: bool,
@@ -177,7 +178,8 @@ pub(crate) const MAX_AUTHORITY_ROWS: usize = 64;
 
 /// Builds the report without side effects.
 pub(crate) fn collect(inputs: AuthorityInputs<'_>) -> EffectiveAuthority {
-    let trusted = inputs.decision == Some(WorkspaceTrustDecision::Trusted);
+    let trusted =
+        inputs.decision == Some(WorkspaceTrustDecision::Trusted) || inputs.session_trusted;
     let decision = match inputs.decision {
         Some(WorkspaceTrustDecision::Trusted) => "trusted",
         Some(WorkspaceTrustDecision::Untrusted) => "untrusted",
@@ -236,6 +238,7 @@ pub(crate) fn collect(inputs: AuthorityInputs<'_>) -> EffectiveAuthority {
                 grant.origin.as_str()
             },
             transport: grant.transport_identity.clone(),
+            mode: grant.trust_mode.as_str(),
             tools: grant.tool_count(),
             execute: grant.includes_execution(),
             unrestricted: grant.includes_unrestricted_execution(),
@@ -410,7 +413,7 @@ fn classifier_authority(
             }
             ClassifierAuthority {
                 agent: id.clone(),
-                mode: ClassifierMode::parse(&value.raw).label(),
+                mode: ClassifierMode::parse_or_off(&value.raw).label(),
                 source: "server env",
             }
         })
@@ -604,10 +607,10 @@ mod tests {
 
     #[test]
     fn classifier_parse_is_fail_closed() {
-        assert_eq!(ClassifierMode::parse("auto"), ClassifierMode::Auto);
-        assert_eq!(ClassifierMode::parse(" AUTO "), ClassifierMode::Auto);
-        assert_eq!(ClassifierMode::parse("on"), ClassifierMode::Off);
-        assert_eq!(ClassifierMode::parse(""), ClassifierMode::Off);
+        assert_eq!(ClassifierMode::parse_or_off("auto"), ClassifierMode::Auto);
+        assert_eq!(ClassifierMode::parse_or_off(" AUTO "), ClassifierMode::Auto);
+        assert_eq!(ClassifierMode::parse_or_off("on"), ClassifierMode::Off);
+        assert_eq!(ClassifierMode::parse_or_off(""), ClassifierMode::Off);
     }
 
     #[test]
@@ -645,5 +648,40 @@ mod tests {
         assert!(text.contains("grammar-overrides=3"), "{text}");
         assert!(text.contains("add-dirs=1"), "{text}");
         assert!(text.contains("inert until workspace trust is granted"), "{text}");
+    }
+
+    #[test]
+    fn session_trust_counts_as_trusted_authority() {
+        let settings = crate::config::AgentsSettings::default();
+        let servers = std::collections::BTreeMap::new();
+        let identity = WorkspaceIdentity::from_canonical_root_bytes(b"/work/repo");
+        let authority = collect(AuthorityInputs {
+            workspace: String::from("/work/repo"),
+            identity,
+            decision: None,
+            session_trusted: true,
+            terminal: false,
+            terminal_unrestricted: false,
+            effective_rules: &[],
+            stored_mcp_grants: &[],
+            settings: &settings,
+            mcp_servers: &servers,
+            legacy_acp_disabled: 0,
+            sandbox_backend: String::from("test"),
+            sandbox_available: true,
+            session_approvals: Vec::new(),
+            active_modes: Vec::new(),
+            process_classifier: ClassifierMode::Off,
+            store_path: std::path::PathBuf::from("/state/trust/repo.toml"),
+            workspace_secret_refs: 1,
+            workspace_plugins: 0,
+            workspace_grammar_overrides: 0,
+            additional_workspace_dirs: 0,
+        });
+        assert!(authority.trusted, "a session-only grant is live authority");
+        let mut text = String::new();
+        render_workspace_layers(&mut text, &authority);
+        assert!(text.contains("active on the trusted workspace"), "{text}");
+        assert!(text.contains("session-trust=true"), "{text}");
     }
 }

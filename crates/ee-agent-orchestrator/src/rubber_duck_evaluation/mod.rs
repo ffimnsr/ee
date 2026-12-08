@@ -110,9 +110,7 @@ impl ReplayCriticBackend {
     #[must_use]
     pub fn backend(&self) -> RubberDuckBackend {
         match self {
-            Self::Internal { model_id, .. } => {
-                RubberDuckBackend::InternalModel { model_id: model_id.clone() }
-            }
+            Self::Internal { .. } => RubberDuckBackend::Internal,
             Self::External { agent_id, .. } => {
                 RubberDuckBackend::ExternalAgent { agent_id: agent_id.clone() }
             }

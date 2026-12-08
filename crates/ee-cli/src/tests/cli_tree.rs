@@ -96,6 +96,18 @@ fn canonical_top_level_surface_parses() {
         })) if args.id == "demo"
     ));
 
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "mcp", "trust", "demo", "--unrestricted"])
+        .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Mcp {
+                command: crate::AgentMcpCommands::Trust(args)
+            }),
+            ..
+        })) if args.id == "demo" && args.unrestricted
+    ));
+
     let cli = crate::Cli::try_parse_from(["ee", "ask", "--agent", "demo", "summarize"]).unwrap();
     assert!(matches!(
         cli.command,
@@ -407,20 +419,28 @@ fn cli_utility_commands_live_under_do() {
         .is_err()
     );
 
-    assert!(
-        crate::Cli::try_parse_from([
-            "ee",
-            "do",
-            "trust",
-            "mcp",
-            "grant",
-            "--server",
-            "ee",
-            "--unrestricted"
-        ])
-        .is_err(),
-        "terminal execution is not an MCP grant flag"
-    );
+    let cli = crate::Cli::try_parse_from([
+        "ee",
+        "do",
+        "trust",
+        "mcp",
+        "grant",
+        "--server",
+        "ee",
+        "--unrestricted",
+    ])
+    .expect("unrestricted is an external trust mode, not a terminal grant");
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Trust {
+                command: Some(crate::args::TrustCommands::Mcp {
+                    command: crate::McpTrustCommands::Grant { unrestricted: true, .. }
+                }),
+                ..
+            }
+        })
+    ));
     assert!(
         crate::Cli::try_parse_from([
             "ee",
@@ -433,7 +453,7 @@ fn cli_utility_commands_live_under_do() {
             "--execute"
         ])
         .is_err(),
-        "terminal execution is not an MCP grant flag"
+        "terminal execute is not an MCP grant flag"
     );
     let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "mcp", "grant", "--server", "ee"])
         .unwrap();
@@ -629,6 +649,31 @@ fn cli_utility_commands_live_under_do() {
                     command: crate::WorkspaceTrustCommands::Status
                 })
             }
+        })
+    ));
+
+    // `--json` is global on `trust` so it parses after every nested status
+    // subcommand, not just on the parent.
+    let cli = crate::Cli::try_parse_from(["ee", "trust", "workspace", "status", "--json"])
+        .expect("global --json after workspace status");
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Trust {
+            json: true,
+            command: Some(crate::args::TrustCommands::Workspace {
+                command: crate::WorkspaceTrustCommands::Status
+            })
+        })
+    ));
+    let cli = crate::Cli::try_parse_from(["ee", "trust", "mcp", "status", "--json"])
+        .expect("global --json after mcp status");
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Trust {
+            json: true,
+            command: Some(crate::args::TrustCommands::Mcp {
+                command: crate::McpTrustCommands::Status { .. }
+            })
         })
     ));
 
@@ -1094,4 +1139,23 @@ fn clap_tree_places_trust_at_top_level_and_completions_include_it() {
     clap_complete::generate(clap_complete::Shell::Bash, &mut cmd, "ee", &mut completions);
     let completions = String::from_utf8(completions).expect("utf-8 completions");
     assert!(completions.contains("trust"), "completions regenerate from the clap tree");
+}
+
+#[test]
+fn legacy_config_setup_is_hidden_and_agent_prompt_override_parses() {
+    let mut cmd = crate::Cli::command();
+    let do_cmd = cmd.find_subcommand_mut("do").expect("do command");
+    let config = do_cmd.find_subcommand_mut("config").expect("config command");
+    let help = config.render_long_help().to_string();
+    assert!(
+        !help.lines().any(|line| line.trim_start().starts_with("setup")),
+        "hidden setup must not render in `ee do config --help`: {help}"
+    );
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "--", "test", "--flag"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs { command: None, prompt, .. }))
+            if prompt == ["test", "--flag"]
+    ));
 }

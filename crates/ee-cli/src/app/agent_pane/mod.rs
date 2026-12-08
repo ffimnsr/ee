@@ -36,9 +36,7 @@ mod app_context;
 mod app_events;
 mod app_host;
 
-pub(crate) use app_host::{
-    acp_permission_store, host_permission_rules, import_legacy_acp_permissions,
-};
+pub(crate) use app_host::{acp_permission_store, import_legacy_acp_permissions};
 mod app_draft;
 mod app_keys;
 mod app_mentions;

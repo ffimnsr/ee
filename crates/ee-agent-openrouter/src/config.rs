@@ -13,7 +13,7 @@ use ee_agent_orchestrator::{
     DEFAULT_RUBBER_DUCK_CONTEXT_BYTES, DEFAULT_RUBBER_DUCK_MAX_CALLS,
     DEFAULT_RUBBER_DUCK_OUTPUT_BYTES, DEFAULT_RUBBER_DUCK_TIMEOUT, MAX_RUBBER_DUCK_CONTEXT_BYTES,
     MAX_RUBBER_DUCK_MAX_CALLS, MAX_RUBBER_DUCK_OUTPUT_BYTES, MAX_RUBBER_DUCK_TIMEOUT,
-    RubberDuckBackend, RubberDuckConfig, RubberDuckMode,
+    RubberDuckConfig, RubberDuckMode,
 };
 use ee_chat_completions::Timeouts;
 
@@ -598,7 +598,6 @@ impl Config {
             .or_else(|| lookup("OPENROUTER_RUBBER_DUCK_MODEL"))
             .or_else(|| file.small_model.clone())
             .filter(|id| !file.resolve(base_model_id(id)).disabled);
-        let has_small_model = small_model.is_some();
         // Catalog rows carry the family identity, so setup and ad-hoc config no
         // longer have to hand-type `OPENROUTER_MODEL_FAMILY`; an explicit
         // value still wins.
@@ -624,9 +623,7 @@ impl Config {
                     .rubber_duck_mode
                     .or(env_option(&lookup, "OPENROUTER_RUBBER_DUCK_MODE", parse_rubber_duck_mode)?)
                     .unwrap_or(RubberDuckMode::Manual),
-                backend: has_small_model.then(|| RubberDuckBackend::InternalModel {
-                    model_id: ee_agent_orchestrator::RUBBER_DUCK_ROLE.to_string(),
-                }),
+                backend: None,
 
                 max_calls: args
                     .rubber_duck_max_calls

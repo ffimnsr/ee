@@ -13,6 +13,7 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -27,6 +28,93 @@ const STDIO_DOMAIN: &[u8] = b"ee-external-stdio-v1\0";
 const HTTP_DOMAIN: &[u8] = b"ee-external-http-v1\0";
 const TOOL_SCHEMA_DOMAIN: &[u8] = b"ee-mcp-tool-schema-v1\0";
 const MANIFEST_DOMAIN: &[u8] = b"ee-mcp-manifest-v1\0";
+
+/// Trust mode for an external MCP server grant.
+///
+/// `Pinned` (default) authorizes only the exact tool/schema pins stored in the
+/// grant. `Unrestricted` trusts the canonical transport for the current
+/// workspace and classifies each live tool from its advertised annotations;
+/// workspace trust, read-only session modes, and `[agents.permissions]`
+/// deny/ask rules still apply.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalTrustMode {
+    /// Exact per-tool schema pins are required.
+    #[default]
+    Pinned,
+    /// Admit live tools with annotation-based classification.
+    Unrestricted,
+}
+
+impl ExternalTrustMode {
+    /// Stable lowercase label used in JSON, status output, and `_meta`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pinned => "pinned",
+            Self::Unrestricted => "unrestricted",
+        }
+    }
+}
+
+/// Deterministic trust class derived from MCP tool annotations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolTrustClass {
+    /// Read-only tool; safe in Ask/Plan/Write.
+    Read,
+    /// Non-destructive create tool; Write mode.
+    WriteCreate,
+    /// Non-destructive modify tool; Write mode.
+    WriteModify,
+    /// Destructive tool; Write mode.
+    Delete,
+    /// Unset or ambiguous; conservative Write-only classification.
+    Any,
+}
+
+impl ToolTrustClass {
+    /// Stable lowercase label matching the stored grant categories.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::WriteCreate => "write_create",
+            Self::WriteModify => "write_modify",
+            Self::Delete => "delete",
+            Self::Any => "any",
+        }
+    }
+}
+
+/// Classifies one tool from its MCP annotations.
+///
+/// The rules are intentionally conservative and deterministic:
+/// - `destructiveHint == true` wins even over `readOnlyHint == true`;
+/// - `readOnlyHint == true` is read-only;
+/// - explicit non-destructive create hints (`idempotent == false`) are
+///   `write_create`, other non-destructive writes are `write_modify`;
+/// - unset or contradictory annotations stay `any` (Write mode only).
+#[must_use]
+pub fn classify_tool_annotations(
+    read_only: Option<bool>,
+    destructive: Option<bool>,
+    idempotent: Option<bool>,
+) -> ToolTrustClass {
+    if destructive == Some(true) {
+        return ToolTrustClass::Delete;
+    }
+    if read_only == Some(true) {
+        return ToolTrustClass::Read;
+    }
+    if read_only == Some(false) && destructive == Some(false) {
+        return if idempotent == Some(false) {
+            ToolTrustClass::WriteCreate
+        } else {
+            ToolTrustClass::WriteModify
+        };
+    }
+    ToolTrustClass::Any
+}
 
 /// One manifest entry used to compute the bounded manifest digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -375,5 +463,28 @@ mod tests {
             category: "read",
         };
         assert!(manifest_digest(&[oversized]).is_err(), "byte cap is enforced");
+    }
+
+    #[test]
+    fn annotation_classes_are_deterministic_and_conservative() {
+        use ToolTrustClass::*;
+        assert_eq!(classify_tool_annotations(Some(true), Some(true), None), Delete);
+        assert_eq!(classify_tool_annotations(Some(true), None, None), Read);
+        assert_eq!(classify_tool_annotations(Some(false), Some(false), Some(false)), WriteCreate);
+        assert_eq!(classify_tool_annotations(Some(false), Some(false), Some(true)), WriteModify);
+        assert_eq!(classify_tool_annotations(Some(false), Some(false), None), WriteModify);
+        assert_eq!(classify_tool_annotations(None, None, None), Any);
+        assert_eq!(classify_tool_annotations(None, Some(false), Some(false)), Any);
+        assert_eq!(classify_tool_annotations(Some(false), None, Some(false)), Any);
+    }
+
+    #[test]
+    fn external_trust_mode_serializes_lowercase() {
+        assert_eq!(serde_json::to_string(&ExternalTrustMode::Pinned).unwrap(), "\"pinned\"");
+        assert_eq!(
+            serde_json::to_string(&ExternalTrustMode::Unrestricted).unwrap(),
+            "\"unrestricted\""
+        );
+        assert_eq!(ExternalTrustMode::default(), ExternalTrustMode::Pinned);
     }
 }

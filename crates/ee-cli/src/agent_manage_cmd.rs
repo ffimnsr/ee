@@ -17,14 +17,33 @@ fn load_workspace_config() -> crate::config::EditorSettings {
     config::load_config(Some(&anchor))
 }
 
+/// Whether one merged server belongs to the scope `--user`/`--local` asked
+/// for. No flag lists both scopes.
+fn list_scope_matches(
+    settings: &crate::config::AgentsSettings,
+    id: &str,
+    args: &AgentListArgs,
+) -> bool {
+    match (args.user, args.local) {
+        (false, false) => true,
+        (_, true) => settings.workspace_servers.contains(id),
+        (true, false) => !settings.workspace_servers.contains(id),
+    }
+}
+
 pub(crate) fn list(args: &AgentListArgs) -> io::Result<()> {
     let settings = load_workspace_config();
     let default = settings.agents.default_agent.as_deref();
+    // `--user` keeps only user-layer servers; `--local` keeps only servers
+    // defined by a workspace layer. Neither flag lists the merged view's
+    // other scope.
+    let servers = settings
+        .agents
+        .servers
+        .iter()
+        .filter(|(id, _)| list_scope_matches(&settings.agents, id, args));
     if args.json {
-        let agents = settings
-            .agents
-            .servers
-            .iter()
+        let agents = servers
             .map(|(id, server)| {
                 serde_json::json!({
                     "id": id,
@@ -47,14 +66,14 @@ pub(crate) fn list(args: &AgentListArgs) -> io::Result<()> {
         );
         return Ok(());
     }
-    if settings.agents.servers.is_empty() {
+    if servers.clone().next().is_none() {
         println!(
             "no agent configured; run `ee agent setup` or `ee agent add <id> --command <bin>`"
         );
         return Ok(());
     }
     println!("default: {}", default.unwrap_or("none"));
-    for (id, server) in &settings.agents.servers {
+    for (id, server) in servers {
         let marker = if default == Some(id.as_str()) { " *" } else { "" };
         let scope =
             if settings.agents.workspace_servers.contains(id) { "workspace" } else { "user" };
@@ -167,4 +186,25 @@ fn parse_env(values: &[String]) -> io::Result<BTreeMap<String, String>> {
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_scope_flags_filter_the_merged_server_view() {
+        let mut settings = crate::config::AgentsSettings::default();
+        settings.workspace_servers.insert(String::from("local-agent"));
+        let all = AgentListArgs::default();
+        let user = AgentListArgs { user: true, ..AgentListArgs::default() };
+        let local = AgentListArgs { local: true, ..AgentListArgs::default() };
+
+        assert!(list_scope_matches(&settings, "local-agent", &all));
+        assert!(list_scope_matches(&settings, "user-agent", &all));
+        assert!(!list_scope_matches(&settings, "local-agent", &user));
+        assert!(list_scope_matches(&settings, "user-agent", &user));
+        assert!(list_scope_matches(&settings, "local-agent", &local));
+        assert!(!list_scope_matches(&settings, "user-agent", &local));
+    }
 }

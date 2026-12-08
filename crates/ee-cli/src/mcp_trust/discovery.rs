@@ -3,7 +3,7 @@
 //! Starts exactly one configured server with [`ee_mcp::McpClientManager`] on a
 //! bounded current-thread runtime, lists its tools once, and always shuts the
 //! manager down.  Discovery never persists anything and never prints secret
-//! values: tool names, schema digests, and display-only annotations only.
+//! values: tool names, schema digests, annotation classes, and hints only.
 //!
 //! Workspace trust is the outer gate and is enforced by the CLI command
 //! before this module runs.  Both stdio and Streamable HTTP are supported;
@@ -39,7 +39,11 @@ impl ExternalTransportKind {
     }
 }
 
-/// Display-only MCP tool annotations. They never authorize a category.
+/// Display and default-classification MCP tool annotations.
+///
+/// Hints feed the deterministic `classify_tool_annotations` helper, which
+/// only chooses a proposed grant category. They never authorize an ungranted
+/// server and never imply `execute`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ToolAnnotationsInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,6 +63,9 @@ pub(crate) struct DiscoveredTool {
     pub description: Option<String>,
     pub schema_digest: String,
     pub annotations: ToolAnnotationsInfo,
+    /// Annotation-derived trust class (`read`/`write_create`/`write_modify`/
+    /// `delete`/`any`). Display and grant default; never authority by itself.
+    pub suggested_category: &'static str,
 }
 
 /// One resolved external server and its advertised tools.
@@ -226,6 +233,12 @@ pub(crate) fn discover_resolved(
             name: tool.name.to_string(),
             description: tool.description.as_ref().map(|text| bound_text(text, 512)),
             schema_digest: ee_mcp::trust::tool_schema_digest(&schema),
+            suggested_category: ee_mcp::trust::classify_tool_annotations(
+                annotations.read_only_hint,
+                annotations.destructive_hint,
+                annotations.idempotent_hint,
+            )
+            .as_str(),
             annotations,
         });
     }

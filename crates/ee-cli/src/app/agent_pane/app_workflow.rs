@@ -24,32 +24,45 @@ use crate::clipboard::ClipboardSelection;
 impl App {
     pub(super) fn agents_show_help(&mut self) {
         let secrets = self.agents_secret_values();
-        let mut items = LOCAL_AGENT_SLASH_HELP
-            .iter()
-            .map(|(usage, description)| format!("Local  {usage} — {description}"))
-            .collect::<Vec<_>>();
+        let mut items = vec![String::from("── Local commands ──")];
+        items.extend(
+            LOCAL_AGENT_SLASH_HELP
+                .iter()
+                .map(|(usage, description)| format!("{usage} — {description}")),
+        );
         if self.external_rubber_duck_available() {
             items.push(String::from(
-                "Local  /rubber-duck [question] — run configured manual external critic, then root synthesis",
+                "/rubber-duck [question] — run configured manual external critic, then root synthesis",
             ));
         }
         if let Some(active) = self.agents.active_thread_index() {
-            for alias in PROVIDER_CONFIG_ALIASES.iter().copied().filter(|alias| {
-                self.agents.threads[active]
-                    .host
-                    .config_options()
-                    .iter()
-                    .any(|option| option.id.0.as_ref() == *alias)
-            }) {
-                items.push(format!("Provider config  /{alias} [value] — advertised ACP option"));
+            let config_aliases = PROVIDER_CONFIG_ALIASES
+                .iter()
+                .copied()
+                .filter(|alias| {
+                    self.agents.threads[active]
+                        .host
+                        .config_options()
+                        .iter()
+                        .any(|option| option.id.0.as_ref() == *alias)
+                })
+                .collect::<Vec<_>>();
+            if !config_aliases.is_empty() {
+                items.push(String::from("── Provider config ──"));
+                for alias in config_aliases {
+                    items.push(format!("/{alias} [value] — advertised ACP option"));
+                }
+            }
+            if !self.agents.threads[active].available_commands.is_empty() {
+                items.push(String::from("── Provider commands ──"));
             }
             for command in &self.agents.threads[active].available_commands {
                 let description =
                     ee_agent_host::redact::redact_secret_values(&command.description, &secrets);
                 items.push(if description.is_empty() {
-                    format!("Provider  /{} — sent to the agent", command.name)
+                    format!("/{} — sent to the agent", command.name)
                 } else {
-                    format!("Provider  /{} — {description}", command.name)
+                    format!("/{} — {description}", command.name)
                 });
             }
         }

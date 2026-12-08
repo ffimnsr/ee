@@ -1,15 +1,18 @@
 //! `ee trust workspace` / `ee trust terminal` CLI and the first-open trust prompt.
 
+#[cfg(test)]
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::args::TerminalTrustCommands;
 use crate::config::EditorSettings;
+#[cfg(test)]
 use crate::secrets::resolve::{WorkspaceSecretReference, workspace_secret_references};
 use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
 
 /// Outcome of the first-open workspace trust gate.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StartupTrust {
     /// A decision exists, agents are disabled, or the prompt was answered.
@@ -45,6 +48,7 @@ pub(crate) fn startup_trust_notice(
     )))
 }
 
+#[cfg(test)]
 pub(super) fn ensure_workspace_trust_with(
     config: &EditorSettings,
     workspace_root: &Path,
@@ -112,6 +116,7 @@ pub(crate) fn workspace_requires_trust(config: &EditorSettings, workspace_root: 
 
 /// Bounded prompt text for the startup decision. Shows reference names only;
 /// stored values never appear.
+#[cfg(test)]
 pub(crate) fn trust_prompt_text(
     workspace_root: &Path,
     references: &[WorkspaceSecretReference],

@@ -15,7 +15,6 @@ use crate::connection::{AgentConnection, AgentConnectionOptions, ProtocolPrefere
 use crate::error::AgentError;
 use crate::events::AgentEvent;
 use crate::inbound::ClientRequestHandler;
-use crate::permission_rules::PermissionRules;
 use crate::process::AgentProcessConfig;
 use crate::session::AgentThread;
 use crate::turn_evidence::TurnEvidence;
@@ -67,12 +66,9 @@ pub struct AgentManagerConfig {
     /// Resolved workspace-memory settings. The editor enables memory by
     /// default via `[agents.workspace_memory]`; hosts may opt out explicitly.
     pub workspace_memory: WorkspaceMemoryHostConfig,
-    /// Declarative permission rules honored before any ACP
-    /// `session/request_permission` round-trip. Empty rules ask every time.
-    pub permission_rules: Arc<PermissionRules>,
-    /// Optional unified ACP permission policy. When set, it replaces the
-    /// declarative wildcard preflight with the same evaluator the host bridge
-    /// uses, including built-in safeguards and workspace gates.
+    /// Optional unified ACP permission policy. When set, every ACP
+    /// `session/request_permission` is settled by the same evaluator the host
+    /// bridge uses, including built-in safeguards and workspace gates.
     pub acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
     /// Agent modes that never receive implicit write/execution auto-approval.
     /// The host preflight consults this for the active session mode.
@@ -95,7 +91,6 @@ impl Default for AgentManagerConfig {
             protocols: BTreeMap::new(),
             ee_proxy_enabled: true,
             workspace_memory: WorkspaceMemoryHostConfig::default(),
-            permission_rules: Arc::new(PermissionRules::default()),
             acp_permission_decider: None,
             read_only_modes: crate::connection::default_read_only_modes(),
             mcp_pool: None,
@@ -121,7 +116,6 @@ pub struct AgentManager {
     events: mpsc::UnboundedSender<AgentEvent>,
     options: AgentConnectionOptions,
     workspace_memory: Arc<WorkspaceMemoryHost>,
-    permission_rules: Arc<Mutex<Arc<PermissionRules>>>,
     acp_permission_decider: Arc<Mutex<Option<Arc<dyn crate::permission::AcpPermissionDecider>>>>,
     connections: Arc<Mutex<BTreeMap<String, AgentConnection>>>,
 }
@@ -177,7 +171,6 @@ impl AgentManager {
         workspace_memory: Arc<WorkspaceMemoryHost>,
     ) -> Self {
         Self {
-            permission_rules: Arc::new(Mutex::new(config.permission_rules.clone())),
             acp_permission_decider: Arc::new(Mutex::new(config.acp_permission_decider.clone())),
             config: Arc::new(std::sync::RwLock::new(config)),
             handler,
@@ -185,16 +178,6 @@ impl AgentManager {
             options,
             workspace_memory,
             connections: Arc::new(Mutex::new(BTreeMap::new())),
-        }
-    }
-
-    /// Replaces the ACP permission rules on every live connection and on
-    /// connections created later. Used after workspace trust or saved permits
-    /// change so revocation takes effect without restarting the host.
-    pub fn set_permission_rules(&self, rules: Arc<PermissionRules>) {
-        *self.permission_rules.lock().expect("permission rules poisoned") = rules.clone();
-        for connection in self.connections.lock().expect("connections poisoned").values() {
-            connection.set_permission_rules(rules.clone());
         }
     }
 
@@ -221,10 +204,6 @@ impl AgentManager {
         }
     }
 
-    fn permission_rules(&self) -> Arc<PermissionRules> {
-        self.permission_rules.lock().expect("permission rules poisoned").clone()
-    }
-
     fn acp_permission_decider(&self) -> Option<Arc<dyn crate::permission::AcpPermissionDecider>> {
         self.acp_permission_decider.lock().expect("permission decider poisoned").clone()
     }
@@ -246,11 +225,10 @@ impl AgentManager {
 
     /// Replaces the resolved launch/protocol/MCP settings without restarting
     /// the process. Connections whose launch config changed (or that were
-    /// removed) are closed; unchanged live sessions stay connected. Rebuilt
-    /// permission rules and the unified ACP decider are applied to every live
-    /// connection so a `/reload` or trust change takes effect immediately.
+    /// removed) are closed; unchanged live sessions stay connected. The
+    /// rebuilt unified ACP decider is applied to every live connection so a
+    /// `/reload` or trust change takes effect immediately.
     pub async fn reconfigure(&self, config: AgentManagerConfig) {
-        let permission_rules = config.permission_rules.clone();
         let acp_permission_decider = config.acp_permission_decider.clone();
         let mcp_pool = config.mcp_pool.clone();
         let changed = {
@@ -277,7 +255,6 @@ impl AgentManager {
             changed
         };
         // Live connections keep their sessions but see the rebuilt authority.
-        self.set_permission_rules(permission_rules);
         self.set_acp_permission_decider(acp_permission_decider);
         self.set_mcp_pool(mcp_pool);
         for id in changed {
@@ -484,13 +461,7 @@ impl AgentManager {
         if let Some(factory) = fake {
             let factory = factory.clone();
             let connection = AgentConnection::connect_with_transport_factory(
-                ee_agent_host_bootstrap(
-                    self,
-                    agent_id,
-                    options,
-                    self.permission_rules(),
-                    self.acp_permission_decider(),
-                ),
+                ee_agent_host_bootstrap(self, agent_id, options, self.acp_permission_decider()),
                 move || factory.build(),
             )
             .await?;
@@ -500,15 +471,9 @@ impl AgentManager {
                 .insert(agent_id.to_string(), connection.clone());
             return Ok(connection);
         }
-        let connection = AgentConnection::connect_with_workspace_memory_and_rules(
+        let connection = AgentConnection::connect_with_workspace_memory(
             config,
-            ee_agent_host_bootstrap(
-                self,
-                agent_id,
-                options,
-                self.permission_rules(),
-                self.acp_permission_decider(),
-            ),
+            ee_agent_host_bootstrap(self, agent_id, options, self.acp_permission_decider()),
         )
         .await?;
         self.connections
@@ -720,7 +685,6 @@ impl AgentManager {
                 .unwrap_or_default(),
             ee_proxy_enabled: snapshot.ee_proxy_enabled,
             workspace_memory: snapshot.workspace_memory.clone(),
-            permission_rules: self.permission_rules(),
             acp_permission_decider: self.acp_permission_decider(),
             read_only_modes: snapshot.read_only_modes.clone(),
             mcp_pool: snapshot.mcp_pool.clone(),
@@ -857,7 +821,6 @@ fn ee_agent_host_bootstrap(
     manager: &AgentManager,
     agent_id: &str,
     options: AgentConnectionOptions,
-    permission_rules: Arc<PermissionRules>,
     acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
 ) -> crate::connection::ConnectionBootstrap {
     crate::connection::ConnectionBootstrap {
@@ -866,7 +829,6 @@ fn ee_agent_host_bootstrap(
         events: manager.events.clone(),
         options,
         workspace_memory: manager.workspace_memory.clone(),
-        permission_rules,
         acp_permission_decider,
         read_only_modes: manager
             .config

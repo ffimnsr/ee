@@ -52,6 +52,35 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
         }
         frame.render_widget(Paragraph::new(window).scroll((0, 0)), transcript_area);
 
+        // An inline trust answer can only be captured while its banner is
+        // visible. Once a thread is active the pre-session banner disappears,
+        // so render the same prompt over the transcript bottom row and tell
+        // the user when a non-empty draft is holding the keys.
+        if (app.agents.setup_trust_pending.is_some()
+            || app.agents.pending_workspace_trust.is_some())
+            && transcript_area.height > 0
+        {
+            let draft_empty = thread.draft.trim().is_empty();
+            let text = if draft_empty {
+                "-!- workspace trust needed: [y]es trust / [n]o untrusted / [s]ession only"
+            } else {
+                "-!- workspace trust pending; clear the composer draft to answer [y]es / [n]o / [s]ession"
+            };
+            let banner = Rect {
+                x: transcript_area.x,
+                y: transcript_area.bottom().saturating_sub(1),
+                width: transcript_area.width,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    text,
+                    Style::default().fg(theme::FG_WARNING),
+                ))),
+                banner,
+            );
+        }
+
         // Footer: nick, state, current mode, unread, stop reason (left), and
         // the session's ACP context-window usage (used/size tokens) right-aligned
         // — this is the row directly above the composer. The stop reason is omitted
@@ -225,7 +254,11 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
         }
         if !app.agents.pending_sessions.is_empty() {
             lines.push(Line::from(Span::styled(
-                "-!- starting session… type now; draft carries into session",
+                if app.agents.setup_trust_pending.is_some() {
+                    "-!- starting session… answer workspace trust first with y/n/s; typed draft is kept"
+                } else {
+                    "-!- starting session… type now; draft carries into session"
+                },
                 theme_style(theme::FG_DIM),
             )));
         } else if let Some(error) = &app.agents.error {

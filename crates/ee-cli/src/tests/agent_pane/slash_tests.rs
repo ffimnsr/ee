@@ -163,7 +163,8 @@ fn phase_one_slash_commands_are_local_and_safe() {
     let picker = app.picker.as_ref().expect("/help opens the searchable command picker");
     assert_eq!(picker.kind, crate::picker::PickerKind::Help);
     let rows = picker.visible_items_range(0, picker.visible_count());
-    assert!(rows.iter().any(|row| row.contains("Local") && row.contains("/help")));
+    assert!(rows.iter().any(|row| row.contains("── Local commands ──")), "{rows:?}");
+    assert!(rows.iter().any(|row| row.contains("/help") && row.contains("show local")));
     assert!(rows.iter().any(|row| row.contains("/trust") && row.contains("workspace")));
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
@@ -1184,4 +1185,20 @@ fn archive_delete_removes_an_archived_session() {
     assert!(app.agents.archived_threads.is_empty());
     assert!(app.agents.archived_persisted.iter().all(|record| record.session_id != "s1"));
     assert!(app.backend.status_message.as_deref().is_some_and(|message| message.contains("s1")));
+}
+
+#[test]
+fn help_enter_prefills_the_agent_composer() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/help");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.picker.is_some());
+    // Row 0 is the Local commands header; row 1 is `/help — ...`.
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+
+    assert!(app.picker.is_none(), "Enter on a `/` command closes the picker");
+    assert_eq!(app.agents.threads[0].draft, "/help ", "composer pre-filled with the command");
 }

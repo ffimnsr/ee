@@ -1,9 +1,10 @@
-//! `ee trust mcp grant|tools|revoke|status` command bodies.
+//! `ee agent mcp trust|revoke|inspect` command bodies backed by `ee trust` status.
 //!
 //! Built-in `ee` grants keep their application-owned manifest behavior.
 //! External servers are discovered first, then pinned by exact advertised tool
-//! name, input-schema digest, and category. `--all-tools` is the only
-//! whole-server option and still pins the exact advertised list.
+//! name, input-schema digest, and category. Bare `trust` / `--all-tools` pins
+//! the exact advertised list with annotation-derived classes; explicit tier
+//! flags override named tools, and `--unrestricted` skips schema pins.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -15,6 +16,7 @@ use crate::policy::{
     generate_mcp_server_grant_id, pinned_server_tools,
 };
 use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
+use ee_mcp::trust::ExternalTrustMode;
 
 use super::McpTrustStore;
 use super::discovery::{self, DiscoveredTool};
@@ -30,6 +32,7 @@ pub(crate) struct ExternalTrustReport {
     pub fingerprint: String,
     pub trusted: bool,
     pub transport_matches: bool,
+    pub mode: ExternalTrustMode,
     pub pinned_manifest: Option<String>,
     pub pinned_tools: usize,
     pub added: Vec<String>,
@@ -46,12 +49,13 @@ impl ExternalTrustReport {
             .map(|digest| format!(" manifest={digest}"))
             .unwrap_or_default();
         let mut lines = vec![format!(
-            "mcp {}: transport={} fingerprint={} trusted={} transport-matches={} pins={}{}",
+            "mcp {}: transport={} fingerprint={} trusted={} transport-matches={} mode={} pins={}{}",
             self.server,
             self.transport,
             self.fingerprint,
             self.trusted,
             self.transport_matches,
+            self.mode.as_str(),
             self.pinned_tools,
             manifest,
         )];
@@ -65,9 +69,11 @@ impl ExternalTrustReport {
         if !self.changed.is_empty() {
             lines.push(format!("  schema drift (pins become inert): {}", self.changed.join(", ")));
         }
-        if !self.removed.is_empty() || !self.changed.is_empty() || !self.transport_matches {
+        if self.mode == ExternalTrustMode::Pinned
+            && (!self.removed.is_empty() || !self.changed.is_empty() || !self.transport_matches)
+        {
             lines.push(String::from(
-                "  re-trust to replace the pins: `ee trust mcp grant --server <SERVER> --all-tools` or `/mcp trust <SERVER>`",
+                "  re-trust to replace the pins: `ee agent mcp trust <SERVER> --all-tools` or `/mcp trust <SERVER>`",
             ));
         }
         lines
@@ -106,6 +112,7 @@ pub(crate) fn inspect_external_server(
     let store = McpTrustStore::default_for(workspace).map_err(|error| error.to_string())?;
     let trust = store.load().map_err(|error| error.to_string())?;
     let grant = trust.grants().iter().find(|grant| grant.server == server);
+    let mode = grant.map_or(ExternalTrustMode::Pinned, |grant| grant.trust_mode);
     let pinned: BTreeMap<&str, &str> = grant
         .map(|grant| {
             grant
@@ -120,7 +127,11 @@ pub(crate) fn inspect_external_server(
         .iter()
         .map(|tool| (tool.name.as_str(), tool.schema_digest.as_str()))
         .collect();
-    let (added, removed, changed) = external_tool_diff(&pinned, &live);
+    let (added, removed, changed) = if mode == ExternalTrustMode::Unrestricted {
+        (Vec::new(), Vec::new(), Vec::new())
+    } else {
+        external_tool_diff(&pinned, &live)
+    };
     Ok(ExternalTrustReport {
         server: discovered.id,
         transport: discovered.transport.as_str().to_string(),
@@ -128,6 +139,7 @@ pub(crate) fn inspect_external_server(
         trusted: grant.is_some(),
         transport_matches: grant
             .is_some_and(|grant| grant.transport_identity == discovered.transport_identity),
+        mode,
         pinned_manifest: grant.and_then(|grant| grant.manifest_digest.clone()),
         pinned_tools: grant.map_or(0, McpServerGrant::tool_count),
         added,
@@ -141,10 +153,33 @@ pub(crate) fn trust_external_server(
     workspace: &Path,
     server: &str,
 ) -> Result<ExternalTrustReport, String> {
+    let tiers = TierSelections { read: &[], create: &[], write: &[], delete: &[], execute: &[] };
+    write_external_grant(workspace, server, ExternalTrustMode::Pinned, true, &tiers)
+}
+
+/// Grants annotation-driven unrestricted trust for one external server.
+pub(crate) fn trust_external_server_unrestricted(
+    workspace: &Path,
+    server: &str,
+) -> Result<ExternalTrustReport, String> {
+    let tiers = TierSelections { read: &[], create: &[], write: &[], delete: &[], execute: &[] };
+    write_external_grant(workspace, server, ExternalTrustMode::Unrestricted, false, &tiers)
+}
+
+fn write_external_grant(
+    workspace: &Path,
+    server: &str,
+    mode: ExternalTrustMode,
+    all_tools: bool,
+    tiers: &TierSelections<'_>,
+) -> Result<ExternalTrustReport, String> {
     require_trusted_workspace(workspace).map_err(|error| error.to_string())?;
     let discovered = discovery::discover_server(workspace, server)?;
-    let tiers = TierSelections { read: &[], create: &[], write: &[], delete: &[], execute: &[] };
-    let mut pins = build_external_pins(&discovered.tools, true, &tiers)?;
+    let mut pins = if mode == ExternalTrustMode::Unrestricted && tiers.is_empty() {
+        Vec::new()
+    } else {
+        build_external_pins(&discovered.tools, all_tools, tiers)?
+    };
     let manifest = manifest_digest(&pins)?;
     let store = McpTrustStore::default_for(workspace).map_err(|error| error.to_string())?;
     let existing = store.load().map_err(|error| error.to_string())?;
@@ -152,7 +187,7 @@ pub(crate) fn trust_external_server(
         .find(server, &discovered.transport_identity)
         .map(|grant| grant.id.clone())
         .unwrap_or_else(generate_mcp_server_grant_id);
-    let mut grant = McpServerGrant::new_external(
+    let mut grant = McpServerGrant::new_external_with_mode(
         id,
         *store.workspace(),
         server.to_string(),
@@ -160,8 +195,11 @@ pub(crate) fn trust_external_server(
         crate::policy::mcp_server_trust::granted_at_now(),
         std::mem::take(&mut pins),
         manifest,
+        mode,
     )?;
-    if let Some(existing) = existing.find(server, &discovered.transport_identity) {
+    if mode == ExternalTrustMode::Pinned
+        && let Some(existing) = existing.find(server, &discovered.transport_identity)
+    {
         grant.preserve_execute_pins(existing);
     }
     grant.refresh_manifest_digest()?;
@@ -174,6 +212,7 @@ pub(crate) struct GrantOptions<'a> {
     pub server: &'a str,
     pub transport: McpTrustTransport,
     pub all_tools: bool,
+    pub unrestricted: bool,
     pub read: &'a [String],
     pub create: &'a [String],
     pub write: &'a [String],
@@ -209,6 +248,11 @@ fn grant_builtin(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()>
     if options.all_tools {
         return Err(io::Error::other(
             "--all-tools is an external-server flag; the built-in ee grant uses its application-owned manifest",
+        ));
+    }
+    if options.unrestricted {
+        return Err(io::Error::other(
+            "--unrestricted is an external-server flag; the built-in ee grant uses its application-owned manifest",
         ));
     }
     let server = options.server;
@@ -254,59 +298,78 @@ fn grant_external(options: &GrantOptions<'_>, workspace: &Path) -> io::Result<()
         delete: options.delete,
         execute: options.execute_tool,
     };
-    let mut pins = build_external_pins(&discovered.tools, options.all_tools, &tiers)
+    if options.unrestricted {
+        let report = write_external_grant(
+            workspace,
+            server,
+            ExternalTrustMode::Unrestricted,
+            options.all_tools,
+            &tiers,
+        )
         .map_err(io::Error::other)?;
-    let manifest = manifest_digest(&pins)
-        .map_err(|error| io::Error::other(format!("invalid pins: {error}")))?;
-
-    let store = McpTrustStore::default_for(workspace).map_err(io::Error::other)?;
-    let existing = store.load().map_err(io::Error::other)?;
-    let id = existing
-        .find(server, &discovered.transport_identity)
-        .map(|grant| grant.id.clone())
-        .unwrap_or_else(generate_mcp_server_grant_id);
-    let mut grant = McpServerGrant::new_external(
-        id,
-        *store.workspace(),
-        server.to_string(),
-        discovered.transport_identity.clone(),
-        crate::policy::mcp_server_trust::granted_at_now(),
-        std::mem::take(&mut pins),
-        manifest.clone(),
-    )
-    .map_err(io::Error::other)?;
-    if let Some(existing) = existing.find(server, &discovered.transport_identity) {
-        grant.preserve_execute_pins(existing);
-    }
-    grant.refresh_manifest_digest().map_err(io::Error::other)?;
-    let manifest = grant.manifest_digest.clone().unwrap_or_default();
-
-    println!("external mcp server: {server}");
-    println!("transport: {}", discovered.transport.as_str());
-    println!("fingerprint: {}", discovered.transport_identity);
-    for pin in &grant.tools {
         println!(
-            "pin: {} category={} schema={}",
-            pin.tool,
-            pin.category.as_str(),
-            pin.schema_digest.as_deref().unwrap_or("none")
+            "mcp server trust granted: server={server} origin=external mode=unrestricted transport={} pins={}",
+            report.fingerprint, report.pinned_tools
         );
+        for line in report.lines() {
+            println!("{line}");
+        }
+        return Ok(());
     }
-    store.add_grant(grant.clone()).map_err(io::Error::other)?;
-    println!("manifest: {manifest}");
-    println!(
-        "mcp server trust granted: server={server} origin=external transport={} tools={}",
-        discovered.transport_identity,
-        grant.tool_count()
-    );
-    println!("host-local store: {}", store.path().display());
-    if options.all_tools {
+    {
+        let mut pins = build_external_pins(&discovered.tools, options.all_tools, &tiers)
+            .map_err(io::Error::other)?;
+        let manifest = manifest_digest(&pins)
+            .map_err(|error| io::Error::other(format!("invalid pins: {error}")))?;
+
+        let store = McpTrustStore::default_for(workspace).map_err(io::Error::other)?;
+        let existing = store.load().map_err(io::Error::other)?;
+        let id = existing
+            .find(server, &discovered.transport_identity)
+            .map(|grant| grant.id.clone())
+            .unwrap_or_else(generate_mcp_server_grant_id);
+        let mut grant = McpServerGrant::new_external(
+            id,
+            *store.workspace(),
+            server.to_string(),
+            discovered.transport_identity.clone(),
+            crate::policy::mcp_server_trust::granted_at_now(),
+            std::mem::take(&mut pins),
+            manifest.clone(),
+        )
+        .map_err(io::Error::other)?;
+        if let Some(existing) = existing.find(server, &discovered.transport_identity) {
+            grant.preserve_execute_pins(existing);
+        }
+        grant.refresh_manifest_digest().map_err(io::Error::other)?;
+        println!("external mcp server: {server}");
+        println!("transport: {}", discovered.transport.as_str());
+        println!("fingerprint: {}", discovered.transport_identity);
+        for pin in &grant.tools {
+            println!(
+                "pin: {} category={} schema={}",
+                pin.tool,
+                pin.category.as_str(),
+                pin.schema_digest.as_deref().unwrap_or("none")
+            );
+        }
+        let manifest = grant.manifest_digest.clone().unwrap_or_default();
+        store.add_grant(grant.clone()).map_err(io::Error::other)?;
+        println!("manifest: {manifest}");
         println!(
-            "warning: whole-server trust (--all-tools) pins the {} advertised tool(s) only; new tools, schema changes, or transport changes never inherit trust, and trust is not a sandbox",
+            "mcp server trust granted: server={server} origin=external mode=pinned transport={} tools={}",
+            discovered.transport_identity,
             grant.tool_count()
         );
+        println!("host-local store: {}", store.path().display());
+        if options.all_tools {
+            println!(
+                "warning: whole-server trust (--all-tools) pins the {} advertised tool(s) only; new tools, schema changes, or transport changes never inherit trust, and trust is not a sandbox",
+                grant.tool_count()
+            );
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 pub(crate) fn cmd_mcp_trust_tools(server: &str, json: bool) -> io::Result<()> {
@@ -351,9 +414,10 @@ pub(crate) fn cmd_mcp_trust_tools(server: &str, json: bool) -> io::Result<()> {
         println!("fingerprint: {}", discovered.transport_identity);
         for tool in &discovered.tools {
             println!(
-                "tool: {} digest={} readOnlyHint={} destructiveHint={} idempotentHint={} openWorldHint={}",
+                "tool: {} digest={} class={} readOnlyHint={} destructiveHint={} idempotentHint={} openWorldHint={}",
                 tool.name,
                 tool.schema_digest,
+                tool.suggested_category,
                 optional_hint(tool.annotations.read_only_hint),
                 optional_hint(tool.annotations.destructive_hint),
                 optional_hint(tool.annotations.idempotent_hint),
@@ -433,6 +497,7 @@ pub(crate) fn cmd_mcp_trust_status(server: Option<&str>, json: bool) -> io::Resu
                     "origin": grant.origin.as_str(),
                     "transport": grant.transport_identity,
                     "tools": grant.tool_count(),
+                    "mode": grant.trust_mode.as_str(),
                     "execute": grant.includes_execution(),
                     "unrestricted": grant.includes_unrestricted_execution(),
                     "granted_at": grant.granted_at,
@@ -459,11 +524,12 @@ pub(crate) fn cmd_mcp_trust_status(server: Option<&str>, json: bool) -> io::Resu
             continue;
         }
         println!(
-            "  {} server={} origin={} transport={} tools={} execute={} unrestricted={} granted_at={}",
+            "  {} server={} origin={} transport={} mode={} tools={} execute={} unrestricted={} granted_at={}",
             grant.id,
             grant.server,
             grant.origin.as_str(),
             grant.transport_identity,
+            grant.trust_mode.as_str(),
             grant.tool_count(),
             grant.includes_execution(),
             grant.includes_unrestricted_execution(),
@@ -488,6 +554,16 @@ struct TierSelections<'a> {
     write: &'a [String],
     delete: &'a [String],
     execute: &'a [String],
+}
+
+impl TierSelections<'_> {
+    fn is_empty(&self) -> bool {
+        self.read.is_empty()
+            && self.create.is_empty()
+            && self.write.is_empty()
+            && self.delete.is_empty()
+            && self.execute.is_empty()
+    }
 }
 
 fn check_external_flags(
@@ -554,11 +630,12 @@ fn build_external_pins(
         }
     }
 
-    if all_tools {
-        if !tiers.create.is_empty()
-            || !tiers.write.is_empty()
-            || !tiers.delete.is_empty()
-            || !tiers.execute.is_empty()
+    if all_tools || assignments.is_empty() {
+        if all_tools
+            && (!tiers.create.is_empty()
+                || !tiers.write.is_empty()
+                || !tiers.delete.is_empty()
+                || !tiers.execute.is_empty())
         {
             return Err(
                 "--all-tools cannot be combined with --create/--write/--delete/--execute-tool"
@@ -568,12 +645,10 @@ fn build_external_pins(
         return Ok(tools
             .iter()
             .map(|tool| {
-                let category = if assignments.get(tool.name.as_str()) == Some(&TrustCategory::Read)
-                {
-                    TrustCategory::Read
-                } else {
-                    TrustCategory::Any
-                };
+                let category = assignments
+                    .get(tool.name.as_str())
+                    .copied()
+                    .unwrap_or_else(|| annotation_category(tool));
                 external_pin(tool, category)
             })
             .collect());
@@ -583,7 +658,7 @@ fn build_external_pins(
         let available =
             tools.iter().take(16).map(|tool| tool.name.as_str()).collect::<Vec<_>>().join(", ");
         return Err(format!(
-            "no tools selected; run `ee trust mcp tools --server <SERVER>` and pass --read/--create/--write/--delete/--execute-tool, or --all-tools. Advertised tools: {available}"
+            "no tools selected; run `ee agent mcp inspect <SERVER>` and pass --read/--create/--write/--delete/--execute-tool, or --all-tools. Advertised tools: {available}"
         ));
     }
 
@@ -591,6 +666,17 @@ fn build_external_pins(
         .into_iter()
         .map(|(name, category)| external_pin(by_name[name], category))
         .collect())
+}
+
+/// Maps annotation-derived trust classes to the stored grant category.
+fn annotation_category(tool: &DiscoveredTool) -> TrustCategory {
+    match tool.suggested_category {
+        "read" => TrustCategory::Read,
+        "write_create" => TrustCategory::WriteCreate,
+        "write_modify" => TrustCategory::WriteModify,
+        "delete" => TrustCategory::Delete,
+        _ => TrustCategory::Any,
+    }
 }
 
 fn external_pin(tool: &DiscoveredTool, category: TrustCategory) -> McpServerToolGrant {
@@ -661,6 +747,7 @@ fn grant_detail_lines(grant: &McpServerGrant) -> Vec<String> {
     }
     let mut lines = vec![
         format!("    transport_kind: {}", transport_kind_label(&grant.transport_identity)),
+        format!("    mode: {}", grant.trust_mode.as_str()),
         format!("    manifest: {}", grant.manifest_digest.as_deref().unwrap_or("none")),
     ];
     for tool in &grant.tools {

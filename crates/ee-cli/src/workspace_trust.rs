@@ -26,10 +26,12 @@ use crate::secrets::resolve::WorkspaceRefPolicy;
 pub(crate) mod cli;
 
 #[cfg(test)]
+pub(crate) use cli::StartupTrust;
+#[cfg(test)]
 use cli::trust_prompt_text;
 #[allow(unused_imports)]
 pub(crate) use cli::{
-    StartupTrust, cmd_trust_grant, cmd_trust_revoke, cmd_trust_status, startup_trust_notice,
+    cmd_trust_grant, cmd_trust_revoke, cmd_trust_status, startup_trust_notice,
     workspace_root_for_cli,
 };
 
@@ -435,13 +437,15 @@ pub(crate) fn reset_workspace_trust_document_at(
             TrustStoreError::ParseFailure("trust document must be a table".into())
         })?;
         let rule_count = match table.get("rules") {
-            Some(section) => {
-                store_format::parse_managed_section(section, workspace)?.document.rules.len()
-            }
+            // A corrupt inner section must not abort the reset: the outer
+            // document still clears the decision and rewrites both sections.
+            Some(section) => store_format::parse_managed_section(section, workspace)
+                .map(|managed| managed.document.rules.len())
+                .unwrap_or(0),
             None => 0,
         };
         let mcp_count = match table.get("mcp") {
-            Some(section) => crate::mcp_trust::section_grant_count(section, workspace)?,
+            Some(section) => crate::mcp_trust::section_grant_count(section, workspace).unwrap_or(0),
             None => 0,
         };
         let empty_rules = crate::policy::ManagedTrustDocument {

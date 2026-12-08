@@ -10,6 +10,7 @@ fn tools() -> Vec<DiscoveredTool> {
                 "type": "object",
             })),
             annotations: discovery::ToolAnnotationsInfo::default(),
+            suggested_category: "any",
         })
         .collect()
 }
@@ -38,6 +39,7 @@ fn external_trust_report_lines_name_drift_and_retrust_command() {
         fingerprint: "external-stdio:sha256:aa".to_string(),
         trusted: true,
         transport_matches: false,
+        mode: ee_mcp::trust::ExternalTrustMode::Pinned,
         pinned_manifest: Some("sha256:manifest".to_string()),
         pinned_tools: 2,
         added: vec!["new".to_string()],
@@ -127,7 +129,7 @@ fn tier_lists_pin_exact_categories_and_reject_duplicates() {
 }
 
 #[test]
-fn empty_and_all_tools_conflicting_selections_fail_closed() {
+fn empty_selection_auto_classifies_and_all_tools_conflicts_fail_closed() {
     let empty = empty();
     let tiers = TierSelections {
         read: &empty,
@@ -136,9 +138,9 @@ fn empty_and_all_tools_conflicting_selections_fail_closed() {
         delete: &empty,
         execute: &empty,
     };
-    let error = build_external_pins(&tools(), false, &tiers).unwrap_err();
-    assert!(error.contains("no tools selected"), "{error}");
-    assert!(error.contains("Advertised tools: query_graph"), "{error}");
+    let pins = build_external_pins(&tools(), false, &tiers).expect("bare trust auto-classifies");
+    assert_eq!(pins.len(), 3);
+    assert!(pins.iter().all(|pin| pin.category == TrustCategory::Any));
 
     let write = names(&["save_note"]);
     let tiers = TierSelections {
@@ -167,7 +169,7 @@ fn unknown_tools_report_closest_advertised_names() {
 }
 
 #[test]
-fn display_annotations_never_drive_categories() {
+fn display_annotations_never_drive_explicit_categories() {
     let mut tool = tools().into_iter().find(|tool| tool.name == "save_note").unwrap();
     tool.annotations.read_only_hint = Some(true);
     tool.annotations.destructive_hint = Some(false);
@@ -194,7 +196,33 @@ fn display_annotations_never_drive_categories() {
         },
     )
     .unwrap();
-    assert_eq!(pins[0].category, TrustCategory::Any, "readOnlyHint never upgrades trust");
+    assert_eq!(pins[0].category, TrustCategory::Any, "explicit tiers do not read display hints");
+}
+
+#[test]
+fn bare_trust_auto_classifies_each_tool_from_its_suggestion() {
+    let mut tools = tools();
+    tools[0].suggested_category = "read";
+    tools[1].suggested_category = "write_create";
+    tools[2].suggested_category = "delete";
+    let empty = empty();
+    let pins = build_external_pins(
+        &tools,
+        false,
+        &TierSelections {
+            read: &empty,
+            create: &empty,
+            write: &empty,
+            delete: &empty,
+            execute: &empty,
+        },
+    )
+    .unwrap();
+    let by_name =
+        pins.iter().map(|pin| (pin.tool.as_str(), pin.category)).collect::<BTreeMap<_, _>>();
+    assert_eq!(by_name["query_graph"], TrustCategory::Read);
+    assert_eq!(by_name["save_note"], TrustCategory::WriteCreate);
+    assert_eq!(by_name["run_command"], TrustCategory::Delete);
 }
 
 #[test]
@@ -204,6 +232,7 @@ fn external_grants_reject_transport_flag() {
         server: "atlas",
         transport: McpTrustTransport::Acp,
         all_tools: false,
+        unrestricted: false,
         read: &empty,
         create: &empty,
         write: &empty,

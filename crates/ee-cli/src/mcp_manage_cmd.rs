@@ -29,6 +29,7 @@ pub(crate) fn run(command: AgentMcpCommands) -> io::Result<()> {
                 server: &args.id,
                 transport: args.transport,
                 all_tools: args.all_tools,
+                unrestricted: args.unrestricted,
                 read: &args.read,
                 create: &args.create,
                 write: &args.write,

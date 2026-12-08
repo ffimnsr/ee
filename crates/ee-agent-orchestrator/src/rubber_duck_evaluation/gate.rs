@@ -195,10 +195,10 @@ pub fn rubber_duck_rollout_eligibility(
     report: &RubberDuckGateReport,
 ) -> RubberDuckRollout {
     match backend {
-        RubberDuckBackend::InternalModel { .. } if report.passed => {
+        RubberDuckBackend::Internal if report.passed => {
             RubberDuckRollout::AutomaticInternalEligible
         }
-        RubberDuckBackend::InternalModel { .. } => RubberDuckRollout::ManualInternal,
+        RubberDuckBackend::Internal => RubberDuckRollout::ManualInternal,
         RubberDuckBackend::ExternalAgent { .. } => {
             RubberDuckRollout::ExternalManualSandboxGateRequired
         }

@@ -1,8 +1,9 @@
 //! Resolved remote-host configuration.
 //!
 //! The remote host shares the editor's agent launch configuration shape
-//! (`AgentProcessConfig`, `PermissionRules`, workspace memory) so a headless
-//! process behaves like the editor for the same config layers. Remote-only
+//! (`AgentProcessConfig`, the unified ACP permission decider, workspace
+//! memory) so a headless process behaves like the editor for the same config
+//! layers. Remote-only
 //! policy (permission mode, timeouts, queue bounds, audit path) lives here.
 
 use std::collections::BTreeMap;
@@ -10,10 +11,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ee_agent_host::permission_rules::PermissionRuleset;
 use ee_agent_host::{
-    AgentManagerConfig, AgentProcessConfig, MemoryRetention, PermissionRules,
-    WorkspaceMemoryHostConfig, WorkspaceMemoryQuotas,
+    AgentManagerConfig, AgentProcessConfig, MemoryRetention, WorkspaceMemoryHostConfig,
+    WorkspaceMemoryQuotas,
 };
 
 use crate::error::RemoteError;
@@ -42,8 +42,8 @@ pub enum RemotePermissionMode {
     /// Approvals surface to the connected client, then time out to deny.
     #[default]
     Ask,
-    /// Only declarative `PermissionRules`/trust profiles answer; anything
-    /// unmatched stays pending until the timeout denies it.
+    /// Only the unified trust/ACP decider answers; anything unmatched stays
+    /// pending until the timeout denies it.
     Rules,
     /// Every gated operation is refused immediately.
     Deny,
@@ -113,8 +113,6 @@ pub struct RemoteHostConfig {
     pub mcp_server_allowlists: BTreeMap<String, Vec<String>>,
     /// Resolved workspace-memory settings.
     pub workspace_memory: WorkspaceMemoryHostConfig,
-    /// Declarative permission rules evaluated before any approval round-trip.
-    pub permission_rules: Arc<PermissionRules>,
     /// Optional unified ACP permission policy shared with the editor path.
     pub acp_permission_decider: Option<Arc<dyn ee_agent_host::AcpPermissionDecider>>,
     /// Agent modes that never receive implicit write/execution approval.
@@ -218,7 +216,6 @@ impl Default for RemoteHostConfig {
             ee_proxy_stdio_fallback: None,
             mcp_server_allowlists: BTreeMap::new(),
             workspace_memory: WorkspaceMemoryHostConfig::default(),
-            permission_rules: Arc::new(PermissionRules::new(PermissionRuleset::empty())),
             acp_permission_decider: None,
             read_only_modes: ["ask", "plan"].into_iter().map(str::to_string).collect(),
             prompt_delivery_agents: std::collections::BTreeSet::new(),
@@ -284,18 +281,10 @@ impl RemoteHostConfig {
 
     /// Builds the manager config, applying the remote permission mode.
     ///
-    /// `deny` replaces the configured ruleset with deny-all so the host broker
-    /// refuses gated operations before any remote round-trip.
+    /// `deny` is enforced by the remote approval surface and the injected
+    /// decider; the manager itself carries no second declarative ruleset.
     #[must_use]
     pub fn manager_config(&self) -> AgentManagerConfig {
-        let permission_rules = match self.permission_mode {
-            RemotePermissionMode::Deny => {
-                Arc::new(PermissionRules::new(PermissionRuleset::deny_all()))
-            }
-            RemotePermissionMode::Ask | RemotePermissionMode::Rules => {
-                self.permission_rules.clone()
-            }
-        };
         // Struct-update syntax keeps the host's own `test-utils` field set
         // intact under cross-crate feature unification; this crate fills only
         // the fields it owns.
@@ -305,7 +294,6 @@ impl RemoteHostConfig {
             protocols: self.protocols.clone(),
             ee_proxy_enabled: self.ee_proxy_enabled,
             workspace_memory: self.workspace_memory.clone(),
-            permission_rules,
             acp_permission_decider: self.acp_permission_decider.clone(),
             read_only_modes: self.read_only_modes.clone(),
             mcp_pool: self.mcp_pool.clone(),
@@ -317,7 +305,6 @@ impl RemoteHostConfig {
             protocols: self.protocols.clone(),
             ee_proxy_enabled: self.ee_proxy_enabled,
             workspace_memory: self.workspace_memory.clone(),
-            permission_rules,
             acp_permission_decider: self.acp_permission_decider.clone(),
             read_only_modes: self.read_only_modes.clone(),
             mcp_pool: self.mcp_pool.clone(),
@@ -353,23 +340,30 @@ mod tests {
     }
 
     #[test]
-    fn deny_mode_replaces_rules_with_deny_all() {
+    fn deny_mode_never_installs_a_second_declarative_ruleset() {
+        #[derive(Debug)]
+        struct FixedDecider;
+
+        impl ee_agent_host::AcpPermissionDecider for FixedDecider {
+            fn decide(
+                &self,
+                _context: &ee_agent_host::AcpPermissionContext<'_>,
+            ) -> ee_agent_host::AcpPermissionDecision {
+                ee_agent_host::AcpPermissionDecision::Deny
+            }
+        }
+
+        let decider: Arc<dyn ee_agent_host::AcpPermissionDecider> = Arc::new(FixedDecider);
         let mut config = RemoteHostConfig {
             permission_mode: RemotePermissionMode::Deny,
+            acp_permission_decider: Some(decider),
             ..RemoteHostConfig::default()
         };
         config.agents.insert("a".into(), AgentProcessConfig::new("agent"));
         let manager = config.manager_config();
-        assert_eq!(
-            manager.permission_rules.decide(&ee_agent_host::PermissionTarget::from_tool_call(
-                &ee_agent_protocol::ToolCallUpdate::new(
-                    "c",
-                    ee_agent_protocol::ToolCallUpdateFields::new()
-                        .name("bash")
-                        .kind(ee_agent_protocol::ToolKind::Execute),
-                )
-            )),
-            ee_agent_host::PermissionEffect::Deny
+        assert!(
+            manager.acp_permission_decider.is_some(),
+            "the unified decider is the only approval engine"
         );
     }
 

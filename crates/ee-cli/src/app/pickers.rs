@@ -193,13 +193,27 @@ impl App {
             }
             crate::picker::PickerKind::Help => {
                 // Help rows are grouped category summaries that mention their
-                // commands. Enter pre-fills the command line with the first
-                // command instead of doing nothing, so the user can inspect or
-                // edit the invocation before running it.
-                if let Some(alias) = first_ex_alias(&item.label) {
-                    self.command_buffer = format!(":{alias} ");
-                    self.history_idx = None;
-                    self.mode = Mode::CommandLine;
+                // commands. Enter pre-fills the command instead of doing
+                // nothing: `:` aliases open the editor command line and `/`
+                // aliases pre-fill the agent composer.
+                if let Some((prefix, alias)) = first_help_command(&item.label) {
+                    if prefix == '/' {
+                        #[cfg(feature = "agents")]
+                        {
+                            self.agents_append_draft(&format!("/{alias} "));
+                            self.mode = Mode::Agent;
+                        }
+                        #[cfg(not(feature = "agents"))]
+                        {
+                            self.command_buffer = format!("/{alias} ");
+                            self.history_idx = None;
+                            self.mode = Mode::CommandLine;
+                        }
+                    } else {
+                        self.command_buffer = format!(":{alias} ");
+                        self.history_idx = None;
+                        self.mode = Mode::CommandLine;
+                    }
                 }
             }
             crate::picker::PickerKind::CommandHistory => {
@@ -359,12 +373,29 @@ impl App {
     }
 }
 
-/// First `:command` token in one help row, ignoring trailing separators.
-fn first_ex_alias(label: &str) -> Option<&str> {
+/// First `:command` or `/command` token in one help row, ignoring trailing
+/// separators and `[placeholder]` text. Returns the prefix so callers route
+/// editor commands to the command line and agent commands to the composer.
+fn first_help_command(label: &str) -> Option<(char, &str)> {
     label.split_whitespace().find_map(|token| {
-        token
-            .strip_prefix(':')
-            .map(|alias| alias.trim_end_matches(['/', ',', '|']))
-            .filter(|alias| !alias.is_empty())
+        let prefix = token.chars().next()?;
+        if prefix != ':' && prefix != '/' {
+            return None;
+        }
+        let alias = token[1..].trim_end_matches(['/', ',', '|']);
+        (!alias.is_empty()).then_some((prefix, alias))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_help_command;
+
+    #[test]
+    fn help_enter_finds_editor_and_agent_commands() {
+        assert_eq!(first_help_command(":write — save the buffer"), Some((':', "write")));
+        assert_eq!(first_help_command("/help — show local commands"), Some(('/', "help")));
+        assert_eq!(first_help_command("/model [model-id] — pick the model"), Some(('/', "model")));
+        assert_eq!(first_help_command("── Provider commands ──"), None);
+    }
 }

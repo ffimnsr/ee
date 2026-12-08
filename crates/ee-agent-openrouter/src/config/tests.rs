@@ -556,11 +556,10 @@ fn model_family_and_rubber_duck_cli_options_parse() {
     assert_eq!(config.rubber_duck.max_context_bytes, 4096);
     assert_eq!(config.rubber_duck.max_output_bytes, 2048);
     assert_eq!(config.rubber_duck.timeout, Duration::from_secs(5));
-    assert!(matches!(
-        config.rubber_duck.backend,
-        Some(RubberDuckBackend::InternalModel { ref model_id })
-            if model_id == ee_agent_orchestrator::RUBBER_DUCK_ROLE
-    ));
+    assert!(
+        config.rubber_duck.backend.is_none(),
+        "the provider-owned critic is selected by its registered role, not a config backend id"
+    );
 }
 
 #[test]

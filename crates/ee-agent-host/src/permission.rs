@@ -18,7 +18,7 @@ use ee_agent_protocol::{
 use tokio::sync::oneshot;
 
 use crate::events::{PermissionCommand, PermissionRequestId, PermissionRequestInfo};
-use crate::permission_rules::{PermissionRules, PermissionTarget};
+use crate::permission_rules::PermissionTarget;
 
 /// Verdict of an injected ACP permission policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,6 @@ struct BrokerState {
 #[derive(Debug, Clone, Default)]
 pub struct PermissionBroker {
     state: Arc<Mutex<BrokerState>>,
-    rules: Arc<Mutex<Arc<PermissionRules>>>,
     decider: Arc<Mutex<Option<Arc<dyn AcpPermissionDecider>>>>,
     agent: Option<String>,
 }
@@ -90,41 +89,16 @@ impl PermissionBroker {
         Self::default()
     }
 
-    /// Creates a broker that settles `allow`/`deny` rules before notifying the
-    /// client and remembers `allow_always` answers for every agent.
+    /// Creates a broker scoped to one agent id.
     #[must_use]
-    pub fn with_rules(rules: Arc<PermissionRules>) -> Self {
-        Self::with_rules_for_agent(rules, None)
+    pub fn for_agent(agent: Option<String>) -> Self {
+        Self { state: Arc::default(), decider: Arc::default(), agent }
     }
 
-    /// Creates a broker scoped to one agent id so saved `allow_always` rules
-    /// are keyed per agent and only that agent's saved rules apply.
-    #[must_use]
-    pub fn with_rules_for_agent(rules: Arc<PermissionRules>, agent: Option<String>) -> Self {
-        Self {
-            state: Arc::default(),
-            rules: Arc::new(Mutex::new(rules)),
-            decider: Arc::default(),
-            agent,
-        }
-    }
-
-    /// Replaces the injected unified ACP policy. `None` restores the
-    /// declarative wildcard ruleset.
+    /// Replaces the injected unified ACP policy. `None` keeps every request on
+    /// the explicit approval path; the broker never carries a second ruleset.
     pub fn set_decider(&self, decider: Option<Arc<dyn AcpPermissionDecider>>) {
         *self.decider.lock().expect("permission decider poisoned") = decider;
-    }
-
-    /// Replaces the active ruleset. Safe to call while requests are pending;
-    /// only requests evaluated afterwards use the new rules.
-    pub fn set_rules(&self, rules: Arc<PermissionRules>) {
-        *self.rules.lock().expect("permission rules poisoned") = rules;
-    }
-
-    /// Snapshot of the active rules (configured rules plus saved approvals).
-    #[must_use]
-    pub fn rules(&self) -> Arc<PermissionRules> {
-        self.rules.lock().expect("permission rules poisoned").clone()
     }
 
     /// Evaluates the configured rules for `tool_call` without asking the
@@ -138,10 +112,10 @@ impl PermissionBroker {
         self.preflight_with_context(None, tool_call, options, true)
     }
 
-    /// Evaluates the injected unified policy (or the declarative ruleset) for
-    /// one session. `side_effects_allowed = false` keeps writes and execution
-    /// on the explicit approval path even when a rule would allow them; an
-    /// explicit deny still wins.
+    /// Evaluates the injected unified policy for one session.
+    /// `side_effects_allowed = false` keeps writes and execution on the
+    /// explicit approval path even when a rule would allow them; an explicit
+    /// deny still wins.
     pub fn preflight_with_context(
         &self,
         session_id: Option<&SessionId>,
@@ -338,7 +312,6 @@ pub(crate) fn selected_option_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permission_rules::PermissionEffect;
     use ee_agent_protocol::{PermissionOptionKind, ToolCallUpdateFields};
 
     /// Test decider with one fixed verdict.
@@ -467,16 +440,16 @@ mod tests {
             RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("allow_always")),
         ));
 
-        let target = PermissionTarget::from_tool_call(&ToolCallUpdate::new(
+        let target = ToolCallUpdate::new(
             "call-2",
             ToolCallUpdateFields::new()
                 .name("bash")
                 .kind(ee_agent_protocol::ToolKind::Execute)
                 .raw_input(serde_json::json!({ "command": "cargo test" })),
-        ));
+        );
         assert_eq!(
-            broker.rules().decide(&target),
-            PermissionEffect::Ask,
+            broker.preflight(&target, &[]),
+            None,
             "the broker must not persist a grant outside the unified trust document"
         );
     }

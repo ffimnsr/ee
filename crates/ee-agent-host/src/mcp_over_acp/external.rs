@@ -12,20 +12,28 @@ use std::collections::BTreeMap;
 
 use ee_mcp::{McpClientManager, McpEvent, McpServerConfig};
 
-/// Host-pinned trust manifest reduced to the names/digests the proxy enforces.
+/// Host-pinned trust manifest reduced to what the proxy enforces.
 #[derive(Debug, Clone)]
-pub(super) struct ExternalTrust {
-    pins: BTreeMap<String, String>,
+pub(super) enum ExternalTrust {
+    /// Exact tool name/schema pins; drift is rejected.
+    Pinned { pins: BTreeMap<String, String> },
+    /// Canonical transport is trusted; live tools are admitted without
+    /// schema-drift rejection, but the tool must still be advertised.
+    Unrestricted,
 }
 
 impl ExternalTrust {
     /// Parses the forwarded `_meta.ee.mcp_trust` manifest.
     ///
-    /// A manifest without a usable tool list grants no authority.
+    /// A pinned manifest without a usable tool list grants no authority.
     pub(super) fn from_meta(
         meta: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> Option<Self> {
-        let tools = meta?.get("ee")?.get("mcp_trust")?.get("tools")?.as_array()?;
+        let manifest = meta?.get("ee")?.get("mcp_trust")?;
+        if manifest.get("trust_mode").and_then(serde_json::Value::as_str) == Some("unrestricted") {
+            return Some(Self::Unrestricted);
+        }
+        let tools = manifest.get("tools")?.as_array()?;
         let mut pins = BTreeMap::new();
         for tool in tools {
             let Some(name) = tool.get("name").and_then(serde_json::Value::as_str) else {
@@ -36,37 +44,52 @@ impl ExternalTrust {
             };
             pins.insert(name.to_string(), digest.to_string());
         }
-        (!pins.is_empty()).then_some(Self { pins })
+        (!pins.is_empty()).then_some(Self::Pinned { pins })
     }
 
-    /// Verifies the pinned name/schema pair against the live server.
+    /// Verifies the pinned name/schema pair against the live server, or that
+    /// an unrestricted tool is still advertised.
     pub(super) async fn authorize(
         &self,
         manager: &McpClientManager,
         server_id: &str,
         tool_name: &str,
     ) -> Result<(), String> {
-        let pin = self
-            .pins
-            .get(tool_name)
-            .ok_or_else(|| format!("mcp trust denied: tool {tool_name:?} is not pinned"))?;
-        let tools = manager
-            .list_tools(server_id)
-            .await
-            .map_err(|error| format!("mcp trust check failed: {error}"))?;
-        let tool =
-            tools.iter().find(|tool| tool.tool.name.as_ref() == tool_name).ok_or_else(|| {
-                format!("mcp trust denied: tool {tool_name:?} is no longer advertised")
-            })?;
-        let schema = serde_json::to_value(tool.tool.input_schema.as_ref())
-            .map_err(|error| format!("mcp trust check failed: {error}"))?;
-        let digest = ee_mcp::trust::tool_schema_digest(&schema);
-        if &digest != pin {
-            return Err(format!(
-                "mcp trust denied: schema drift for tool {tool_name:?} (pinned {pin}, live {digest})"
-            ));
+        match self {
+            Self::Unrestricted => {
+                let tools = manager
+                    .list_tools(server_id)
+                    .await
+                    .map_err(|error| format!("mcp trust check failed: {error}"))?;
+                if tools.iter().any(|tool| tool.tool.name.as_ref() == tool_name) {
+                    Ok(())
+                } else {
+                    Err(format!("mcp trust denied: tool {tool_name:?} is no longer advertised"))
+                }
+            }
+            Self::Pinned { pins } => {
+                let pin = pins
+                    .get(tool_name)
+                    .ok_or_else(|| format!("mcp trust denied: tool {tool_name:?} is not pinned"))?;
+                let tools = manager
+                    .list_tools(server_id)
+                    .await
+                    .map_err(|error| format!("mcp trust check failed: {error}"))?;
+                let tool =
+                    tools.iter().find(|tool| tool.tool.name.as_ref() == tool_name).ok_or_else(
+                        || format!("mcp trust denied: tool {tool_name:?} is no longer advertised"),
+                    )?;
+                let schema = serde_json::to_value(tool.tool.input_schema.as_ref())
+                    .map_err(|error| format!("mcp trust check failed: {error}"))?;
+                let digest = ee_mcp::trust::tool_schema_digest(&schema);
+                if &digest != pin {
+                    return Err(format!(
+                        "mcp trust denied: schema drift for tool {tool_name:?} (pinned {pin}, live {digest})"
+                    ));
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 }
 
@@ -140,24 +163,30 @@ impl ExternalMcpConnection {
         method: &str,
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
-        self.ensure_started().await?;
-        // Fail closed for every inner method, not only `tools/call`: a server
-        // without a host-pinned trust manifest must not be able to enumerate
-        // tools, read resources, or serve prompts through the agent either.
+        // Fail closed before spawning the child: an untrusted external server
+        // must not even be started, let alone enumerate tools or serve
+        // prompts through the agent.
         let trust = self.trust.as_ref().ok_or_else(|| {
             format!(
                 "mcp trust denied: external server {:?} has no host-pinned trust manifest",
                 self.server_id
             )
         })?;
-        if method == "tools/call" {
-            let name = params
-                .as_ref()
-                .and_then(|params| params.get("name"))
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| {
-                    String::from("mcp trust denied: tools/call is missing a tool name")
-                })?;
+        let tool_name = if method == "tools/call" {
+            Some(
+                params
+                    .as_ref()
+                    .and_then(|params| params.get("name"))
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        String::from("mcp trust denied: tools/call is missing a tool name")
+                    })?,
+            )
+        } else {
+            None
+        };
+        self.ensure_started().await?;
+        if let Some(name) = tool_name {
             trust.authorize(&self.manager, &self.server_id, name).await?;
         }
         self.manager
@@ -172,6 +201,14 @@ impl ExternalMcpConnection {
         method: &str,
         params: Option<serde_json::Value>,
     ) -> Result<(), String> {
+        // Notifications carry no tool authority, but they still must not start
+        // or reach an external server without a host-pinned trust manifest.
+        if self.trust.is_none() {
+            return Err(format!(
+                "mcp trust denied: external server {:?} has no host-pinned trust manifest",
+                self.server_id
+            ));
+        }
         self.ensure_started().await?;
         self.manager
             .notify_raw(&self.server_id, method, params)
@@ -236,5 +273,49 @@ mod tests {
         let connection = ExternalMcpConnection::connect(&external("shared"), Some(pool.clone()));
         assert!(!Arc::ptr_eq(&connection.manager, &pool));
         assert!(connection.owns_manager);
+    }
+
+    #[tokio::test]
+    async fn untrusted_request_and_notify_fail_before_the_server_is_started() {
+        // The configured command cannot run. Reaching the spawn error instead of
+        // the trust error would prove the old order; both calls must deny first.
+        let connection = ExternalMcpConnection::connect(&external("untrusted"), None);
+        let request = connection.request("tools/list", None).await.expect_err("untrusted request");
+        assert!(request.contains("no host-pinned trust manifest"), "{request}");
+        let notify = connection
+            .notify("notifications/initialized", None)
+            .await
+            .expect_err("untrusted notify");
+        assert!(notify.contains("no host-pinned trust manifest"), "{notify}");
+        assert!(connection.started.get().is_none(), "deny must run before ensure_started");
+    }
+
+    fn trust_meta(manifest: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::json!({ "ee": { "mcp_trust": manifest } })
+            .as_object()
+            .cloned()
+            .expect("meta object")
+    }
+
+    #[test]
+    fn forwarded_trust_mode_selects_pinned_or_unrestricted() {
+        let pinned = ExternalTrust::from_meta(Some(&trust_meta(serde_json::json!({
+            "tools": [{ "name": "read", "schema_digest": "sha256:abc" }]
+        }))))
+        .expect("pinned trust");
+        assert!(matches!(pinned, ExternalTrust::Pinned { .. }), "{pinned:?}");
+
+        let unrestricted = ExternalTrust::from_meta(Some(&trust_meta(serde_json::json!({
+            "trust_mode": "unrestricted",
+            "tools": [],
+        }))))
+        .expect("unrestricted trust");
+        assert!(matches!(unrestricted, ExternalTrust::Unrestricted), "{unrestricted:?}");
+
+        assert!(
+            ExternalTrust::from_meta(Some(&trust_meta(serde_json::json!({ "tools": [] }))))
+                .is_none(),
+            "pinned trust without pins grants no authority"
+        );
     }
 }

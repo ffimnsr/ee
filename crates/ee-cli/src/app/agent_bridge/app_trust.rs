@@ -67,7 +67,7 @@ impl App {
             .agents
             .approval
             .classifier
-            .unwrap_or_else(|| crate::config::ClassifierMode::parse(&declared.raw));
+            .unwrap_or_else(|| crate::config::ClassifierMode::parse_or_off(&declared.raw));
         mode == crate::config::ClassifierMode::Auto
     }
 

@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
+use ee_mcp::trust::ExternalTrustMode;
+
 /// Hard caps mirrored from the host-side grant store.
 const MAX_TOOLS: usize = ee_mcp::trust::MAX_MANIFEST_TOOLS;
 const MAX_BYTES: usize = ee_mcp::trust::MAX_MANIFEST_BYTES;
@@ -67,6 +69,7 @@ pub(crate) struct McpTrustManifest {
     pub(crate) server: String,
     pub(crate) transport_identity: String,
     pub(crate) manifest_digest: String,
+    pub(crate) trust_mode: ExternalTrustMode,
     pins: BTreeMap<String, McpTrustPin>,
 }
 
@@ -77,6 +80,9 @@ struct RawManifest {
     server: String,
     transport_identity: String,
     manifest_digest: String,
+    #[serde(default)]
+    trust_mode: ExternalTrustMode,
+    #[serde(default)]
     tools: Vec<RawTool>,
 }
 
@@ -118,6 +124,9 @@ impl McpTrustManifest {
         }
         if !ee_mcp::trust::valid_manifest_digest(&raw.manifest_digest) {
             return Err("mcp trust manifest digest is malformed".into());
+        }
+        if raw.trust_mode == ExternalTrustMode::Pinned && raw.tools.is_empty() {
+            return Err("mcp trust manifest has no pinned tools".into());
         }
         if raw.tools.len() > MAX_TOOLS {
             return Err(format!("mcp trust manifest exceeds the {MAX_TOOLS}-tool cap"));
@@ -163,6 +172,7 @@ impl McpTrustManifest {
             server: raw.server,
             transport_identity: raw.transport_identity,
             manifest_digest: computed,
+            trust_mode: raw.trust_mode,
             pins,
         })
     }
@@ -176,6 +186,10 @@ impl McpTrustManifest {
     /// Bounded, secret-free drift diagnostics for pinned tools that are
     /// missing from `tools/list` or whose live schema digest changed.
     pub(crate) fn drift_diagnostics(&self, discovered: &BTreeMap<&str, &str>) -> Vec<String> {
+        if self.is_unrestricted() {
+            // Per-tool pins are optional overrides, not a required manifest.
+            return Vec::new();
+        }
         let mut diagnostics = Vec::new();
         for (name, pin) in &self.pins {
             match discovered.get(name.as_str()) {
@@ -193,6 +207,12 @@ impl McpTrustManifest {
 
     pub(crate) fn tool_count(&self) -> usize {
         self.pins.len()
+    }
+
+    /// Whether this grant admits live tools by annotation classification
+    /// instead of exact per-tool schema pins.
+    pub(crate) fn is_unrestricted(&self) -> bool {
+        self.trust_mode == ExternalTrustMode::Unrestricted
     }
 }
 

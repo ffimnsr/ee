@@ -318,7 +318,7 @@ pub(crate) struct AgentPaneState {
     pub(crate) external_read_roots: BTreeSet<PathBuf>,
     /// Test-only override for the remote reference cache root (I25).
     pub(crate) test_reference_cache_base: Option<PathBuf>,
-    /// Test-only override for the config home used by host permission rules.
+    /// Test-only override for the config home used by host permission setup.
     /// Keeps saved `agent-permissions.json` state out of the developer config.
     pub(crate) test_config_home: Option<PathBuf>,
     /// Test-only override for the sandbox backend probe, so matrix tests can

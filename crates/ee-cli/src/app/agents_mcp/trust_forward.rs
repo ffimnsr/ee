@@ -105,6 +105,8 @@ fn manifest_value(grant: &McpServerGrant) -> Result<Value, String> {
         String::from("transport_identity"),
         Value::String(grant.transport_identity.clone()),
     );
+    manifest
+        .insert(String::from("trust_mode"), Value::String(grant.trust_mode.as_str().to_string()));
     manifest.insert(String::from("manifest_digest"), Value::String(computed));
     manifest.insert(String::from("tools"), Value::Array(tools));
     let manifest = Value::Object(manifest);

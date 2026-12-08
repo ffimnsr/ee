@@ -86,6 +86,27 @@ fn select_writable_config_mode(
     Some((option.id.0.to_string(), selected.clone()))
 }
 
+/// Encodes one remote `session/set_config_option` payload.
+///
+/// The remote surface expects the ACP v1 untagged value shape:
+/// `{"value": {"value": "<id>"}}`. The v2 request type flattens the value
+/// into a bare `"value": "<id>"`, which the remote parser rejects, so the
+/// harness builds the remote params type directly.
+fn config_option_params(
+    session_id: &str,
+    config_id: &str,
+    value: &str,
+) -> Result<serde_json::Value, String> {
+    serde_json::to_value(ee_agent_remote::protocol::SessionSetConfigOptionParams {
+        session_id: session_id.to_string(),
+        config_id: config_id.to_string(),
+        value: ee_agent_protocol::SessionConfigOptionValue::value_id(
+            ee_agent_protocol::SessionConfigValueId::new(value.to_owned()),
+        ),
+    })
+    .map_err(|error| error.to_string())
+}
+
 /// Runs one `ee do agent harness` subcommand.
 pub(crate) fn run(command: HarnessCommands) -> io::Result<()> {
     match command {
@@ -592,24 +613,13 @@ impl HostChannel {
                 .host
                 .dispatch(
                     Method::SessionSetConfigOption,
-                    Some(
-                        serde_json::to_value(
-                            ee_agent_protocol::v2::SetSessionConfigOptionRequest::new(
-                                ee_agent_protocol::v2::SessionId::new(session.session_id.clone()),
-                                "effort",
-                                ee_agent_protocol::v2::SessionConfigOptionValue::Id {
-                                    value: ee_agent_protocol::v2::SessionConfigValueId::new(
-                                        effort.to_owned(),
-                                    ),
-                                },
-                            ),
-                        )
-                        .map_err(|error| {
+                    Some(config_option_params(&session.session_id, "effort", effort).map_err(
+                        |error| {
                             HarnessError::Channel(format!(
                                 "cannot encode improver effort {effort:?}: {error}"
                             ))
-                        })?,
-                    ),
+                        },
+                    )?),
                 )
                 .await
         {
@@ -657,21 +667,15 @@ impl HostChannel {
             if let Some((config_id, value)) =
                 select_writable_config_mode(&session.config_options, &self.read_only_modes)
             {
-                // v2 `SessionSetConfigOption` carries a tagged value object, not
-                // a bare string. Build the typed request so the wire shape
-                // cannot drift from the protocol schema.
-                let request = ee_agent_protocol::v2::SetSessionConfigOptionRequest::new(
-                    ee_agent_protocol::v2::SessionId::new(session.session_id.clone()),
-                    config_id.clone(),
-                    ee_agent_protocol::v2::SessionConfigOptionValue::Id {
-                        value: ee_agent_protocol::v2::SessionConfigValueId::new(value.clone()),
-                    },
-                );
-                let params = serde_json::to_value(&request).map_err(|error| {
-                    HarnessError::Channel(format!(
-                        "cannot encode harness session mode config option {config_id:?}={value:?}: {error}"
-                    ))
-                })?;
+                // v2 `SessionSetConfigOption` carries a tagged value object, but
+                // the remote surface expects the ACP v1 nested value shape.
+                // Build the remote params type so the wire shape cannot drift.
+                let params = config_option_params(&session.session_id, &config_id, &value)
+                    .map_err(|error| {
+                        HarnessError::Channel(format!(
+                            "cannot encode harness session mode config option {config_id:?}={value:?}: {error}"
+                        ))
+                    })?;
                 self.host
                     .dispatch(Method::SessionSetConfigOption, Some(params))
                     .await

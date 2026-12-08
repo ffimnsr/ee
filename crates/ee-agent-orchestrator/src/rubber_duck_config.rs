@@ -36,27 +36,29 @@ pub enum RubberDuckMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RubberDuckBackend {
-    InternalModel { model_id: String },
-    ExternalAgent { agent_id: String },
+    /// Provider-owned built-in critic. The model is chosen from the
+    /// provider's registered `rubber_duck` role at runtime.
+    Internal,
+    ExternalAgent {
+        agent_id: String,
+    },
 }
 
 impl RubberDuckBackend {
-    /// Resolves mutually exclusive frontend fields.
-    pub fn from_optional_ids(
-        internal_model_id: Option<String>,
+    /// Resolves the one frontend-owned external backend id.
+    ///
+    /// The retired `internal_model_id` key is not accepted; a provider-owned
+    /// built-in critic is selected by registering its model with the
+    /// `rubber_duck` role, not by naming a model here.
+    pub fn from_external_id(
         external_agent_id: Option<String>,
     ) -> Result<Option<Self>, RubberDuckConfigError> {
-        match (internal_model_id, external_agent_id) {
-            (Some(_), Some(_)) => Err(RubberDuckConfigError::AmbiguousBackend),
-            (Some(model_id), None) => {
-                validate_id("critic model id", &model_id)?;
-                Ok(Some(Self::InternalModel { model_id }))
-            }
-            (None, Some(agent_id)) => {
+        match external_agent_id {
+            Some(agent_id) => {
                 validate_id("critic agent id", &agent_id)?;
                 Ok(Some(Self::ExternalAgent { agent_id }))
             }
-            (None, None) => Ok(None),
+            None => Ok(None),
         }
     }
 }
@@ -101,9 +103,7 @@ impl RubberDuckConfig {
             return Err(RubberDuckConfigError::InvalidTimeout);
         }
         match &self.backend {
-            Some(RubberDuckBackend::InternalModel { model_id }) => {
-                validate_id("critic model id", model_id)?
-            }
+            Some(RubberDuckBackend::Internal) => {}
             Some(RubberDuckBackend::ExternalAgent { agent_id }) => {
                 validate_id("critic agent id", agent_id)?
             }
@@ -115,16 +115,10 @@ impl RubberDuckConfig {
     /// Resolves optional backend availability without breaking ordinary root operation.
     pub fn resolve(
         self,
-        model_ids: &BTreeSet<String>,
         agent_ids: &BTreeSet<String>,
     ) -> Result<ResolvedRubberDuckConfig, RubberDuckConfigError> {
         self.validate()?;
         let unavailable = match &self.backend {
-            Some(RubberDuckBackend::InternalModel { model_id })
-                if !model_ids.contains(model_id) =>
-            {
-                Some(RubberDuckConfigUnavailable::UnknownModel { model_id: model_id.clone() })
-            }
             Some(RubberDuckBackend::ExternalAgent { agent_id })
                 if !agent_ids.contains(agent_id) =>
             {
@@ -154,14 +148,12 @@ impl ResolvedRubberDuckConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RubberDuckConfigUnavailable {
-    UnknownModel { model_id: String },
     UnknownAgent { agent_id: String },
 }
 
 /// Invalid user configuration. Unlike unavailable optional backend, this rejects resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RubberDuckConfigError {
-    AmbiguousBackend,
     InvalidId { field: &'static str },
     InvalidLimit { field: &'static str, max: usize },
     InvalidTimeout,
@@ -170,10 +162,6 @@ pub enum RubberDuckConfigError {
 impl std::fmt::Display for RubberDuckConfigError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::AmbiguousBackend => write!(
-                formatter,
-                "rubber duck internal_model_id and external_agent_id are mutually exclusive"
-            ),
             Self::InvalidId { field } => write!(formatter, "{field} is empty or malformed"),
             Self::InvalidLimit { field, max } => {
                 write!(formatter, "rubber duck {field} must be between 1 and {max}")
@@ -220,25 +208,32 @@ mod tests {
     fn config_and_unavailable_reason_roundtrip() {
         let config = RubberDuckConfig {
             mode: RubberDuckMode::Automatic,
-            backend: RubberDuckBackend::from_optional_ids(Some("critic/model".into()), None)
-                .unwrap(),
+            backend: RubberDuckBackend::from_external_id(Some("critic/agent".into())).unwrap(),
             ..RubberDuckConfig::default()
         };
-        let resolved = config.resolve(&BTreeSet::new(), &BTreeSet::new()).unwrap();
+        let resolved = config.resolve(&BTreeSet::new()).unwrap();
         assert!(matches!(
             resolved.unavailable,
-            Some(RubberDuckConfigUnavailable::UnknownModel { .. })
+            Some(RubberDuckConfigUnavailable::UnknownAgent { .. })
         ));
         let json = serde_json::to_string(&resolved).unwrap();
         assert_eq!(serde_json::from_str::<ResolvedRubberDuckConfig>(&json).unwrap(), resolved);
     }
 
     #[test]
-    fn ambiguous_backend_and_invalid_limits_fail_closed() {
-        assert_eq!(
-            RubberDuckBackend::from_optional_ids(Some("model".into()), Some("agent".into())),
-            Err(RubberDuckConfigError::AmbiguousBackend)
-        );
+    fn internal_backend_needs_no_model_id_and_never_degrades() {
+        let config = RubberDuckConfig {
+            mode: RubberDuckMode::Automatic,
+            backend: Some(RubberDuckBackend::Internal),
+            ..RubberDuckConfig::default()
+        };
+        let resolved = config.resolve(&BTreeSet::new()).unwrap();
+        assert!(resolved.unavailable.is_none());
+        assert!(resolved.critic_available());
+    }
+
+    #[test]
+    fn invalid_limits_fail_closed() {
         let config = RubberDuckConfig { max_calls: 0, ..RubberDuckConfig::default() };
         assert!(matches!(config.validate(), Err(RubberDuckConfigError::InvalidLimit { .. })));
     }

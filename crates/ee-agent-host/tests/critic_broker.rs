@@ -119,7 +119,6 @@ fn manager(root: &ScriptedFake, critic: &ScriptedFake) -> (AgentManager, Arc<Rec
         protocols: BTreeMap::new(),
         ee_proxy_enabled: true,
         workspace_memory: Default::default(),
-        permission_rules: Arc::new(ee_agent_host::PermissionRules::default()),
         fake_transports: BTreeMap::new(),
         ..AgentManagerConfig::default()
     };

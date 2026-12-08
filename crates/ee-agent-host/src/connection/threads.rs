@@ -64,11 +64,6 @@ impl AgentConnection {
         self.send_command(|tx| ConnectionCommand::SetModel { request, tx }).await
     }
 
-    /// Replaces the permission rules used by this connection's broker.
-    pub fn set_permission_rules(&self, rules: Arc<PermissionRules>) {
-        self.inner.broker.set_rules(rules);
-    }
-
     /// Replaces the unified ACP permission policy on this live connection.
     pub fn set_acp_permission_decider(
         &self,

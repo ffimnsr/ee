@@ -63,7 +63,7 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: Option<TrustCommands>,
         /// Print the unified status as JSON
-        #[arg(long)]
+        #[arg(long, global = true)]
         json: bool,
     },
     /// Check for problems; `--json` prints a machine-readable report
@@ -193,7 +193,7 @@ pub(crate) enum DoCommands {
         #[command(subcommand)]
         command: Option<TrustCommands>,
         /// Print the selected status as JSON
-        #[arg(long)]
+        #[arg(long, global = true)]
         json: bool,
     },
 }
@@ -253,6 +253,7 @@ impl ConfigScopeArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigCommands {
     /// Run interactive configuration wizards
+    #[command(hide = true)]
     Setup {
         #[command(subcommand)]
         command: ConfigSetupCommands,

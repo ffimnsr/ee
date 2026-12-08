@@ -254,6 +254,31 @@ fn reset_clears_a_corrupt_document_instead_of_aborting() {
     );
 }
 
+#[test]
+fn reset_defaults_corrupt_inner_sections_to_zero_counts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = workspace_root(temp.path(), "repo");
+    let base = temp.path().join("state");
+    let store = store_for(&base, &root);
+    store.set_decision(WorkspaceTrustDecision::Trusted).unwrap();
+    let identity = store.workspace().as_string();
+    fs::write(
+        store.path(),
+        format!(
+            "schema_version = 3\n\n[workspace]\nidentity = \"{identity}\"\n\n[trust]\ndecision = \"trusted\"\ndecided_at = \"2026-01-01T00:00:00Z\"\nterminal_execution = \"none\"\n\nrules = \"corrupt\"\nmcp = \"corrupt\"\n"
+        ),
+    )
+    .unwrap();
+
+    let (rules_cleared, mcp_cleared) = reset_workspace_trust_document_at(&base, &root)
+        .expect("inner section corruption must not abort the reset");
+    assert_eq!((rules_cleared, mcp_cleared), (0, 0));
+    assert_eq!(
+        store_for(&base, &root).decision().unwrap(),
+        Some(WorkspaceTrustDecision::Untrusted)
+    );
+}
+
 fn workspace_reference_config() -> EditorSettings {
     use crate::config::{AgentEnvValue, AgentServerSettings};
     use std::collections::BTreeMap;

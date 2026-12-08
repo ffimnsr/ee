@@ -25,7 +25,7 @@ use crate::agent_session_store::SessionArchiveRecord;
 
 mod archive;
 impl App {
-    /// `:agents_new [agent-id]` — start a fresh session and switch to it.
+    /// `/new [agent-id]` — start a fresh session and switch to it.
     pub(super) fn agents_new_session(&mut self, requested_agent_id: &str) {
         if !self.config.agents.enabled {
             self.backend.status_message = Some(self.agents_status_message());
@@ -33,7 +33,7 @@ impl App {
         }
         let requested_agent_id = requested_agent_id.trim();
         if requested_agent_id.contains(char::is_whitespace) {
-            self.backend.status_message = Some(String::from("usage: :agents_new [agent_id]"));
+            self.backend.status_message = Some(String::from("usage: /new [agent_id]"));
             return;
         }
         let selected = if requested_agent_id.is_empty() {

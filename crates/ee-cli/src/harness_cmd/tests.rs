@@ -127,3 +127,22 @@ fn cli_writer_writes_to_the_shared_library_root_without_prompting() {
     );
     assert!(save_entry_at(location.root(), &sample_entry(), Some(&harness)).is_ok());
 }
+
+#[test]
+fn config_option_payload_uses_the_remote_nested_value_shape() {
+    let params = config_option_params("session-1", "effort", "high").expect("encoded");
+    assert_eq!(
+        params,
+        serde_json::json!({
+            "sessionId": "session-1",
+            "configId": "effort",
+            "value": { "value": "high" },
+        }),
+        "remote SessionSetConfigOptionParams expects the untagged v1 value object"
+    );
+    let parsed: ee_agent_remote::protocol::SessionSetConfigOptionParams =
+        serde_json::from_value(params).expect("remote parser accepts the payload");
+    assert_eq!(parsed.session_id, "session-1");
+    assert_eq!(parsed.config_id, "effort");
+    assert_eq!(parsed.value, ee_agent_protocol::SessionConfigOptionValue::value_id("high"));
+}

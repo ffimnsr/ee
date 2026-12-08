@@ -59,6 +59,9 @@ struct RawGrant {
     origin: McpGrantOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     manifest_digest: Option<String>,
+    /// Missing in older documents; pinned is the safe default.
+    #[serde(default)]
+    trust_mode: ee_mcp::trust::ExternalTrustMode,
     tools: Vec<RawTool>,
 }
 
@@ -232,7 +235,10 @@ impl McpTrustStore {
             if removed == 0 {
                 return Ok(None);
             }
-            grants.retain(|grant| !grant.tools.is_empty());
+            grants.retain(|grant| {
+                !grant.tools.is_empty()
+                    || grant.trust_mode == ee_mcp::trust::ExternalTrustMode::Unrestricted
+            });
             *trust = McpServerTrust::new(grants);
             Ok(Some(removed))
         })
@@ -258,7 +264,10 @@ impl McpTrustStore {
             if removed == 0 {
                 return Ok(None);
             }
-            grants.retain(|grant| !grant.tools.is_empty());
+            grants.retain(|grant| {
+                !grant.tools.is_empty()
+                    || grant.trust_mode == ee_mcp::trust::ExternalTrustMode::Unrestricted
+            });
             *trust = McpServerTrust::new(grants);
             Ok(Some(removed))
         })
@@ -336,6 +345,7 @@ fn mcp_section_value(trust: &McpServerTrust) -> Result<toml::Value, TrustStoreEr
                 granted_at: grant.granted_at.clone(),
                 origin: grant.origin,
                 manifest_digest: grant.manifest_digest.clone(),
+                trust_mode: grant.trust_mode,
                 tools: grant
                     .tools
                     .iter()
@@ -443,6 +453,7 @@ fn grants_from_raw(
                 tools,
                 origin: raw.origin,
                 manifest_digest: raw.manifest_digest,
+                trust_mode: raw.trust_mode,
             })
             .map_err(TrustStoreError::ValidationFailure)?,
         );
@@ -455,6 +466,7 @@ mod discovery;
 pub(crate) use cli::{
     ExternalTrustReport, GrantOptions, cmd_mcp_trust_grant, cmd_mcp_trust_revoke,
     cmd_mcp_trust_status, cmd_mcp_trust_tools, inspect_external_server, trust_external_server,
+    trust_external_server_unrestricted,
 };
 
 #[cfg(test)]

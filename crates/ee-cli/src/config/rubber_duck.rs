@@ -69,7 +69,7 @@ impl RubberDuckSettings {
         &self,
         agent_ids: &BTreeSet<String>,
     ) -> Result<ResolvedRubberDuckConfig, String> {
-        let backend = RubberDuckBackend::from_optional_ids(None, self.external_agent_id.clone())
+        let backend = RubberDuckBackend::from_external_id(self.external_agent_id.clone())
             .map_err(|error| error.to_string())?;
         let config = RubberDuckConfig {
             mode: match self.mode {
@@ -83,7 +83,7 @@ impl RubberDuckSettings {
             max_output_bytes: self.max_output_bytes,
             timeout: std::time::Duration::from_millis(self.timeout_ms),
         };
-        config.resolve(&BTreeSet::new(), agent_ids).map_err(|error| error.to_string())
+        config.resolve(agent_ids).map_err(|error| error.to_string())
     }
 }
 

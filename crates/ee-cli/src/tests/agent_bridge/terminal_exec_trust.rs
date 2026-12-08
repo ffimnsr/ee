@@ -660,3 +660,46 @@ fn workspace_execution_grant_covers_builtin_mcp_terminal() {
     });
     let _ = proxy_recv(&mut stream);
 }
+
+#[test]
+fn proxy_terminal_rejects_invalid_env_before_any_approval() {
+    use crate::tests::agent_mcp::{
+        connect_proxy, mcp_app, open_pane_and_wait_ready as open_mcp_pane, proxy_recv, proxy_send,
+    };
+
+    let (mut app, temp, _fake) = mcp_app(crate::tests::agent_mcp::base_agent_script(), false, true);
+    open_mcp_pane(&mut app);
+    pin_workspace_root(&mut app, &temp);
+    trust_workspace(&mut app, &temp, false);
+
+    let mut stream = connect_proxy(&app);
+    proxy_send(
+        &mut stream,
+        1,
+        json!({
+            "method": "terminal_create",
+            "command": "touch",
+            "args": ["env-marker"],
+            "env": [["BAD;trap", "1"]],
+        }),
+    );
+    // The proxy dispatches through the app's bridge message queue; wait for the
+    // observable rejection before the bounded reply read.
+    wait_until(&mut app, "invalid env rejected", |app| {
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|status| status.contains("not a valid shell identifier"))
+    });
+    let reply = proxy_recv(&mut stream);
+    let reply = reply.get("result").expect("proxy reply");
+    let error = reply
+        .get("error")
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(error.contains("not a valid shell identifier"), "{reply}");
+    assert!(app.agents.approvals.is_empty(), "invalid env must never prompt");
+    assert_eq!(app.agents.terminals.tracked_count(), 0);
+    assert!(!temp.path().join("env-marker").exists());
+}

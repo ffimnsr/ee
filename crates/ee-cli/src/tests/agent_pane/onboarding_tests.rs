@@ -116,6 +116,83 @@ fn selecting_a_detected_agent_starts_a_session_and_offers_inline_trust() {
 }
 
 #[test]
+fn trust_shortcut_never_swallows_a_non_empty_draft() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = zero_config_app(&temp);
+    pin_workspace_root(&mut app, &temp);
+    let state_base = temp.path().join(".ee-test-state");
+    fs::create_dir_all(&state_base).unwrap();
+    app.agents.test_trust_store_base = Some(state_base.clone());
+    app.agents.test_discovered_agents = Some(vec![known_cli("detected-one", "Detected One")]);
+    app.agents.test_setup_config_write = Some(Ok(temp.path().join("config.toml")));
+    app.agents.test_setup_server = Some(crate::config::AgentServerSettings {
+        label: None,
+        command: String::from("unused"),
+        args: vec![String::from("acp")],
+        env: Default::default(),
+        cwd: None,
+        protocol: crate::config::AgentProtocol::V1,
+        mcp_servers: None,
+        runtime: Default::default(),
+    });
+    let fake = ScriptedFake::new(base_script());
+    app.agents.test_fake_transports.insert(String::from("detected-one"), Arc::new(fake));
+
+    run_ex(&mut app, "agents");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "detected agent session", |app| {
+        app.agents.threads.len() == 1 && session_thread_established(app.agents.threads[0].state)
+    });
+    assert!(app.agents.setup_trust_pending.is_some());
+
+    type_text(&mut app, "keep me");
+    assert_eq!(app.agents.threads[0].draft, "keep me");
+    press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+
+    assert!(
+        app.agents.setup_trust_pending.is_some(),
+        "a typed draft must keep the trust shortcut inert"
+    );
+    assert_eq!(
+        WorkspaceTrustStore::at(&state_base, temp.path()).unwrap().decision().unwrap(),
+        None,
+        "y must be composer input, not a trust grant"
+    );
+    assert_eq!(app.agents.threads[0].draft, "keep mey");
+}
+
+#[test]
+fn initial_trust_context_refresh_preserves_session_workspace_trust() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    let identity = app.primary_workspace_identity();
+    app.agents.trust_workspace_root.replace(None);
+    app.agents.session_workspace_trust = Some(identity);
+
+    app.refresh_workspace_trust_context_if_changed();
+
+    assert_eq!(
+        app.agents.session_workspace_trust,
+        Some(identity),
+        "the first evaluation establishes the workspace; it must not clear a grant for it"
+    );
+}
+
+#[test]
+fn repo_switch_clears_session_workspace_trust() {
+    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    app.agents.session_workspace_trust = Some(app.primary_workspace_identity());
+    // Simulate a previous evaluation of a different repository.
+    app.agents.trust_workspace_root.replace(Some(temp.path().join("other-repo")));
+
+    app.refresh_workspace_trust_context_if_changed();
+
+    assert!(
+        app.agents.session_workspace_trust.is_none(),
+        "a session grant never survives a repository switch"
+    );
+}
+
+#[test]
 fn registry_results_replace_the_picker_with_a_back_row_and_agent_rows() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = zero_config_app(&temp);

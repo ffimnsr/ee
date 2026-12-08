@@ -462,7 +462,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/config", "show or change advertised options"),
     (
         "/mcp",
-        "tools|prompts|resources|reload|inspect <server>|trust <server>|diff <server>|prompt <server>/<name> [key=value ...]|close",
+        "tools|prompts|resources|reload|inspect <server>|trust <server> [pinned|unrestricted]|diff <server>|prompt <server>/<name> [key=value ...]|close",
     ),
     (
         "/memory enable|disable [--user] [--delete]|status|list|search <query>|show <key>|forget <key>|retract <key>|clear|export [--with-values]|import <path>|notes [show|delete]|curated [delete]|experience [delete]",

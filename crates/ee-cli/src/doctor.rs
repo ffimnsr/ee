@@ -296,10 +296,15 @@ pub(crate) fn agent_diagnostics_report(
     }
     for (id, server) in servers {
         let protocol = server.protocol.preference();
+        // Root scope is not the config layer: every configured agent is
+        // launched with the workspace as its root, while the layer only says
+        // where the server definition came from. Keep the two facts distinct
+        // so a user-scoped server never reads as "workspace roots: no".
+        let scope =
+            if settings.agents.workspace_servers.contains(id) { "workspace" } else { "user" };
         report.lines.push(format!(
-            "agent {id}: command={} protocol={protocol:?} roots=workspace:{}",
+            "agent {id}: command={} protocol={protocol:?} scope={scope} roots=workspace:yes",
             ee_agent_host::redact::redact_secret_values(&server.command, &[]),
-            if settings.agents.workspace_servers.contains(id) { "yes" } else { "no" }
         ));
     }
     for (id, message) in extra_failures {
@@ -426,6 +431,40 @@ mod tests {
                 .contains("no server configured; press Ctrl-K in the TUI or run `ee agent setup`")),
             "{:?}",
             report.lines
+        );
+    }
+
+    #[test]
+    fn agent_scope_reports_layer_separately_from_workspace_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = crate::config::EditorSettings::default();
+        settings.agents.enabled = true;
+        for id in ["user-agent", "workspace-agent"] {
+            settings.agents.servers.insert(
+                id.to_string(),
+                crate::config::AgentServerSettings {
+                    label: None,
+                    command: format!("{id}-bin"),
+                    args: Vec::new(),
+                    env: Default::default(),
+                    cwd: None,
+                    protocol: crate::config::AgentProtocol::Auto,
+                    mcp_servers: None,
+                    runtime: Default::default(),
+                },
+            );
+        }
+        settings.agents.workspace_servers.insert(String::from("workspace-agent"));
+
+        let report = agent_diagnostics_report(&settings, temp.path(), &Default::default());
+        let text = report.lines.join("\n");
+        assert!(
+            text.contains("agent user-agent: command=user-agent-bin protocol=Auto scope=user roots=workspace:yes"),
+            "{text}"
+        );
+        assert!(
+            text.contains("agent workspace-agent: command=workspace-agent-bin protocol=Auto scope=workspace roots=workspace:yes"),
+            "{text}"
         );
     }
 

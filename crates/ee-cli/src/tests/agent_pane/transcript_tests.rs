@@ -41,6 +41,30 @@ fn trust_banner_renders_while_a_session_is_starting() {
 }
 
 #[test]
+fn trust_banner_renders_on_an_active_thread() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    app.agents.setup_trust_pending = Some(String::from("agent"));
+
+    let rows = render_agents_rows(&app).join("\n");
+    assert!(
+        rows.contains("workspace trust needed") || rows.contains("workspace trust pending"),
+        "an active thread must still show the trust prompt: {rows}"
+    );
+}
+
+#[test]
+fn trust_banner_explains_a_non_empty_draft_holds_the_shortcut() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    app.agents.setup_trust_pending = Some(String::from("agent"));
+    app.agents.threads[0].draft = String::from("draft text");
+
+    let rows = render_agents_rows(&app).join("\n");
+    assert!(rows.contains("clear the composer draft"), "{rows}");
+}
+
+#[test]
 fn separate_user_turns_do_not_concatenate_without_message_ids() {
     let script = base_script()
         .wait_for("session/prompt")

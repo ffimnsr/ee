@@ -385,7 +385,7 @@ impl App {
         }
         if !self.mcp_servers_configured() {
             self.backend.status_message = Some(String::from(
-                "no MCP servers configured (add `[mcp.servers.<id>]` to `.ee.toml`)",
+                "no MCP servers configured; run `ee agent mcp add <id> --command <bin>` or edit the user config",
             ));
             return;
         }
@@ -420,7 +420,24 @@ impl App {
                     self.backend.status_message = Some(format!("usage: /mcp {command} <server>"));
                     return;
                 };
-                self.start_external_trust(server, command == "trust");
+                let mode = parts.next().unwrap_or_default();
+                if !mode.is_empty()
+                    && !mode.eq_ignore_ascii_case("pinned")
+                    && !mode.eq_ignore_ascii_case("unrestricted")
+                {
+                    self.backend.status_message =
+                        Some(String::from("usage: /mcp trust <server> [pinned|unrestricted]"));
+                    return;
+                }
+                if command != "trust" && !mode.is_empty() {
+                    self.backend.status_message = Some(format!("usage: /mcp {command} <server>"));
+                    return;
+                }
+                self.start_external_trust(
+                    server,
+                    command == "trust",
+                    mode.eq_ignore_ascii_case("unrestricted"),
+                );
                 return;
             }
             "prompt" => {
@@ -429,7 +446,7 @@ impl App {
             }
             _ => {
                 self.backend.status_message = Some(String::from(
-                    "usage: /mcp [tools|prompts|resources|reload|inspect <server>|trust <server>|diff <server>|prompt <server>/<name> [key=value ...]|close]",
+                    "usage: /mcp [tools|prompts|resources|reload|inspect <server>|trust <server> [pinned|unrestricted]|diff <server>|prompt <server>/<name> [key=value ...]|close]",
                 ));
                 return;
             }
@@ -558,22 +575,32 @@ impl App {
 
     /// Starts an external server trust inspection or whole-tool re-trust on a
     /// worker thread; the result is polled by [`Self::pump_mcp_replies`].
-    fn start_external_trust(&mut self, server: &str, grant: bool) {
+    fn start_external_trust(&mut self, server: &str, grant: bool, unrestricted: bool) {
         let workspace = self.current_workspace_root();
         let server = server.to_owned();
         let task_server = server.clone();
         let (reply_tx, reply_rx) = std_mpsc::channel();
         let _ = std::thread::Builder::new().name(String::from("ee-mcp-trust")).spawn(move || {
             let result = if grant {
-                crate::mcp_trust::trust_external_server(&workspace, &task_server)
+                if unrestricted {
+                    crate::mcp_trust::trust_external_server_unrestricted(&workspace, &task_server)
+                } else {
+                    crate::mcp_trust::trust_external_server(&workspace, &task_server)
+                }
             } else {
                 crate::mcp_trust::inspect_external_server(&workspace, &task_server)
             };
             let _ = reply_tx.send(result);
         });
         self.agents.mcp.pending_trust = Some((server.clone(), grant, reply_rx));
-        self.backend.status_message =
-            Some(format!("mcp {} {server}\u{2026}", if grant { "trusting" } else { "inspecting" }));
+        self.backend.status_message = Some(format!(
+            "mcp {} {server}\u{2026}",
+            if grant {
+                if unrestricted { "trusting (unrestricted)" } else { "trusting" }
+            } else {
+                "inspecting"
+            }
+        ));
     }
 
     /// Loads one namespaced prompt with `key=value` arguments into the prompt

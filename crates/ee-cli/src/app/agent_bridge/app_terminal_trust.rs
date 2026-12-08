@@ -3,7 +3,7 @@
 //!
 //! This is a separate explicit opt-in on top of the host-local workspace
 //! trust decision. It never applies to MCP-originated terminal tools (those
-//! keep their own `ee trust mcp grant --server ee --execute` grant), to ACP v2
+//! keep their own workspace terminal grant) to ACP v2
 //! agent-owned command permissions (the agent runs those itself), or to
 //! commands whose validated identity leaves the primary workspace.
 

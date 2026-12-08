@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ee_agent_host::{AgentManager, AgentManagerConfig, SavedPermissionStore};
+use ee_agent_host::{AgentManager, AgentManagerConfig};
 use tokio::sync::mpsc as tokio_mpsc;
 
 use super::super::*;
@@ -13,34 +13,6 @@ use super::host::AgentHostBridge;
 use super::state::{PendingFork, PendingSession};
 use super::thread_ui::ThreadUiState;
 use crate::acp_permissions::{WorkspaceAcpPermissionStore, import_legacy_agent_permissions};
-
-/// Builds the host permission rules from the merged `[agents.permissions]`
-/// layer. A malformed ruleset fails closed to deny-all so it can never
-/// silently allow external agent permission requests. Saved `AllowAlways`
-/// permits come from the injected workspace-scoped store.
-pub(crate) fn host_permission_rules(
-    raw: Option<&serde_json::Value>,
-    saved: Option<Arc<dyn SavedPermissionStore>>,
-) -> Arc<ee_agent_host::PermissionRules> {
-    let configured = match raw {
-        Some(value) => match ee_agent_host::PermissionRuleset::from_value(value) {
-            Ok(rules) => rules,
-            Err(error) => {
-                eprintln!(
-                    "ee: warning: invalid agents.permissions: {error}; denying external agent permission requests until fixed"
-                );
-                ee_agent_host::PermissionRuleset::deny_all()
-            }
-        },
-        None => ee_agent_host::PermissionRuleset::default(),
-    };
-    let rules = ee_agent_host::PermissionRules::new(configured);
-    let rules = match saved {
-        Some(store) => rules.with_store(store),
-        None => rules,
-    };
-    Arc::new(rules)
-}
 
 /// Builds the workspace-scoped saved-permit store. Tests inject the
 /// host-local state base so they never touch the developer's real permits.
@@ -88,25 +60,20 @@ impl App {
         }
     }
 
-    fn build_host_permission_rules(&self) -> Arc<ee_agent_host::PermissionRules> {
-        let saved_store = self.acp_permission_store_for_host();
-        if let Some(store) = saved_store.as_deref() {
-            let config_dir =
-                self.agents.test_config_home.clone().or_else(crate::config::xi_core_config_dir);
-            import_legacy_acp_permissions(store, config_dir.as_deref());
-        }
-        host_permission_rules(
-            self.config.agents.permissions.as_ref(),
-            saved_store.map(|store| store as Arc<dyn SavedPermissionStore>),
-        )
+    fn sync_legacy_acp_permissions(&self) {
+        let Some(store) = self.acp_permission_store_for_host() else {
+            return;
+        };
+        let config_dir =
+            self.agents.test_config_home.clone().or_else(crate::config::xi_core_config_dir);
+        import_legacy_acp_permissions(&store, config_dir.as_deref());
     }
 
-    /// Rebuilds the host permission rules after workspace trust, saved ACP
-    /// permits, or `[agents.permissions]` change, so revocation takes effect
-    /// on live connections without restarting the host.
+    /// Rebuilds the unified ACP permission decider after workspace trust or
+    /// saved permits change, so revocation takes effect on live connections
+    /// without restarting the host.
     pub(crate) fn reload_host_permission_rules(&self) {
         if let Some(host) = &self.agents.host {
-            host.manager.set_permission_rules(self.build_host_permission_rules());
             host.manager.set_acp_permission_decider(self.build_acp_permission_decider());
         }
     }
@@ -115,6 +82,9 @@ impl App {
     /// it before any ACP prompt so the preflight and bridge paths share one
     /// evaluator, safeguard order, precedence, and scope.
     fn build_acp_permission_decider(&self) -> Option<Arc<dyn ee_agent_host::AcpPermissionDecider>> {
+        // Migrate legacy saved permits into the unified document before the
+        // decider snapshot is built; there is no second rules engine.
+        self.sync_legacy_acp_permissions();
         let workspace = self.primary_workspace_identity();
         let document = self
             .rules_trust_store()
@@ -295,7 +265,7 @@ impl App {
         self.agents.host.as_ref().is_some_and(|host| host.manager.has_agent(agent_id))
     }
 
-    /// The agent id used for `:agents` / `:agents_new`.
+    /// The agent id used for `/agents` / `/new`.
     pub(super) fn default_agent_id(&self) -> Option<String> {
         let host = self.agents.host.as_ref()?;
         host.manager.resolve_default_agent(self.config.agents.default_agent.as_deref())
@@ -386,7 +356,6 @@ impl App {
     fn resolved_agent_manager_config(&mut self) -> AgentManagerConfig {
         let servers = self.config.agents.servers.clone();
         let mut config = AgentManagerConfig {
-            permission_rules: self.build_host_permission_rules(),
             acp_permission_decider: self.build_acp_permission_decider(),
             read_only_modes: self.config.agents.read_only_modes.clone(),
             mcp_pool: self.agents.mcp.shared_manager.clone(),

@@ -1708,7 +1708,7 @@
       ]
     },
     "AgentSandboxToml": {
-      "description": "Raw `[agents.sandbox]` table.\n\nRoot fields are shared defaults applied to both scopes. The `terminal`\nand `agent_process` sub-tables select the scope mode and may override any\nshared field.",
+      "description": "Raw `[agents.sandbox]` table.\n\nRoot `read`, `write_paths`, and `limits` apply to both scopes. Root\n`network` and `on_unavailable` apply only to terminal commands; agent\nprocesses keep their own defaults. The `terminal` and `agent_process`\nsub-tables select the scope mode and may override any shared field.",
       "type": "object",
       "properties": {
         "read": {

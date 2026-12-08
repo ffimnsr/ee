@@ -160,10 +160,5 @@ fn parse_terminal_limits(limits: &SandboxLimitsToml) -> ee_sandbox::ProcessLimit
     }
 }
 
-/// Approval-classifier mode selector (`off` or `auto`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ClassifierMode {
-    #[default]
-    Off,
-    Auto,
-}
+/// Approval-classifier mode selector shared with the orchestrator policy.
+pub(crate) use ee_agent_protocol::ApprovalClassifierMode as ClassifierMode;

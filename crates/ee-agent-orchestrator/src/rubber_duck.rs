@@ -424,11 +424,12 @@ impl RubberDuckRunner {
         }
         let required = BTreeSet::from([ModelCapability::ChatCompletion, ModelCapability::Tools]);
         let selected = match &self.config.backend {
-            Some(RubberDuckBackend::InternalModel { model_id }) => self
-                .models
-                .select_configured_contrasting(&request.active_model_id, model_id, &required),
+            // Both the auto route and the provider-owned internal critic select
+            // the model registered with the `rubber_duck` role first.
+            Some(RubberDuckBackend::Internal) | None => {
+                self.models.select_contrasting(&request.active_model_id, &required)
+            }
             Some(RubberDuckBackend::ExternalAgent { .. }) => unreachable!("handled above"),
-            None => self.models.select_contrasting(&request.active_model_id, &required),
         };
         let contrast = match selected {
             Ok(contrast) => contrast,

@@ -309,22 +309,6 @@ struct SandboxFields<'a> {
     limits: &'a mut ee_sandbox::ProcessLimits,
 }
 
-/// Merges one `[agents.sandbox]` patch. Only host-global config may change
-/// containment: a checked-in workspace file must not disable it.
-impl ClassifierMode {
-    /// Parses the only two enabled values; everything else stays `off`.
-    pub(crate) fn parse(raw: &str) -> Self {
-        if raw.trim().eq_ignore_ascii_case("auto") { Self::Auto } else { Self::Off }
-    }
-
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Auto => "auto",
-        }
-    }
-}
-
 /// Resolved `[agents.approval]` policy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct AgentApprovalSettings {
@@ -364,7 +348,7 @@ pub(super) fn merge_agent_approval(
         }
     }
     if let Some(value) = patch.classifier.as_deref() {
-        let mode = ClassifierMode::parse(value);
+        let mode = ClassifierMode::parse_or_off(value);
         // A checked-in repository layer may disable the classifier but can
         // never enable an approval shortcut.
         if kind.is_host_global() || mode == ClassifierMode::Off {

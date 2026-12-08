@@ -11,7 +11,6 @@ use super::protocol::{
 struct ConnectionStores {
     process: Option<AgentProcess>,
     workspace_memory: Arc<WorkspaceMemoryHost>,
-    permission_rules: Arc<PermissionRules>,
     acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
     read_only_modes: std::collections::BTreeSet<String>,
     mcp_pool: Option<Arc<ee_mcp::McpClientManager>>,
@@ -26,7 +25,6 @@ pub(crate) struct ConnectionBootstrap {
     pub(crate) events: mpsc::UnboundedSender<AgentEvent>,
     pub(crate) options: AgentConnectionOptions,
     pub(crate) workspace_memory: Arc<WorkspaceMemoryHost>,
-    pub(crate) permission_rules: Arc<PermissionRules>,
     pub(crate) acp_permission_decider: Option<Arc<dyn crate::permission::AcpPermissionDecider>>,
     pub(crate) read_only_modes: std::collections::BTreeSet<String>,
     pub(crate) mcp_pool: Option<Arc<ee_mcp::McpClientManager>>,
@@ -151,7 +149,6 @@ impl AgentConnection {
             events,
             options,
             workspace_memory: WorkspaceMemoryHost::disabled(),
-            permission_rules: Arc::new(PermissionRules::default()),
             acp_permission_decider: None,
             read_only_modes: default_read_only_modes(),
             mcp_pool: None,
@@ -159,7 +156,7 @@ impl AgentConnection {
         Self::connect_process_with_preference(config, bootstrap).await
     }
 
-    pub(crate) async fn connect_with_workspace_memory_and_rules(
+    pub(crate) async fn connect_with_workspace_memory(
         config: AgentProcessConfig,
         bootstrap: ConnectionBootstrap,
     ) -> Result<Self, AgentError> {
@@ -192,7 +189,6 @@ impl AgentConnection {
             events,
             options,
             workspace_memory,
-            permission_rules,
             acp_permission_decider,
             read_only_modes,
             mcp_pool,
@@ -212,7 +208,6 @@ impl AgentConnection {
             ConnectionStores {
                 process: Some(process),
                 workspace_memory,
-                permission_rules,
                 acp_permission_decider,
                 read_only_modes,
                 mcp_pool,
@@ -235,7 +230,6 @@ impl AgentConnection {
             events,
             options,
             workspace_memory,
-            permission_rules,
             acp_permission_decider,
             read_only_modes,
             mcp_pool,
@@ -245,7 +239,6 @@ impl AgentConnection {
             ConnectionStores {
                 process: None,
                 workspace_memory,
-                permission_rules,
                 acp_permission_decider,
                 read_only_modes,
                 mcp_pool,
@@ -286,7 +279,6 @@ impl AgentConnection {
             ConnectionStores {
                 process: None,
                 workspace_memory: WorkspaceMemoryHost::disabled(),
-                permission_rules: Arc::new(PermissionRules::default()),
                 acp_permission_decider: None,
                 read_only_modes: default_read_only_modes(),
                 mcp_pool: None,
@@ -312,7 +304,6 @@ impl AgentConnection {
             events,
             options,
             workspace_memory,
-            permission_rules,
             acp_permission_decider,
             read_only_modes,
             mcp_pool,
@@ -322,7 +313,6 @@ impl AgentConnection {
             ConnectionStores {
                 process: None,
                 workspace_memory,
-                permission_rules,
                 acp_permission_decider,
                 read_only_modes,
                 mcp_pool,
@@ -351,7 +341,6 @@ impl AgentConnection {
             events,
             options,
             workspace_memory,
-            permission_rules,
             acp_permission_decider,
             read_only_modes,
             mcp_pool,
@@ -361,7 +350,6 @@ impl AgentConnection {
             ConnectionStores {
                 process: None,
                 workspace_memory,
-                permission_rules,
                 acp_permission_decider,
                 read_only_modes,
                 mcp_pool,
@@ -496,7 +484,6 @@ impl AgentConnection {
         let ConnectionStores {
             process,
             workspace_memory,
-            permission_rules,
             acp_permission_decider,
             read_only_modes,
             mcp_pool,
@@ -506,8 +493,7 @@ impl AgentConnection {
         let (state_tx, _state_rx) = watch::channel(AgentConnectionState::Starting);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let handler_capabilities = handler.capabilities();
-        let broker =
-            PermissionBroker::with_rules_for_agent(permission_rules, Some(agent_id.clone()));
+        let broker = PermissionBroker::for_agent(Some(agent_id.clone()));
         broker.set_decider(acp_permission_decider);
         let process = Arc::new(Mutex::new(process));
         let threads = Arc::new(Mutex::new(HashMap::new()));

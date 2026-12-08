@@ -121,9 +121,21 @@ pub(super) fn resolve_mcp_tool(
     let input_schema = convert_input_schema(&advertised_schema)?;
     let schema_digest = ee_mcp::trust::tool_schema_digest(&advertised_schema);
     let pin = trust.and_then(|manifest| manifest.pin(&tool.name, &schema_digest));
-    let spec = match pin {
-        Some(pin) => trusted_classification(pin.category),
-        None => classify_tool(server_name, &tool.name, policy),
+    let (spec, trusted_external) = match pin {
+        Some(pin) => (trusted_classification(pin.category), true),
+        None if trust.is_some_and(McpTrustManifest::is_unrestricted) => {
+            // Unrestricted external trust admits live tools, but classification
+            // still comes from advertised annotations and unknown/ambiguous
+            // hints stay conservative Write-only.
+            let annotations = tool.annotations.as_ref();
+            let class = ee_mcp::trust::classify_tool_annotations(
+                annotations.and_then(|hints| hints.read_only_hint),
+                annotations.and_then(|hints| hints.destructive_hint),
+                annotations.and_then(|hints| hints.idempotent_hint),
+            );
+            (annotated_classification(class), true)
+        }
+        None => (classify_tool(server_name, &tool.name, policy), false),
     };
     Ok(ResolvedMcpTool {
         display_name: resolved.display_name,
@@ -135,8 +147,28 @@ pub(super) fn resolve_mcp_tool(
         class: spec.class,
         subclass: spec.subclass,
         host_approval: server_name == EE_SERVER_NAME && is_ee_proxy_tool(&tool.name),
-        trusted_external: pin.is_some(),
+        trusted_external,
     })
+}
+
+/// Maps one annotation-derived trust class to the policy classification.
+fn annotated_classification(
+    class: ee_mcp::trust::ToolTrustClass,
+) -> super::policy::McpToolClassSpec {
+    use crate::destructive_policy::SideEffectSubclass;
+    use crate::tools::SideEffectClass;
+    use ee_mcp::trust::ToolTrustClass;
+
+    let (class, subclass) = match class {
+        ToolTrustClass::Read => (SideEffectClass::Read, None),
+        ToolTrustClass::WriteCreate => (SideEffectClass::Write, None),
+        ToolTrustClass::WriteModify => {
+            (SideEffectClass::Write, Some(SideEffectSubclass::Overwrite))
+        }
+        ToolTrustClass::Delete => (SideEffectClass::Write, Some(SideEffectSubclass::Delete)),
+        ToolTrustClass::Any => (SideEffectClass::Write, Some(SideEffectSubclass::Overwrite)),
+    };
+    super::policy::McpToolClassSpec { class, subclass }
 }
 
 /// Maps one verified external pin category to the policy classification.
@@ -363,5 +395,97 @@ mod tests {
         assert!(info.trusted_external);
         assert_eq!(info.class, SideEffectClass::Write);
         assert_eq!(info.subclass, Some(SideEffectSubclass::Overwrite));
+    }
+
+    fn unrestricted_manifest() -> McpTrustManifest {
+        let digest = ee_mcp::trust::manifest_digest(&[]).unwrap();
+        McpTrustManifest::parse(
+            "atlas",
+            &json!({
+                "grant_id": "mcp_server_test",
+                "server": "atlas",
+                "transport_identity": "external-stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "manifest_digest": digest,
+                "trust_mode": "unrestricted",
+                "tools": [],
+            }),
+        )
+        .unwrap()
+    }
+
+    fn annotated_tool(
+        name: &str,
+        read_only: Option<bool>,
+        destructive: Option<bool>,
+        idempotent: Option<bool>,
+    ) -> Tool {
+        let mut annotations = serde_json::Map::new();
+        if let Some(value) = read_only {
+            annotations.insert(String::from("readOnlyHint"), json!(value));
+        }
+        if let Some(value) = destructive {
+            annotations.insert(String::from("destructiveHint"), json!(value));
+        }
+        if let Some(value) = idempotent {
+            annotations.insert(String::from("idempotentHint"), json!(value));
+        }
+        serde_json::from_value(json!({
+            "name": name,
+            "description": "annotated",
+            "inputSchema": schema(),
+            "annotations": annotations,
+        }))
+        .expect("annotated tool")
+    }
+
+    #[test]
+    fn unrestricted_manifest_classifies_live_tool_annotations() {
+        let policy = McpToolPolicy::default();
+        let manifest = unrestricted_manifest();
+        assert!(manifest.is_unrestricted());
+
+        let read = resolve_mcp_tool(
+            "atlas",
+            &annotated_tool("query", Some(true), None, None),
+            &policy,
+            Some(&manifest),
+        )
+        .unwrap()
+        .into_info();
+        assert!(read.trusted_external);
+        assert_eq!(read.class, SideEffectClass::Read);
+
+        let create = resolve_mcp_tool(
+            "atlas",
+            &annotated_tool("create", Some(false), Some(false), Some(false)),
+            &policy,
+            Some(&manifest),
+        )
+        .unwrap()
+        .into_info();
+        assert_eq!(create.class, SideEffectClass::Write);
+        assert_eq!(create.subclass, None);
+
+        let delete = resolve_mcp_tool(
+            "atlas",
+            &annotated_tool("destroy", Some(true), Some(true), None),
+            &policy,
+            Some(&manifest),
+        )
+        .unwrap()
+        .into_info();
+        assert_eq!(delete.class, SideEffectClass::Write);
+        assert_eq!(delete.subclass, Some(SideEffectSubclass::Delete));
+
+        let ambiguous = resolve_mcp_tool(
+            "atlas",
+            &annotated_tool("unknown", None, None, None),
+            &policy,
+            Some(&manifest),
+        )
+        .unwrap()
+        .into_info();
+        assert_eq!(ambiguous.class, SideEffectClass::Write);
+        assert_eq!(ambiguous.subclass, Some(SideEffectSubclass::Overwrite));
     }
 }

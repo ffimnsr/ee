@@ -52,9 +52,9 @@ pub mod workspace_instructions;
 
 // Convenience re-exports of the boundary helpers at the crate root.
 pub use approval_meta::*;
-pub use approval_mode::ToolApprovalMode;
+pub use approval_mode::{ApprovalClassifierMode, ToolApprovalMode};
 pub use approval_safety::{ApprovalRiskClass, HardBlock, HardBlockCategory, inspect_arguments};
-pub use backoff::exponential_backoff;
+pub use backoff::{RetryBackoff, exponential_backoff};
 pub use capabilities::*;
 pub use ordering::*;
 pub use prompt_delivery::PromptDelivery;

@@ -58,7 +58,6 @@ use crate::events::{AgentConnectionState, AgentEvent, ConnectionCloseReason, Per
 use crate::inbound::{ClientRequest, ClientRequestHandler, HandlerCapabilities};
 use crate::mcp_over_acp::{EeProxyMode, EeProxyToolProfile, McpOverAcpRegistry};
 use crate::permission::PermissionBroker;
-use crate::permission_rules::PermissionRules;
 use crate::process::{AgentProcess, AgentProcessConfig, spawn_stderr_reader};
 use crate::session::{AgentThread, ThreadShared};
 use crate::workspace_memory::WorkspaceMemoryHost;

@@ -208,9 +208,10 @@ pub(crate) struct AgentsToml {
 
 /// Raw `[agents.sandbox]` table.
 ///
-/// Root fields are shared defaults applied to both scopes. The `terminal`
-/// and `agent_process` sub-tables select the scope mode and may override any
-/// shared field.
+/// Root `read`, `write_paths`, and `limits` apply to both scopes. Root
+/// `network` and `on_unavailable` apply only to terminal commands; agent
+/// processes keep their own defaults. The `terminal` and `agent_process`
+/// sub-tables select the scope mode and may override any shared field.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct AgentSandboxToml {
     #[serde(flatten)]

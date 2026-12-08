@@ -522,3 +522,50 @@ fn external_grants_reject_malformed_or_mismatched_manifest_digests() {
     tools[0].schema_digest = Some(other);
     assert!(base(tools, manifest).is_err(), "pins must match the manifest digest");
 }
+
+#[test]
+fn unrestricted_external_grant_round_trips_and_accepts_zero_pins() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = workspace_root(temp.path(), "repo");
+    let base = temp.path().join("state");
+    let store = McpTrustStore::at(&base, &root).unwrap();
+    let identity = ee_mcp::trust::stdio_transport_identity(
+        Path::new("/usr/bin/atlas"),
+        &["--serve".to_string()],
+        Some(Path::new("/work")),
+        &[],
+    );
+    let manifest = ee_mcp::trust::manifest_digest(&[]).unwrap();
+    let grant = McpServerGrant::new_external_with_mode(
+        String::from("mcp_server_external"),
+        *store.workspace(),
+        String::from("atlas"),
+        identity,
+        crate::policy::mcp_server_trust::granted_at_now(),
+        Vec::new(),
+        manifest,
+        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+    )
+    .expect("unrestricted grant");
+    store.add_grant(grant).unwrap();
+
+    let text = fs::read_to_string(store.path()).unwrap();
+    assert!(text.contains("trust_mode = \"unrestricted\""), "{text}");
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.grants().len(), 1);
+    assert_eq!(loaded.grants()[0].trust_mode, ee_mcp::trust::ExternalTrustMode::Unrestricted);
+    assert!(loaded.grants()[0].tools.is_empty());
+
+    // A bare pinned grant cannot carry zero pins.
+    let error = McpServerGrant::new_external(
+        String::from("mcp_server_pinned"),
+        *store.workspace(),
+        String::from("atlas"),
+        loaded.grants()[0].transport_identity.clone(),
+        crate::policy::mcp_server_trust::granted_at_now(),
+        Vec::new(),
+        ee_mcp::trust::manifest_digest(&[]).unwrap(),
+    )
+    .unwrap_err();
+    assert!(error.contains("at least one pinned tool"), "{error}");
+}

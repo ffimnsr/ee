@@ -45,34 +45,9 @@ pub const DEFAULT_APPROVAL_CLASSIFIER_TIMEOUT: Duration = Duration::from_secs(5)
 /// Maximum bytes of tool arguments shown to the classifier.
 pub const MAX_APPROVAL_CANDIDATE_BYTES: usize = 4 * 1024;
 
-/// Classifier enablement.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalClassifierMode {
-    /// Disabled; the host prompt always decides.
-    #[default]
-    Off,
-    /// Enabled; low-risk calls may auto-approve.
-    Auto,
-}
-
-impl ApprovalClassifierMode {
-    /// Parses `off`, `none`, `disabled`, or `auto`.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "disabled" | "" => Some(Self::Off),
-            "auto" => Some(Self::Auto),
-            _ => None,
-        }
-    }
-
-    /// Whether classification is enabled.
-    #[must_use]
-    pub fn is_enabled(self) -> bool {
-        matches!(self, Self::Auto)
-    }
-}
+/// Classifier enablement. Shared with the editor config surface so one enum
+/// governs both sides of the approval classifier.
+pub use ee_agent_protocol::ApprovalClassifierMode;
 
 /// Classifier configuration; disabled by default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

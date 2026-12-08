@@ -115,8 +115,11 @@ impl App {
         self.agents.trust_workspace_root.replace(Some(root.clone()));
         // A `[s]ession` grant is scoped to the workspace it was given for.
         // Switching repositories (or restoring a different one) must never
-        // carry it across.
-        self.agents.session_workspace_trust = None;
+        // carry it across. The first evaluation only establishes the session
+        // workspace, so it must not discard a grant already recorded for it.
+        if !initial {
+            self.agents.session_workspace_trust = None;
+        }
         self.agents.trust_policy.replace(None);
         self.agents.trust_generation.replace(None);
         self.agents.mcp_server_trust.replace(None);

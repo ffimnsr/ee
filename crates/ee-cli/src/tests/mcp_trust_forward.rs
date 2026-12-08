@@ -122,6 +122,7 @@ fn session_new_forwarding_attaches_and_reloads_external_trust() {
     let entries = app.mcp_forward_entries("test-agent");
     let atlas = trust_meta(entry(&entries, "atlas")).expect("atlas trust manifest");
     assert_eq!(atlas["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(atlas["trust_mode"], "pinned");
     let remote = trust_meta(entry(&entries, "remote")).expect("remote trust manifest");
     assert_eq!(remote["tools"].as_array().unwrap().len(), 2);
     for manifest in [atlas, remote] {

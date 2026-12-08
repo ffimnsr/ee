@@ -199,8 +199,8 @@ fn safe_read_label(overview: &EffectiveAuthority) -> String {
 
 fn mcp_grant_line(grant: &McpAuthorityGrant) -> String {
     let mut line = format!(
-        "server={} origin={} transport={} tools={}",
-        grant.server, grant.origin, grant.transport, grant.tools
+        "server={} origin={} transport={} mode={} tools={}",
+        grant.server, grant.origin, grant.transport, grant.mode, grant.tools
     );
     if grant.execute {
         line.push_str(" execute");
@@ -228,20 +228,18 @@ fn guidance_lines(overview: &EffectiveAuthority) -> Vec<String> {
         next.push("trust the workspace first: `ee trust workspace grant`".to_string());
     }
     if overview.trusted && !overview.mcp_builtin_effective {
-        next.push(
-            "cover the built-in ee MCP manifest: `ee trust mcp grant --server ee`".to_string(),
-        );
+        next.push("cover the built-in ee MCP manifest: `ee agent mcp trust ee`".to_string());
     }
     if overview.trusted && !overview.terminal {
         next.push("optional prompt-free terminal: `ee trust terminal grant`".to_string());
     }
     for grant in overview.mcp_grants.iter().filter(|grant| grant.stale) {
         next.push(format!(
-            "remove the stale grant for `{}`: `ee trust mcp revoke --server {}`",
+            "remove the stale grant for `{}`: `ee agent mcp revoke {}`",
             grant.server, grant.server
         ));
     }
-    next.push("detailed views: `ee trust workspace status` and `ee trust mcp status`".to_string());
+    next.push("detailed views: `ee trust workspace status` and `ee trust status`".to_string());
     next
 }
 
@@ -476,15 +474,17 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("server=atlas origin=external"), "{text}");
+        assert!(text.contains("mode=pinned"), "{text}");
         assert!(text.contains("(stale: no config entry)"), "{text}");
         assert!(
             text.contains(
                 "remove the stale grant for `atlas`: \
-`ee trust mcp revoke --server atlas`"
+`ee agent mcp revoke atlas`"
             ),
             "{text}"
         );
         assert!(!text.contains("ee do trust mcp grant --server ee"), "{text}");
+        assert!(!text.contains("ee trust mcp grant"), "{text}");
     }
 
     #[test]

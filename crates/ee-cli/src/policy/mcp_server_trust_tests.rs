@@ -442,3 +442,48 @@ fn external_grants_require_digests_and_reject_forbidden_pins() {
     unrestricted.unrestricted = true;
     assert!(unrestricted.validate(McpGrantOrigin::External).is_err());
 }
+
+#[test]
+fn unrestricted_external_grant_covers_live_tools_on_the_canonical_transport() {
+    let identity = ee_mcp::trust::stdio_transport_identity(
+        std::path::Path::new("/usr/bin/atlas"),
+        &["--serve".to_string()],
+        Some(std::path::Path::new("/work")),
+        &[],
+    );
+    let manifest = ee_mcp::trust::manifest_digest(&[]).unwrap();
+    let grant = McpServerGrant::new_external_with_mode(
+        String::from("mcp_server_external"),
+        workspace(),
+        String::from("atlas"),
+        identity.clone(),
+        String::from("2026-11-26T00:00:00Z"),
+        Vec::new(),
+        manifest,
+        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+    )
+    .unwrap();
+    let trust = McpServerTrust::new(vec![grant]);
+    for category in [
+        TrustCategory::Read,
+        TrustCategory::WriteCreate,
+        TrustCategory::WriteModify,
+        TrustCategory::Delete,
+        TrustCategory::Execute,
+    ] {
+        assert!(
+            trust.allows(&external_operation(&identity, "any_live_tool", category)).is_some(),
+            "unrestricted must cover {category:?}"
+        );
+    }
+    let other = ee_mcp::trust::stdio_transport_identity(
+        std::path::Path::new("/usr/bin/other"),
+        &[],
+        None,
+        &[],
+    );
+    assert!(
+        trust.allows(&external_operation(&other, "any_live_tool", TrustCategory::Read)).is_none(),
+        "unrestricted never crosses the canonical transport"
+    );
+}

@@ -266,14 +266,20 @@ pub(super) fn browser_run_retry_delay(
     attempt: u8,
     policy: BrowserRunRetryPolicy,
 ) -> Duration {
-    let exponential =
-        policy.base_delay_ms.saturating_mul(1_u64 << attempt.saturating_sub(1).min(15));
-    let delay_ms = header_value(headers, "retry-after")
+    // Share the canonical growth rule with transport and tool retries instead
+    // of keeping a second bit-shift implementation.
+    let backoff = ee_agent_protocol::RetryBackoff::new(
+        Duration::from_millis(policy.base_delay_ms),
+        Duration::from_millis(policy.max_delay_ms),
+        2,
+    );
+    let exponential = backoff.delay_for(usize::from(attempt.saturating_sub(1)));
+    header_value(headers, "retry-after")
         .and_then(|value| value.trim().parse::<u64>().ok())
         .and_then(|seconds| seconds.checked_mul(1_000))
+        .map(Duration::from_millis)
         .unwrap_or(exponential)
-        .min(policy.max_delay_ms);
-    Duration::from_millis(delay_ms)
+        .min(Duration::from_millis(policy.max_delay_ms))
 }
 
 pub(super) fn validate_search_query(query: &str) -> Result<(), WebContextError> {
