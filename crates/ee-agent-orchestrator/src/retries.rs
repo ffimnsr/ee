@@ -5,7 +5,7 @@
 //! retried under a small budget; invalid arguments, policy denials,
 //! permission denials, and cancellation are permanent and are never retried.
 //! [`ToolRetrier`] wraps a [`ToolExecutor`] and re-executes a failed intent
-//! up to [`RetryPolicy::max_retries`] times, sleeping an exponentially
+//! up to [`ToolRetryPolicy::max_retries`] times, sleeping an exponentially
 //! growing, capped backoff between attempts on tokio's testable clock.
 
 use std::collections::HashSet;
@@ -101,7 +101,7 @@ impl BackoffStrategy {
 
 /// Retry budget and classification for one tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RetryPolicy {
+pub struct ToolRetryPolicy {
     /// Maximum retries after the first attempt; `0` disables retries.
     pub max_retries: usize,
     /// Error kinds considered transient and therefore retryable.
@@ -110,13 +110,13 @@ pub struct RetryPolicy {
     pub backoff: BackoffStrategy,
 }
 
-impl Default for RetryPolicy {
+impl Default for ToolRetryPolicy {
     fn default() -> Self {
         Self::new(2, BackoffStrategy::default())
     }
 }
 
-impl RetryPolicy {
+impl ToolRetryPolicy {
     /// Creates a policy retrying timeouts and backend failures up to
     /// `max_retries` times with the given backoff.
     #[must_use]
@@ -152,14 +152,14 @@ impl RetryPolicy {
 #[derive(Clone)]
 pub struct ToolRetrier {
     /// The retry policy in force.
-    pub policy: RetryPolicy,
+    pub policy: ToolRetryPolicy,
     executor: ToolExecutor,
 }
 
 impl ToolRetrier {
     /// Creates a retrier wrapping an executor.
     #[must_use]
-    pub fn new(policy: RetryPolicy, executor: ToolExecutor) -> Self {
+    pub fn new(policy: ToolRetryPolicy, executor: ToolExecutor) -> Self {
         Self { policy, executor }
     }
 
@@ -291,7 +291,10 @@ mod tests {
         }
     }
 
-    fn retrier_with(tool: Arc<FlakyTool>, policy: RetryPolicy) -> (ToolRetrier, Arc<FlakyTool>) {
+    fn retrier_with(
+        tool: Arc<FlakyTool>,
+        policy: ToolRetryPolicy,
+    ) -> (ToolRetrier, Arc<FlakyTool>) {
         let config = OrchestratorConfig::default();
         let tools = Arc::new(Mutex::new(ToolRegistry::new()));
         let registered: Arc<dyn ServerTool> = tool.clone();
@@ -346,12 +349,12 @@ mod tests {
         assert_eq!(strategy.base_delay, Duration::from_millis(100));
         assert_eq!(strategy.max_delay, Duration::from_secs(2));
         assert_eq!(strategy.multiplier, 2);
-        assert_eq!(RetryPolicy::default().max_retries, 2);
+        assert_eq!(ToolRetryPolicy::default().max_retries, 2);
     }
 
     #[test]
     fn policy_marks_only_configured_kinds_transient() {
-        let policy = RetryPolicy::default();
+        let policy = ToolRetryPolicy::default();
         assert!(policy.is_transient(&ToolResult::failure(ToolErrorKind::Timeout, "t")));
         assert!(policy.is_transient(&ToolResult::failure(ToolErrorKind::Backend, "b")));
         assert!(!policy.is_transient(&ToolResult::failure(ToolErrorKind::PermissionDenied, "p")));
@@ -372,7 +375,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn transient_failure_is_retried_then_succeeds() {
         let tool = Arc::new(FlakyTool::new(1, ToolErrorKind::Timeout));
-        let (retrier, tool) = retrier_with(tool, RetryPolicy::default());
+        let (retrier, tool) = retrier_with(tool, ToolRetryPolicy::default());
         let (sink, client, _rx) = plumbing();
 
         let started = tokio::time::Instant::now();
@@ -390,7 +393,7 @@ mod tests {
     #[tokio::test]
     async fn permanent_failure_is_not_retried() {
         let tool = Arc::new(FlakyTool::new(5, ToolErrorKind::PermissionDenied));
-        let (retrier, tool) = retrier_with(tool, RetryPolicy::default());
+        let (retrier, tool) = retrier_with(tool, ToolRetryPolicy::default());
         let (sink, client, _rx) = plumbing();
 
         let result = run_once(&retrier, &sink, &client).await.expect("returns the failure");
@@ -401,7 +404,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_arguments_are_not_retried() {
         let tool = Arc::new(FlakyTool::new(5, ToolErrorKind::InvalidArguments));
-        let (retrier, tool) = retrier_with(tool, RetryPolicy::default());
+        let (retrier, tool) = retrier_with(tool, ToolRetryPolicy::default());
         let (sink, client, _rx) = plumbing();
 
         let result = run_once(&retrier, &sink, &client).await.expect("returns the failure");
@@ -412,7 +415,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn retry_budget_exhaustion_returns_last_failure() {
         let tool = Arc::new(FlakyTool::new(10, ToolErrorKind::Backend));
-        let (retrier, tool) = retrier_with(tool, RetryPolicy::default());
+        let (retrier, tool) = retrier_with(tool, ToolRetryPolicy::default());
         let (sink, client, _rx) = plumbing();
 
         let result = run_once(&retrier, &sink, &client).await.expect("returns the last failure");
@@ -423,7 +426,7 @@ mod tests {
     #[tokio::test]
     async fn zero_retries_disables_retrying() {
         let tool = Arc::new(FlakyTool::new(1, ToolErrorKind::Timeout));
-        let policy = RetryPolicy::new(0, BackoffStrategy::default());
+        let policy = ToolRetryPolicy::new(0, BackoffStrategy::default());
         let (retrier, tool) = retrier_with(tool, policy);
         let (sink, client, _rx) = plumbing();
 
@@ -453,7 +456,7 @@ mod tests {
             0,
             EventRecorder::new(),
         );
-        let retrier = ToolRetrier::new(RetryPolicy::default(), executor);
+        let retrier = ToolRetrier::new(ToolRetryPolicy::default(), executor);
         let (sink, client, _rx) = plumbing();
 
         let result = run_once(&retrier, &sink, &client).await.expect("returns the denial");

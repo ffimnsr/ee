@@ -141,16 +141,16 @@ impl ExternalMcpConnection {
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
         self.ensure_started().await?;
+        // Fail closed for every inner method, not only `tools/call`: a server
+        // without a host-pinned trust manifest must not be able to enumerate
+        // tools, read resources, or serve prompts through the agent either.
+        let trust = self.trust.as_ref().ok_or_else(|| {
+            format!(
+                "mcp trust denied: external server {:?} has no host-pinned trust manifest",
+                self.server_id
+            )
+        })?;
         if method == "tools/call" {
-            // Fail closed: a host-mediated server without a pinned trust
-            // manifest may be discovered but never executed. This keeps an
-            // untrusted external server from becoming an unchecked tool route.
-            let trust = self.trust.as_ref().ok_or_else(|| {
-                format!(
-                    "mcp trust denied: external server {:?} has no host-pinned trust manifest",
-                    self.server_id
-                )
-            })?;
             let name = params
                 .as_ref()
                 .and_then(|params| params.get("name"))

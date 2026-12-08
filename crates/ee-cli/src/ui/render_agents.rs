@@ -208,6 +208,21 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
             Span::styled("-!- ", theme_style(theme::FG_DIM)),
             Span::styled("no agent session", theme_style(theme::FG_WARNING)),
         ])];
+        // The inline trust gate renders before and alongside session startup;
+        // it must never be hidden behind the "starting session" line while
+        // y/n/s are captured from the composer.
+        if app.agents.setup_trust_pending.is_some() {
+            lines.push(Line::from(Span::styled(
+                "-!- workspace trust needed: [y]es trust / [n]o untrusted / [s]ession only",
+                theme_style(theme::FG_WARNING),
+            )));
+        }
+        if app.agents.pending_workspace_trust.is_some() {
+            lines.push(Line::from(Span::styled(
+                "-!- workspace trust needed: [y]es trust / [n]o untrusted / [s]ession only",
+                theme_style(theme::FG_WARNING),
+            )));
+        }
         if !app.agents.pending_sessions.is_empty() {
             lines.push(Line::from(Span::styled(
                 "-!- starting session… type now; draft carries into session",
@@ -223,18 +238,6 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
                 "-!- no agent session; Ctrl-K opens the setup picker (detected agents + ACP registry)",
                 theme_style(theme::FG_DIM),
             )));
-            if app.agents.pending_workspace_trust.is_some() {
-                lines.push(Line::from(Span::styled(
-                    "-!- workspace trust needed: [y]es trust / [n]o untrusted / [s]ession only",
-                    theme_style(theme::FG_WARNING),
-                )));
-            }
-            if app.agents.setup_trust_pending.is_some() {
-                lines.push(Line::from(Span::styled(
-                    "-!- workspace trust undecided; press y to trust, n to keep it untrusted, or s for this session",
-                    theme_style(theme::FG_DIM),
-                )));
-            }
         }
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), transcript_area);
         let footer_style = Style::default().fg(theme::FG_AGENT_STATUS).bg(theme::BG_AGENT_STATUS);

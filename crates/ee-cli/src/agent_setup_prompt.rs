@@ -1,4 +1,4 @@
-//! Manifest-driven prompt collection for `ee do config setup agent`.
+//! Manifest-driven prompt collection for `ee agent setup`.
 //!
 //! Kept separate from `agent_setup.rs` so the wizard orchestration stays below
 //! the repository's 1,000-line threshold. The manifest owns labels, defaults,

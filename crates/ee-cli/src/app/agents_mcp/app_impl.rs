@@ -30,7 +30,7 @@ impl App {
                     let entry = self.agents.mcp.servers.entry(id.clone()).or_default();
                     entry.state = McpServerState::Failed;
                     entry.error = Some(String::from(
-                        "workspace-defined MCP server requires `ee do trust workspace grant`",
+                        "workspace-defined MCP server requires `ee trust workspace grant`",
                     ));
                 }
             }
@@ -376,7 +376,7 @@ impl App {
         }
     }
 
-    /// `:agents_mcp [tools|prompts|resources|close]` — health detail and
+    /// `/mcp [tools|prompts|resources|close]` — health detail and
     /// browse pickers.
     pub(in crate::app) fn agents_mcp_command(&mut self, tail: &str) {
         if !self.config.agents.enabled {
@@ -417,8 +417,7 @@ impl App {
             }
             "inspect" | "trust" | "diff" => {
                 let Some(server) = parts.next() else {
-                    self.backend.status_message =
-                        Some(format!("usage: :agents_mcp {command} <server>"));
+                    self.backend.status_message = Some(format!("usage: /mcp {command} <server>"));
                     return;
                 };
                 self.start_external_trust(server, command == "trust");
@@ -430,7 +429,7 @@ impl App {
             }
             _ => {
                 self.backend.status_message = Some(String::from(
-                    "usage: :agents_mcp [tools|prompts|resources|reload|inspect <server>|trust <server>|diff <server>|prompt <server>/<name> [key=value ...]|close]",
+                    "usage: /mcp [tools|prompts|resources|reload|inspect <server>|trust <server>|diff <server>|prompt <server>/<name> [key=value ...]|close]",
                 ));
                 return;
             }
@@ -486,7 +485,7 @@ impl App {
                 line.push_str(&format!(" · {error}"));
             }
             if id != "ee" && !self.mcp_server_trusted(id) {
-                line.push_str(&format!(" · UNTRUSTED (run `:agents_mcp trust {id}` to pin tools)"));
+                line.push_str(&format!(" · UNTRUSTED (run `/mcp trust {id}` to pin tools)"));
             }
             lines.push(line);
         }
@@ -520,7 +519,7 @@ impl App {
     }
 
     /// Rebuilds the MCP host from the current config and trust state. Used by
-    /// `:config_reload` and `:agents_mcp reload`; live server caches must never
+    /// `:config_reload` and `/mcp reload`; live server caches must never
     /// outlive a config change.
     pub(in crate::app) fn reload_mcp_host(&mut self) {
         let active = self.agents.mcp.host.is_some();
@@ -582,7 +581,7 @@ impl App {
     fn load_mcp_prompt(&mut self, args: Vec<&str>) {
         let Some(key) = args.first().copied() else {
             self.backend.status_message =
-                Some(String::from("usage: :agents_mcp prompt <server>/<name> [key=value ...]"));
+                Some(String::from("usage: /mcp prompt <server>/<name> [key=value ...]"));
             return;
         };
         let arguments = match parse_prompt_arguments(&args[1..]) {
@@ -664,6 +663,12 @@ impl App {
 
     /// Shuts the MCP host down (app quit): stops servers and proxy listener.
     pub(in crate::app) fn shutdown_mcp(&mut self) {
+        // Live agent connections hold the shared pool independently of this
+        // bridge. Clear it on the host too, otherwise a later config reload
+        // keeps reusing a manager whose servers were shut down.
+        if let Some(host) = &self.agents.host {
+            host.manager.set_mcp_pool(None);
+        }
         if let Some(host) = self.agents.mcp.host.take() {
             drop(host);
         }

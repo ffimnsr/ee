@@ -93,8 +93,9 @@ impl WorkspaceAcpPermissionStore {
             return Err("saved ACP permissions are allow or deny only".to_string());
         }
         if !self.workspace_trusted() {
-            return Err("workspace trust is not recorded; run `ee do trust workspace grant` first"
-                .to_string());
+            return Err(
+                "workspace trust is not recorded; run `ee trust workspace grant` first".to_string()
+            );
         }
         validate_target("action", &rule.action, 160)?;
         validate_target("resource", &rule.resource, 4096)?;
@@ -120,44 +121,59 @@ impl WorkspaceAcpPermissionStore {
             pattern: false,
         });
         self.trust
-            .update_managed_at(now, |managed| {
-                let existing = managed.document.rules.iter().find(|existing| {
-                    let TrustRule::AcpPermission(existing) = existing.untemplated() else {
-                        return false;
-                    };
-                    existing.effect == saved_effect
-                        && existing.action == rule.action
-                        && existing.resource == rule.resource
-                        && existing.scope.agent == rule.agent
-                        && existing.identity_version == ACP_PERMISSION_IDENTITY_VERSION
-                });
-                if let Some(existing) = existing {
-                    let id = existing.id().to_string();
-                    if managed.state(&id).is_none_or(|state| !state.enabled) {
-                        if let Some(state) =
-                            managed.rule_states.iter_mut().find(|state| state.rule_id == id)
-                        {
-                            state.enabled = true;
-                        } else {
-                            managed.rule_states.push(crate::policy::RuleState {
-                                rule_id: id,
-                                enabled: true,
-                                created_at: "unknown".into(),
-                                source: "legacy".into(),
-                            });
-                        }
+            .update_managed_checked_at(
+                now,
+                |value| {
+                    if crate::workspace_trust::document_decision_is_trusted(
+                        value,
+                        *self.trust.workspace(),
+                    )? {
+                        Ok(())
+                    } else {
+                        Err(crate::policy::TrustStoreError::ValidationFailure(String::from(
+                            "workspace trust is not recorded; run `ee trust workspace grant` first",
+                        )))
                     }
-                    return Ok(());
-                }
-                managed.document.rules.push(saved.clone());
-                managed.rule_states.push(crate::policy::RuleState {
-                    rule_id: saved.id().to_string(),
-                    enabled: true,
-                    created_at: "acp".into(),
-                    source: "acp".into(),
-                });
-                Ok(())
-            })
+                },
+                |managed| {
+                    let existing = managed.document.rules.iter().find(|existing| {
+                        let TrustRule::AcpPermission(existing) = existing.untemplated() else {
+                            return false;
+                        };
+                        existing.effect == saved_effect
+                            && existing.action == rule.action
+                            && existing.resource == rule.resource
+                            && existing.scope.agent == rule.agent
+                            && existing.identity_version == ACP_PERMISSION_IDENTITY_VERSION
+                    });
+                    if let Some(existing) = existing {
+                        let id = existing.id().to_string();
+                        if managed.state(&id).is_none_or(|state| !state.enabled) {
+                            if let Some(state) =
+                                managed.rule_states.iter_mut().find(|state| state.rule_id == id)
+                            {
+                                state.enabled = true;
+                            } else {
+                                managed.rule_states.push(crate::policy::RuleState {
+                                    rule_id: id,
+                                    enabled: true,
+                                    created_at: "unknown".into(),
+                                    source: "legacy".into(),
+                                });
+                            }
+                        }
+                        return Ok(());
+                    }
+                    managed.document.rules.push(saved.clone());
+                    managed.rule_states.push(crate::policy::RuleState {
+                        rule_id: saved.id().to_string(),
+                        enabled: true,
+                        created_at: "acp".into(),
+                        source: "acp".into(),
+                    });
+                    Ok(())
+                },
+            )
             .map_err(|error| error.to_string())?;
         Ok(())
     }

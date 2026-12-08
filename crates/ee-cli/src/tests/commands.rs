@@ -732,14 +732,17 @@ fn trust_command_parses_bare_and_status() {
     let cli = crate::Cli::try_parse_from(["ee", "do", "trust"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do { command: crate::DoCommands::Trust { command: None } })
+        Some(crate::Commands::Do { command: crate::DoCommands::Trust { command: None, json: _ } })
     ));
 
     let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "status"]).unwrap();
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Do {
-            command: crate::DoCommands::Trust { command: Some(crate::args::TrustCommands::Status) }
+            command: crate::DoCommands::Trust {
+                command: Some(crate::args::TrustCommands::Status),
+                json: _
+            }
         })
     ));
 }
@@ -753,6 +756,7 @@ fn trust_terminal_subcommands_parse_and_old_tree_is_removed() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Terminal {
                     command: crate::args::TerminalTrustCommands::Grant { unrestricted: true }
                 })
@@ -765,6 +769,7 @@ fn trust_terminal_subcommands_parse_and_old_tree_is_removed() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Terminal {
                     command: crate::args::TerminalTrustCommands::Revoke
                 })
@@ -772,7 +777,7 @@ fn trust_terminal_subcommands_parse_and_old_tree_is_removed() {
         })
     ));
 
-    // The whole agent trust tree moved to `ee do trust`: the old home fails.
+    // The whole agent trust tree moved to `ee trust`: the old home fails.
     for argv in [
         vec!["ee", "do", "agent", "trust", "workspace", "grant"],
         vec!["ee", "do", "agent", "trust", "workspace", "status"],

@@ -86,6 +86,14 @@ impl App {
                     self.request_bridge_approval(prompt);
                 }
                 BridgeUiMessage::TerminalCreate { request, reply } => {
+                    // Validate shell-interpolated names before the approval is
+                    // rendered or queued: an invalid name would execute shell
+                    // syntax ahead of the visible command line.
+                    if let Err(error) = super::terminal::validate_terminal_env(&request) {
+                        self.backend.status_message = Some(error.to_string());
+                        let _ = reply.send(Err(error));
+                        continue;
+                    }
                     let thread = self.session_thread(&request.session_id);
                     let agent_id = thread
                         .and_then(|index| self.agents.threads.get(index))

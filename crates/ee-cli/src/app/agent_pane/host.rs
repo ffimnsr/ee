@@ -38,7 +38,7 @@ pub(super) enum HostCommand {
         /// swaps it for an ACP-native entry when the agent supports
         /// MCP-over-ACP (Phase 6b).
         ee_proxy_stdio_fallback: Option<McpServerStdio>,
-        reply: std_mpsc::Sender<Result<AgentThread, String>>,
+        reply: std_mpsc::Sender<Result<AgentThread, AgentError>>,
     },
     ReconnectSession {
         agent_id: String,
@@ -49,7 +49,7 @@ pub(super) enum HostCommand {
         /// Stdio ee-proxy entry used when the agent has no ACP-native MCP
         /// route. Never added to `mcp_servers` directly.
         ee_proxy_stdio_fallback: Option<McpServerStdio>,
-        reply: std_mpsc::Sender<Result<AgentThread, String>>,
+        reply: std_mpsc::Sender<Result<AgentThread, AgentError>>,
     },
     ForkSession {
         agent_id: String,
@@ -57,7 +57,7 @@ pub(super) enum HostCommand {
         roots: Vec<PathBuf>,
         mcp_servers: Vec<McpServer>,
         ee_proxy_stdio_fallback: Option<McpServerStdio>,
-        reply: std_mpsc::Sender<Result<AgentThread, String>>,
+        reply: std_mpsc::Sender<Result<AgentThread, AgentError>>,
     },
     ListSessions {
         agent_id: String,
@@ -171,15 +171,16 @@ pub(super) fn host_worker(
                     let lifecycle_slots = lifecycle_slots.clone();
                     lifecycle_tasks.spawn(async move {
                         let Ok(_slot) = lifecycle_slots.acquire_owned().await else {
-                            let _ =
-                                reply.send(Err(String::from("agent lifecycle scheduler stopped")));
+                            let _ = reply.send(Err(AgentError::Io(String::from(
+                                "agent lifecycle scheduler stopped",
+                            ))));
                             return;
                         };
                         let result = manager
                             .new_session(&agent_id, roots, mcp_servers, ee_proxy_stdio_fallback)
                             .await;
                         let result = ensure_default_agent_mode(result).await;
-                        let _ = reply.send(result.map_err(|error| error.to_string()));
+                        let _ = reply.send(result);
                     });
                 }
                 HostCommand::ReconnectSession {
@@ -195,8 +196,9 @@ pub(super) fn host_worker(
                     let lifecycle_slots = lifecycle_slots.clone();
                     lifecycle_tasks.spawn(async move {
                         let Ok(_slot) = lifecycle_slots.acquire_owned().await else {
-                            let _ =
-                                reply.send(Err(String::from("agent lifecycle scheduler stopped")));
+                            let _ = reply.send(Err(AgentError::Io(String::from(
+                                "agent lifecycle scheduler stopped",
+                            ))));
                             return;
                         };
                         // Prefer `session/load`: it replays the conversation into
@@ -232,7 +234,7 @@ pub(super) fn host_worker(
                             Err(error) => Err(error),
                         };
                         let result = ensure_default_agent_mode(result).await;
-                        let _ = reply.send(result.map_err(|error| error.to_string()));
+                        let _ = reply.send(result);
                     });
                 }
                 HostCommand::ForkSession {
@@ -247,8 +249,9 @@ pub(super) fn host_worker(
                     let lifecycle_slots = lifecycle_slots.clone();
                     lifecycle_tasks.spawn(async move {
                         let Ok(_slot) = lifecycle_slots.acquire_owned().await else {
-                            let _ =
-                                reply.send(Err(String::from("agent lifecycle scheduler stopped")));
+                            let _ = reply.send(Err(AgentError::Io(String::from(
+                                "agent lifecycle scheduler stopped",
+                            ))));
                             return;
                         };
                         let result = manager
@@ -261,7 +264,7 @@ pub(super) fn host_worker(
                             )
                             .await;
                         let result = ensure_default_agent_mode(result).await;
-                        let _ = reply.send(result.map_err(|error| error.to_string()));
+                        let _ = reply.send(result);
                     });
                 }
                 HostCommand::ListSessions { agent_id, cwd, cursor, reply } => {
@@ -433,7 +436,7 @@ impl AgentHostBridge {
         roots: Vec<PathBuf>,
         mcp_servers: Vec<McpServer>,
         ee_proxy_stdio_fallback: Option<McpServerStdio>,
-    ) -> std_mpsc::Receiver<Result<AgentThread, String>> {
+    ) -> std_mpsc::Receiver<Result<AgentThread, AgentError>> {
         let (reply_tx, reply_rx) = std_mpsc::channel();
         let _ = self.commands.send(HostCommand::NewSession {
             agent_id,
@@ -454,7 +457,7 @@ impl AgentHostBridge {
         additional_directories: Vec<PathBuf>,
         mcp_servers: Vec<McpServer>,
         ee_proxy_stdio_fallback: Option<McpServerStdio>,
-    ) -> std_mpsc::Receiver<Result<AgentThread, String>> {
+    ) -> std_mpsc::Receiver<Result<AgentThread, AgentError>> {
         let (reply_tx, reply_rx) = std_mpsc::channel();
         let _ = self.commands.send(HostCommand::ReconnectSession {
             agent_id,
@@ -476,7 +479,7 @@ impl AgentHostBridge {
         roots: Vec<PathBuf>,
         mcp_servers: Vec<McpServer>,
         ee_proxy_stdio_fallback: Option<McpServerStdio>,
-    ) -> std_mpsc::Receiver<Result<AgentThread, String>> {
+    ) -> std_mpsc::Receiver<Result<AgentThread, AgentError>> {
         let (reply_tx, reply_rx) = std_mpsc::channel();
         let _ = self.commands.send(HostCommand::ForkSession {
             agent_id,

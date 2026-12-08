@@ -89,6 +89,9 @@ pub fn agent_capabilities_to_v2(capabilities: &AgentCapabilities) -> v2::AgentCa
 #[must_use]
 pub fn agent_capabilities_from_v2(capabilities: &v2::AgentCapabilities) -> AgentCapabilities {
     let mut converted = AgentCapabilities::default();
+    // `_meta` is the only extension surface; provider capabilities such as
+    // orchestrator mention support survive the v1-shaped host state.
+    converted.meta = capabilities.meta.clone();
     let Some(session) = &capabilities.session else {
         return converted;
     };

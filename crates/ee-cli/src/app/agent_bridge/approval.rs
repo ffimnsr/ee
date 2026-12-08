@@ -220,26 +220,11 @@ pub(super) enum ApprovalKind {
 
 /// Session-local tool approval behavior selected from the agents TUI.
 ///
-/// This controls only whether the UI approval dialog is shown. It never
-/// bypasses request validation, workspace boundaries, revision checks, or ACP
-/// permission and elicitation prompts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum ToolApprovalMode {
-    #[default]
-    Default,
-    Autopilot,
-    Bypass,
-}
-
-impl ToolApprovalMode {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Autopilot => "autopilot",
-            Self::Bypass => "bypass",
-        }
-    }
-}
+/// The enum lives in `ee-agent-protocol` so the editor bridge and the ACP
+/// policy consume one definition; this re-export keeps existing editor paths
+/// unchanged. It never bypasses request validation, workspace boundaries,
+/// revision checks, or ACP permission and elicitation prompts.
+pub(crate) use ee_agent_protocol::ToolApprovalMode;
 
 /// One approval decision the user can pick (Phase 2 policy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

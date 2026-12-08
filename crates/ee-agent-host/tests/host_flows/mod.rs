@@ -14,8 +14,7 @@ pub(crate) use ee_agent_host::{
     AgentConnection, AgentConnectionOptions, AgentError, AgentEvent, AgentManager,
     AgentManagerConfig, AgentProcessConfig, ClientRequest, ClientRequestHandler,
     ClientRequestResponse, ClientRequestResult, DenyAllHandler, HandlerCapabilities,
-    PermissionEffect, PermissionRule, PermissionRules, PermissionRuleset, RecordingHandler,
-    SafeFollowUp, ThreadCloseReason, TurnBlocker,
+    RecordingHandler, SafeFollowUp, ThreadCloseReason, TurnBlocker,
 };
 pub(crate) use ee_agent_protocol::{
     AudioContent, ContentBlock, CreateElicitationResponse, CreateTerminalResponse,

@@ -62,7 +62,7 @@ impl ReferenceContext<'_> {
             return Err(AgentError::PermissionDenied {
                 reason: format!(
                     "workspace reference `{name}` is blocked until this workspace is trusted; \
-                     run `ee do trust workspace grant`"
+                     run `ee trust workspace grant`"
                 ),
             });
         }

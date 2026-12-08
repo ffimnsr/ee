@@ -238,6 +238,10 @@ impl App {
         let fingerprint = approval_fingerprint(&prompt.kind);
         if let Some(decision) = session_decision(choice) {
             self.agents.approval_policy.record(&prompt.session_id, &fingerprint, decision);
+            // The ACP preflight decider snapshots `SessionPolicy`; rebuild it so
+            // an allow/deny for this session reaches agent-owned permission
+            // requests too.
+            self.reload_host_permission_rules();
         }
         if matches!(choice, ApprovalChoice::AllowAlways | ApprovalChoice::AllowAlwaysPrefix(_)) {
             self.resolve_always_choice(prompt, choice);

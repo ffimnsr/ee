@@ -2,6 +2,7 @@
 //! orchestrator guarantees (credential gate, cancellation, stream ordering,
 //! error mapping). Every test runs without a network.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -396,7 +397,7 @@ fn orchestrator_config_carries_durable_session_log_when_opted_in() {
 #[test]
 fn workspace_isolation_defaults_under_the_session_state_dir() {
     let state_dir = PathBuf::from("/tmp/ee-agent-opencode-isolation-test");
-    let isolation = workspace_isolation_config(&state_dir);
+    let isolation = workspace_isolation_config(&BTreeMap::new(), &state_dir);
     assert_eq!(isolation.worktree_root.as_deref(), Some(state_dir.join("worktrees").as_path()));
 }
 

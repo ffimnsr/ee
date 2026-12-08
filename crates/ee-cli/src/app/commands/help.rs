@@ -5,17 +5,17 @@ impl App {
     pub(super) fn help_items() -> Vec<String> {
         vec![
             format!(
-                "Discovery: {} | {}",
+                "[discovery] {} | {}",
                 Self::command_brief("commands"),
                 Self::command_brief("keymap")
             ),
-            "Modes: i insert | v visual | V visual-line | Ctrl-V visual-block | : command"
+            "[modes] i insert | v visual | V visual-line | Ctrl-V visual-block | : command"
                 .to_owned(),
-            "Move: h j k l | w b e | gg G | % | * # | n N".to_owned(),
-            "Edit: d c y operators | p/P register paste | u undo | Ctrl-R redo | . repeat"
+            "[move] h j k l | w b e | gg G | % | * # | n N".to_owned(),
+            "[edit] d c y operators | p/P register paste | u undo | Ctrl-R redo | . repeat"
                 .to_owned(),
             format!(
-                "IDE: {} | {} | {} | {} | {} | {} | {}",
+                "[ide] {} | {} | {} | {} | {} | {} | {}",
                 Self::command_brief("hover"),
                 Self::command_brief("complete"),
                 Self::command_brief("codeaction"),
@@ -25,7 +25,7 @@ impl App {
                 Self::command_brief("diagnostics")
             ),
             format!(
-                "Backend ops: {} {} {} {} {}",
+                "[backend] {} {} {} {} {}",
                 Self::command_name("transpose"),
                 Self::command_name("duplicate_line"),
                 Self::command_name("increment"),
@@ -33,23 +33,23 @@ impl App {
                 Self::command_name("reindent")
             ),
             format!(
-                "Selections: {} {} {} {} {}",
+                "[selections] {} {} {} {} {}",
                 Self::command_name("select_regex"),
                 Self::command_name("selection_into_lines"),
                 Self::command_name("trim_selections"),
                 Self::command_name("collapse_selection"),
                 Self::command_name("select_all")
             ),
-            format!("Search sets: {}", Self::command_brief("multi_find")),
+            format!("[search] {}", Self::command_brief("multi_find")),
             format!(
-                "Shell: {} | !command shorthand shell runner | {} | {} | {}",
+                "[shell] {} | !command shorthand shell runner | {} | {} | {}",
                 Self::command_brief("term"),
                 Self::command_brief("make"),
                 Self::command_brief("test"),
                 Self::command_brief("run")
             ),
             format!(
-                "Workspace: {} {} {} {} {} {} {} {} {}",
+                "[workspace] {} {} {} {} {} {} {} {} {}",
                 Self::command_name("file_picker"),
                 Self::command_name("file_picker_in_current_directory"),
                 Self::command_name("buffer_picker"),
@@ -61,7 +61,7 @@ impl App {
                 Self::command_name("last_picker")
             ),
             format!(
-                "Explorer: {} {} {}",
+                "[explorer] {} {} {}",
                 Self::command_name("file_explorer"),
                 Self::command_name("file_explorer_in_current_buffer_directory"),
                 Self::command_name("file_explorer_in_current_directory")

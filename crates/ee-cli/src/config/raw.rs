@@ -212,8 +212,18 @@ pub(crate) struct AgentsToml {
 /// and `agent_process` sub-tables select the scope mode and may override any
 /// shared field.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AgentSandboxToml {
+    #[serde(flatten)]
+    pub common: SandboxCommonToml,
+    /// Prompt-free native terminal commands.
+    pub terminal: Option<AgentTerminalSandboxToml>,
+    /// Agent subprocesses and host-spawned helper processes.
+    pub agent_process: Option<AgentProcessSandboxToml>,
+}
+
+/// Shared sandbox fields used by the root table and both scope sub-tables.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+pub(crate) struct SandboxCommonToml {
     /// `broad` (default) or `workspace`.
     pub read: Option<String>,
     /// `deny` (default) or `allow`.
@@ -224,46 +234,24 @@ pub(crate) struct AgentSandboxToml {
     pub write_paths: Option<Vec<String>>,
     /// Resource ceilings for sandboxed processes.
     pub limits: Option<SandboxLimitsToml>,
-    /// Prompt-free native terminal commands.
-    pub terminal: Option<AgentTerminalSandboxToml>,
-    /// Agent subprocesses and host-spawned helper processes.
-    pub agent_process: Option<AgentProcessSandboxToml>,
 }
 
 /// Raw `[agents.sandbox.terminal]` table.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AgentTerminalSandboxToml {
     /// `off`, `granted` (default), or `all`.
     pub mode: Option<String>,
-    /// `broad` (default) or `workspace`.
-    pub read: Option<String>,
-    /// `deny` (default) or `allow`.
-    pub network: Option<String>,
-    /// `prompt` (default), `deny`, or `warn` when the backend is unavailable.
-    pub on_unavailable: Option<String>,
-    /// Additional host write paths; each must exist and canonicalize.
-    pub write_paths: Option<Vec<String>>,
-    /// Resource ceilings for sandboxed commands.
-    pub limits: Option<SandboxLimitsToml>,
+    #[serde(flatten)]
+    pub common: SandboxCommonToml,
 }
 
 /// Raw `[agents.sandbox.agent_process]` table.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct AgentProcessSandboxToml {
     /// `off` (default) or `workspace-write`.
     pub mode: Option<String>,
-    /// `broad` (default) or `workspace`.
-    pub read: Option<String>,
-    /// `deny` or `allow` (default; agents need model network access).
-    pub network: Option<String>,
-    /// `deny` (default), `prompt`, or `warn` when the backend is unavailable.
-    pub on_unavailable: Option<String>,
-    /// Additional host write paths; each must exist and canonicalize.
-    pub write_paths: Option<Vec<String>>,
-    /// Resource ceilings for the sandboxed process tree.
-    pub limits: Option<SandboxLimitsToml>,
+    #[serde(flatten)]
+    pub common: SandboxCommonToml,
 }
 
 /// Raw sandbox resource limits table (`[agents.sandbox[.<scope>].limits]`).
@@ -536,7 +524,7 @@ pub(crate) struct AgentServerToml {
     /// secrets store (`ee do secrets`) only when the agent launches.
     /// User-layer values resolve unconditionally; workspace (`Ancestor`)
     /// values resolve only when the host-local workspace trust decision
-    /// allows it (`ee do trust workspace`), and system-layer references are rejected.
+    /// allows it (`ee trust workspace`), and system-layer references are rejected.
     /// Env values are exact-reference-only: a value that merely embeds the
     /// prefix is rejected so a mistaken template never reaches the agent
     /// process unresolved.
@@ -726,17 +714,77 @@ pub(crate) struct KeySequenceBindingToml {
     pub description: Option<String>,
 }
 
+/// Fields shared by `[agents.sandbox]` and its scope sub-tables. `serde`
+/// rejects `deny_unknown_fields` together with `flatten`, so the loader
+/// validates the raw table before deserializing.
+const SANDBOX_COMMON_KEYS: &[&str] =
+    &["read", "network", "on_unavailable", "write_paths", "limits"];
+const SANDBOX_LIMIT_KEYS: &[&str] = &[
+    "wall_seconds",
+    "max_rss_bytes",
+    "max_cpu_seconds",
+    "max_open_files",
+    "max_file_bytes",
+    "max_processes",
+];
+
+fn validate_sandbox_table(value: &toml::Value, label: &str, extra: &[&str]) -> Result<(), String> {
+    let Some(table) = value.as_table() else {
+        return Ok(());
+    };
+    for key in table.keys() {
+        if !SANDBOX_COMMON_KEYS.contains(&key.as_str()) && !extra.contains(&key.as_str()) {
+            return Err(format!("unknown field `{key}` in {label}"));
+        }
+    }
+    if let Some(limits) = table.get("limits") {
+        let Some(limits) = limits.as_table() else {
+            return Ok(());
+        };
+        for key in limits.keys() {
+            if !SANDBOX_LIMIT_KEYS.contains(&key.as_str()) {
+                return Err(format!("unknown field `{key}` in {label}.limits"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_sandbox_keys(root: &toml::Value) -> Result<(), String> {
+    let Some(sandbox) = root.get("agents").and_then(|agents| agents.get("sandbox")) else {
+        return Ok(());
+    };
+    validate_sandbox_table(sandbox, "agents.sandbox", &["terminal", "agent_process"])?;
+    for (scope, extra) in [("terminal", &["mode"][..]), ("agent_process", &["mode"][..])] {
+        if let Some(table) = sandbox.get(scope) {
+            validate_sandbox_table(table, &format!("agents.sandbox.{scope}"), extra)?;
+        }
+    }
+    Ok(())
+}
+
 /// Parse one `.ee.toml` file if it exists and is readable.
 pub(super) fn parse_ee_toml(path: &Path) -> Option<EeToml> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(_) => return None,
     };
-    match toml::from_str::<EeToml>(&text) {
+    let value: toml::Value = match toml::from_str(&text) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("ee: warning: failed to parse {}: {}", path.display(), error);
+            return None;
+        }
+    };
+    if let Err(error) = validate_sandbox_keys(&value) {
+        eprintln!("ee: warning: failed to parse {}: {error}", path.display());
+        return None;
+    }
+    match value.try_into::<EeToml>() {
         Ok(patch) => Some(patch),
-        Err(e) => {
+        Err(error) => {
             // Surface parse errors so users can fix them, but don't abort.
-            eprintln!("ee: warning: failed to parse {}: {}", path.display(), e);
+            eprintln!("ee: warning: failed to parse {}: {}", path.display(), error);
             None
         }
     }
@@ -798,5 +846,45 @@ pub(super) fn parse_config_document(path: &Path) -> Result<toml::Value, String> 
             Ok(toml::Value::Table(toml::map::Map::new()))
         }
         Err(err) => Err(format!("Cannot read {}: {err}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sandbox_unknown_keys_are_rejected_at_every_level() {
+        for document in [
+            "[agents.sandbox]\nbogus = true\n",
+            "[agents.sandbox.terminal]\nbogus = true\n",
+            "[agents.sandbox.agent_process]\nbogus = true\n",
+            "[agents.sandbox.limits]\nbogus = 1\n",
+        ] {
+            let value: toml::Value = toml::from_str(document).unwrap();
+            assert!(validate_sandbox_keys(&value).is_err(), "{document}");
+        }
+        let value: toml::Value =
+            toml::from_str("[agents.sandbox]\nread = \"workspace\"\n").unwrap();
+        assert!(validate_sandbox_keys(&value).is_ok());
+    }
+
+    #[test]
+    fn flattened_common_fields_parse_on_the_root_and_both_scopes() {
+        let patch: EeToml = toml::from_str(
+            "[agents.sandbox]\nread = \"workspace\"\nwrite_paths = [\"/tmp/cache\"]\n\n[agents.sandbox.terminal]\nmode = \"all\"\nnetwork = \"allow\"\n\n[agents.sandbox.agent_process]\nmode = \"workspace-write\"\nlimits = { wall_seconds = 5 }\n",
+        )
+        .unwrap();
+        let sandbox = patch.agents.unwrap().sandbox.unwrap();
+        assert_eq!(sandbox.common.read.as_deref(), Some("workspace"));
+        assert_eq!(sandbox.common.write_paths.as_deref(), Some(&[String::from("/tmp/cache")][..]));
+        let terminal = sandbox.terminal.unwrap();
+        assert_eq!(terminal.mode.as_deref(), Some("all"));
+        assert_eq!(terminal.common.network.as_deref(), Some("allow"));
+        let agent_process = sandbox.agent_process.unwrap();
+        assert_eq!(
+            agent_process.common.limits.as_ref().and_then(|limits| limits.wall_seconds),
+            Some(5)
+        );
     }
 }

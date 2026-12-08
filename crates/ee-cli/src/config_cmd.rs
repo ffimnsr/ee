@@ -10,9 +10,24 @@ pub(crate) fn cmd_config_init(scope: config::ConfigScope) {
     }
 }
 
-pub(crate) fn cmd_config_show() {
+pub(crate) fn cmd_config_show(json: bool) {
     match config::merged_config_document(None) {
-        Ok(text) => print!("{text}"),
+        Ok(text) => {
+            if !json {
+                print!("{text}");
+                return;
+            }
+            let value: toml::Value = match toml::from_str(&text) {
+                Ok(value) => value,
+                Err(error) => {
+                    exit_cli_error(&format!("cannot parse merged config: {error}"));
+                }
+            };
+            match serde_json::to_string_pretty(&value) {
+                Ok(encoded) => println!("{encoded}"),
+                Err(error) => exit_cli_error(&format!("cannot render config JSON: {error}")),
+            }
+        }
         Err(err) => {
             exit_cli_error(&err);
         }

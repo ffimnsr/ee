@@ -9,14 +9,14 @@ fn canonical_top_level_surface_parses() {
     let cli = crate::Cli::try_parse_from(["ee", "agent"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Agent(crate::AgentCliArgs { command: None, prompt }))
+        Some(crate::Commands::Agent(crate::AgentCliArgs { command: None, prompt, .. }))
             if prompt.is_empty()
     ));
 
     let cli = crate::Cli::try_parse_from(["ee", "agent", "explain", "the", "diff"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Agent(crate::AgentCliArgs { command: None, prompt }))
+        Some(crate::Commands::Agent(crate::AgentCliArgs { command: None, prompt, .. }))
             if prompt == ["explain", "the", "diff"]
     ));
 
@@ -24,7 +24,7 @@ fn canonical_top_level_surface_parses() {
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Agent(crate::AgentCliArgs {
-            command: Some(crate::AgentCommands::List(crate::AgentListArgs { json: true })),
+            command: Some(crate::AgentCommands::List(crate::AgentListArgs { json: true, .. })),
             ..
         }))
     ));
@@ -135,7 +135,7 @@ fn cli_utility_commands_live_under_do() {
 
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do { command: crate::DoCommands::Doctor })
+        Some(crate::Commands::Do { command: crate::DoCommands::Doctor { .. } })
     ));
 
     let cli = crate::Cli::try_parse_from(["ee", "do", "config", "show"]).unwrap();
@@ -143,7 +143,7 @@ fn cli_utility_commands_live_under_do() {
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Do {
-            command: crate::DoCommands::Config { command: crate::ConfigCommands::Show }
+            command: crate::DoCommands::Config { command: crate::ConfigCommands::Show { .. } }
         })
     ));
 
@@ -380,7 +380,7 @@ fn cli_utility_commands_live_under_do() {
     ));
 
     // The profile grant/revoke CLI pair was removed: a trusted workspace
-    // auto-follows the safe-read profiles (see `ee do trust`).
+    // auto-follows the safe-read profiles (see `ee trust`).
     assert!(crate::Cli::try_parse_from(["ee", "do", "agent", "trust", "grant"]).is_err());
     assert!(
         crate::Cli::try_parse_from([
@@ -441,6 +441,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Mcp {
                     command: crate::McpTrustCommands::Grant { .. }
                 })
@@ -456,6 +457,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Mcp {
                         command: crate::McpTrustCommands::Tools { server, json }
                     }
@@ -488,6 +490,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Mcp {
                         command: crate::McpTrustCommands::Grant {
                             server,
@@ -526,6 +529,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Mcp {
                         command: crate::McpTrustCommands::Grant { all_tools, read, .. }
                     }
@@ -556,6 +560,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Workspace {
                     command: crate::WorkspaceTrustCommands::Grant
                 })
@@ -565,12 +570,12 @@ fn cli_utility_commands_live_under_do() {
     assert!(
         crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "grant", "--execute"])
             .is_err(),
-        "terminal authority moved to `ee do trust terminal"
+        "terminal authority moved to `ee trust terminal"
     );
     assert!(
         crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "grant", "--unrestricted"])
             .is_err(),
-        "terminal authority moved to `ee do trust terminal"
+        "terminal authority moved to `ee trust terminal"
     );
 
     let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "terminal", "grant"]).unwrap();
@@ -578,6 +583,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Terminal {
                     command: crate::args::TerminalTrustCommands::Grant { unrestricted: false }
                 })
@@ -592,6 +598,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Terminal {
                     command: crate::args::TerminalTrustCommands::Grant { unrestricted: true }
                 })
@@ -604,6 +611,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Terminal {
                     command: crate::args::TerminalTrustCommands::Status
                 })
@@ -616,6 +624,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Workspace {
                     command: crate::WorkspaceTrustCommands::Status
                 })
@@ -628,6 +637,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Workspace {
                     command: crate::WorkspaceTrustCommands::Revoke
                 })
@@ -637,7 +647,7 @@ fn cli_utility_commands_live_under_do() {
     assert!(
         crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "revoke", "--execute"])
             .is_err(),
-        "terminal authority moved to `ee do trust terminal"
+        "terminal authority moved to `ee trust terminal"
     );
 
     let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "mcp", "grant", "--server", "ee"])
@@ -646,6 +656,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Mcp {
                         command: crate::McpTrustCommands::Grant { server, .. }
                     }
@@ -674,6 +685,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Mcp {
                     command: crate::McpTrustCommands::Grant {
                         transport: crate::McpTrustTransport::Acp,
@@ -690,6 +702,7 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
+                json: _,
                 command: Some(crate::args::TrustCommands::Mcp {
                     command: crate::McpTrustCommands::Revoke { .. }
                 })

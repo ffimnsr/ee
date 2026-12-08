@@ -57,7 +57,9 @@ pub(crate) fn resolve_mcp_values(
                              stdio env accepts exact references only"
                         ));
                     }
-                    env.insert(key.clone(), expand_env_templates(value, workspace_refs)?);
+                    let expanded = expand_env_templates_tracked(value, workspace_refs)?;
+                    secrets.extend(expanded.secret_values);
+                    env.insert(key.clone(), expanded.value);
                 }
             }
         }
@@ -85,7 +87,9 @@ pub(crate) fn resolve_mcp_values(
                         Err(error) => return Err(error.to_string()),
                     }
                 } else {
-                    headers.insert(key.clone(), expand_env_templates(value, workspace_refs)?);
+                    let expanded = expand_env_templates_tracked(value, workspace_refs)?;
+                    secrets.extend(expanded.secret_values);
+                    headers.insert(key.clone(), expanded.value);
                 }
             }
         }
@@ -93,14 +97,26 @@ pub(crate) fn resolve_mcp_values(
     Ok(ResolvedMcpServer { id: id.to_owned(), settings: settings.clone(), env, headers, secrets })
 }
 
-/// Expands `${ENV_VAR}` references in one MCP env/header value. Workspace
-/// (`Ancestor`) values require a trusted workspace before the process
-/// environment is read; a missing variable fails that server closed. Values
-/// are never logged.
-pub(crate) fn expand_env_templates(
+/// One expanded template plus any referenced secret-like variable values that
+/// must feed stderr/diagnostic redaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExpandedEnvTemplate {
+    pub(crate) value: String,
+    pub(crate) secret_values: Vec<String>,
+}
+
+/// Expands `${ENV_VAR}` references in one MCP env/header value and returns
+/// the secret-like values it read. Workspace (`Ancestor`) values require a
+/// trusted workspace before the process environment is read; a missing
+/// variable fails that server closed. Values are never logged.
+///
+/// A reference such as `Authorization: Bearer ${API_TOKEN}` is a secret even
+/// when the target key is not secret-like, so callers add every returned value
+/// to their redaction set.
+pub(crate) fn expand_env_templates_tracked(
     value: &ConfigSecretValue,
     workspace_refs: WorkspaceRefPolicy,
-) -> Result<String, String> {
+) -> Result<ExpandedEnvTemplate, String> {
     expand_env_templates_with(value, workspace_refs, |name| {
         std::env::var(name).map_err(|_| {
             format!("environment variable `{name}` is referenced by config but not set")
@@ -113,17 +129,18 @@ fn expand_env_templates_with(
     value: &ConfigSecretValue,
     workspace_refs: WorkspaceRefPolicy,
     lookup: impl Fn(&str) -> Result<String, String>,
-) -> Result<String, String> {
+) -> Result<ExpandedEnvTemplate, String> {
     if !value.raw.contains("${") {
-        return Ok(value.raw.clone());
+        return Ok(ExpandedEnvTemplate { value: value.raw.clone(), secret_values: Vec::new() });
     }
     if value.layer == ConfigLayerKind::Ancestor && workspace_refs == WorkspaceRefPolicy::Deny {
         return Err(String::from(
             "workspace is not trusted; workspace `${VAR}` templates are blocked \
-             (trust this workspace with `ee do trust workspace grant`)",
+             (trust this workspace with `ee trust workspace grant`)",
         ));
     }
     let mut resolved = String::with_capacity(value.raw.len());
+    let mut secret_values = Vec::new();
     let mut rest = value.raw.as_str();
     while let Some(start) = rest.find("${") {
         resolved.push_str(&rest[..start]);
@@ -133,11 +150,15 @@ fn expand_env_templates_with(
         };
         let name = &after[..end];
         crate::config::validate_env_template(&rest[start..start + 2 + end + 1])?;
-        resolved.push_str(&lookup(name)?);
+        let looked_up = lookup(name)?;
+        if ee_agent_host::redact::is_secret_key(name) {
+            secret_values.push(looked_up.clone());
+        }
+        resolved.push_str(&looked_up);
         rest = &after[end + 1..];
     }
     resolved.push_str(rest);
-    Ok(resolved)
+    Ok(ExpandedEnvTemplate { value: resolved, secret_values })
 }
 
 /// Canonical external transport fingerprint for one resolved server.
@@ -223,7 +244,23 @@ mod tests {
             },
         )
         .expect("expand");
-        assert_eq!(expanded, "https://example.test/mcp");
+        assert_eq!(expanded.value, "https://example.test/mcp");
+        assert!(expanded.secret_values.is_empty());
+    }
+
+    #[test]
+    fn secret_like_template_references_are_tracked_for_redaction() {
+        let expanded = expand_env_templates_with(
+            &value(ConfigLayerKind::UserXdg, "Bearer ${API_TOKEN}"),
+            WorkspaceRefPolicy::Deny,
+            |name| match name {
+                "API_TOKEN" => Ok(String::from("tok-1234")),
+                other => panic!("unexpected lookup {other}"),
+            },
+        )
+        .expect("expand");
+        assert_eq!(expanded.value, "Bearer tok-1234");
+        assert_eq!(expanded.secret_values, vec![String::from("tok-1234")]);
     }
 
     #[test]

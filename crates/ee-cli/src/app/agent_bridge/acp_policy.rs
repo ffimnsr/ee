@@ -9,6 +9,7 @@
 //! document. Configured `[agents.permissions]` entries are layered on top as
 //! in-memory wildcard patterns; they are never persisted.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ee_agent_host::{
@@ -16,6 +17,8 @@ use ee_agent_host::{
     PermissionRuleset, PermissionSideEffect, PermissionTarget,
 };
 use ee_agent_protocol::{ToolCallUpdate, ToolCallUpdateFields};
+
+use super::approval::ToolApprovalMode;
 
 use crate::policy::{
     ACP_PERMISSION_IDENTITY_VERSION, DecisionReason, OperationIdentity, PolicyInput,
@@ -43,6 +46,11 @@ pub(crate) struct UnifiedAcpPermissionPolicy {
     workspace_execute_enabled: bool,
     workspace_execute_unrestricted: bool,
     mcp_server_trust: Option<crate::policy::McpServerTrust>,
+    /// Per-session `/approval` mode. `default` leaves every decision to the
+    /// unified evaluator; `autopilot`/`bypass` may lift a `Confirm` to `Allow`
+    /// only when the workspace is trusted and the agent mode allows side
+    /// effects. `Deny` is never lifted.
+    approval_modes: BTreeMap<String, ToolApprovalMode>,
 }
 
 impl UnifiedAcpPermissionPolicy {
@@ -65,6 +73,7 @@ impl UnifiedAcpPermissionPolicy {
             workspace_execute_enabled: inputs.workspace_execute_enabled,
             workspace_execute_unrestricted: inputs.workspace_execute_unrestricted,
             mcp_server_trust: inputs.mcp_server_trust,
+            approval_modes: inputs.approval_modes,
         }
     }
 
@@ -204,12 +213,14 @@ impl UnifiedAcpPermissionPolicy {
         operation: &TrustOperation,
         rules: &[TrustRule],
         built_in_deny: Option<SafeguardMatch>,
+        session_id: &str,
+        fingerprint: &str,
     ) -> crate::policy::TrustDecision {
         let usage = UsageSnapshot::new(std::collections::BTreeMap::new());
         let tool_key = operation.tool_key();
         evaluate(&PolicyInput {
-            session_id: "acp-preflight",
-            fingerprint: "acp-permission",
+            session_id,
+            fingerprint,
             operation,
             session: &self.session,
             rules,
@@ -290,9 +301,52 @@ impl AcpPermissionDecider for UnifiedAcpPermissionPolicy {
         let acp_operation = self.operation(context);
         let real_operation = self.real_operation(context);
         let safeguard = self.safeguard(context.tool_call);
-        let acp_decision = self.evaluate_operation(&acp_operation, &acp_rules, safeguard);
-        let real_decision = self.evaluate_operation(&real_operation, &real_rules, safeguard);
-        let outcome = combine_outcomes(acp_decision.outcome, real_decision.outcome);
+        // Live session identity: a session-scoped bridge decision recorded for
+        // the same operation must reach the ACP preflight instead of a
+        // hardcoded pseudo-session.
+        let session_id = context.session_id.map_or("acp-preflight", |id| id.0.as_ref());
+        let acp_fingerprint = session_fingerprint(&acp_operation, &self.primary_root);
+        let real_fingerprint = session_fingerprint(&real_operation, &self.primary_root);
+        let acp_decision = self.evaluate_operation(
+            &acp_operation,
+            &acp_rules,
+            safeguard,
+            session_id,
+            &acp_fingerprint,
+        );
+        let real_decision = self.evaluate_operation(
+            &real_operation,
+            &real_rules,
+            safeguard,
+            session_id,
+            &real_fingerprint,
+        );
+        let mut outcome = combine_outcomes(acp_decision.outcome, real_decision.outcome);
+        // `/approval` is a host tool-approval mode, not a new achieve-anything
+        // switch: it only lifts `Confirm`, and only for a trusted workspace
+        // whose agent mode permits implicit side effects. Built-in denies and
+        // mandatory confirms always win.
+        if outcome == TrustOutcome::Confirm
+            && self.trusted
+            && context.side_effects_allowed
+            && real_decision.reason != DecisionReason::MandatoryConfirm
+        {
+            match self.approval_modes.get(session_id).copied().unwrap_or_default() {
+                ToolApprovalMode::Bypass => outcome = TrustOutcome::Allow,
+                ToolApprovalMode::Autopilot
+                    if matches!(
+                        real_operation.category,
+                        TrustCategory::WriteCreate
+                            | TrustCategory::WriteModify
+                            | TrustCategory::Delete
+                            | TrustCategory::Execute
+                    ) =>
+                {
+                    outcome = TrustOutcome::Allow;
+                }
+                ToolApprovalMode::Default | ToolApprovalMode::Autopilot => {}
+            }
+        }
         let reason = if real_decision.outcome != TrustOutcome::Confirm {
             real_decision.reason
         } else {
@@ -309,6 +363,27 @@ impl AcpPermissionDecider for UnifiedAcpPermissionPolicy {
             }
             TrustOutcome::Confirm => AcpPermissionDecision::Ask,
         }
+    }
+}
+
+/// Stable per-session fingerprint for one operation. Mirrors the bridge's
+/// `approval_fingerprint` where the two paths can overlap (`terminal:` and
+/// `write:`), so a session decision made in the bridge reaches the ACP
+/// preflight for the equivalent operation.
+fn session_fingerprint(operation: &TrustOperation, primary_root: &std::path::Path) -> String {
+    match &operation.identity {
+        OperationIdentity::Command { executable, argv } => {
+            let mut command = executable.clone();
+            for token in argv {
+                command.push('\u{1f}');
+                command.push_str(token);
+            }
+            format!("terminal:{command}")
+        }
+        OperationIdentity::Write { relative_path, .. } => {
+            format!("write:{}", primary_root.join(relative_path).display())
+        }
+        identity => format!("acp:{identity:?}"),
     }
 }
 
@@ -431,6 +506,8 @@ pub(crate) struct AcpPolicyInputs {
     pub workspace_execute_enabled: bool,
     pub workspace_execute_unrestricted: bool,
     pub mcp_server_trust: Option<crate::policy::McpServerTrust>,
+    /// Current per-session `/approval` modes (`app.agents.approval_modes`).
+    pub approval_modes: BTreeMap<String, ToolApprovalMode>,
 }
 
 impl AcpPolicyInputs {
@@ -519,6 +596,7 @@ mod tests {
             workspace_execute_enabled: false,
             workspace_execute_unrestricted: false,
             mcp_server_trust: None,
+            approval_modes: BTreeMap::new(),
         }
         .build()
     }
@@ -635,6 +713,54 @@ mod tests {
     }
 
     #[test]
+    fn live_session_policy_reaches_the_acp_preflight_for_the_real_session() {
+        let mut policy = policy_with_trust(document(Vec::new()), serde_json::Value::Null, true);
+        policy.session.record(
+            "s1",
+            "terminal:cargo\u{1f}test",
+            crate::policy::SessionChoice::Allow,
+        );
+        let call = tool_call("Run", "execute", serde_json::json!({ "command": "cargo test" }));
+        assert_eq!(
+            decide(&policy, &call, true),
+            AcpPermissionDecision::Allow,
+            "a session allow recorded for the live session id must be reachable"
+        );
+        let other = SessionId::new("s2");
+        assert_eq!(
+            policy.decide(&AcpPermissionContext {
+                session_id: Some(&other),
+                agent: None,
+                tool_call: &call,
+                side_effects_allowed: true,
+            }),
+            AcpPermissionDecision::Ask,
+            "a session allow must never leak to a different session"
+        );
+    }
+
+    #[test]
+    fn bypass_mode_lifts_confirm_but_never_a_deny() {
+        let mut policy = policy_with_trust(document(Vec::new()), serde_json::Value::Null, true);
+        policy.approval_modes.insert(String::from("s1"), ToolApprovalMode::Bypass);
+        let write = tool_call(
+            "Edit",
+            "edit",
+            serde_json::json!({ "path": "/workspace/src/main.rs", "content": "x" }),
+        );
+        assert_eq!(decide(&policy, &write, true), AcpPermissionDecision::Allow);
+        assert_eq!(
+            decide(&policy, &write, false),
+            AcpPermissionDecision::Ask,
+            "bypass still respects a read-only agent mode"
+        );
+
+        let mut denied = policy_with_trust(document(Vec::new()), serde_json::json!("deny"), true);
+        denied.approval_modes.insert(String::from("s1"), ToolApprovalMode::Bypass);
+        assert_eq!(decide(&denied, &write, true), AcpPermissionDecision::Deny);
+    }
+
+    #[test]
     fn built_in_safeguards_run_before_any_allow_rule() {
         let call = tool_call(
             "write",
@@ -656,6 +782,7 @@ mod tests {
             workspace_execute_enabled: false,
             workspace_execute_unrestricted: false,
             mcp_server_trust: None,
+            approval_modes: BTreeMap::new(),
         }
         .build();
         // The rule is exact (`*` is not a wildcard for persisted permits), but

@@ -126,7 +126,7 @@ impl App {
     }
 
     /// Builds the shared effective-authority report from the pane's live
-    /// state. The collector is the same one `ee do trust` uses.
+    /// state. The collector is the same one `ee trust` uses.
     fn collect_effective_authority(
         &self,
         store: &crate::policy::TrustStore,
@@ -185,6 +185,7 @@ impl App {
             workspace: self.current_workspace_root().display().to_string(),
             identity: self.primary_workspace_identity(),
             decision,
+            session_trusted: self.session_workspace_trust_active(),
             terminal,
             terminal_unrestricted,
             effective_rules: &document.rules,
@@ -216,7 +217,7 @@ impl App {
     /// Granting applies immediately: runtime grammar overrides, workspace
     /// plugins, MCP grants, saved rules, and terminal authority reload without
     /// restarting the editor. Revoking is symmetric with the CLI
-    /// `ee do trust workspace revoke` command and clears every persistent and
+    /// `ee trust workspace revoke` command and clears every persistent and
     /// session grant.
     pub(super) fn agents_trust_command(&mut self, args: &str) {
         let mut parts = args.splitn(2, char::is_whitespace);
@@ -615,10 +616,9 @@ impl App {
             return;
         }
         self.clear_session_trust_state();
-        if let Err(error) = self.reload_all_trust_state() {
-            self.permissions_notice(&format!("reset stored; live reload failed: {error}"));
-            return;
-        }
+        // Apply the revoked decision to live plugins, grammar overrides, repo
+        // MCP servers, and the permission decider without a restart.
+        self.apply_workspace_trust_live(false);
         self.agents.action_log.push(ActionLogEntry::TrustRuleMutation {
             rule_id: None,
             action: "reset".into(),
@@ -626,7 +626,7 @@ impl App {
         });
         self.permissions_notice(
             "workspace decision, persistent rules/defaults, MCP server grants, terminal grant, and \
-             session trust choices reset; re-trust with `ee do trust workspace grant` or /trust grant",
+             session trust choices reset; re-trust with `ee trust workspace grant` or /trust grant",
         );
     }
 
@@ -638,6 +638,7 @@ impl App {
         self.agents.approval_modes.clear();
         self.agents.external_read_roots.clear();
         self.agents.additional_workspace_roots.clear();
+        self.agents.session_workspace_trust = None;
         self.agents.usage_ledger = crate::policy::UsageLedger::default();
     }
 

@@ -37,13 +37,28 @@ pub struct McpProcessSandbox {
     pub workspace: PathBuf,
     /// Host-global sandbox policy.
     pub policy: ee_sandbox::SandboxPolicy,
+    /// Set when the configured sandbox could not be built. Every `spec_for`
+    /// call fails, which keeps callers from spawning the child unsandboxed.
+    pub failure: Option<String>,
 }
 
 impl McpProcessSandbox {
     /// Builds a template for `workspace`.
     #[must_use]
     pub fn new(workspace: PathBuf, policy: ee_sandbox::SandboxPolicy) -> Self {
-        Self { workspace, policy }
+        Self { workspace, policy, failure: None }
+    }
+
+    /// Builds a fail-closed template when the configured sandbox cannot be
+    /// resolved. Callers treat every contained spawn as unavailable instead of
+    /// silently dropping containment.
+    #[must_use]
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self {
+            workspace: PathBuf::new(),
+            policy: ee_sandbox::SandboxPolicy::default(),
+            failure: Some(message.into()),
+        }
     }
 
     /// Builds one concrete spec for `cwd` (defaults to the workspace root).
@@ -52,6 +67,9 @@ impl McpProcessSandbox {
     ///
     /// Returns the containment failure when the policy or cwd is invalid.
     pub fn spec_for(&self, cwd: Option<&std::path::Path>) -> Result<SandboxSpec, String> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
         let cwd = cwd.unwrap_or(&self.workspace);
         self.policy.spec_for(&self.workspace, cwd).map_err(|error| {
             format!("agents.sandbox.agent_process cannot contain this mcp cwd: {error}")
@@ -390,6 +408,13 @@ mod tests {
         assert_eq!(snapshot.len(), 1);
         assert!(snapshot[0].len() <= STDERR_MAX_LINE_BYTES);
         assert!(snapshot[0].ends_with('…'));
+    }
+
+    #[test]
+    fn failed_mcp_sandbox_template_rejects_every_spec() {
+        let sandbox = McpProcessSandbox::failed("agents.sandbox.agent_process unavailable");
+        let error = sandbox.spec_for(None).expect_err("failed template must fail closed");
+        assert!(error.contains("unavailable"), "{error}");
     }
 
     #[cfg(target_os = "linux")]

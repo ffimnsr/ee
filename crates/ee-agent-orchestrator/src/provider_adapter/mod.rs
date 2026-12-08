@@ -77,7 +77,7 @@ use crate::observability::{
 };
 use crate::policy::{PolicyEngine, ToolPolicy};
 use crate::prompt::{
-    AgentIdentity, ApprovalMode, PromptBundle, PromptInputs, PromptPreset,
+    AgentIdentity, HostApprovalCapability, PromptBundle, PromptInputs, PromptPreset,
     RemoteInstructionFetcher, SandboxMode, WorkspaceMessage,
 };
 use crate::runtime::{

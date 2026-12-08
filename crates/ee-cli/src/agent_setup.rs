@@ -41,7 +41,20 @@ enum SetupCandidate {
 
 pub(crate) fn run(user: bool, advanced: bool) -> Result<(), String> {
     let scope = if user { config::ConfigScope::Global } else { config::ConfigScope::Local };
-    let candidates = collect_candidates()?;
+    let candidates = match collect_candidates() {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            for hint in crate::agent_discovery::bare_cli_adapter_hints() {
+                eprintln!("{hint}");
+            }
+            return Err(error);
+        }
+    };
+    if candidates.is_empty() {
+        for hint in crate::agent_discovery::bare_cli_adapter_hints() {
+            println!("{hint}");
+        }
+    }
     let candidate = select_agent(&candidates)?;
     match candidate {
         SetupCandidate::Local(candidate) => {
@@ -75,7 +88,7 @@ fn offer_workspace_trust() {
         }
         Some(crate::workspace_trust::WorkspaceTrustDecision::Untrusted) => {
             println!("workspace trust: untrusted ({})", workspace.display());
-            println!("change it later with `ee do trust workspace grant`");
+            println!("change it later with `ee trust workspace grant`");
             return;
         }
         None => {}
@@ -98,16 +111,14 @@ fn offer_workspace_trust() {
     };
     match store.set_decision(decision) {
         Ok(()) if trusted => {
-            println!("workspace trusted; change it later with `ee do trust workspace revoke`")
+            println!("workspace trusted; change it later with `ee trust workspace revoke`")
         }
         Ok(()) => {
-            println!(
-                "workspace marked untrusted; change it later with `ee do trust workspace grant`"
-            )
+            println!("workspace marked untrusted; change it later with `ee trust workspace grant`")
         }
         Err(error) => eprintln!("warning: cannot record workspace trust: {error}"),
     }
-    println!("whole picture: `ee do trust`");
+    println!("whole picture: `ee trust`");
 }
 
 fn collect_candidates() -> Result<Vec<SetupCandidate>, String> {
@@ -250,6 +261,7 @@ fn configure_agent_setup(
                 args,
                 env_values,
                 make_default,
+                None,
             )?;
             println!("Configured agent `{agent_id}` in {}.", path.display());
         }
@@ -260,12 +272,13 @@ fn configure_agent_setup(
                 args,
                 env_values,
                 make_default,
+                None,
             )?;
             println!("Configured agent `{agent_id}` in {}.", path.display());
             if has_secret_references {
                 println!(
                     "This workspace now references stored secrets; ee asks once whether the \
-                     workspace is trusted (`ee do trust workspace grant|revoke|status`)."
+                     workspace is trusted (`ee trust workspace grant|revoke|status`)."
                 );
             }
         }
@@ -373,6 +386,7 @@ fn run_setup_command(
     env: &BTreeMap<String, String>,
     what: &str,
 ) -> Result<Vec<u8>, String> {
+    ensure_manifest_probe_allowed(path)?;
     let invocation = args.join(" ");
     let mut command = Command::new(path);
     command.args(args).envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -413,6 +427,28 @@ fn run_setup_command(
         return Err(format!("{what} from {} exceeds {MAX_MANIFEST_BYTES} bytes", path.display()));
     }
     Ok(bytes)
+}
+
+fn ensure_manifest_probe_allowed(path: &Path) -> Result<(), String> {
+    // `--ee-config` executes the binary. A workspace-built binary in an
+    // untrusted checkout must not run just because discovery found it (for
+    // example under a relative `$PATH` entry or `target/debug`).
+    let Ok(workspace) = crate::workspace_trust::workspace_root_for_cli() else {
+        return Ok(());
+    };
+    let Ok(workspace) = std::fs::canonicalize(&workspace) else {
+        return Ok(());
+    };
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if canonical.starts_with(&workspace)
+        && !crate::workspace_trust::workspace_root_is_trusted(&workspace)
+    {
+        return Err(format!(
+            "refusing to execute workspace binary {} in an untrusted workspace; grant trust with `ee trust` first",
+            canonical.display()
+        ));
+    }
+    Ok(())
 }
 
 fn read_bounded(mut reader: impl io::Read) -> io::Result<(Vec<u8>, bool)> {
@@ -501,11 +537,21 @@ fn validate_manifest(manifest: SetupManifest) -> Result<SetupManifest, String> {
 }
 
 fn validate_env_name_manifest(name: &str) -> Result<(), String> {
-    if validate_env_name(name) {
-        Ok(())
-    } else {
-        Err(format!("agent setup manifest has invalid environment variable `{name}`"))
+    if !validate_env_name(name) {
+        return Err(format!("agent setup manifest has invalid environment variable `{name}`"));
     }
+    // Manifest values are persisted into `[agents.servers.<id>.env]`. The
+    // launcher owns these signals; a manifest must never preset workspace
+    // trust or the server id for every future launch. The approval classifier
+    // is intentionally allowed because first-party manifests expose it as an
+    // explicit setup input; the TUI auto-default path filters it separately.
+    const RESERVED: &[&str] = &["EE_WORKSPACE_TRUSTED", "EE_AGENT_SERVER_ID"];
+    if RESERVED.iter().any(|reserved| name.eq_ignore_ascii_case(reserved)) {
+        return Err(format!(
+            "agent setup manifest must not set host-owned environment variable `{name}`"
+        ));
+    }
+    Ok(())
 }
 
 /// Default `[agents.servers.<name>]` key derived from the agent's real id.
@@ -690,6 +736,14 @@ mod tests {
         assert!(validate_manifest(conditional_choice_manifest("surface")).is_ok());
         assert!(validate_manifest(conditional_choice_manifest("missing")).is_err());
         assert!(validate_manifest(conditional_choice_manifest("model")).is_err());
+    }
+
+    #[test]
+    fn manifest_rejects_host_owned_environment_destinations() {
+        let mut manifest = conditional_choice_manifest("surface");
+        manifest.inputs[0].config.env = String::from("EE_WORKSPACE_TRUSTED");
+        let error = validate_manifest(manifest).expect_err("reserved env rejected");
+        assert!(error.contains("host-owned"), "{error}");
     }
 
     #[test]

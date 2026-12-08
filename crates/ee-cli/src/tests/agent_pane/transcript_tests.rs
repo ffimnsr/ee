@@ -28,6 +28,19 @@ fn mouse_click_cell(app: &mut App, x: u16, y: u16) {
 }
 
 #[test]
+fn trust_banner_renders_while_a_session_is_starting() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    app.agents.workspace_trust_undecided = false;
+    app.open_agents_shell();
+    assert!(!app.agents.pending_sessions.is_empty(), "test requires an in-flight session startup");
+    app.agents.setup_trust_pending = Some(String::from("agent"));
+
+    let rows = render_agents_rows(&app).join("\n");
+    assert!(rows.contains("workspace trust needed"), "{rows}");
+    assert!(rows.contains("[s]ession"), "banner names the session-only choice: {rows}");
+}
+
+#[test]
 fn separate_user_turns_do_not_concatenate_without_message_ids() {
     let script = base_script()
         .wait_for("session/prompt")

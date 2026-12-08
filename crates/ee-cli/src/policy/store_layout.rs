@@ -468,12 +468,47 @@ pub(crate) fn update_section_optional<T>(
     })
 }
 
+/// [`update_section`] plus a predicate evaluated under the same document lock
+/// as the write. Security-sensitive section writes use this so a concurrent
+/// cross-section change (for example a workspace revoke) cannot slip between
+/// the check and the mutation.
+pub(crate) fn update_section_checked<T>(
+    path: &Path,
+    workspace: &WorkspaceIdentity,
+    section: Section,
+    check: impl FnOnce(&toml::Value) -> Result<(), TrustStoreError>,
+    operation: impl FnOnce(Option<toml::Value>) -> Result<(toml::Value, T), TrustStoreError>,
+) -> Result<T, TrustStoreError> {
+    update_document_checked(path, workspace, check, |value| {
+        let table = value.as_table_mut().ok_or_else(|| {
+            TrustStoreError::ParseFailure("trust document must be a table".into())
+        })?;
+        let current = table.get(section.key()).cloned();
+        let (replacement, output) = operation(current)?;
+        table.insert(section.key().to_string(), replacement);
+        Ok((true, output))
+    })
+}
+
 /// Atomically reads, mutates, and replaces the whole unified document under
 /// one document lock. Used by cross-section operations (revoke/reset) so the
 /// decision, rules, and MCP grants always change in exactly one write.
 pub(crate) fn update_document<T>(
     path: &Path,
     workspace: &WorkspaceIdentity,
+    operation: impl FnOnce(&mut toml::Value) -> Result<(bool, T), TrustStoreError>,
+) -> Result<T, TrustStoreError> {
+    update_document_checked(path, workspace, |_| Ok(()), operation)
+}
+
+/// [`update_document`] plus a predicate evaluated against the parsed document
+/// inside the same lock. Cross-section security checks (for example "the
+/// workspace decision is still trusted") must use this so a concurrent revoke
+/// cannot land between the check and the write.
+pub(crate) fn update_document_checked<T>(
+    path: &Path,
+    workspace: &WorkspaceIdentity,
+    check: impl FnOnce(&toml::Value) -> Result<(), TrustStoreError>,
     operation: impl FnOnce(&mut toml::Value) -> Result<(bool, T), TrustStoreError>,
 ) -> Result<T, TrustStoreError> {
     with_document_lock(path, || {
@@ -487,6 +522,46 @@ pub(crate) fn update_document<T>(
             ) => return Err(error),
             Err(TrustStoreError::Io(error)) => return Err(TrustStoreError::Io(error)),
             // Corrupt content is replaced by the operation's new section.
+            Err(_) => empty_document(workspace),
+        };
+        check(&value)?;
+        let (write, output) = operation(&mut value)?;
+        if !write {
+            return Ok(output);
+        }
+        atomic_write(
+            path,
+            toml::to_string(&value)
+                .map_err(|error| {
+                    TrustStoreError::WriteFailure(io::Error::other(format!(
+                        "cannot serialize unified trust document: {error}"
+                    )))
+                })?
+                .as_bytes(),
+        )?;
+        Ok(output)
+    })
+}
+
+/// Atomically resets sections of the unified trust document. Unlike
+/// [`update_document`], a corrupt or unmigratable document is treated as empty
+/// instead of aborting: reset is the repair path, so it must be able to clear
+/// a document that no longer parses. Identity and permission errors still
+/// abort so another workspace's file is never overwritten.
+pub(crate) fn reset_document<T>(
+    path: &Path,
+    workspace: &WorkspaceIdentity,
+    operation: impl FnOnce(&mut toml::Value) -> Result<(bool, T), TrustStoreError>,
+) -> Result<T, TrustStoreError> {
+    with_document_lock(path, || {
+        let mut value = match parse_unified(path, workspace) {
+            Ok(Some(value)) if is_unified_document(&value) => value,
+            Ok(_) => empty_document(workspace),
+            Err(
+                error @ (TrustStoreError::IdentityMismatch | TrustStoreError::PermissionFailure(_)),
+            ) => return Err(error),
+            Err(TrustStoreError::Io(error)) => return Err(TrustStoreError::Io(error)),
+            // Corrupt or legacy content is discarded by a reset.
             Err(_) => empty_document(workspace),
         };
         let (write, output) = operation(&mut value)?;

@@ -234,11 +234,16 @@ fn base_script() -> FakeAgentScript {
 }
 
 fn base_script_for_agent(agent_name: &str) -> FakeAgentScript {
+    let capabilities = if agent_name.starts_with("ee-agent-") {
+        json!({ "_meta": { "ee": { "mentions": true } } })
+    } else {
+        json!({})
+    };
     FakeAgentScript::new()
         .wait_for("initialize")
         .respond(json!({
             "protocolVersion": 1,
-            "agentCapabilities": {},
+            "agentCapabilities": capabilities,
             "agentInfo": { "name": agent_name, "version": "test" }
         }))
         .wait_for("session/new")

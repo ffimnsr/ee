@@ -87,8 +87,8 @@ fn choices_request_key<I: IntoIterator<Item = String>>(args: I) -> Option<String
 /// Prints the full choice list for one input, scoped by the values the host
 /// already collected (passed back as `OPENCODE_SURFACE` / `OPENCODE_MODEL`).
 fn print_choices_request(key: &str) {
-    let surface = std::env::var(config::SURFACE_ENV)
-        .ok()
+    let dotenv = read_dotenv();
+    let surface = env_or_dotenv(config::SURFACE_ENV, &dotenv)
         .and_then(|value| OpenCodeSurface::parse(value.trim()).ok());
     let Some(surface) = surface else {
         eprintln!(
@@ -97,7 +97,7 @@ fn print_choices_request(key: &str) {
         );
         std::process::exit(1);
     };
-    let model = std::env::var(config::MODEL_ENV).ok();
+    let model = env_or_dotenv(config::MODEL_ENV, &dotenv);
     let Some(choices) = config::remote_choices(surface, key, model.as_deref()) else {
         eprintln!("ee-agent-opencode: `{key}` does not accept remote choices");
         std::process::exit(1);

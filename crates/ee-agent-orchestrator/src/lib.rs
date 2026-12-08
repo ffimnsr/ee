@@ -119,7 +119,7 @@
 //!   path-scope invalidation on writes.
 //! - [`parallel_tools`] — [`ParallelToolRunner`]: dependency-aware batches
 //!   that run independent read-only tools concurrently and serialize writes.
-//! - [`retries`] — classified retries ([`RetryPolicy`], [`ToolRetrier`]) for
+//! - [`retries`] — classified retries ([`ToolRetryPolicy`], [`ToolRetrier`]) for
 //!   transient tool failures; policy denials are never retried.
 //! - [`tool_schemas`] — the provider-facing schema compiler with stable
 //!   snapshot output.
@@ -484,7 +484,7 @@ pub use repair_context::{
     REPAIR_CONTEXT_TOOLS, RepairContextObservation, RepairContextSnapshot, build_repair_context,
 };
 pub use retries::{
-    BackoffStrategy, RetryErrorClass, RetryPolicy, ToolRetrier, classify_tool_error,
+    BackoffStrategy, RetryErrorClass, ToolRetrier, ToolRetryPolicy, classify_tool_error,
 };
 pub use review_context::{
     MAX_REVIEW_CONTEXT_BYTES, MAX_REVIEW_CONTEXT_DIAGNOSTICS, MAX_REVIEW_CONTEXT_FILES,

@@ -23,9 +23,10 @@ impl App {
             .filter_map(|(key, pending)| match pending.reply.try_recv() {
                 Ok(result) => Some((key.clone(), Ok(result))),
                 Err(std_mpsc::TryRecvError::Empty) => None,
-                Err(std_mpsc::TryRecvError::Disconnected) => {
-                    Some((key.clone(), Err(String::from("agent host stopped"))))
-                }
+                Err(std_mpsc::TryRecvError::Disconnected) => Some((
+                    key.clone(),
+                    Err(ee_agent_host::AgentError::Io(String::from("agent host stopped"))),
+                )),
             })
             .collect();
         for (key, result) in completed {
@@ -43,7 +44,7 @@ impl App {
         &mut self,
         key: SessionLifecycleKey,
         mut pending: PendingSession,
-        result: Result<Result<AgentThread, String>, String>,
+        result: Result<Result<AgentThread, ee_agent_host::AgentError>, ee_agent_host::AgentError>,
     ) {
         let session_id = key.session_id.clone();
         let agent_id = key.agent_id.clone();
@@ -146,7 +147,15 @@ impl App {
                     }
                 }
             }
-            Ok(Err(message)) | Err(message) => self.record_session_lifecycle_failure(&key, message),
+            Ok(Err(error)) | Err(error) => {
+                // `-32000 authRequired` is a typed host error: open the
+                // advertised login flow immediately instead of parsing the
+                // display string.
+                if matches!(error, ee_agent_host::AgentError::AuthRequired { .. }) {
+                    self.agents_login_for_agent(&key.agent_id, "");
+                }
+                self.record_session_lifecycle_failure(&key, error.to_string());
+            }
         }
         if let Some(session_id) = session_id
             && let Some(restore) = self.agents.workspace_restore.as_mut()
@@ -170,11 +179,6 @@ impl App {
         };
         self.agents.error = Some(attributed.clone());
         self.backend.status_message = Some(attributed);
-        // `-32000 authRequired`: open the advertised login flow immediately
-        // instead of leaving the user at a generic session-start failure.
-        if message.contains("requires authentication") {
-            self.agents_login_for_agent(&key.agent_id, "");
-        }
     }
 
     /// Keeps a session whose reconnect failed reachable from the archive list

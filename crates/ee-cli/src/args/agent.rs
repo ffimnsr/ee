@@ -132,6 +132,12 @@ pub(crate) struct AgentListArgs {
     /// Print machine-readable JSON
     #[arg(long)]
     pub(crate) json: bool,
+    /// Only list servers from the user config layer
+    #[arg(long, visible_alias = "global", conflicts_with = "local")]
+    pub(crate) user: bool,
+    /// Only list servers from the workspace config layer
+    #[arg(long)]
+    pub(crate) local: bool,
 }
 
 /// `ee agent add` options: non-interactive replacement for the wizard.
@@ -249,7 +255,11 @@ pub(crate) struct AgentMcpInspectArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentMemoryCommands {
     /// Show the unified memory architecture and store counts
-    Status,
+    Status {
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// List active workspace facts
     List(AgentMemoryListArgs),
     /// Apply configured retention to expired and historical facts
@@ -284,7 +294,11 @@ pub(crate) struct AgentMemoryNotesArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentMemoryNotesAction {
     /// List notes across every scope
-    List,
+    List {
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Show one note
     Show {
         /// Note scope
@@ -314,7 +328,11 @@ pub(crate) struct AgentMemoryCuratedArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentMemoryCuratedAction {
     /// List curated markdown memories
-    List,
+    List {
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Delete one curated memory entry
     Delete {
         /// Memory entry name
@@ -342,6 +360,9 @@ pub(crate) enum AgentMemoryExperienceAction {
         /// Only list entries in this domain
         #[arg(long, value_name = "DOMAIN")]
         domain: Option<String>,
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Delete one experience entry and its archived harness
     Delete {
@@ -364,6 +385,9 @@ pub(crate) struct AgentMemoryListArgs {
     /// Rank active facts by a text query instead of listing by key
     #[arg(long, value_name = "TEXT")]
     pub(crate) query: Option<String>,
+    /// Print machine-readable JSON
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// `ee do agent memory clear` options.
@@ -826,7 +850,7 @@ pub(crate) enum McpTrustTransport {
     All,
 }
 
-/// `ee do trust` subcommands. Bare `ee do trust` prints the unified status.
+/// `ee trust` subcommands. Bare `ee trust` prints the unified status.
 #[derive(Debug, Subcommand)]
 pub(crate) enum TrustCommands {
     /// Print the unified trust status across workspace, terminal, profile,
@@ -844,13 +868,14 @@ pub(crate) enum TrustCommands {
         command: TerminalTrustCommands,
     },
     /// Manage host-local MCP server trust grants
+    #[command(hide = true)]
     Mcp {
         #[command(subcommand)]
         command: McpTrustCommands,
     },
 }
 
-/// `ee do trust terminal` subcommands: the dedicated prompt-free terminal
+/// `ee trust terminal` subcommands: the dedicated prompt-free terminal
 /// opt-in on the workspace trust document, separate from the decision.
 #[derive(Debug, Subcommand)]
 pub(crate) enum TerminalTrustCommands {

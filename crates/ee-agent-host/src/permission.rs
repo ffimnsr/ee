@@ -18,7 +18,7 @@ use ee_agent_protocol::{
 use tokio::sync::oneshot;
 
 use crate::events::{PermissionCommand, PermissionRequestId, PermissionRequestInfo};
-use crate::permission_rules::{PermissionEffect, PermissionRules, PermissionTarget};
+use crate::permission_rules::{PermissionRules, PermissionTarget};
 
 /// Verdict of an injected ACP permission policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,8 +63,6 @@ pub(crate) type PermissionResponse = oneshot::Sender<RequestPermissionOutcome>;
 pub(crate) struct PendingPermission {
     pub session_id: SessionId,
     pub respond: PermissionResponse,
-    target: PermissionTarget,
-    options: Vec<PermissionOption>,
 }
 
 #[derive(Debug, Default)]
@@ -153,21 +151,16 @@ impl PermissionBroker {
     ) -> Option<RequestPermissionOutcome> {
         let target = PermissionTarget::from_tool_call(tool_call);
         let decider = self.decider.lock().expect("permission decider poisoned").clone();
-        if let Some(decider) = decider {
-            let decision = decider.decide(&AcpPermissionContext {
-                session_id,
-                agent: self.agent.as_deref(),
-                tool_call,
-                side_effects_allowed,
-            });
-            return decision_outcome(decision, &target, options, side_effects_allowed);
-        }
-        let rules = self.rules.lock().expect("permission rules poisoned").clone();
-        let decision = match rules.decide_for(self.agent.as_deref(), &target) {
-            PermissionEffect::Allow => AcpPermissionDecision::Allow,
-            PermissionEffect::Deny => AcpPermissionDecision::Deny,
-            PermissionEffect::Ask => AcpPermissionDecision::Ask,
-        };
+        // One unified evaluator: without an injected decider the request keeps
+        // the explicit approval path. The old declarative `PermissionRules`
+        // preflight was a second, weaker engine and is intentionally gone.
+        let decider = decider?;
+        let decision = decider.decide(&AcpPermissionContext {
+            session_id,
+            agent: self.agent.as_deref(),
+            tool_call,
+            side_effects_allowed,
+        });
         decision_outcome(decision, &target, options, side_effects_allowed)
     }
 
@@ -195,18 +188,12 @@ impl PermissionBroker {
     ) -> (PermissionRequestId, PermissionRequestInfo, oneshot::Receiver<RequestPermissionOutcome>)
     {
         let (respond_tx, respond_rx) = oneshot::channel::<RequestPermissionOutcome>();
-        let target = PermissionTarget::from_tool_call(&tool_call);
         let mut state = self.state.lock().expect("permission broker poisoned");
         let request_id = PermissionRequestId(state.next_id);
         state.next_id += 1;
         state.pending.insert(
             request_id,
-            PendingPermission {
-                session_id: session_id.clone(),
-                respond: respond_tx,
-                target,
-                options: options.clone(),
-            },
+            PendingPermission { session_id: session_id.clone(), respond: respond_tx },
         );
         let info = PermissionRequestInfo { request_id, session_id, tool_call, options, command };
         (request_id, info, respond_rx)
@@ -229,18 +216,9 @@ impl PermissionBroker {
         let Some(pending) = pending else {
             return false;
         };
-        if selected_option_kind(&outcome, &pending.options)
-            == Some(PermissionOptionKind::AllowAlways)
-        {
-            let mut rules = self.rules.lock().expect("permission rules poisoned");
-            Arc::make_mut(&mut *rules).remember_allow_for(self.agent.as_deref(), &pending.target);
-        }
-        if selected_option_kind(&outcome, &pending.options)
-            == Some(PermissionOptionKind::RejectAlways)
-        {
-            let mut rules = self.rules.lock().expect("permission rules poisoned");
-            Arc::make_mut(&mut *rules).remember_deny_for(self.agent.as_deref(), &pending.target);
-        }
+        // Persistent/session grants are written to the unified trust document by
+        // the editor decider. The broker must not keep a second in-memory
+        // allow/deny store that would survive a revoke.
         pending.respond.send(outcome).is_ok()
     }
 
@@ -360,8 +338,24 @@ pub(crate) fn selected_option_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permission_rules::{PermissionRule, PermissionRuleset};
+    use crate::permission_rules::PermissionEffect;
     use ee_agent_protocol::{PermissionOptionKind, ToolCallUpdateFields};
+
+    /// Test decider with one fixed verdict.
+    #[derive(Debug)]
+    struct FixedDecider(AcpPermissionDecision);
+
+    impl AcpPermissionDecider for FixedDecider {
+        fn decide(&self, _context: &AcpPermissionContext<'_>) -> AcpPermissionDecision {
+            self.0
+        }
+    }
+
+    fn broker_with_decider(decision: AcpPermissionDecision) -> PermissionBroker {
+        let broker = PermissionBroker::default();
+        broker.set_decider(Some(Arc::new(FixedDecider(decision))));
+        broker
+    }
 
     fn tool_call_update() -> ToolCallUpdate {
         ToolCallUpdate::new("call_1", ToolCallUpdateFields::new().title("Run tests"))
@@ -373,12 +367,7 @@ mod tests {
 
     #[test]
     fn read_only_mode_keeps_auto_allowed_side_effects_on_the_prompt_path() {
-        let rules = PermissionRuleset::new(vec![PermissionRule::new(
-            "*",
-            "*",
-            crate::permission_rules::PermissionEffect::Allow,
-        )]);
-        let broker = PermissionBroker::with_rules(Arc::new(PermissionRules::new(rules)));
+        let broker = broker_with_decider(AcpPermissionDecision::Allow);
         let tool_call: ToolCallUpdate = serde_json::from_value(serde_json::json!({
             "toolCallId": "call_1",
             "title": "Run",
@@ -395,6 +384,100 @@ mod tests {
         assert!(
             broker.preflight_with_context(Some(&session), &tool_call, &[option()], true).is_some(),
             "a writable mode keeps the allow rule effective"
+        );
+    }
+
+    #[test]
+    fn no_decider_keeps_every_side_effect_on_the_prompt_path() {
+        let broker = PermissionBroker::new();
+        let options = vec![option()];
+        let allow = ToolCallUpdate::new(
+            "call-allow",
+            ToolCallUpdateFields::new()
+                .name("bash")
+                .kind(ee_agent_protocol::ToolKind::Execute)
+                .raw_input(serde_json::json!({ "command": "cargo test" })),
+        );
+        assert_eq!(broker.preflight(&allow, &options), None);
+    }
+
+    #[test]
+    fn decider_settles_allow_and_deny_before_request() {
+        let options = vec![
+            PermissionOption::new("allow_once", "Allow once", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("reject_once", "Reject", PermissionOptionKind::RejectOnce),
+        ];
+        let tool_call = ToolCallUpdate::new(
+            "call-allow",
+            ToolCallUpdateFields::new()
+                .name("bash")
+                .kind(ee_agent_protocol::ToolKind::Execute)
+                .raw_input(serde_json::json!({ "command": "cargo test" })),
+        );
+        let allow = broker_with_decider(AcpPermissionDecision::Allow);
+        assert_eq!(
+            allow.preflight(&tool_call, &options),
+            Some(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("allow_once")))
+        );
+        assert_eq!(allow.pending_count(), 0, "allow never registers a pending request");
+
+        let deny = broker_with_decider(AcpPermissionDecision::Deny);
+        assert_eq!(
+            deny.preflight(&tool_call, &options),
+            Some(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("reject_once")))
+        );
+        assert_eq!(deny.pending_count(), 0, "deny never registers a pending request");
+    }
+
+    #[test]
+    fn deny_without_a_reject_option_fails_closed_as_cancelled() {
+        let broker = broker_with_decider(AcpPermissionDecision::Deny);
+        let tool_call = ToolCallUpdate::new(
+            "call-1",
+            ToolCallUpdateFields::new().name("bash").kind(ee_agent_protocol::ToolKind::Execute),
+        );
+        let only_allow = vec![PermissionOption::new(
+            "allow_once",
+            "Allow once",
+            PermissionOptionKind::AllowOnce,
+        )];
+        assert_eq!(
+            broker.preflight(&tool_call, &only_allow),
+            Some(RequestPermissionOutcome::Cancelled)
+        );
+    }
+
+    #[test]
+    fn respond_does_not_keep_a_second_in_memory_grant() {
+        let broker = PermissionBroker::new();
+        let tool_call = ToolCallUpdate::new(
+            "call-1",
+            ToolCallUpdateFields::new()
+                .name("bash")
+                .kind(ee_agent_protocol::ToolKind::Execute)
+                .raw_input(serde_json::json!({ "command": "cargo test" })),
+        );
+        let options = vec![
+            PermissionOption::new("allow_once", "Allow once", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("allow_always", "Always", PermissionOptionKind::AllowAlways),
+        ];
+        let (id, _info, _rx) = broker.request(SessionId::new("s1"), tool_call, options);
+        assert!(broker.respond(
+            id,
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("allow_always")),
+        ));
+
+        let target = PermissionTarget::from_tool_call(&ToolCallUpdate::new(
+            "call-2",
+            ToolCallUpdateFields::new()
+                .name("bash")
+                .kind(ee_agent_protocol::ToolKind::Execute)
+                .raw_input(serde_json::json!({ "command": "cargo test" })),
+        ));
+        assert_eq!(
+            broker.rules().decide(&target),
+            PermissionEffect::Ask,
+            "the broker must not persist a grant outside the unified trust document"
         );
     }
 
@@ -455,102 +538,6 @@ mod tests {
         assert_eq!(broker.pending_count(), 1);
         assert!(broker.session_of(id_a).is_none());
         assert_eq!(broker.session_of(id_b), Some(SessionId::new("s2")));
-    }
-
-    #[test]
-    fn rules_settle_allow_and_deny_before_request() {
-        let rules = Arc::new(PermissionRules::new(PermissionRuleset::new(vec![
-            PermissionRule::new("bash", "*", PermissionEffect::Allow),
-            PermissionRule::new("bash", "rm *", PermissionEffect::Deny),
-        ])));
-        let broker = PermissionBroker::with_rules(rules);
-        let options = vec![
-            PermissionOption::new("allow_once", "Allow once", PermissionOptionKind::AllowOnce),
-            PermissionOption::new("reject_once", "Reject", PermissionOptionKind::RejectOnce),
-        ];
-
-        let allow = ToolCallUpdate::new(
-            "call-allow",
-            ToolCallUpdateFields::new()
-                .name("bash")
-                .kind(ee_agent_protocol::ToolKind::Execute)
-                .raw_input(serde_json::json!({ "command": "cargo test" })),
-        );
-        assert_eq!(
-            broker.preflight(&allow, &options),
-            Some(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("allow_once")))
-        );
-        assert_eq!(broker.pending_count(), 0, "allow never registers a pending request");
-
-        let deny = ToolCallUpdate::new(
-            "call-deny",
-            ToolCallUpdateFields::new()
-                .name("bash")
-                .kind(ee_agent_protocol::ToolKind::Execute)
-                .raw_input(serde_json::json!({ "command": "rm -rf /" })),
-        );
-        assert_eq!(
-            broker.preflight(&deny, &options),
-            Some(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("reject_once")))
-        );
-        assert_eq!(broker.pending_count(), 0, "deny never registers a pending request");
-
-        let ask = ToolCallUpdate::new(
-            "call-ask",
-            ToolCallUpdateFields::new().kind(ee_agent_protocol::ToolKind::Edit),
-        );
-        assert_eq!(broker.preflight(&ask, &options), None);
-    }
-
-    #[test]
-    fn deny_without_a_reject_option_fails_closed_as_cancelled() {
-        let rules = Arc::new(PermissionRules::new(PermissionRuleset::deny_all()));
-        let broker = PermissionBroker::with_rules(rules);
-        let tool_call = ToolCallUpdate::new(
-            "call-1",
-            ToolCallUpdateFields::new().name("bash").kind(ee_agent_protocol::ToolKind::Execute),
-        );
-        let only_allow = vec![PermissionOption::new(
-            "allow_once",
-            "Allow once",
-            PermissionOptionKind::AllowOnce,
-        )];
-        assert_eq!(
-            broker.preflight(&tool_call, &only_allow),
-            Some(RequestPermissionOutcome::Cancelled)
-        );
-    }
-
-    #[test]
-    fn allow_always_records_a_saved_approval() {
-        let broker = PermissionBroker::with_rules(Arc::new(PermissionRules::new(
-            PermissionRuleset::empty(),
-        )));
-        let tool_call = ToolCallUpdate::new(
-            "call-1",
-            ToolCallUpdateFields::new()
-                .name("bash")
-                .kind(ee_agent_protocol::ToolKind::Execute)
-                .raw_input(serde_json::json!({ "command": "cargo test" })),
-        );
-        let options = vec![
-            PermissionOption::new("allow_once", "Allow once", PermissionOptionKind::AllowOnce),
-            PermissionOption::new("allow_always", "Always", PermissionOptionKind::AllowAlways),
-        ];
-        let (id, _info, _rx) = broker.request(SessionId::new("s1"), tool_call, options);
-        assert!(broker.respond(
-            id,
-            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("allow_always")),
-        ));
-
-        let target = PermissionTarget::from_tool_call(&ToolCallUpdate::new(
-            "call-2",
-            ToolCallUpdateFields::new()
-                .name("bash")
-                .kind(ee_agent_protocol::ToolKind::Execute)
-                .raw_input(serde_json::json!({ "command": "cargo test" })),
-        ));
-        assert_eq!(broker.rules().decide(&target), PermissionEffect::Allow);
     }
 
     #[test]

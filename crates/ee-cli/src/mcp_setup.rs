@@ -188,7 +188,7 @@ fn offer_trust(server: &str) {
     if let Err(error) = cmd_mcp_trust_grant(&options) {
         print_cli_error_context("MCP trust not granted", &error);
         eprintln!(
-            "run `ee do trust mcp grant --server {server} --all-tools` from a trusted workspace"
+            "run `ee trust mcp grant --server {server} --all-tools` from a trusted workspace"
         );
     }
 }

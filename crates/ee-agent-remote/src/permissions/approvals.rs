@@ -20,8 +20,7 @@ use std::time::{Duration, Instant};
 
 use ee_agent_host::{
     AcpPermissionContext, AcpPermissionDecider, AcpPermissionDecision, AgentThread,
-    PermissionEffect, PermissionRequestId, PermissionRequestInfo, PermissionRules,
-    PermissionTarget,
+    PermissionRequestId, PermissionRequestInfo,
 };
 use ee_agent_protocol::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, SelectedPermissionOutcome,
@@ -83,9 +82,8 @@ struct ApprovalsInner {
     mode: RemotePermissionMode,
     timeout: Duration,
     audit: AuditLog,
-    rules: Arc<PermissionRules>,
-    /// Unified ACP policy shared with the editor path. When present, `rules`
-    /// mode resolves through it instead of the raw declarative ruleset.
+    /// Unified ACP policy shared with the editor path. `rules` mode resolves
+    /// only through it; there is no second declarative engine.
     acp_decider: Option<Arc<dyn AcpPermissionDecider>>,
     bus: EventBus,
     redactor: Redactor,
@@ -130,32 +128,11 @@ impl RemoteApprovals {
         bus: EventBus,
         redactor: Redactor,
     ) -> Self {
-        Self::with_redactor_and_rules(
-            mode,
-            timeout,
-            audit,
-            bus,
-            redactor,
-            Arc::new(PermissionRules::default()),
-        )
-    }
-
-    /// Creates a registry with the declarative rules used by `rules` mode.
-    #[must_use]
-    pub fn with_redactor_and_rules(
-        mode: RemotePermissionMode,
-        timeout: Duration,
-        audit: AuditLog,
-        bus: EventBus,
-        redactor: Redactor,
-        rules: Arc<PermissionRules>,
-    ) -> Self {
         Self {
             inner: Arc::new(ApprovalsInner {
                 mode,
                 timeout: timeout.max(Duration::from_millis(1)),
                 audit,
-                rules,
                 acp_decider: None,
                 bus,
                 redactor,
@@ -175,7 +152,6 @@ impl RemoteApprovals {
                 mode: self.inner.mode,
                 timeout: self.inner.timeout,
                 audit: self.inner.audit.clone(),
-                rules: self.inner.rules.clone(),
                 acp_decider: decider,
                 bus: self.inner.bus.clone(),
                 redactor: self.inner.redactor.clone(),
@@ -197,7 +173,7 @@ impl RemoteApprovals {
     }
 
     /// Registers an ACP permission request.
-    pub fn register_acp(&self, thread: AgentThread, info: PermissionRequestInfo) {
+    pub fn register_acp(&self, agent_id: &str, thread: AgentThread, info: PermissionRequestInfo) {
         let summary = summarize(&info.tool_call, &self.inner.redactor);
         let tool_call = redact_tool_call(info.tool_call.clone(), &self.inner.redactor);
         if self.inner.mode == RemotePermissionMode::Deny {
@@ -215,34 +191,27 @@ impl RemoteApprovals {
         }
         if self.inner.mode == RemotePermissionMode::Rules {
             // No remote client is asked in rules mode. Evaluate the shared
-            // unified policy first (real operation categories, safeguards,
-            // workspace gates); only when no decider is installed does the
-            // legacy declarative ruleset decide. Either way the answer is
-            // persistent `AllowAlways` so a matching future request stays
-            // resolved instead of degrading to a one-time allow.
+            // unified policy (real operation categories, safeguards, workspace
+            // gates). Without an injected decider the request fails closed:
+            // the old declarative ruleset was a second engine with different
+            // precedence and no workspace trust gate.
             let decision = match self.inner.acp_decider.as_ref() {
-                Some(decider) => match decider.decide(&AcpPermissionContext {
-                    session_id: Some(&info.session_id),
-                    agent: None,
-                    tool_call: &info.tool_call,
-                    // The broker preflight already ran with the live session
-                    // mode; a request that reached the fallback is not
-                    // automatically side-effect safe, so keep writes on the
-                    // explicit path (which cannot prompt here -> deny).
-                    side_effects_allowed: false,
-                }) {
-                    AcpPermissionDecision::Allow => PermissionDecision::AllowAlways,
-                    AcpPermissionDecision::Deny => PermissionDecision::Deny,
-                    AcpPermissionDecision::Ask => PermissionDecision::Deny,
-                },
-                None => {
-                    let target = PermissionTarget::from_tool_call(&info.tool_call);
-                    if self.inner.rules.decide(&target) == PermissionEffect::Allow {
-                        PermissionDecision::AllowAlways
-                    } else {
-                        PermissionDecision::Deny
+                Some(decider) => {
+                    match decider.decide(&AcpPermissionContext {
+                        session_id: Some(&info.session_id),
+                        agent: Some(agent_id),
+                        tool_call: &info.tool_call,
+                        // Rules mode answers without a client prompt; the
+                        // unified decider is the authority and still applies
+                        // workspace trust, safeguards, and rule precedence.
+                        side_effects_allowed: true,
+                    }) {
+                        AcpPermissionDecision::Allow => PermissionDecision::AllowAlways,
+                        AcpPermissionDecision::Deny => PermissionDecision::Deny,
+                        AcpPermissionDecision::Ask => PermissionDecision::Deny,
                     }
                 }
+                None => PermissionDecision::Deny,
             };
             let allow = matches!(decision, PermissionDecision::AllowAlways);
             let outcome = outcome_for(&info.options, decision, None);
@@ -501,9 +470,20 @@ impl RemoteApprovals {
         let options = synthetic_options();
         if self.inner.mode == RemotePermissionMode::Rules {
             // `rules` mode never registers an unanswerable entry: evaluate the
-            // declarative rules and fail fast either way.
-            let target = PermissionTarget::from_tool_call(&tool_call);
-            let allow = self.inner.rules.decide(&target) == PermissionEffect::Allow;
+            // shared unified decider and fail closed when none is installed.
+            let decision = match self.inner.acp_decider.as_ref() {
+                Some(decider) => match decider.decide(&AcpPermissionContext {
+                    session_id: Some(&request.session_id),
+                    agent: None,
+                    tool_call: &tool_call,
+                    side_effects_allowed: true,
+                }) {
+                    AcpPermissionDecision::Allow => GateDecision::Allow,
+                    AcpPermissionDecision::Deny | AcpPermissionDecision::Ask => GateDecision::Deny,
+                },
+                None => GateDecision::Deny,
+            };
+            let allow = decision == GateDecision::Allow;
             self.inner.record_decision(
                 request.session_id.0.as_ref(),
                 "rules",
@@ -512,7 +492,7 @@ impl RemoteApprovals {
                 &summary,
                 if allow { "rules allow" } else { "rules did not allow; failing closed" },
             );
-            return if allow { GateDecision::Allow } else { GateDecision::Deny };
+            return decision;
         }
         let (sender, receiver) = oneshot::channel();
         let (id, deadline) = self.inner.insert(
@@ -794,6 +774,18 @@ fn outcome_label(outcome: &RequestPermissionOutcome) -> &'static str {
 mod tests {
     use super::*;
 
+    #[derive(Debug)]
+    struct AllowDecider;
+
+    impl ee_agent_host::AcpPermissionDecider for AllowDecider {
+        fn decide(
+            &self,
+            _context: &ee_agent_host::AcpPermissionContext<'_>,
+        ) -> ee_agent_host::AcpPermissionDecision {
+            ee_agent_host::AcpPermissionDecision::Allow
+        }
+    }
+
     fn tool_call() -> ToolCallUpdate {
         ToolCallUpdate::new(
             "call-1",
@@ -843,20 +835,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rules_mode_consults_rules_and_fails_fast() {
-        use ee_agent_host::PermissionRuleset;
-
+    async fn rules_mode_consults_the_unified_decider_and_fails_fast() {
         let bus = EventBus::new(8, 8);
-        let ruleset =
-            PermissionRuleset::from_value(&serde_json::json!("allow")).expect("allow-all ruleset");
-        let approvals = RemoteApprovals::with_redactor_and_rules(
+        let approvals = RemoteApprovals::new(
             RemotePermissionMode::Rules,
             Duration::from_secs(300),
             AuditLog::disabled(),
             bus.clone(),
-            Redactor::default(),
-            Arc::new(PermissionRules::new(ruleset)),
-        );
+        )
+        .with_acp_permission_decider(Some(Arc::new(AllowDecider)));
         let decision = approvals
             .authorize(GateRequest {
                 session_id: ee_agent_protocol::SessionId::new("s-1"),
@@ -864,16 +851,14 @@ mod tests {
                 kind: GateKind::WriteFile { path: std::path::PathBuf::from("/tmp/x"), bytes: 4 },
             })
             .await;
-        assert_eq!(decision, GateDecision::Allow, "rules mode must honor an allow rule");
+        assert_eq!(decision, GateDecision::Allow, "rules mode honors the unified decider");
         assert!(approvals.pending().is_empty());
 
-        let deny = RemoteApprovals::with_redactor_and_rules(
+        let deny = RemoteApprovals::new(
             RemotePermissionMode::Rules,
             Duration::from_secs(300),
             AuditLog::disabled(),
             bus,
-            Redactor::default(),
-            Arc::new(PermissionRules::default()),
         );
         let decision = deny
             .authorize(GateRequest {

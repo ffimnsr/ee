@@ -430,6 +430,42 @@ mod gate {
     }
 
     #[test]
+    fn v2_unrestricted_grant_cannot_bypass_a_persistent_command_deny() {
+        let (app, temp, state_dir) = app_with_store();
+        let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+        let _cwd_restore = CurrentDirGuard::capture();
+        std::env::set_current_dir(temp.path()).unwrap();
+        let store = TrustStore::at(&state_dir, temp.path()).expect("trust store");
+        let workspace_store =
+            WorkspaceTrustStore::at(&state_dir, temp.path()).expect("workspace store");
+        workspace_store.set_decision(WorkspaceTrustDecision::Trusted).expect("trusted");
+        workspace_store
+            .grant_terminal_execution_unrestricted()
+            .expect("unrestricted terminal grant");
+        store
+            .add_rule(TrustRule::Command(CommandRule {
+                id: String::from("deny_mk_lf"),
+                effect: TrustEffect::Deny,
+                scope: TrustRuleScope {
+                    workspace: app.primary_workspace_identity(),
+                    agent: None,
+                    expires_at: None,
+                    max_uses: None,
+                },
+                executable: String::from("mk"),
+                match_mode: MatchMode::ArgvExact,
+                argv: vec![String::from("lf")],
+            }))
+            .expect("deny rule persisted");
+        app.reload_workspace_trust_store().expect("reload deny rule");
+        assert_eq!(
+            app.v2_command_permission("test-session", "mk lf", temp.path()),
+            V2CommandPermission::Deny,
+            "the unrestricted grant runs after persistent per-command denies"
+        );
+    }
+
+    #[test]
     fn v2_command_permission_prompts_on_untrusted_workspace() {
         let (app, temp, state_dir) = app_with_store();
         let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();

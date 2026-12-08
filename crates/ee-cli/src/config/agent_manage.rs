@@ -21,6 +21,14 @@ fn remove_agent_server_with_env(
             "agent id must be 1-64 characters of letters, digits, '-' or '_', got {id:?}"
         ));
     }
+    let key = format!("agents.servers.{id}.command");
+    if get_config_value_with_env(scope, &key, env)?.is_none() {
+        let layer = match scope {
+            ConfigScope::Global => "user",
+            ConfigScope::Local => "workspace",
+        };
+        return Err(format!("no agent `{id}` configured in the {layer} layer"));
+    }
     mutate_config_at_scope(scope, env, |root| {
         let Some(agents) = root.get_mut("agents").and_then(toml::Value::as_table_mut) else {
             return Ok(());
@@ -63,6 +71,34 @@ mod tests {
         assert!(!text.contains("servers.demo"), "{text}");
         assert!(text.contains("servers.other"), "{text}");
         assert!(!text.contains("default_agent"), "{text}");
+    }
+
+    #[test]
+    fn remove_rejects_a_server_from_another_layer_without_creating_a_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let config_dir = temp.path().join("config");
+        std::fs::create_dir_all(config_dir.join("ee")).unwrap();
+        std::fs::write(
+            config_dir.join("ee").join("config.toml"),
+            "[agents.servers.demo]\ncommand = \"demo-agent\"\n",
+        )
+        .unwrap();
+        let env = ConfigEnvironment {
+            cwd: workspace.clone(),
+            home_dir: Some(temp.path().to_path_buf()),
+            config_dir: Some(config_dir),
+            system_config_path: temp.path().join("system.toml"),
+        };
+
+        let error = remove_agent_server_with_env(ConfigScope::Local, "demo", &env).unwrap_err();
+
+        assert!(error.contains("workspace"), "{error}");
+        assert!(
+            !workspace.join(".ee.toml").exists(),
+            "a failed --local removal must not create a workspace file"
+        );
     }
 
     #[test]

@@ -47,7 +47,7 @@ pub(super) fn prompt_bundle(inputs: PromptBundleInputs<'_>) -> Result<PromptBund
         workspace_roots: inputs.workspace_roots,
         sandbox: SandboxMode::from_policy(inputs.policy),
         allow_execute: inputs.policy.allow_execute,
-        approval: ApprovalMode::from_policy(inputs.policy),
+        approval: HostApprovalCapability::from_policy(inputs.policy),
         allow_delegate: inputs.policy.allow_delegate,
         agent: AgentIdentity {
             name: "root",

@@ -145,6 +145,7 @@ impl App {
             workspace_execute_enabled: self.workspace_terminal_execution_granted(),
             workspace_execute_unrestricted: self.workspace_terminal_unrestricted_granted(),
             mcp_server_trust: self.effective_mcp_server_trust(),
+            approval_modes: self.agents.approval_modes.clone(),
         };
         Some(Arc::new(inputs.build()))
     }
@@ -304,10 +305,8 @@ impl App {
     /// the process workdir so a single-workspace editor still has one root.
     pub(crate) fn workspace_memory_trusted_roots(&self) -> Vec<std::path::PathBuf> {
         let mut roots = self.canonical_workspace_roots();
-        if roots.is_empty()
-            && let Ok(cwd) = std::env::current_dir()
-        {
-            roots.push(cwd);
+        if roots.is_empty() {
+            roots.push(self.current_workspace_root());
         }
         roots
     }

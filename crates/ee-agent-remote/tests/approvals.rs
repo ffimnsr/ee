@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use ee_agent_host::fake::{FakeAgent, FakeAgentScript, FakeAgentTransport, wire};
 use ee_agent_host::{
-    AgentConnectionOptions, AgentProcessConfig, FakeTransportFactory, PermissionEffect,
-    PermissionRule, PermissionRules, PermissionRuleset,
+    AcpPermissionContext, AcpPermissionDecider, AcpPermissionDecision, AgentConnectionOptions,
+    AgentProcessConfig, FakeTransportFactory, PermissionEffect, PermissionRule, PermissionRules,
+    PermissionRuleset, PermissionTarget,
 };
 use ee_agent_remote::dispatch::CallerIdentity;
 use ee_agent_remote::events::Subscription;
@@ -50,6 +51,22 @@ impl FakeTransportFactory for ScriptedFake {
     }
 }
 
+/// Test-only unified decider: applies the configured permission ruleset to the
+/// normalized tool call, matching what the editor policy injects in production.
+#[derive(Debug)]
+struct RulesDecider(Arc<PermissionRules>);
+
+impl AcpPermissionDecider for RulesDecider {
+    fn decide(&self, context: &AcpPermissionContext<'_>) -> AcpPermissionDecision {
+        let target = PermissionTarget::from_tool_call(context.tool_call);
+        match self.0.configured().evaluate_for(context.agent, &target) {
+            PermissionEffect::Allow => AcpPermissionDecision::Allow,
+            PermissionEffect::Deny => AcpPermissionDecision::Deny,
+            PermissionEffect::Ask => AcpPermissionDecision::Ask,
+        }
+    }
+}
+
 struct Harness {
     host: RemoteHost,
     fake: ScriptedFake,
@@ -65,11 +82,13 @@ async fn harness(
 ) -> Harness {
     let fake = ScriptedFake::new(script);
     let audit_path = root.join("audit/decisions.jsonl");
+    let rules = Arc::new(rules);
     let mut config = RemoteHostConfig {
         allowed_roots: vec![root.to_path_buf()],
         approval_timeout,
         request_timeout: TEST_TIMEOUT,
-        permission_rules: Arc::new(rules),
+        permission_rules: rules.clone(),
+        acp_permission_decider: Some(Arc::new(RulesDecider(rules))),
         audit_path: Some(audit_path.clone()),
         ..RemoteHostConfig::default()
     };

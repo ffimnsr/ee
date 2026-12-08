@@ -101,6 +101,9 @@ pub struct RemoteHostConfig {
     /// supports ACP-native MCP-over-ACP; otherwise they are forwarded as the
     /// standard `mcpServers` wire shape.
     pub mcp_servers: Vec<ee_agent_protocol::McpServer>,
+    /// One long-lived external MCP client shared by every agent connection.
+    /// `None` lets each connection spawn its own server child.
+    pub mcp_pool: Option<Arc<ee_mcp::McpClientManager>>,
     /// Stdio `ee --mcp-proxy` fallback when this host runs alongside an
     /// editor-owned proxy listener. `None` on hosts that only speak
     /// ACP-native MCP-over-ACP.
@@ -211,6 +214,7 @@ impl Default for RemoteHostConfig {
             protocols: BTreeMap::new(),
             ee_proxy_enabled: true,
             mcp_servers: Vec::new(),
+            mcp_pool: None,
             ee_proxy_stdio_fallback: None,
             mcp_server_allowlists: BTreeMap::new(),
             workspace_memory: WorkspaceMemoryHostConfig::default(),
@@ -304,7 +308,7 @@ impl RemoteHostConfig {
             permission_rules,
             acp_permission_decider: self.acp_permission_decider.clone(),
             read_only_modes: self.read_only_modes.clone(),
-            mcp_pool: None,
+            mcp_pool: self.mcp_pool.clone(),
             fake_transports: self.fake_transports.clone(),
         };
         #[cfg(not(feature = "test-utils"))]
@@ -316,6 +320,7 @@ impl RemoteHostConfig {
             permission_rules,
             acp_permission_decider: self.acp_permission_decider.clone(),
             read_only_modes: self.read_only_modes.clone(),
+            mcp_pool: self.mcp_pool.clone(),
             ..AgentManagerConfig::default()
         };
         manager
@@ -385,6 +390,21 @@ mod tests {
         let error = RemoteHostConfig::default().validate().expect_err("no agents");
         assert_eq!(error.code(), crate::error::RemoteErrorCode::InvalidParams);
         assert!(error.message().contains("[agents.servers"));
+    }
+
+    #[test]
+    fn manager_config_shares_the_external_mcp_pool() {
+        let (events, _events_rx) = tokio::sync::mpsc::unbounded_channel();
+        let pool = Arc::new(ee_mcp::McpClientManager::new(BTreeMap::new(), events));
+        let mut config = RemoteHostConfig::default();
+        config.agents.insert("a".into(), AgentProcessConfig::new("agent"));
+        config.mcp_pool = Some(pool.clone());
+
+        let manager = config.manager_config();
+        assert!(
+            manager.mcp_pool.as_ref().is_some_and(|configured| Arc::ptr_eq(configured, &pool)),
+            "remote/harness connections must reuse the host's long-lived MCP client"
+        );
     }
 
     #[test]

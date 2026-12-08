@@ -372,6 +372,8 @@ pub struct Config {
     pub compaction_mode: ee_agent_orchestrator::CompactionMode,
     /// Overlay resolved from the optional agent configuration file.
     pub file: crate::config_file::ResolvedConfig,
+    /// Workspace `.env` values loaded by the binary; process environment wins.
+    pub(crate) dotenv: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Config {
@@ -622,6 +624,7 @@ impl Config {
             session_headers: args.session_headers,
             compaction_mode,
             file: file.resolve(route.model_id),
+            dotenv: dotenv.clone(),
         })
     }
 
@@ -632,7 +635,7 @@ impl Config {
     /// `EE_SESSION_LOG_DISABLE=1` opts out and keeps the log in memory.
     #[must_use]
     pub fn session_log_root(&self, session_state_dir: &std::path::Path) -> Option<PathBuf> {
-        if session_log_disabled_by_env() {
+        if session_log_disabled_by_env(&self.dotenv) {
             return None;
         }
         if let Some(dir) = &self.session_log_dir {
@@ -869,22 +872,6 @@ pub fn route_profile(
 ///
 /// Returns [`ConfigError`] when either selector is missing, empty, or does not
 /// match exactly one catalog entry.
-pub fn resolve_route_from_env() -> Result<OpenCodeRoute, ConfigError> {
-    resolve_route_from(|name| std::env::var(name).ok())
-}
-
-/// Resolves the route from an explicit variable lookup.
-///
-/// Callers pass the process environment or a parsed `.env` map, which keeps
-/// resolution testable without mutating process state. Surrounding whitespace is
-/// trimmed and empty values count as unset, matching how ee treats other
-/// environment values. `OPENCODE_SURFACE` must then be exactly `zen` or `go`, and
-/// `OPENCODE_MODEL` must be an exact catalog id. No default is ever applied.
-///
-/// # Errors
-///
-/// Returns [`ConfigError`] when either selector is missing, empty, or the pair
-/// does not match exactly one catalog entry.
 pub fn resolve_route_from<F>(lookup: F) -> Result<OpenCodeRoute, ConfigError>
 where
     F: Fn(&str) -> Option<String>,
@@ -901,8 +888,8 @@ where
 
 /// `EE_SESSION_LOG_DISABLE` is an explicit opt-out for deployments that must
 /// not write raw message bodies to disk.
-fn session_log_disabled_by_env() -> bool {
-    std::env::var("EE_SESSION_LOG_DISABLE").ok().is_some_and(|value| {
+fn session_log_disabled_by_env(dotenv: &BTreeMap<String, String>) -> bool {
+    env_or_dotenv("EE_SESSION_LOG_DISABLE", dotenv).is_some_and(|value| {
         matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
     })
 }

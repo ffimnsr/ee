@@ -63,7 +63,7 @@ pub(crate) enum SandboxMode {
 /// mode disables host-approved side effects, so those actions are denied
 /// before any client request. Derived from `ToolPolicy`, never a user setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ApprovalMode {
+pub(crate) enum HostApprovalCapability {
     /// The host can answer approval prompts.
     Ask,
     /// Approval is unavailable; actions that need it are denied.
@@ -151,7 +151,7 @@ pub(crate) struct PromptInputs<'a> {
     /// Whether terminal execution is policy-allowed.
     pub allow_execute: bool,
     /// Approval capability derived from host settings.
-    pub approval: ApprovalMode,
+    pub approval: HostApprovalCapability,
     /// Whether delegation is policy-allowed for this turn.
     pub allow_delegate: bool,
     /// Root or subagent identity.
@@ -284,7 +284,7 @@ mod tests {
             workspace_roots: &[],
             sandbox: SandboxMode::WorkspaceWrite,
             allow_execute: true,
-            approval: ApprovalMode::Ask,
+            approval: HostApprovalCapability::Ask,
             allow_delegate: true,
             agent: AgentIdentity { name: "root", depth: 0, max_depth: None },
             turn_guidance: None,

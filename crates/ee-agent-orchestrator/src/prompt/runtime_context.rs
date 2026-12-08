@@ -21,7 +21,7 @@ use crate::prompt::sections::{
     APPROVAL_POLICY, EE_MODE_POLICY, EE_TURN_GUIDANCE, SANDBOX_POLICY, SUBAGENT_DELEGATION,
     WORKING_DIRECTORY,
 };
-use crate::prompt::{AgentIdentity, ApprovalMode, ModePolicy, SandboxMode};
+use crate::prompt::{AgentIdentity, HostApprovalCapability, ModePolicy, SandboxMode};
 
 /// Typed facts that produce the runtime snapshot.
 #[derive(Debug, Clone, Copy)]
@@ -35,7 +35,7 @@ pub(crate) struct RuntimeContextInputs<'a> {
     /// Whether terminal execution is policy-allowed.
     pub allow_execute: bool,
     /// Approval capability resolved from host settings.
-    pub approval: ApprovalMode,
+    pub approval: HostApprovalCapability,
     /// Whether `delegate_task` is policy-allowed for this turn.
     pub allow_delegate: bool,
     /// Root or subagent identity.
@@ -60,7 +60,7 @@ impl SandboxMode {
     }
 }
 
-impl ApprovalMode {
+impl HostApprovalCapability {
     /// Derives approval visibility from the effective tool policy.
     ///
     /// Modes that disable host-approved side effects cannot answer an approval
@@ -170,14 +170,14 @@ fn sandbox_text(mode: SandboxMode, allow_execute: bool) -> String {
     text
 }
 
-fn approval_text(mode: ApprovalMode) -> String {
+fn approval_text(mode: HostApprovalCapability) -> String {
     match mode {
-        ApprovalMode::Ask => concat!(
+        HostApprovalCapability::Ask => concat!(
             "Approval prompts are enabled for writes and execution. Without an available ",
             "answerer, the request fails closed."
         )
         .to_string(),
-        ApprovalMode::Never => concat!(
+        HostApprovalCapability::Never => concat!(
             "Approval prompts are not available for this mode. Actions that would need ",
             "approval are denied; do not request escalation or retry with elevated options."
         )
@@ -225,7 +225,7 @@ mod tests {
         cwd: &'a Path,
         roots: &'a [PathBuf],
         sandbox: SandboxMode,
-        approval: ApprovalMode,
+        approval: HostApprovalCapability,
     ) -> RuntimeContextInputs<'a> {
         RuntimeContextInputs {
             cwd,
@@ -243,8 +243,9 @@ mod tests {
     #[test]
     fn exact_runtime_snapshot_is_frozen() {
         let cwd = Path::new("/workspace");
-        let snapshot = render(&inputs(cwd, &[], SandboxMode::WorkspaceWrite, ApprovalMode::Ask))
-            .expect("renders");
+        let snapshot =
+            render(&inputs(cwd, &[], SandboxMode::WorkspaceWrite, HostApprovalCapability::Ask))
+                .expect("renders");
         assert_eq!(
             snapshot.text,
             concat!(
@@ -271,8 +272,9 @@ mod tests {
     fn working_directory_lists_sorted_roots_and_path_contract() {
         let cwd = Path::new("/work/project");
         let roots = [root("/shared/lib"), root("/work/project")];
-        let snapshot = render(&inputs(cwd, &roots, SandboxMode::WorkspaceWrite, ApprovalMode::Ask))
-            .expect("renders");
+        let snapshot =
+            render(&inputs(cwd, &roots, SandboxMode::WorkspaceWrite, HostApprovalCapability::Ask))
+                .expect("renders");
         assert!(snapshot.text.contains("Current working directory: \"/work/project\"."));
         assert!(snapshot.text.contains("- \"/shared/lib\""));
         assert!(snapshot.text.contains("- \"/work/project\""));
@@ -284,8 +286,9 @@ mod tests {
     fn quote_in_path_is_json_escaped() {
         let cwd = Path::new("/work/weird\"name");
         let roots = [root("/work/weird\"name")];
-        let snapshot = render(&inputs(cwd, &roots, SandboxMode::WorkspaceWrite, ApprovalMode::Ask))
-            .expect("renders");
+        let snapshot =
+            render(&inputs(cwd, &roots, SandboxMode::WorkspaceWrite, HostApprovalCapability::Ask))
+                .expect("renders");
         assert!(snapshot.text.contains("Current working directory: \"/work/weird\\\"name\"."));
     }
 
@@ -293,8 +296,9 @@ mod tests {
     fn read_only_policy_denies_writes_and_execution() {
         let cwd = Path::new("/work/project");
         let roots = [root("/work/project")];
-        let snapshot = render(&inputs(cwd, &roots, SandboxMode::ReadOnly, ApprovalMode::Never))
-            .expect("renders");
+        let snapshot =
+            render(&inputs(cwd, &roots, SandboxMode::ReadOnly, HostApprovalCapability::Never))
+                .expect("renders");
         assert!(snapshot.text.contains("Current file policy: read-only."));
         assert!(snapshot.text.contains("terminal execution are denied by host policy"));
         assert!(snapshot.text.contains("Approval prompts are not available for this mode."));
@@ -305,12 +309,17 @@ mod tests {
     fn scoped_and_unscoped_workspace_write_differ() {
         let cwd = Path::new("/work/project");
         let roots = [root("/work/project")];
-        let scoped = render(&inputs(cwd, &roots, SandboxMode::WorkspaceWrite, ApprovalMode::Ask))
-            .expect("renders");
-        assert!(scoped.text.contains("paths outside them are denied"));
-        let unscoped =
-            render(&inputs(cwd, &roots, SandboxMode::WorkspaceWriteUnscoped, ApprovalMode::Ask))
+        let scoped =
+            render(&inputs(cwd, &roots, SandboxMode::WorkspaceWrite, HostApprovalCapability::Ask))
                 .expect("renders");
+        assert!(scoped.text.contains("paths outside them are denied"));
+        let unscoped = render(&inputs(
+            cwd,
+            &roots,
+            SandboxMode::WorkspaceWriteUnscoped,
+            HostApprovalCapability::Ask,
+        ))
+        .expect("renders");
         assert!(unscoped.text.contains("editor-approved buffers"));
     }
 
@@ -320,7 +329,7 @@ mod tests {
         let roots = [root("/work/project")];
         let with_exec = RuntimeContextInputs {
             allow_execute: true,
-            ..inputs(cwd, &roots, SandboxMode::WorkspaceWrite, ApprovalMode::Ask)
+            ..inputs(cwd, &roots, SandboxMode::WorkspaceWrite, HostApprovalCapability::Ask)
         };
         let text = render(&with_exec).expect("renders").text;
         assert!(
@@ -331,7 +340,7 @@ mod tests {
 
         let without_exec = RuntimeContextInputs {
             allow_execute: false,
-            ..inputs(cwd, &roots, SandboxMode::WorkspaceWrite, ApprovalMode::Ask)
+            ..inputs(cwd, &roots, SandboxMode::WorkspaceWrite, HostApprovalCapability::Ask)
         };
         let text = render(&without_exec).expect("renders").text;
         assert!(text.contains("Terminal execution is denied by host policy."));
@@ -341,8 +350,9 @@ mod tests {
     fn denied_delegation_is_reported() {
         let cwd = Path::new("/work/project");
         let roots = [root("/work/project")];
-        let snapshot = render(&inputs(cwd, &roots, SandboxMode::ReadOnly, ApprovalMode::Never))
-            .expect("renders");
+        let snapshot =
+            render(&inputs(cwd, &roots, SandboxMode::ReadOnly, HostApprovalCapability::Never))
+                .expect("renders");
         assert!(snapshot.text.contains("Subagent delegation is denied for this mode."));
     }
 
@@ -353,7 +363,7 @@ mod tests {
         let at_cap = RuntimeContextInputs {
             allow_delegate: true,
             agent: AgentIdentity { name: "reviewer", depth: 2, max_depth: Some(2) },
-            ..inputs(cwd, &roots, SandboxMode::ReadOnly, ApprovalMode::Never)
+            ..inputs(cwd, &roots, SandboxMode::ReadOnly, HostApprovalCapability::Never)
         };
         let snapshot = render(&at_cap).expect("renders");
         assert!(
@@ -376,7 +386,7 @@ mod tests {
         let at_zero = RuntimeContextInputs {
             allow_delegate: true,
             agent: AgentIdentity { name: "root", depth: 0, max_depth: Some(0) },
-            ..inputs(cwd, &roots, SandboxMode::WorkspaceWrite, ApprovalMode::Ask)
+            ..inputs(cwd, &roots, SandboxMode::WorkspaceWrite, HostApprovalCapability::Ask)
         };
         let snapshot = render(&at_zero).expect("renders");
         assert!(
@@ -393,7 +403,7 @@ mod tests {
         let ask = RuntimeContextInputs {
             mode_policy: ModePolicy::Ask,
             turn_guidance: Some("Turn guidance: strategy=Direct"),
-            ..inputs(cwd, &roots, SandboxMode::ReadOnly, ApprovalMode::Never)
+            ..inputs(cwd, &roots, SandboxMode::ReadOnly, HostApprovalCapability::Never)
         };
         let snapshot = render(&ask).expect("renders");
         let mode_at = snapshot.text.find("Current session mode: ask.").expect("mode text");
@@ -402,7 +412,7 @@ mod tests {
 
         let plan = RuntimeContextInputs {
             mode_policy: ModePolicy::Plan,
-            ..inputs(cwd, &roots, SandboxMode::ReadOnly, ApprovalMode::Never)
+            ..inputs(cwd, &roots, SandboxMode::ReadOnly, HostApprovalCapability::Never)
         };
         assert!(!render(&plan).expect("renders").text.contains("Current session mode: plan."));
     }
@@ -413,7 +423,7 @@ mod tests {
         let roots = [root("/work/project")];
         let with_guidance = RuntimeContextInputs {
             turn_guidance: Some("Turn guidance: strategy=Direct; reason=simple"),
-            ..inputs(cwd, &roots, SandboxMode::WorkspaceWrite, ApprovalMode::Ask)
+            ..inputs(cwd, &roots, SandboxMode::WorkspaceWrite, HostApprovalCapability::Ask)
         };
         let snapshot = render(&with_guidance).expect("renders");
         assert!(snapshot.text.ends_with("Turn guidance: strategy=Direct; reason=simple"));

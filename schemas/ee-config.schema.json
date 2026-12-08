@@ -976,7 +976,7 @@
           }
         },
         "env": {
-          "description": "Environment variables for the agent subprocess. An exact\n`secret://<name>` value is resolved from the host-bound encrypted\nsecrets store (`ee do secrets`) only when the agent launches.\nUser-layer values resolve unconditionally; workspace (`Ancestor`)\nvalues resolve only when the host-local workspace trust decision\nallows it (`ee do trust workspace`), and system-layer references are rejected.\nEnv values are exact-reference-only: a value that merely embeds the\nprefix is rejected so a mistaken template never reaches the agent\nprocess unresolved.",
+          "description": "Environment variables for the agent subprocess. An exact\n`secret://<name>` value is resolved from the host-bound encrypted\nsecrets store (`ee do secrets`) only when the agent launches.\nUser-layer values resolve unconditionally; workspace (`Ancestor`)\nvalues resolve only when the host-local workspace trust decision\nallows it (`ee trust workspace`), and system-layer references are rejected.\nEnv values are exact-reference-only: a value that merely embeds the\nprefix is rejected so a mistaken template never reaches the agent\nprocess unresolved.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -1775,8 +1775,7 @@
             }
           ]
         }
-      },
-      "additionalProperties": false
+      }
     },
     "SandboxLimitsToml": {
       "description": "Raw sandbox resource limits table (`[agents.sandbox[.<scope>].limits]`).",
@@ -1876,7 +1875,7 @@
           }
         },
         "limits": {
-          "description": "Resource ceilings for sandboxed commands.",
+          "description": "Resource ceilings for sandboxed processes.",
           "anyOf": [
             {
               "$ref": "#/$defs/SandboxLimitsToml"
@@ -1886,8 +1885,7 @@
             }
           ]
         }
-      },
-      "additionalProperties": false
+      }
     },
     "AgentProcessSandboxToml": {
       "description": "Raw `[agents.sandbox.agent_process]` table.",
@@ -1908,14 +1906,14 @@
           ]
         },
         "network": {
-          "description": "`deny` or `allow` (default; agents need model network access).",
+          "description": "`deny` (default) or `allow`.",
           "type": [
             "string",
             "null"
           ]
         },
         "on_unavailable": {
-          "description": "`deny` (default), `prompt`, or `warn` when the backend is unavailable.",
+          "description": "`prompt` (default), `deny`, or `warn` when the backend is unavailable.",
           "type": [
             "string",
             "null"
@@ -1932,7 +1930,7 @@
           }
         },
         "limits": {
-          "description": "Resource ceilings for the sandboxed process tree.",
+          "description": "Resource ceilings for sandboxed processes.",
           "anyOf": [
             {
               "$ref": "#/$defs/SandboxLimitsToml"
@@ -1942,8 +1940,7 @@
             }
           ]
         }
-      },
-      "additionalProperties": false
+      }
     },
     "McpToml": {
       "type": "object",

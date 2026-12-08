@@ -592,11 +592,24 @@ impl HostChannel {
                 .host
                 .dispatch(
                     Method::SessionSetConfigOption,
-                    Some(serde_json::json!({
-                        "sessionId": session.session_id,
-                        "configId": "effort",
-                        "value": { "value": effort },
-                    })),
+                    Some(
+                        serde_json::to_value(
+                            ee_agent_protocol::v2::SetSessionConfigOptionRequest::new(
+                                ee_agent_protocol::v2::SessionId::new(session.session_id.clone()),
+                                "effort",
+                                ee_agent_protocol::v2::SessionConfigOptionValue::Id {
+                                    value: ee_agent_protocol::v2::SessionConfigValueId::new(
+                                        effort.to_owned(),
+                                    ),
+                                },
+                            ),
+                        )
+                        .map_err(|error| {
+                            HarnessError::Channel(format!(
+                                "cannot encode improver effort {effort:?}: {error}"
+                            ))
+                        })?,
+                    ),
                 )
                 .await
         {
@@ -644,15 +657,23 @@ impl HostChannel {
             if let Some((config_id, value)) =
                 select_writable_config_mode(&session.config_options, &self.read_only_modes)
             {
+                // v2 `SessionSetConfigOption` carries a tagged value object, not
+                // a bare string. Build the typed request so the wire shape
+                // cannot drift from the protocol schema.
+                let request = ee_agent_protocol::v2::SetSessionConfigOptionRequest::new(
+                    ee_agent_protocol::v2::SessionId::new(session.session_id.clone()),
+                    config_id.clone(),
+                    ee_agent_protocol::v2::SessionConfigOptionValue::Id {
+                        value: ee_agent_protocol::v2::SessionConfigValueId::new(value.clone()),
+                    },
+                );
+                let params = serde_json::to_value(&request).map_err(|error| {
+                    HarnessError::Channel(format!(
+                        "cannot encode harness session mode config option {config_id:?}={value:?}: {error}"
+                    ))
+                })?;
                 self.host
-                    .dispatch(
-                        Method::SessionSetConfigOption,
-                        Some(serde_json::json!({
-                            "sessionId": session.session_id,
-                            "configId": config_id,
-                            "value": value,
-                        })),
-                    )
+                    .dispatch(Method::SessionSetConfigOption, Some(params))
                     .await
                     .map_err(|error| {
                         HarnessError::Channel(format!(

@@ -173,30 +173,31 @@ fn build_serve_acp_decider(
         safe_read_enabled: trusted,
         trusted_write_enabled: trusted,
         workspace_execute_enabled: trusted
-            && crate::workspace_trust::WorkspaceTrustStore::default_for(&primary_root)
+            && crate::workspace_trust::WorkspaceTrustStore::default_for(&trust_root)
                 .ok()
                 .and_then(|store| store.terminal_execution().ok())
                 .unwrap_or(false),
         workspace_execute_unrestricted: trusted
-            && crate::workspace_trust::WorkspaceTrustStore::default_for(&primary_root)
+            && crate::workspace_trust::WorkspaceTrustStore::default_for(&trust_root)
                 .ok()
                 .and_then(|store| store.terminal_execution_unrestricted().ok())
                 .unwrap_or(false),
         mcp_server_trust: trusted
             .then(|| {
-                crate::mcp_trust::McpTrustStore::default_for(&primary_root)
+                crate::mcp_trust::McpTrustStore::default_for(&trust_root)
                     .ok()
                     .and_then(|store| store.load().ok())
                     .map(|trust| {
                         crate::policy::merge_builtin_auto_follow(
                             &trust,
                             crate::policy::WorkspaceIdentity::from_canonical_root_bytes(
-                                primary_root.as_os_str().as_encoded_bytes(),
+                                trust_root.as_os_str().as_encoded_bytes(),
                             ),
                         )
                     })
             })
             .flatten(),
+        approval_modes: std::collections::BTreeMap::new(),
     };
     Some(Arc::new(inputs.build()))
 }
@@ -237,7 +238,7 @@ pub(crate) fn build_host_inputs(
         permission_mode.as_deref().or(settings.agents.remote_permission_mode.as_deref()),
     );
     let permission_rules = {
-        let saved = crate::app::agent_pane::acp_permission_store(&roots[0], None);
+        let saved = crate::app::agent_pane::acp_permission_store(&trust_root, None);
         if let Some(store) = saved.as_deref() {
             crate::app::agent_pane::import_legacy_acp_permissions(
                 store,
@@ -356,6 +357,7 @@ pub(crate) fn build_host_inputs(
     };
     let mut mcp_secret_values = Vec::new();
     let mut mcp_servers = Vec::new();
+    let mut mcp_pool_configs = std::collections::BTreeMap::new();
     for (id, server_settings) in &settings.mcp.servers {
         if settings.mcp.workspace_servers.contains(id) && !workspace_trusted {
             eprintln!("ee: warning: mcp server `{id}` skipped: workspace is not trusted");
@@ -368,8 +370,21 @@ pub(crate) fn build_host_inputs(
             workspace_policy,
         ) {
             Ok(server) => {
-                mcp_secret_values.extend(server.env.values().cloned());
-                mcp_secret_values.extend(server.headers.values().cloned());
+                // Only secret-like keys feed value redaction; pushing toggles
+                // such as `1`/`true` would corrupt ordinary output.
+                for (name, value) in server.env.iter().chain(server.headers.iter()) {
+                    if ee_agent_host::redact::is_secret_key(name) {
+                        mcp_secret_values.push(value.clone());
+                    }
+                }
+                if let Ok(config) = crate::mcp_resolver::mcp_client_config(&server) {
+                    mcp_pool_configs.insert(server.id.clone(), config);
+                } else {
+                    eprintln!(
+                        "ee: warning: mcp server {:?} cannot join the shared pool",
+                        server.id
+                    );
+                }
                 if let Some(entry) = crate::app::agents_mcp::forward_entry(
                     &server,
                     mcp_trust.as_ref(),
@@ -383,6 +398,20 @@ pub(crate) fn build_host_inputs(
             }
         }
     }
+    // Share one long-lived external MCP client across every remote/harness
+    // agent connection. Without this each connection spawns its own stdio
+    // server child for the same configured server.
+    let mcp_pool = if mcp_pool_configs.is_empty() {
+        None
+    } else {
+        crate::agent_launch::apply_mcp_process_sandbox(
+            &mut mcp_pool_configs,
+            &settings.agents.sandbox.agent_process,
+            Some(&trust_root),
+        );
+        let (events_tx, _events_rx) = tokio::sync::mpsc::unbounded_channel();
+        Some(std::sync::Arc::new(ee_mcp::McpClientManager::new(mcp_pool_configs, events_tx)))
+    };
     let launches = crate::agent_launch::resolve_agent_launches(
         &settings.agents.servers,
         &settings.agents.workspace_servers,
@@ -453,6 +482,7 @@ pub(crate) fn build_host_inputs(
         ee_proxy_enabled: settings.mcp.proxy.enabled,
         ee_proxy_stdio_fallback,
         mcp_servers,
+        mcp_pool,
         mcp_server_allowlists: settings
             .agents
             .servers

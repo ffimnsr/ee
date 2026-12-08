@@ -12,7 +12,7 @@ use super::*;
 use crate::budget::BudgetTracker;
 use crate::config::OrchestratorConfig;
 use crate::policy::{PolicyEngine, ToolPolicy};
-use crate::retries::{BackoffStrategy, RetryPolicy};
+use crate::retries::{BackoffStrategy, ToolRetryPolicy};
 use crate::test_support::FakeTool;
 use crate::tools::{
     ServerTool, SideEffectClass, ToolCallContext, ToolErrorKind, ToolFuture, ToolRegistry,
@@ -621,7 +621,7 @@ fn validation_runner_retries_only_bounded_transient_failures_and_records_reason(
     let mut graph = TaskGraph::new();
     let root = graph.create_root("implement", "implement");
     let ids = planner.create_tasks(&mut graph, &plan, &root.id).expect("creates");
-    let mut runner = runner_with_tools(vec![tool.clone()]).with_retry_policy(RetryPolicy::new(
+    let mut runner = runner_with_tools(vec![tool.clone()]).with_retry_policy(ToolRetryPolicy::new(
         1,
         BackoffStrategy::new(Duration::ZERO, Duration::ZERO, 1),
     ));

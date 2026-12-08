@@ -788,7 +788,7 @@ impl Config {
     /// `EE_SESSION_LOG_DISABLE=1` opts out and keeps the log in memory.
     #[must_use]
     pub fn session_log_root(&self, session_state_dir: &std::path::Path) -> Option<PathBuf> {
-        if session_log_disabled_by_env() {
+        if session_log_disabled_by_env(&self.dotenv) {
             return None;
         }
         if let Some(dir) = &self.session_log_dir {
@@ -882,8 +882,8 @@ fn default_model_for(file: &crate::config_file::FileConfig) -> String {
 
 /// `EE_SESSION_LOG_DISABLE` is an explicit opt-out for deployments that must
 /// not write raw message bodies to disk.
-fn session_log_disabled_by_env() -> bool {
-    std::env::var("EE_SESSION_LOG_DISABLE").ok().is_some_and(|value| {
+fn session_log_disabled_by_env(dotenv: &std::collections::BTreeMap<String, String>) -> bool {
+    ee_agent_acp_server::env_or_dotenv("EE_SESSION_LOG_DISABLE", dotenv).is_some_and(|value| {
         matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
     })
 }

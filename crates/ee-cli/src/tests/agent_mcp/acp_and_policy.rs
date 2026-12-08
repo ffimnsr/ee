@@ -313,7 +313,7 @@ fn agents_mcp_subcommands_dispatch_inspect_trust_prompt_and_usage() {
     run_ex(&mut app, "agents_mcp prompt");
     assert_eq!(
         app.backend.status_message.as_deref(),
-        Some("usage: :agents_mcp prompt <server>/<name> [key=value ...]")
+        Some("usage: /mcp prompt <server>/<name> [key=value ...]")
     );
 
     run_ex(&mut app, "agents_mcp prompt tools/greet who=ada count=2");
@@ -330,7 +330,7 @@ fn agents_mcp_subcommands_dispatch_inspect_trust_prompt_and_usage() {
 
     run_ex(&mut app, "agents_mcp bogus");
     let status = app.backend.status_message.clone().unwrap_or_default();
-    assert!(status.contains("usage: :agents_mcp"), "status: {status}");
+    assert!(status.contains("usage: /mcp"), "status: {status}");
 }
 
 // ── Secret redaction wiring (Phase 7) ────────────────────────────────────────

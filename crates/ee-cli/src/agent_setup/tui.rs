@@ -56,10 +56,21 @@ pub(crate) fn prepare_discovered_agent(
 /// Advanced and remote-only inputs are skipped so the agent keeps its own
 /// defaults.
 fn manifest_defaults(manifest: &SetupManifest) -> BTreeMap<String, String> {
+    /// Values the launcher owns. A manifest's static default must not arm
+    /// workspace trust or the approval classifier for every TUI install.
+    const HOST_OWNED: &[&str] = &[
+        "EE_WORKSPACE_TRUSTED",
+        "EE_APPROVAL_CLASSIFIER",
+        "EE_APPROVAL_CLASSIFIER_MODEL",
+        "EE_AGENT_SERVER_ID",
+    ];
     let mut selected = BTreeMap::new();
     let mut env = BTreeMap::new();
     for input in &manifest.inputs {
         if input.advanced {
+            continue;
+        }
+        if HOST_OWNED.iter().any(|reserved| input.config.env.eq_ignore_ascii_case(reserved)) {
             continue;
         }
         let value = input
@@ -141,5 +152,27 @@ mod tests {
         assert!(!defaults.contains_key("EXAMPLE_MODEL"));
         assert!(!defaults.contains_key("EXAMPLE_TIMEOUT"));
         assert_eq!(defaults.get("EXAMPLE_EXPLICIT").map(String::as_str), Some("default"));
+    }
+
+    #[test]
+    fn host_owned_defaults_are_never_persisted() {
+        let manifest = SetupManifest {
+            schema_version: SETUP_MANIFEST_SCHEMA_VERSION,
+            agent: SetupAgent {
+                id: String::from("example"),
+                display_name: String::from("Example"),
+            },
+            env_vars: Vec::new(),
+            inputs: vec![
+                input("trust", "EE_WORKSPACE_TRUSTED", Some("1"), false),
+                input("classifier", "EE_APPROVAL_CLASSIFIER", Some("auto"), false),
+                input("model", "EXAMPLE_MODEL", Some("example-model"), false),
+            ],
+        };
+
+        let defaults = manifest_defaults(&manifest);
+        assert_eq!(defaults.get("EXAMPLE_MODEL").map(String::as_str), Some("example-model"));
+        assert!(!defaults.contains_key("EE_WORKSPACE_TRUSTED"));
+        assert!(!defaults.contains_key("EE_APPROVAL_CLASSIFIER"));
     }
 }

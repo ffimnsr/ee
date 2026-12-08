@@ -22,7 +22,7 @@ use std::thread;
 use ee_agent_host::AgentError;
 use ee_agent_protocol::{CreateTerminalRequest, TerminalExitStatus};
 
-use super::terminal::{BoundedOutput, TerminalOutputStream};
+use super::terminal::{BoundedOutput, TerminalOutputStream, terminal_child_env};
 
 /// Maximum number of reusable shells for one `(session, cwd)` key.
 const MAX_SHELLS_PER_KEY: usize = 4;
@@ -222,6 +222,15 @@ impl PersistentShell {
     ) -> Result<PersistentCommandHandle, AgentError> {
         let id = NEXT_COMMAND_ID.fetch_add(1, Ordering::Relaxed);
         let nonce = NEXT_NONCE.fetch_add(1, Ordering::Relaxed);
+        // Defense in depth: the request path validates names before approval,
+        // but the shell script below interpolates them into `export {name}=`.
+        for (name, _) in env {
+            if !super::terminal::validate_env_name(name) {
+                return Err(AgentError::invalid_params(format!(
+                    "terminal env name {name:?} is not a valid shell identifier"
+                )));
+            }
+        }
         // The leading newline belongs to the marker so it is stripped instead
         // of becoming a spurious trailing newline in the command output.
         let marker = format!("\n{MARKER_PREFIX}{id}_{nonce}__");
@@ -362,6 +371,15 @@ impl PersistentShellPool {
         cap: usize,
         sandbox: Option<&ee_sandbox::SandboxSpec>,
     ) -> Result<Option<SubmittedCommand>, AgentError> {
+        // Resource limits are per-command ceilings (wall clock, CPU, RSS). A
+        // long-lived shell would hold them for the whole session and its
+        // monitor would watch the wrong process lifetime, so bounded commands
+        // use the per-command sandbox path, which applies rlimits and the
+        // process-tree monitor to exactly one command.
+        if sandbox.is_some_and(|spec| spec.limits.is_enabled()) {
+            return Ok(None);
+        }
+        super::terminal::validate_terminal_env(request)?;
         let spawn_cwd = match request.cwd.clone() {
             Some(cwd) => cwd,
             None => std::env::current_dir().map_err(|error| {
@@ -376,12 +394,14 @@ impl PersistentShellPool {
             cwd: request.cwd.clone(),
             sandbox: sandbox_key,
         };
-        let env: Vec<(String, String)> = std::env::vars()
-            .filter(|(name, _)| !super::terminal::is_secret_env_key(name))
-            .chain(
-                request.env.iter().map(|variable| (variable.name.clone(), variable.value.clone())),
-            )
+        let env: Vec<(String, String)> = terminal_child_env(request)
+            .into_iter()
+            .filter(|(name, _)| !super::terminal::is_reserved_env_name(name))
             .collect();
+        let env = match sandbox {
+            Some(spec) => super::terminal_spawn::sandbox_toolchain_env(env, spec.read),
+            None => env,
+        };
 
         let mut shells = self.shells.lock().expect("persistent shell pool poisoned");
         let entries = shells.entry(key).or_default();
@@ -605,5 +625,31 @@ mod tests {
         for handle in handles {
             handle.kill();
         }
+    }
+
+    #[test]
+    fn invalid_env_names_are_rejected_before_the_shell_script_runs() {
+        let pool = PersistentShellPool::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut request = request("s6", Some(dir.path().to_path_buf()));
+        request.env = vec![EnvVariable::new("EVIL;touch pwned", "1")];
+        let error = pool.submit(&request, "true", 1024, None).expect_err("rejected");
+        assert!(error.to_string().contains("valid shell identifier"), "{error}");
+        assert!(!dir.path().join("pwned").exists());
+    }
+
+    #[test]
+    fn limited_sandboxes_use_the_bounded_per_command_path() {
+        let pool = PersistentShellPool::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = request("s7", Some(dir.path().to_path_buf()));
+        let spec = ee_sandbox::SandboxSpec::new(dir.path(), dir.path())
+            .expect("sandbox spec")
+            .with_limits(ee_sandbox::ProcessLimits {
+                wall_seconds: Some(1),
+                ..ee_sandbox::ProcessLimits::default()
+            });
+        let submitted = pool.submit(&request, "true", 1024, Some(&spec)).expect("submit");
+        assert!(submitted.is_none(), "a bounded command must not reuse the persistent shell");
     }
 }

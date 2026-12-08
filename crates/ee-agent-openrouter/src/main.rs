@@ -107,9 +107,13 @@ fn choices_request_key<I: IntoIterator<Item = String>>(args: I) -> Option<String
 /// Prints the full choice list for one input accepted by
 /// [`ee_agent_openrouter::config::remote_choices`].
 fn print_choices_request(key: &str) {
-    // The host passes the values collected so far as process environment, so
-    // the model-scoped effort list can read the already selected model.
-    let model = std::env::var("OPENROUTER_MODEL").ok();
+    // The host passes the values collected so far as process environment, but a
+    // workspace `.env` may supply the model when the host did not forward it.
+    let dotenv = match load_workspace_dotenv(Path::new(".env")) {
+        Ok(read) => read.values,
+        Err(_) => BTreeMap::new(),
+    };
+    let model = ee_agent_openrouter::dotenv::env_or_dotenv("OPENROUTER_MODEL", &dotenv);
     let Some(choices) = ee_agent_openrouter::config::remote_choices(key, model.as_deref()) else {
         eprintln!("ee-agent-openrouter: `{key}` does not accept remote choices");
         std::process::exit(1);

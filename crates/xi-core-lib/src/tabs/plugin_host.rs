@@ -673,7 +673,10 @@ impl EditorAccess for WeakCoreAccess {
     }
 
     fn workspace_root(&self) -> Option<PathBuf> {
-        std::env::current_dir().ok()
+        // The core owns the canonical workspace root (nearest `.git` ancestor)
+        // resolved at startup. Falling back to the process cwd would give a
+        // plugin run from a subdirectory a different identity.
+        self.core.with_state(|core| core.workspace_root.clone())
     }
 
     fn is_vlf(&self, view_id: ApiViewId) -> bool {

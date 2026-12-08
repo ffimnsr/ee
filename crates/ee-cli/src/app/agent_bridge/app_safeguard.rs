@@ -1,9 +1,10 @@
 //! `impl App`: built-in approval safeguards.
 //!
 //! Typed request-field checks stay the primary authority for destructive
-//! commands and protected paths. The shared summary block only adds credential
-//! detection, which the typed checks do not cover; running the whole summary
-//! here would deny harmless quoted text such as `echo 'rm -rf /'`.
+//! commands and protected paths. The shared summary block adds credential
+//! detection plus a simple-command destructive fallback; protected-path
+//! prompts stay overridable so a deliberate one-off external write is not
+//! turned into a permanent hard denial.
 
 use std::path::Path;
 
@@ -19,6 +20,22 @@ use super::approval::ApprovalKind;
 use super::prompt::ApprovalPrompt;
 
 use super::super::*;
+
+/// Whether the approval carries one unquoted terminal command with no shell
+/// composition characters.
+fn is_simple_command(prompt: &ApprovalPrompt) -> bool {
+    let ApprovalKind::TerminalCreate { request } = &prompt.kind else {
+        return false;
+    };
+    let composed =
+        request.command.chars().chain(request.args.iter().flat_map(|argument| argument.chars()));
+    !composed.into_iter().any(|ch| {
+        matches!(
+            ch,
+            '\'' | '"' | '\\' | '|' | '&' | ';' | '<' | '>' | '(' | ')' | '`' | '$' | '\n' | '\r'
+        )
+    })
+}
 
 impl App {
     /// Runs application-owned safeguards against raw typed request fields before
@@ -65,14 +82,26 @@ impl App {
             | ApprovalKind::ExternalRead { .. } => return None,
         };
         let block = inspect_arguments(class, &arguments)?;
-        // Typed checks above are quote/argv aware for catastrophic commands and
-        // protected paths. Only the credential summary is additive here.
         match block.category {
             HardBlockCategory::CredentialAssignment => Some(SafeguardMatch::new(
                 ARGUMENT_SUMMARY_RULE_ID,
                 SafeguardCategory::ArgumentSummary,
             )),
-            HardBlockCategory::ProtectedPath | HardBlockCategory::DestructiveCommand => None,
+            // The typed path checks own protected-path prompts and preserves
+            // the user's ability to approve a one-off external mutation; the
+            // shared summary catalog is quote-unaware and must not turn those
+            // prompts into non-overridable denials.
+            HardBlockCategory::ProtectedPath => None,
+            // The shared destructive matcher is substring based. Trust it only
+            // for a single simple command, where the quote-aware typed parser
+            // has nothing more specific to say; complex shell text keeps
+            // prompting instead of being denied on a quoted phrase.
+            HardBlockCategory::DestructiveCommand => {
+                is_simple_command(prompt).then_some(SafeguardMatch::new(
+                    CATASTROPHIC_DELETE_RULE_ID,
+                    SafeguardCategory::CatastrophicDeletion,
+                ))
+            }
         }
     }
 

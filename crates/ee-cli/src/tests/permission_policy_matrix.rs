@@ -792,8 +792,13 @@ fn permission_policy_matrix_ui_audit_preview_revoke_tester_and_reset_are_redacte
         .expect("seed reset rule");
     submit_permissions(&mut app, "reset");
     assert_eq!(store.load().expect("unconfirmed reset").rules.len(), 1);
+    app.agents.session_workspace_trust = Some(app.primary_workspace_identity());
     submit_permissions(&mut app, "reset confirm");
     assert!(store.load().expect("confirmed reset").rules.is_empty());
+    assert!(
+        app.agents.session_workspace_trust.is_none(),
+        "confirmed reset must drop the workspace-scoped session trust grant"
+    );
 
     let audit = format!("{:?}", app.agents_action_log());
     assert!(audit.contains("PersistentDeny"));

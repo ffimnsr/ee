@@ -51,7 +51,7 @@ pub(super) fn spawn_terminal_process(
 /// authority. Explicit request env always wins. With `read = workspace` the
 /// host home tree is masked, so leave the variables unset rather than pointing
 /// at paths that do not exist inside the sandbox.
-fn sandbox_toolchain_env(
+pub(super) fn sandbox_toolchain_env(
     mut env: Vec<(String, String)>,
     read: ReadAccess,
 ) -> Vec<(String, String)> {

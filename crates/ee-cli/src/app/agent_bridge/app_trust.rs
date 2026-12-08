@@ -426,7 +426,7 @@ impl App {
     pub(crate) fn workspace_secret_ref_policy(
         &self,
     ) -> crate::secrets::resolve::WorkspaceRefPolicy {
-        if self.agents.session_workspace_trust {
+        if self.session_workspace_trust_active() {
             return crate::secrets::resolve::WorkspaceRefPolicy::Resolve;
         }
         let root = self.current_workspace_root();
@@ -437,6 +437,13 @@ impl App {
                 .unwrap_or(crate::secrets::resolve::WorkspaceRefPolicy::Deny);
         }
         crate::workspace_trust::workspace_secret_policy(&root)
+    }
+
+    /// Whether the user chose `[s]ession` trust for the workspace that is
+    /// active right now. The stored identity makes the grant repo-scoped: a
+    /// workspace switch, `/trust revoke`, or `/permissions reset` clears it.
+    pub(crate) fn session_workspace_trust_active(&self) -> bool {
+        self.agents.session_workspace_trust.as_ref() == Some(&self.primary_workspace_identity())
     }
 
     /// Whether the primary workspace carries an explicit host-local `trusted`

@@ -1,6 +1,18 @@
 //! Host-flow tests: request.
 use super::*;
 
+#[derive(Debug)]
+struct AllowAllDecider;
+
+impl ee_agent_host::AcpPermissionDecider for AllowAllDecider {
+    fn decide(
+        &self,
+        _context: &ee_agent_host::AcpPermissionContext<'_>,
+    ) -> ee_agent_host::AcpPermissionDecision {
+        ee_agent_host::AcpPermissionDecision::Allow
+    }
+}
+
 #[tokio::test]
 async fn permission_allow_rule_settles_without_a_ui_round_trip() {
     let script = base_script()
@@ -18,9 +30,7 @@ async fn permission_allow_rule_settles_without_a_ui_round_trip() {
 
     let (fake, mut host) = spawn_host(script, Arc::new(DenyAllHandler)).await;
     let connection = ready_connection(&fake, &host).await;
-    connection.permission_broker().set_rules(Arc::new(PermissionRules::new(
-        PermissionRuleset::new(vec![PermissionRule::new("*", "*", PermissionEffect::Allow)]),
-    )));
+    connection.permission_broker().set_decider(Some(Arc::new(AllowAllDecider)));
     let thread =
         connection.new_session(vec![PathBuf::from("/work")], Vec::new(), None).await.unwrap();
 

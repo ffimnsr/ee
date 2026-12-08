@@ -191,6 +191,31 @@ fn saved_acp_rule_answers_once_then_revoke_restores_the_prompt() {
 }
 
 #[test]
+fn saved_acp_rule_remember_checks_workspace_trust_under_the_document_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join(".ee-test-state");
+    let root = temp.path();
+    let decision = WorkspaceTrustStore::at(&state, root).expect("decision store");
+    decision.set_decision(WorkspaceTrustDecision::Trusted).expect("trusted");
+    let saved =
+        crate::acp_permissions::WorkspaceAcpPermissionStore::at(&state, root).expect("saved store");
+
+    decision.set_decision(WorkspaceTrustDecision::Untrusted).expect("revoked");
+    let error = saved
+        .remember_rule(
+            &ee_agent_host::PermissionRule::new(
+                "bash",
+                "cargo test",
+                ee_agent_host::PermissionEffect::Allow,
+            )
+            .with_agent("fake"),
+        )
+        .expect_err("revoked workspace refuses saved permits");
+    assert!(error.contains("workspace trust"), "{error}");
+    assert!(saved.trust_store().load().expect("rules").rules.is_empty());
+}
+
+#[test]
 fn permissions_list_and_revoke_cover_saved_acp_rules() {
     let (mut app, temp, _fake) = fake_agents_app(base_script());
     pin_workspace(&mut app, &temp);

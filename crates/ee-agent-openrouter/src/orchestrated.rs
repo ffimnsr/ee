@@ -17,6 +17,7 @@
 //! The HTTP round trip is behind an injected completion client so tests stay
 //! network-free with scripted responses.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -48,8 +49,8 @@ pub fn openrouter_orchestrator_config(
     session_state_dir: PathBuf,
 ) -> OrchestratorProviderConfig {
     let session_log_root = config.session_log_root(&session_state_dir);
-    let workspace_isolation = workspace_isolation_config(&session_state_dir);
-    let approval_classifier = approval_classifier_config();
+    let workspace_isolation = workspace_isolation_config(&config.dotenv, &session_state_dir);
+    let approval_classifier = approval_classifier_config(&config.dotenv);
     let mut provider_config = OrchestratorProviderConfig {
         implementation: Implementation::new("ee-agent-openrouter", env!("CARGO_PKG_VERSION"))
             .title("OpenRouter"),
@@ -124,10 +125,11 @@ fn reasoning_effort_control(config: &Config) -> Option<ReasoningEffortControl> {
 /// worktrees for host apply instead of pruning them.
 #[must_use]
 pub fn workspace_isolation_config(
+    dotenv: &BTreeMap<String, String>,
     session_state_dir: &std::path::Path,
 ) -> ee_agent_orchestrator::WorkspaceIsolationConfig {
     ee_agent_orchestrator::workspace_isolation_from(
-        |name| std::env::var(name).ok(),
+        |name| ee_agent_acp_server::env_or_dotenv(name, dotenv),
         session_state_dir,
     )
 }
@@ -138,8 +140,12 @@ pub fn workspace_isolation_config(
 /// approval; `EE_APPROVAL_CLASSIFIER_MODEL` selects a registered model id.
 /// Unset or `off` keeps interactive host approval unchanged.
 #[must_use]
-pub fn approval_classifier_config() -> ee_agent_orchestrator::ApprovalClassifierConfig {
-    ee_agent_orchestrator::approval_classifier_from(|name| std::env::var(name).ok())
+pub fn approval_classifier_config(
+    dotenv: &BTreeMap<String, String>,
+) -> ee_agent_orchestrator::ApprovalClassifierConfig {
+    ee_agent_orchestrator::approval_classifier_from(|name| {
+        ee_agent_acp_server::env_or_dotenv(name, dotenv)
+    })
 }
 
 /// Builds the production OpenRouter adapter and orchestrator policy combination.

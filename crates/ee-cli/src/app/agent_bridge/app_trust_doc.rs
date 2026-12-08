@@ -77,7 +77,7 @@ impl App {
 
     /// Reloads only when the unified document changed on disk since the last
     /// load. Cheap `stat` check; keeps an editor session aligned with grants
-    /// made by a concurrent `ee do trust ...` command.
+    /// made by a concurrent `ee trust ...` command.
     pub(crate) fn refresh_trust_if_changed(&self) {
         let Some(store) = self.rules_trust_store() else {
             return;
@@ -113,6 +113,10 @@ impl App {
         // mid-session switch, so it must not replace the startup trust notice.
         let initial = self.agents.trust_workspace_root.borrow().is_none();
         self.agents.trust_workspace_root.replace(Some(root.clone()));
+        // A `[s]ession` grant is scoped to the workspace it was given for.
+        // Switching repositories (or restoring a different one) must never
+        // carry it across.
+        self.agents.session_workspace_trust = None;
         self.agents.trust_policy.replace(None);
         self.agents.trust_generation.replace(None);
         self.agents.mcp_server_trust.replace(None);

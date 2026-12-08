@@ -106,7 +106,8 @@ pub(crate) struct TerminalStopConfirmation {
 
 // ── Pane state ───────────────────────────────────────────────────────────────
 
-pub(super) type SessionLifecycleResult = Result<Result<AgentThread, String>, String>;
+pub(super) type SessionLifecycleResult =
+    Result<Result<AgentThread, ee_agent_host::AgentError>, ee_agent_host::AgentError>;
 
 pub(super) struct PendingExternalCritic {
     pub(super) root_session_id: String,
@@ -129,7 +130,7 @@ pub(crate) struct SessionLifecycleKey {
 /// A session lifecycle operation in flight (polled by [`App::pump_agents`]).
 #[derive(Debug)]
 pub(crate) struct PendingSession {
-    pub(crate) reply: std_mpsc::Receiver<Result<AgentThread, String>>,
+    pub(crate) reply: std_mpsc::Receiver<Result<AgentThread, ee_agent_host::AgentError>>,
     pub(super) fork: Option<PendingFork>,
 }
 
@@ -360,8 +361,9 @@ pub(crate) struct AgentPaneState {
     /// Action to resume after the inline trust answer.
     pub(crate) pending_workspace_trust: Option<WorkspaceTrustResume>,
     /// `[s]ession` answer: trust this workspace for this process only without
-    /// writing a host-local decision.
-    pub(crate) session_workspace_trust: bool,
+    /// writing a host-local decision. Scoped to the canonical workspace
+    /// identity so it can never leak across repos or survive a revoke/reset.
+    pub(crate) session_workspace_trust: Option<crate::policy::WorkspaceIdentity>,
     /// Test-only replacement for filesystem discovery so onboarding tests stay
     /// deterministic and never scan the developer's `$PATH`.
     #[cfg(test)]
@@ -506,7 +508,7 @@ impl Default for AgentPaneState {
             setup_trust_pending: None,
             workspace_trust_undecided: false,
             pending_workspace_trust: None,
-            session_workspace_trust: false,
+            session_workspace_trust: None,
             #[cfg(test)]
             test_discovered_agents: None,
             #[cfg(test)]

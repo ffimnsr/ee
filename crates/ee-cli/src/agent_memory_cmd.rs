@@ -53,7 +53,7 @@ fn run_with_manager(
     notes: crate::app::agent_knowledge::NotesStatus,
 ) -> Result<(), String> {
     match command {
-        AgentMemoryCommands::Status => status(manager, settings, notes),
+        AgentMemoryCommands::Status { json } => status(manager, settings, notes, json),
         AgentMemoryCommands::List(args) => list(manager, args),
         AgentMemoryCommands::Prune => {
             let result = manager
@@ -78,6 +78,7 @@ fn status(
     manager: &AgentManager,
     settings: &WorkspaceMemorySettings,
     notes: crate::app::agent_knowledge::NotesStatus,
+    json: bool,
 ) -> Result<(), String> {
     let cwd = std::env::current_dir()
         .ok()
@@ -85,6 +86,56 @@ fn status(
         .unwrap_or_default();
     let roots = canonical_roots(&cwd);
     let config_root = crate::config::xi_core_config_dir();
+    if json {
+        let status = manager.workspace_memory_status();
+        let memories = ee_agent_orchestrator::user_memories::UserMemoryRegistry::discover(
+            &cwd,
+            &roots,
+            config_root.as_deref(),
+        );
+        let (user_memories, workspace_memories) =
+            memories.iter().fold((0usize, 0usize), |(user, workspace), entry| match entry.scope {
+                ee_agent_orchestrator::user_memories::UserMemoryScope::User => {
+                    (user + 1, workspace)
+                }
+                ee_agent_orchestrator::user_memories::UserMemoryScope::Workspace => {
+                    (user, workspace + 1)
+                }
+            });
+        let experience = ee_agent_orchestrator::user_experience::ExperienceRegistry::discover(
+            &cwd,
+            &roots,
+            config_root.as_deref(),
+        );
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "workspace": cwd.display().to_string(),
+                "enabled": status.enabled,
+                "availability": format!("{:?}", status.availability),
+                "active_facts": status.active_facts,
+                "active_bytes": status.active_bytes,
+                "retention": {
+                    "expiry_days": settings.default_expiry_days,
+                    "candidate_days": settings.candidate_retention_days,
+                    "stale_days": settings.stale_retention_days,
+                    "superseded_days": settings.superseded_retention_days,
+                },
+                "session_notes": {
+                    "notes": notes.notes,
+                    "scopes": notes.scopes,
+                    "persisted": notes.persisted,
+                },
+                "curated": {
+                    "user": user_memories,
+                    "workspace": workspace_memories,
+                },
+                "experience": experience.len(),
+            }))
+            .map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
     println!("{}", status_text(manager, settings, notes, &cwd, &roots, config_root.as_deref()));
     Ok(())
 }
@@ -147,6 +198,9 @@ fn list(manager: &AgentManager, args: AgentMemoryListArgs) -> Result<(), String>
         None => manager.workspace_memory_list(limit).map_err(|error| error.to_string())?,
     };
     for fact in &result.facts {
+        if args.json {
+            continue;
+        }
         println!(
             "{}\t{}\t{}\t{}\t{}",
             fact.key,
@@ -156,7 +210,16 @@ fn list(manager: &AgentManager, args: AgentMemoryListArgs) -> Result<(), String>
             bounded_value(&fact.value)
         );
     }
-    println!("{} shown · {} total · {} omitted", result.facts.len(), result.total, result.omitted);
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?);
+    } else {
+        println!(
+            "{} shown · {} total · {} omitted",
+            result.facts.len(),
+            result.total,
+            result.omitted
+        );
+    }
     Ok(())
 }
 
@@ -270,29 +333,51 @@ fn notes_store(
         crate::app::agent_knowledge::notes_persist_path(settings.persist_notes),
     );
     match args.action {
-        AgentMemoryNotesAction::List => {
+        AgentMemoryNotesAction::List { json } => {
             let scopes = knowledge.scopes();
             let mut shown = 0usize;
+            let mut entries = Vec::new();
             for scope in &scopes {
                 let result = knowledge.read_notes(scope).map_err(|error| error.to_string())?;
                 for note in &result.notes {
-                    println!(
-                        "{}\t{}\t{}\t{}",
-                        scope,
-                        note.key,
-                        note.bytes,
-                        bounded_value(&note.content)
-                    );
+                    if json {
+                        entries.push(serde_json::json!({
+                            "scope": scope,
+                            "key": note.key,
+                            "bytes": note.bytes,
+                            "content": note.content,
+                        }));
+                    } else {
+                        println!(
+                            "{}\t{}\t{}\t{}",
+                            scope,
+                            note.key,
+                            note.bytes,
+                            bounded_value(&note.content)
+                        );
+                    }
                     shown += 1;
                 }
-                if result.omitted_note_count > 0 {
+                if result.omitted_note_count > 0 && !json {
                     println!(
                         "{}\t{} more note(s) omitted by the read limit",
                         scope, result.omitted_note_count
                     );
                 }
             }
-            println!("{shown} note(s) across {} scope(s)", scopes.len());
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "notes": entries,
+                        "scopes": scopes.len(),
+                        "shown": shown,
+                    }))
+                    .map_err(|error| error.to_string())?
+                );
+            } else {
+                println!("{shown} note(s) across {} scope(s)", scopes.len());
+            }
             Ok(())
         }
         AgentMemoryNotesAction::Show { scope, key } => {
@@ -324,9 +409,31 @@ fn curated(args: AgentMemoryCuratedArgs) -> Result<(), String> {
         config_root.as_deref(),
     );
     match args.action {
-        AgentMemoryCuratedAction::List => {
+        AgentMemoryCuratedAction::List { json } => {
             let mut entries: Vec<_> = registry.iter().collect();
             entries.sort_by(|left, right| left.name.cmp(&right.name));
+            if json {
+                let values = entries
+                    .iter()
+                    .map(|entry| {
+                        serde_json::json!({
+                            "name": entry.name,
+                            "scope": entry.scope.as_str(),
+                            "importance": entry.importance.as_str(),
+                            "description": entry.description,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "entries": values,
+                        "total": entries.len(),
+                    }))
+                    .map_err(|error| error.to_string())?
+                );
+                return Ok(());
+            }
             for entry in &entries {
                 println!(
                     "{}\t{}\t{}\t{}",
@@ -369,7 +476,7 @@ fn experience(args: AgentMemoryExperienceArgs) -> Result<(), String> {
         config_root.as_deref(),
     );
     match args.action {
-        AgentMemoryExperienceAction::List { domain } => {
+        AgentMemoryExperienceAction::List { domain, json } => {
             let domain = domain.as_deref();
             let mut entries: Vec<_> = registry
                 .iter()
@@ -378,6 +485,29 @@ fn experience(args: AgentMemoryExperienceArgs) -> Result<(), String> {
             entries.sort_by(|left, right| {
                 left.domain.cmp(&right.domain).then_with(|| left.seq.cmp(&right.seq))
             });
+            if json {
+                let values = entries
+                    .iter()
+                    .map(|entry| {
+                        serde_json::json!({
+                            "domain": entry.domain,
+                            "seq": entry.seq,
+                            "scope": entry.scope.as_str(),
+                            "confidence": entry.confidence.as_str(),
+                            "task": entry.task,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "entries": values,
+                        "total": entries.len(),
+                    }))
+                    .map_err(|error| error.to_string())?
+                );
+                return Ok(());
+            }
             for entry in &entries {
                 println!(
                     "{}\t{}\t{}\t{}\t{}",
@@ -493,9 +623,10 @@ mod tests {
             persisted: true,
         };
 
-        run_with_manager(AgentMemoryCommands::Status, &manager, &settings, notes).unwrap();
+        run_with_manager(AgentMemoryCommands::Status { json: false }, &manager, &settings, notes)
+            .unwrap();
         run_with_manager(
-            AgentMemoryCommands::List(AgentMemoryListArgs { limit: 10, query: None }),
+            AgentMemoryCommands::List(AgentMemoryListArgs { limit: 10, query: None, json: false }),
             &manager,
             &settings,
             notes,
@@ -505,6 +636,7 @@ mod tests {
             AgentMemoryCommands::List(AgentMemoryListArgs {
                 limit: 10,
                 query: Some(String::from("cargo")),
+                json: false,
             }),
             &manager,
             &settings,

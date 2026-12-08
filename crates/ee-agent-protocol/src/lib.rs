@@ -32,6 +32,7 @@
 //! [`agent-client-protocol`]: https://docs.rs/agent-client-protocol
 
 pub mod approval_meta;
+pub mod approval_mode;
 pub mod approval_safety;
 pub mod backoff;
 pub mod capabilities;
@@ -51,6 +52,7 @@ pub mod workspace_instructions;
 
 // Convenience re-exports of the boundary helpers at the crate root.
 pub use approval_meta::*;
+pub use approval_mode::ToolApprovalMode;
 pub use approval_safety::{ApprovalRiskClass, HardBlock, HardBlockCategory, inspect_arguments};
 pub use backoff::exponential_backoff;
 pub use capabilities::*;

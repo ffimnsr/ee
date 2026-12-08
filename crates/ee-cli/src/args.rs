@@ -75,7 +75,17 @@ pub(crate) enum Commands {
 pub(crate) struct AgentCliArgs {
     #[command(subcommand)]
     pub(crate) command: Option<AgentCommands>,
-    /// One-shot prompt; piped stdin is appended when present
+    /// Configured agent id; defaults to `agents.default_agent`
+    #[arg(long, value_name = "ID")]
+    pub(crate) agent: Option<String>,
+    /// Wall-clock bound for a one-shot turn in seconds
+    #[arg(long = "timeout", default_value_t = 300, value_name = "SECS")]
+    pub(crate) timeout_secs: u64,
+    /// Print a JSON object with the agent, session id, and text
+    #[arg(long)]
+    pub(crate) json: bool,
+    /// One-shot prompt; piped stdin is appended when present. Use `--` to send
+    /// a prompt that starts with a subcommand name.
     #[arg(value_name = "PROMPT", trailing_var_arg = true)]
     pub(crate) prompt: Vec<String>,
 }
@@ -108,7 +118,11 @@ pub(crate) struct DoctorArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum DoCommands {
     /// Check for problems and show config search precedence
-    Doctor,
+    Doctor {
+        /// Print the diagnostics report as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect and edit ee config files
     Config {
         #[command(subcommand)]
@@ -178,6 +192,9 @@ pub(crate) enum DoCommands {
     Trust {
         #[command(subcommand)]
         command: Option<TrustCommands>,
+        /// Print the selected status as JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -250,7 +267,11 @@ pub(crate) enum ConfigCommands {
         local: bool,
     },
     /// Show fully merged effective config for current directory
-    Show,
+    Show {
+        /// Print the merged config as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Read one key from chosen config file
     Get {
         #[command(flatten)]
@@ -272,6 +293,7 @@ pub(crate) enum ConfigCommands {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigSetupCommands {
     /// Discover and configure an installed ACP agent server
+    #[command(hide = true)]
     Agent {
         /// Write agent server configuration to the user config layer (default)
         #[arg(long, visible_alias = "global", conflicts_with = "local")]
@@ -284,6 +306,7 @@ pub(crate) enum ConfigSetupCommands {
         advanced: bool,
     },
     /// Add or remove MCP servers interactively
+    #[command(hide = true)]
     Mcp {
         /// Write MCP server configuration to the user config layer (default)
         #[arg(long, visible_alias = "global", conflicts_with = "local")]

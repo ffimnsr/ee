@@ -7,8 +7,18 @@ use std::time::Duration;
 use crate::args::{AgentAddArgs, AgentListArgs, AgentRemoveArgs, AgentTestArgs};
 use crate::config::{self, ConfigScope};
 
+fn load_workspace_config() -> crate::config::EditorSettings {
+    // Anchor config discovery on the canonical workspace root so a subdirectory
+    // launch sees the same user/ancestor layers as the repo root. Explicit
+    // `--config` overrides still win inside `load_config`.
+    let anchor = crate::workspace_trust::workspace_root_for_cli()
+        .or_else(|_| std::env::current_dir())
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    config::load_config(Some(&anchor))
+}
+
 pub(crate) fn list(args: &AgentListArgs) -> io::Result<()> {
-    let settings = config::load_config(None);
+    let settings = load_workspace_config();
     let default = settings.agents.default_agent.as_deref();
     if args.json {
         let agents = settings
@@ -68,7 +78,7 @@ pub(crate) fn add(args: &AgentAddArgs) -> io::Result<()> {
         return Err(invalid(String::from("--command must not be empty")));
     }
     let env = parse_env(&args.env)?;
-    let existing_default = config::load_config(None).agents.default_agent;
+    let existing_default = load_workspace_config().agents.default_agent;
     let make_default = args.default || existing_default.is_none();
     let scope = if args.local { ConfigScope::Local } else { ConfigScope::Global };
     let path = match scope {
@@ -78,6 +88,7 @@ pub(crate) fn add(args: &AgentAddArgs) -> io::Result<()> {
             &args.args,
             &env,
             make_default,
+            args.cwd.as_deref(),
         ),
         ConfigScope::Local => config::configure_local_agent_server(
             id,
@@ -85,6 +96,7 @@ pub(crate) fn add(args: &AgentAddArgs) -> io::Result<()> {
             &args.args,
             &env,
             make_default,
+            args.cwd.as_deref(),
         ),
     }
     .map_err(io::Error::other)?;
@@ -98,18 +110,16 @@ pub(crate) fn add(args: &AgentAddArgs) -> io::Result<()> {
 
 pub(crate) fn remove(args: &AgentRemoveArgs) -> io::Result<()> {
     let id = args.id.trim();
-    if !config::load_config(None).agents.servers.contains_key(id) {
-        println!("no configured agent {id}");
-        return Ok(());
-    }
     let scope = if args.local { ConfigScope::Local } else { ConfigScope::Global };
     let path = config::remove_agent_server(scope, id).map_err(io::Error::other)?;
     let scope = if args.local { "workspace" } else { "user" };
     println!("removed agent {id} from {} ({scope})", path.display());
-    if let Some(remaining) = config::load_config(None).agents.servers.keys().next() {
-        println!("remaining configured agents: {remaining}");
-    } else {
+    let remaining = load_workspace_config().agents.servers;
+    if remaining.is_empty() {
         println!("no agent servers remain configured");
+    } else {
+        let names = remaining.keys().cloned().collect::<Vec<_>>().join(", ");
+        println!("remaining configured agents: {names}");
     }
     Ok(())
 }

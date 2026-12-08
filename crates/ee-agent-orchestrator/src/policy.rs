@@ -294,12 +294,6 @@ impl PolicyEngine {
                 _ => {}
             }
         }
-        // A verified external pin bypasses only the class/subclass gate for
-        // its exact tool; permission rules above still apply, and
-        // `check_with_arguments` re-checks resource rules and scope.
-        if tool.trusted_external {
-            return external::check_trusted_external(tool, &self.policy);
-        }
         // Notes and workspace-knowledge writes never touch workspace files or
         // processes, so read-only session modes keep them dispatchable. The
         // pinned list is the authority; host-owned metadata alone is not enough.
@@ -311,18 +305,17 @@ impl PolicyEngine {
         }
         // Trusted ee proxy mutations and terminal operations are approved by
         // the editor host. Do not block their dispatch before that prompt.
-        if self.policy.allow_host_approved_side_effects
+        let host_approved_side_effect = self.policy.allow_host_approved_side_effects
             && tool.host_approval
             && tool.side_effect_subclass != Some(SideEffectSubclass::ExternalNetwork)
-            && matches!(tool.side_effect_class, SideEffectClass::Write | SideEffectClass::Execute)
-        {
+            && matches!(tool.side_effect_class, SideEffectClass::Write | SideEffectClass::Execute);
+        if host_approved_side_effect {
             return PolicyDecision::allowed();
         }
-
         // Read-only session modes are an outer gate: they outrank class
-        // allowances and any per-agent permission overlay. Knowledge writes
-        // and host-approved proxy/terminal effects returned above stay
-        // dispatchable by design.
+        // allowances, per-agent permission overlays, and a verified external
+        // pin. Knowledge writes and host-approved proxy/terminal effects
+        // returned above stay dispatchable by design.
         if self.read_only_mode
             && matches!(
                 tool.side_effect_class,
@@ -334,6 +327,12 @@ impl PolicyEngine {
                 tool.side_effect_class.as_str(),
                 tool.name
             ));
+        }
+        // A verified external pin bypasses only the class/subclass gate for
+        // its exact tool; permission rules above still apply, and
+        // `check_with_arguments` re-checks resource rules and scope.
+        if tool.trusted_external {
+            return external::check_trusted_external(tool, &self.policy);
         }
         let decision = if overlay_allow && !self.read_only_mode {
             PolicyDecision::allowed()
@@ -758,6 +757,23 @@ mod tests {
         assert!(
             !engine.check(&write, PolicyContext::default()).allow,
             "a permission overlay must never bypass ask/plan read-only mode"
+        );
+    }
+
+    #[test]
+    fn read_only_mode_denies_trusted_external_side_effects() {
+        let engine = PolicyEngine::new(ToolPolicy {
+            allow_write: true,
+            allow_execute: true,
+            ..ToolPolicy::default()
+        })
+        .with_read_only_mode(true);
+        let external = ToolDefinition::new("ext_write", "writes")
+            .side_effect_class(SideEffectClass::Write)
+            .trusted_external();
+        assert!(
+            !engine.check(&external, PolicyContext::default()).allow,
+            "a verified external pin must not bypass ask/plan read-only mode"
         );
     }
 

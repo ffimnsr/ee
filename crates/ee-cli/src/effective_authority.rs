@@ -1,4 +1,4 @@
-//! One bounded effective-authority report shared by `ee do trust` and the
+//! One bounded effective-authority report shared by `ee trust` and the
 //! in-editor `/permissions` summary.
 //!
 //! The report is read-only: it never resolves secret references, writes a
@@ -79,6 +79,8 @@ pub(crate) struct AuthorityInputs<'a> {
     pub(crate) workspace: String,
     pub(crate) identity: WorkspaceIdentity,
     pub(crate) decision: Option<WorkspaceTrustDecision>,
+    /// `[s]ession` trust scoped to this exact workspace identity.
+    pub(crate) session_trusted: bool,
     pub(crate) terminal: bool,
     pub(crate) terminal_unrestricted: bool,
     /// Effective (enabled, unexpired) workspace rules.
@@ -138,6 +140,8 @@ pub(crate) struct EffectiveAuthority {
     pub(crate) workspace: String,
     pub(crate) decision: &'static str,
     pub(crate) trusted: bool,
+    /// `[s]ession` trust scoped to the current workspace identity.
+    pub(crate) session_trusted: bool,
     pub(crate) terminal: bool,
     pub(crate) terminal_unrestricted: bool,
     /// Effective safe-read bundles that follow the trusted decision.
@@ -247,6 +251,7 @@ pub(crate) fn collect(inputs: AuthorityInputs<'_>) -> EffectiveAuthority {
         workspace: inputs.workspace,
         decision,
         trusted,
+        session_trusted: inputs.session_trusted,
         terminal: inputs.terminal,
         terminal_unrestricted: inputs.terminal_unrestricted,
         auto_profiles,
@@ -468,13 +473,13 @@ fn bounded(value: &str, max_chars: usize) -> String {
 }
 
 /// Renders repository-layer inputs whose effectiveness depends on workspace
-/// trust, shared by `ee do trust` and `/permissions`.
+/// trust, shared by `ee trust` and `/permissions`.
 pub(crate) fn render_workspace_layers(text: &mut String, authority: &EffectiveAuthority) {
     use std::fmt::Write as _;
 
     let _ = writeln!(
         text,
-        "workspace layers: secret-refs={} plugins={} grammar-overrides={} add-dirs={} ({})",
+        "workspace layers: secret-refs={} plugins={} grammar-overrides={} add-dirs={} ({}; session-trust={})",
         authority.workspace_secret_refs,
         authority.workspace_plugins,
         authority.workspace_grammar_overrides,
@@ -483,7 +488,8 @@ pub(crate) fn render_workspace_layers(text: &mut String, authority: &EffectiveAu
             "active on the trusted workspace"
         } else {
             "inert until workspace trust is granted"
-        }
+        },
+        authority.session_trusted
     );
 }
 
@@ -613,6 +619,7 @@ mod tests {
             workspace: String::from("/work/repo"),
             identity,
             decision: None,
+            session_trusted: false,
             terminal: false,
             terminal_unrestricted: false,
             effective_rules: &[],

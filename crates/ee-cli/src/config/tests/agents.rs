@@ -788,6 +788,7 @@ fn setup_moves_builtin_provider_env_into_typed_runtime_and_mirrors_classifier() 
         &[],
         &values,
         true,
+        None,
         &env,
     )
     .expect("configure built-in agent");
@@ -827,6 +828,7 @@ fn setup_keeps_external_agent_env_and_typed_fields_untouched() {
         &[],
         &values,
         true,
+        None,
         &env,
     )
     .expect("configure external agent");
@@ -872,6 +874,7 @@ fn agent_setup_writes_complete_server_to_global_config_only() {
         &[String::from("--stdio")],
         &values,
         true,
+        None,
         &env,
     )
     .expect("configure global agent");
@@ -934,7 +937,7 @@ fn agent_setup_local_scope_writes_secret_references_into_workspace_config() {
                 String::from("secret://agent.openrouter.OPENROUTER_API_KEY"),
             ),
         ]),
-        true,
+        AgentConfigWriteOptions { make_default: true, cwd: None },
         &env,
     )
     .expect("configure workspace agent");
@@ -997,7 +1000,7 @@ fn agent_setup_local_scope_without_secrets_writes_only_workspace_config() {
         Path::new("/home/example/.local/bin/ee-agent-helper"),
         &[],
         &values,
-        true,
+        AgentConfigWriteOptions { make_default: true, cwd: None },
         &env,
     )
     .expect("configure workspace agent");
@@ -1008,6 +1011,44 @@ fn agent_setup_local_scope_without_secrets_writes_only_workspace_config() {
         "no secret refs, no user-layer write"
     );
 }
+#[test]
+fn configure_agent_server_writes_and_preserves_cwd() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = test_config_environment(temp.path());
+    std::fs::create_dir_all(env.cwd.as_path()).unwrap();
+    std::fs::create_dir_all(env.config_dir.as_ref().unwrap().join("ee")).unwrap();
+
+    let path = configure_agent_server_with_env(
+        ConfigScope::Local,
+        "helper",
+        Path::new("/home/example/.local/bin/ee-agent-helper"),
+        &[],
+        &BTreeMap::new(),
+        AgentConfigWriteOptions { make_default: true, cwd: Some(Path::new("/tmp/agent-cwd")) },
+        &env,
+    )
+    .expect("configure with cwd");
+    let document: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(document["agents"]["servers"]["helper"]["cwd"].as_str(), Some("/tmp/agent-cwd"));
+
+    configure_agent_server_with_env(
+        ConfigScope::Local,
+        "helper",
+        Path::new("/home/example/.local/bin/ee-agent-helper"),
+        &[],
+        &BTreeMap::new(),
+        AgentConfigWriteOptions { make_default: false, cwd: None },
+        &env,
+    )
+    .expect("reconfigure without cwd");
+    let document: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        document["agents"]["servers"]["helper"]["cwd"].as_str(),
+        Some("/tmp/agent-cwd"),
+        "a reconfigure without --cwd must not wipe the existing value"
+    );
+}
+
 #[test]
 fn critic_agent_setup_keeps_the_primary_default_agent() {
     let temp = tempfile::tempdir().unwrap();
@@ -1021,7 +1062,7 @@ fn critic_agent_setup_keeps_the_primary_default_agent() {
         Path::new("/home/example/.local/bin/ee-agent-opencode"),
         &[],
         &BTreeMap::new(),
-        true,
+        AgentConfigWriteOptions { make_default: true, cwd: None },
         &env,
     )
     .expect("configure primary agent");
@@ -1032,7 +1073,7 @@ fn critic_agent_setup_keeps_the_primary_default_agent() {
         Path::new("/home/example/.local/bin/ee-agent-opencode"),
         &[],
         &BTreeMap::new(),
-        false,
+        AgentConfigWriteOptions { make_default: false, cwd: None },
         &env,
     )
     .expect("configure critic agent");
@@ -1063,7 +1104,7 @@ fn agent_setup_preserves_explicit_protocol_and_defaults_new_servers_to_auto() {
         Path::new("/home/example/.local/bin/ee-agent-helper"),
         &[],
         &BTreeMap::new(),
-        false,
+        AgentConfigWriteOptions { make_default: false, cwd: None },
         &env,
     )
     .expect("reconfigure helper agent");
@@ -1081,7 +1122,7 @@ fn agent_setup_preserves_explicit_protocol_and_defaults_new_servers_to_auto() {
         Path::new("/home/example/.local/bin/ee-agent-fresh"),
         &[],
         &BTreeMap::new(),
-        false,
+        AgentConfigWriteOptions { make_default: false, cwd: None },
         &env,
     )
     .expect("configure fresh agent");

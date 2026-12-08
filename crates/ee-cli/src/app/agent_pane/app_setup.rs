@@ -33,9 +33,14 @@ impl App {
     pub(super) fn open_agent_setup_picker(&mut self) {
         let candidates = self.detected_setup_candidates();
         if candidates.is_empty() {
-            self.backend.status_message = Some(String::from(
-                "no local agent detected; browse the ACP registry or run `ee do config setup agent`",
-            ));
+            let mut message = String::from(
+                "no local agent detected; browse the ACP registry or run `ee agent setup`",
+            );
+            if let Some(hint) = crate::agent_discovery::bare_cli_adapter_hints().first() {
+                message.push_str("; ");
+                message.push_str(hint);
+            }
+            self.backend.status_message = Some(message);
         }
         self.agents.setup_candidates = candidates;
         self.show_detected_agent_picker();
@@ -247,6 +252,7 @@ impl App {
                 &prepared.args,
                 &prepared.env,
                 true,
+                None,
             ),
         };
         if let Err(error) = write {
@@ -287,8 +293,8 @@ impl App {
         } else {
             self.reload_agents_host_config();
         }
-        self.start_selected_agent_session(id.clone());
         let trust_hint = self.offer_setup_workspace_trust(&id);
+        self.start_selected_agent_session(id.clone());
         self.backend.status_message = Some(match trust_hint {
             Some(hint) => format!("configured `{id}`; {hint}"),
             None => format!("configured `{id}` and started a session"),
@@ -305,9 +311,11 @@ impl App {
         }
         self.agents.setup_trust_pending = Some(agent_id.to_owned());
         self.agents.startup_trust_notice = Some(String::from(
-            "Workspace trust is undecided. Press `y` to trust this workspace now, or `n` to keep it untrusted. Trusting carries safe-read profiles and the built-in ee MCP manifest; terminal commands stay explicit.",
+            "Workspace trust is undecided. Press `y` to trust this workspace now, `n` to keep it untrusted, or `s` to trust only this session. Trusting carries safe-read profiles and the built-in ee MCP manifest; terminal commands stay explicit.",
         ));
-        Some(String::from("press y to trust this workspace, n to keep it untrusted"))
+        Some(String::from(
+            "press y to trust this workspace, n to keep it untrusted, or s for this session only",
+        ))
     }
 
     /// Consumes the inline trust answer before the composer sees the key.
@@ -393,7 +401,7 @@ impl App {
                         Some(format!("cannot record workspace trust: {error}"));
                     return;
                 }
-                self.agents.session_workspace_trust = false;
+                self.agents.session_workspace_trust = None;
                 self.apply_workspace_trust_live(trusted);
                 self.backend.status_message = Some(if trusted {
                     String::from("workspace trusted")
@@ -402,7 +410,7 @@ impl App {
                 });
             }
             None => {
-                self.agents.session_workspace_trust = true;
+                self.agents.session_workspace_trust = Some(self.primary_workspace_identity());
                 self.apply_workspace_trust_live(true);
                 self.backend.status_message =
                     Some(String::from("workspace trusted for this session only"));
@@ -431,7 +439,7 @@ impl App {
 
     fn record_session_workspace_trust(&mut self) {
         self.agents.setup_trust_pending = None;
-        self.agents.session_workspace_trust = true;
+        self.agents.session_workspace_trust = Some(self.primary_workspace_identity());
         self.apply_workspace_trust_live(true);
         self.backend.status_message = Some(String::from("workspace trusted for this session only"));
     }
@@ -453,18 +461,16 @@ impl App {
             self.backend.status_message = Some(format!("cannot record workspace trust: {error}"));
             return;
         }
-        if let Err(error) = self.reload_workspace_trust_store() {
-            eprintln!("ee: warning: workspace trust reload failed: {error}");
-        }
+        // Apply live: plugins, grammar overrides, repo MCP servers, and the
+        // permission decider must see the new decision without a restart.
+        self.apply_workspace_trust_live(trusted);
         self.agents.setup_trust_pending = None;
         let text = if trusted {
             String::from(
                 "workspace trusted; safe reads and the built-in ee MCP manifest now follow it",
             )
         } else {
-            String::from(
-                "workspace marked untrusted; change later with `ee do trust workspace grant`",
-            )
+            String::from("workspace marked untrusted; change later with `ee trust workspace grant`")
         };
         if let Some(index) = self.agents.active_thread_index()
             && let Some(thread) = self.agents.threads.get_mut(index)

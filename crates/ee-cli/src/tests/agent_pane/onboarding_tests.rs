@@ -198,7 +198,7 @@ fn inline_workspace_trust_session_answer_does_not_persist() {
     run_ex(&mut app, "agents");
     press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
 
-    assert!(app.agents.session_workspace_trust);
+    assert!(app.agents.session_workspace_trust.is_some());
     assert!(app.agents.pending_workspace_trust.is_none());
     let decision = WorkspaceTrustStore::at(&state_base, temp.path()).unwrap().decision().unwrap();
     assert_eq!(decision, None, "session trust is never written to disk");

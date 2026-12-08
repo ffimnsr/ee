@@ -175,6 +175,12 @@ fn agent_search_directories_from(
     executable: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut directories = Vec::new();
+    // The directory holding the running `ee` binary wins: a packaged build or
+    // Cargo target/debug ships its matching `ee-agent-*` binaries there, and
+    // that pairing is more specific than an older `~/.local/bin` install.
+    if let Some(parent) = executable.and_then(Path::parent) {
+        directories.push(parent.to_path_buf());
+    }
     if let Some(home) = home {
         directories.push(
             home.join(
@@ -184,10 +190,13 @@ fn agent_search_directories_from(
         directories.push(home.join(".cargo").join("bin"));
     }
     if let Some(path) = path {
-        directories.extend(std::env::split_paths(path));
-    }
-    if let Some(parent) = executable.and_then(Path::parent) {
-        directories.push(parent.to_path_buf());
+        // Empty PATH entries mean "current directory" and relative entries
+        // resolve against whatever cwd the host happens to have. Both would
+        // let an untrusted workspace shadow trusted agent binaries.
+        directories.extend(
+            std::env::split_paths(path)
+                .filter(|entry| !entry.as_os_str().is_empty() && entry.is_absolute()),
+        );
     }
     let mut seen = BTreeSet::new();
     directories
@@ -195,6 +204,31 @@ fn agent_search_directories_from(
         .filter(|directory| {
             let canonical = fs::canonicalize(directory).unwrap_or_else(|_| directory.clone());
             seen.insert(canonical)
+        })
+        .collect()
+}
+
+/// Bare vendor CLIs found on `$PATH` whose ACP adapter package is missing.
+///
+/// `claude`/`codex` themselves do not speak ACP, so discovery cannot offer
+/// them as agents; naming the adapter keeps a fresh install from ending in a
+/// bare "no agent detected" message.
+pub(crate) fn bare_cli_adapter_hints() -> Vec<String> {
+    const ADAPTERS: &[(&str, &str)] = &[("claude", "claude-code-acp"), ("codex", "codex-acp")];
+    let executable = std::env::current_exe().ok();
+    let directories = agent_search_directories_from(
+        dirs::home_dir(),
+        std::env::var_os("PATH").as_deref(),
+        executable.as_deref(),
+    );
+    ADAPTERS
+        .iter()
+        .filter_map(|(cli, adapter)| {
+            let found =
+                directories.iter().any(|directory| is_executable_file(&directory.join(cli)));
+            found.then(|| {
+                format!("found bare `{cli}`; install `{adapter}` (ACP adapter) so ee can use it")
+            })
         })
         .collect()
 }
@@ -259,7 +293,11 @@ mod tests {
         );
         let agents = discover_local_agents_in(&directories);
         let ids = agents.iter().map(|agent| agent.id.as_str()).collect::<Vec<_>>();
-        assert_eq!(ids, ["openrouter", "opencode", "opencode", "gemini"]);
+        assert_eq!(
+            ids,
+            ["gemini", "openrouter", "opencode", "opencode"],
+            "the running ee binary's directory must win over ~/.local/bin"
+        );
         let gemini = agents.iter().find(|agent| agent.id == "gemini").unwrap();
         assert_eq!(gemini.args, ["--acp"]);
         assert_eq!(gemini.kind, DiscoveredKind::KnownAcpCli);
@@ -268,6 +306,18 @@ mod tests {
             .find(|agent| agent.kind == DiscoveredKind::KnownAcpCli && agent.id == "opencode")
             .unwrap();
         assert_eq!(opencode.args, ["acp"]);
+    }
+
+    #[test]
+    fn relative_and_empty_path_entries_are_ignored() {
+        use std::ffi::OsStr;
+        let directories = agent_search_directories_from(
+            None,
+            Some(OsStr::new("relative-bin::/usr/local/bin")),
+            None,
+        );
+        assert!(directories.iter().all(|directory| directory.is_absolute()));
+        assert!(!directories.iter().any(|directory| directory.as_os_str().is_empty()));
     }
 
     #[test]

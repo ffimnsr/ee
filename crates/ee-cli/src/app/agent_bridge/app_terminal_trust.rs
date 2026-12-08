@@ -3,7 +3,7 @@
 //!
 //! This is a separate explicit opt-in on top of the host-local workspace
 //! trust decision. It never applies to MCP-originated terminal tools (those
-//! keep their own `ee do trust mcp grant --server ee --execute` grant), to ACP v2
+//! keep their own `ee trust mcp grant --server ee --execute` grant), to ACP v2
 //! agent-owned command permissions (the agent runs those itself), or to
 //! commands whose validated identity leaves the primary workspace.
 
@@ -359,8 +359,9 @@ pub(super) fn is_builtin_terminal_invocation(invocation: &crate::policy::McpInvo
 
 fn terminal_env_allows_trust(request: &CreateTerminalRequest) -> bool {
     request.env.iter().all(|variable| {
-        let name = variable.name.trim();
-        if name.is_empty() || variable.name.chars().any(char::is_control) {
+        if !super::terminal::validate_env_name(&variable.name)
+            || super::terminal::is_reserved_env_name(&variable.name)
+        {
             return false;
         }
         let upper = variable.name.to_ascii_uppercase();

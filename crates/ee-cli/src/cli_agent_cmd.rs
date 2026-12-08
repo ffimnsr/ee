@@ -47,6 +47,16 @@ pub(crate) fn run(command: AgentCommands) -> io::Result<Outcome> {
             session_log_dir,
             headless_elicitation,
         } => {
+            if mcp {
+                reject_serve_only_flags(
+                    stdio,
+                    listen.is_some(),
+                    token_file.is_some(),
+                    static_dir.is_some(),
+                    static_file.is_some(),
+                    allow_remote,
+                )?;
+            }
             run_serve(
                 mcp,
                 stdio,
@@ -149,18 +159,72 @@ pub(crate) fn opens_shell(args: &AgentCliArgs) -> bool {
 /// `ee agent`: no subcommand and no prompt opens the TUI; prompt or piped
 /// stdin runs one shot.
 pub(crate) fn run_top_level(args: AgentCliArgs) -> io::Result<Outcome> {
+    use std::io::IsTerminal as _;
     if let Some(command) = args.command {
         return run(command);
     }
     let piped = crate::agent_headless::read_stdin_prompt().map_err(io::Error::other)?;
     if args.prompt.is_empty() && piped.is_none() {
-        return Ok(Outcome::OpenShell);
+        if std::io::stdin().is_terminal() {
+            return Ok(Outcome::OpenShell);
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "provide a prompt argument or pipe text on stdin",
+        ));
     }
     crate::ask_cmd::run_with_stdin(
-        crate::args::AskArgs { agent: None, timeout_secs: 300, json: false, prompt: args.prompt },
+        crate::args::AskArgs {
+            agent: args.agent,
+            timeout_secs: args.timeout_secs,
+            json: args.json,
+            prompt: args.prompt,
+        },
         piped,
     )?;
     Ok(Outcome::Handled)
+}
+
+/// `--mcp` selects the stdio MCP control plane; remote-transport and static
+/// asset flags have no meaning there, so reject them instead of silently
+/// dropping user input.
+fn reject_serve_only_flags(
+    stdio: bool,
+    listen: bool,
+    token_file: bool,
+    static_dir: bool,
+    static_file: bool,
+    allow_remote: bool,
+) -> io::Result<()> {
+    let mut unsupported = Vec::new();
+    if stdio {
+        unsupported.push("--stdio");
+    }
+    if listen {
+        unsupported.push("--listen");
+    }
+    if token_file {
+        unsupported.push("--token-file");
+    }
+    if static_dir {
+        unsupported.push("--static-dir");
+    }
+    if static_file {
+        unsupported.push("--static-file");
+    }
+    if allow_remote {
+        unsupported.push("--allow-remote");
+    }
+    if unsupported.is_empty() {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "`--mcp` serves the stdio MCP control plane; {} cannot be used with it",
+            unsupported.join(", ")
+        ),
+    ))
 }
 
 fn run_sessions(command: AgentSessionsCommands) -> io::Result<()> {

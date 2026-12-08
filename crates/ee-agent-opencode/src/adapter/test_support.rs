@@ -10,7 +10,7 @@
 //! [`OpenCodeModelAdapter`] runs in production; only the wire encoding is
 //! replaced.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -80,6 +80,7 @@ pub fn test_config(surface: OpenCodeSurface, model_id: &str) -> Config {
         session_headers: true,
         compaction_mode: ee_agent_orchestrator::CompactionMode::Local,
         file: crate::config_file::ResolvedConfig::default(),
+        dotenv: BTreeMap::new(),
     }
 }
 

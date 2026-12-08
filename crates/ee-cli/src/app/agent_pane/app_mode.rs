@@ -374,7 +374,7 @@ impl App {
             self.agents.approval_modes.remove(&session_id);
             let notice = String::from(
                 "host tool approvals: workspace is not trusted; autopilot/bypass require \
-                 `ee do trust workspace grant` first",
+                 `ee trust workspace grant` first",
             );
             self.agents.threads[active].push_system(notice.clone());
             self.backend.status_message = Some(notice);
@@ -385,6 +385,9 @@ impl App {
         } else {
             self.agents.approval_modes.insert(session_id, mode);
         }
+        // `/approval` participates in the unified ACP decider; rebuild the
+        // injected snapshot so live connections see the new mode immediately.
+        self.reload_host_permission_rules();
         let summary = format!("host tool approvals: {}", mode.label());
         self.agents.threads[active].push_system(summary.clone());
         self.backend.status_message = Some(summary);

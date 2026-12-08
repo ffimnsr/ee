@@ -39,10 +39,13 @@ pub(super) fn capabilities(config: &OrchestratorProviderConfig) -> AgentCapabili
     if config.orchestrator.recovery.is_durable() {
         session_capabilities = session_capabilities.resume(SessionResumeCapabilities::new());
     }
+    let mut meta = serde_json::Map::new();
+    meta.insert(String::from("ee"), serde_json::json!({ "mentions": true }));
     AgentCapabilities::default()
         .load_session(true)
         .mcp_capabilities(McpCapabilities::new().acp(true))
         .session_capabilities(session_capabilities)
+        .meta(Some(meta))
 }
 
 /// Configuration and injected client for configured remote instruction URLs.

@@ -203,7 +203,7 @@ pub fn run_cli() -> io::Result<()> {
     match cli.command {
         Some(Commands::Do { command }) => {
             match command {
-                DoCommands::Doctor => cmd_doctor(cli.config.as_ref(), false),
+                DoCommands::Doctor { json } => cmd_doctor(cli.config.as_ref(), json),
                 DoCommands::Config { command } => match command {
                     ConfigCommands::Setup {
                         command: ConfigSetupCommands::Agent { user, local, advanced },
@@ -216,7 +216,7 @@ pub fn run_cli() -> io::Result<()> {
                     } else {
                         config::ConfigScope::Global
                     }),
-                    ConfigCommands::Show => cmd_config_show(),
+                    ConfigCommands::Show { json } => cmd_config_show(json),
                     ConfigCommands::Get { scope, key } => cmd_config_get(scope.scope(), &key),
                     ConfigCommands::Set { scope, key, value } => {
                         cmd_config_set(scope.scope(), &key, &value)
@@ -316,7 +316,7 @@ pub fn run_cli() -> io::Result<()> {
                 },
                 DoCommands::Completions { shell, install } => cmd_completions(shell, install),
                 DoCommands::Secrets { command } => cmd_secrets(command),
-                DoCommands::Trust { command } => crate::trust_cmd::run(command, false)?,
+                DoCommands::Trust { command, json } => crate::trust_cmd::run(command, json)?,
             }
             if !launch_agent_shell {
                 return Ok(());
@@ -388,18 +388,10 @@ pub fn run_cli() -> io::Result<()> {
         eprintln!("ee: warning: failed to restore session: {err}");
     }
 
-    if launch_agent_shell {
-        app.open_agents_shell();
-    }
-
-    // Open any additional files as extra buffers.
-    for path in additional_paths {
-        let _ = app.backend.open_buffer(Some(path));
-    }
-
     // Workspace trust is decided inline by the agents pane: startup never
-    // blocks on stdin. A gated workspace keeps every grant fail-closed until
-    // the pane asks [y]es / [n]o / [s]ession.
+    // blocks on stdin. Evaluate it before opening the pane so `ee -a` / `ee
+    // agent` sees the undecided state and routes through the inline [y]es /
+    // [n]o / [s]ession gate instead of starting a gated session first.
     match workspace_trust::startup_trust_notice(&app.config, &app.current_workspace_root()) {
         Ok(Some(notice)) => {
             app.agents.workspace_trust_undecided = true;
@@ -409,6 +401,16 @@ pub fn run_cli() -> io::Result<()> {
         Ok(None) => {}
         Err(err) => eprintln!("ee: warning: {err}"),
     }
+
+    if launch_agent_shell {
+        app.open_agents_shell();
+    }
+
+    // Open any additional files as extra buffers.
+    for path in additional_paths {
+        let _ = app.backend.open_buffer(Some(path));
+    }
+
     // The prompt may have just recorded a decision, and the editor core was
     // built before it ran. Push the effective decision so workspace plugins
     // and runtime grammar overrides apply in this session, not only after the

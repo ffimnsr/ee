@@ -26,7 +26,7 @@ use crate::error::OrchestratorError;
 use crate::events::{EventRecorder, OrchestratorEvent};
 use crate::final_response::{ChangedFile, ValidationOutcome, ValidationRecorder};
 use crate::model::ModelMessage;
-use crate::retries::RetryPolicy;
+use crate::retries::ToolRetryPolicy;
 use crate::sensitive_data::redact;
 use crate::tasks::{TaskGraph, TaskId, TaskStatus};
 use crate::tools::{ToolDefinition, ToolErrorKind, ToolExecutor, ToolIntent, ToolResult};
@@ -586,7 +586,7 @@ pub struct ValidationRunner {
     executor: ToolExecutor,
     events: EventRecorder,
     store: ValidationResultStore,
-    retry_policy: RetryPolicy,
+    retry_policy: ToolRetryPolicy,
 }
 
 impl ValidationRunner {
@@ -598,13 +598,13 @@ impl ValidationRunner {
             executor,
             events,
             store: ValidationResultStore::new(),
-            retry_policy: RetryPolicy::default(),
+            retry_policy: ToolRetryPolicy::default(),
         }
     }
 
     /// Replaces the explicit transient-retry policy for future commands.
     #[must_use]
-    pub fn with_retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
+    pub fn with_retry_policy(mut self, retry_policy: ToolRetryPolicy) -> Self {
         self.retry_policy = retry_policy;
         self
     }

@@ -1,6 +1,6 @@
-//! `ee do trust`: one status command across every host-local trust store.
+//! `ee trust`: one status command across every host-local trust store.
 //!
-//! Bare `ee do trust` and `ee do trust status` print the same unified
+//! Bare `ee trust` and `ee trust status` print the same unified
 //! picture: the workspace decision, terminal execution grants, safe-read
 //! profiles, built-in and external MCP server grants (with a config-missing
 //! drift flag), ACP permission rules, alignment and classifier state, the
@@ -22,7 +22,7 @@ use crate::mcp_trust::McpTrustStore;
 use crate::policy::{TrustRule, TrustStore};
 use crate::workspace_trust::WorkspaceTrustStore;
 
-/// `ee do trust` / `ee do trust status` entry point.
+/// `ee trust` / `ee trust status` entry point.
 pub(crate) fn cmd_trust_overview(json: bool) -> io::Result<()> {
     let workspace = crate::workspace_trust::workspace_root_for_cli()?;
     let state_dir = crate::logs::state_dir().ok_or_else(|| {
@@ -110,6 +110,7 @@ fn collect_at(input: StatusInputs<'_>) -> io::Result<EffectiveAuthority> {
         workspace: input.workspace_root.display().to_string(),
         identity: *rules_store.workspace(),
         decision,
+        session_trusted: false,
         terminal,
         terminal_unrestricted,
         effective_rules: &document.rules,
@@ -224,25 +225,23 @@ fn granted_label(granted: bool) -> &'static str {
 fn guidance_lines(overview: &EffectiveAuthority) -> Vec<String> {
     let mut next = Vec::new();
     if !overview.trusted {
-        next.push("trust the workspace first: `ee do trust workspace grant`".to_string());
+        next.push("trust the workspace first: `ee trust workspace grant`".to_string());
     }
     if overview.trusted && !overview.mcp_builtin_effective {
         next.push(
-            "cover the built-in ee MCP manifest: `ee do trust mcp grant --server ee`".to_string(),
+            "cover the built-in ee MCP manifest: `ee trust mcp grant --server ee`".to_string(),
         );
     }
     if overview.trusted && !overview.terminal {
-        next.push("optional prompt-free terminal: `ee do trust terminal grant`".to_string());
+        next.push("optional prompt-free terminal: `ee trust terminal grant`".to_string());
     }
     for grant in overview.mcp_grants.iter().filter(|grant| grant.stale) {
         next.push(format!(
-            "remove the stale grant for `{}`: `ee do trust mcp revoke --server {}`",
+            "remove the stale grant for `{}`: `ee trust mcp revoke --server {}`",
             grant.server, grant.server
         ));
     }
-    next.push(
-        "detailed views: `ee do trust workspace status` and `ee do trust mcp status`".to_string(),
-    );
+    next.push("detailed views: `ee trust workspace status` and `ee trust mcp status`".to_string());
     next
 }
 
@@ -398,10 +397,7 @@ mod tests {
         assert!(text.contains("safe-read profiles: none"), "{text}");
         assert!(text.contains("mcp server grants: (none)"), "{text}");
         assert!(text.contains("terminal sandbox backend: sandbox ready (available)"), "{text}");
-        assert!(
-            text.contains("trust the workspace first: `ee do trust workspace grant`"),
-            "{text}"
-        );
+        assert!(text.contains("trust the workspace first: `ee trust workspace grant`"), "{text}");
         assert!(!text.contains("mcp grant --server ee"), "{text}");
     }
 
@@ -484,7 +480,7 @@ mod tests {
         assert!(
             text.contains(
                 "remove the stale grant for `atlas`: \
-`ee do trust mcp revoke --server atlas`"
+`ee trust mcp revoke --server atlas`"
             ),
             "{text}"
         );
@@ -578,10 +574,7 @@ mod tests {
         assert!(text.contains("workspace: untrusted"), "{text}");
         assert!(text.contains("server=ee origin=builtin"), "{text}");
         assert!(text.contains("(inert: workspace not trusted)"), "{text}");
-        assert!(
-            text.contains("trust the workspace first: `ee do trust workspace grant`"),
-            "{text}"
-        );
+        assert!(text.contains("trust the workspace first: `ee trust workspace grant`"), "{text}");
     }
 
     #[test]

@@ -107,14 +107,18 @@ impl AgentSandboxResolution {
     }
 
     /// Template for host-spawned MCP servers. `None` only when the resolved
-    /// policy explicitly runs uncontained.
+    /// policy explicitly runs uncontained; a failed resolution returns a
+    /// fail-closed template so no caller silently spawns unsandboxed.
     pub(crate) fn mcp_process_sandbox(&self) -> Option<ee_agent_host::McpProcessSandbox> {
         match self {
             Self::Enabled(template) => Some(ee_agent_host::McpProcessSandbox::new(
                 template.workspace.clone(),
                 template.policy.clone(),
             )),
-            Self::Disabled | Self::Failed(_) => None,
+            Self::Disabled => None,
+            Self::Failed(message) => {
+                Some(ee_agent_host::McpProcessSandbox::failed(message.clone()))
+            }
         }
     }
 }
@@ -219,9 +223,7 @@ pub(crate) fn resolve_agent_launches(
         if !workspace_trusted && workspace_servers.contains(id) {
             resolved.failures.insert(
                 id.clone(),
-                String::from(
-                    "workspace-defined agent server requires `ee do trust workspace grant`",
-                ),
+                String::from("workspace-defined agent server requires `ee trust workspace grant`"),
             );
             continue;
         }
@@ -257,9 +259,10 @@ pub(crate) fn resolve_agent_launches(
             if crate::secrets::is_secret_reference_text(&value.raw) {
                 continue;
             }
-            match crate::mcp_resolver::expand_env_templates(value, workspace_policy) {
+            match crate::mcp_resolver::expand_env_templates_tracked(value, workspace_policy) {
                 Ok(expanded) => {
-                    env.insert(key.clone(), expanded);
+                    resolved.secret_values.extend(expanded.secret_values);
+                    env.insert(key.clone(), expanded.value);
                 }
                 Err(error) => {
                     template_error = Some(format!("agents.servers.{id}.env.{key}: {error}"));
@@ -277,12 +280,15 @@ pub(crate) fn resolve_agent_launches(
             String::from(ee_agent_protocol::provider_runtime::AGENT_SERVER_ID_ENV),
             id.clone(),
         );
-        if workspace_trusted {
-            // Process-local signal for the agent plugin host. Never a user
-            // config knob: only this launcher sets it after the host-local
-            // workspace decision is trusted.
-            env.insert(String::from("EE_WORKSPACE_TRUSTED"), String::from("1"));
-        }
+        // Host-owned trust signal. Always strip any configured/inherited value
+        // and set it explicitly: without this, an untrusted workspace that
+        // inherits `EE_WORKSPACE_TRUSTED=1` from the parent shell would unlock
+        // `.env`, middleware, and workspace plugin loads inside the agent.
+        env.remove("EE_WORKSPACE_TRUSTED");
+        env.insert(
+            String::from("EE_WORKSPACE_TRUSTED"),
+            if workspace_trusted { String::from("1") } else { String::from("0") },
+        );
         for (name, value) in &env {
             if ee_agent_host::redact::is_secret_key(name) {
                 resolved.secret_values.push(value.clone());
@@ -682,6 +688,41 @@ mod tests {
     }
 
     #[test]
+    fn workspace_trust_env_is_always_explicit_and_stripped_from_config() {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "EE_WORKSPACE_TRUSTED".to_string(),
+            ConfigSecretValue { layer: ConfigLayerKind::UserXdg, raw: String::from("1") },
+        );
+        let servers = BTreeMap::from([(String::from("a"), server(env))]);
+        let untrusted = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            false,
+            None,
+            WorkspaceRefPolicy::Deny,
+            &AgentSandboxResolution::Disabled,
+        );
+        assert_eq!(
+            untrusted.agents.get("a").expect("agent").env.get("EE_WORKSPACE_TRUSTED"),
+            Some(&String::from("0")),
+            "an untrusted workspace must override an inherited/configured trusted signal"
+        );
+        let trusted = resolve_agent_launches(
+            &servers,
+            &BTreeSet::new(),
+            true,
+            None,
+            WorkspaceRefPolicy::Resolve,
+            &AgentSandboxResolution::Disabled,
+        );
+        assert_eq!(
+            trusted.agents.get("a").expect("agent").env.get("EE_WORKSPACE_TRUSTED"),
+            Some(&String::from("1"))
+        );
+    }
+
+    #[test]
     fn failed_agent_sandbox_fails_every_launch_closed() {
         let servers = BTreeMap::from([(String::from("a"), server(BTreeMap::new()))]);
         let sandbox = AgentSandboxResolution::Failed(String::from("sandbox unavailable"));
@@ -695,6 +736,14 @@ mod tests {
         );
         assert!(resolved.agents.is_empty());
         assert_eq!(resolved.failures.get("a").map(String::as_str), Some("sandbox unavailable"));
+    }
+
+    #[test]
+    fn failed_agent_sandbox_keeps_mcp_containment_fail_closed() {
+        let sandbox = AgentSandboxResolution::Failed(String::from("sandbox unavailable"));
+        let mcp = sandbox.mcp_process_sandbox().expect("failure must stay represented");
+        let error = mcp.spec_for(None).expect_err("mcp spawn must fail closed");
+        assert!(error.contains("sandbox unavailable"), "{error}");
     }
 
     #[test]

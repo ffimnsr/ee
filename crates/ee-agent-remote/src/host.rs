@@ -208,13 +208,12 @@ impl RemoteHost {
         );
         let audit = AuditLog::new(config.audit_path.clone(), config.audit_max_bytes);
         let approvals = Arc::new(
-            RemoteApprovals::with_redactor_and_rules(
+            RemoteApprovals::with_redactor(
                 config.permission_mode,
                 config.approval_timeout,
                 audit,
                 bus.clone(),
                 redactor.clone(),
-                config.permission_rules.clone(),
             )
             .with_acp_permission_decider(config.acp_permission_decider.clone()),
         );
@@ -557,7 +556,11 @@ impl RemoteHost {
             }
             AgentEvent::PermissionRequested { session_id, request } => {
                 if let Ok(session) = self.session(&session_id.0) {
-                    self.inner.approvals.register_acp(session.thread.clone(), *request);
+                    self.inner.approvals.register_acp(
+                        &session.agent_id,
+                        session.thread.clone(),
+                        *request,
+                    );
                 }
             }
             AgentEvent::PermissionResolved { request_id, outcome, .. } => {

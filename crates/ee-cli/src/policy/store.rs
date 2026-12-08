@@ -410,6 +410,36 @@ impl TrustStore {
             },
         )
     }
+
+    /// [`Self::update_managed_at`] with a predicate checked under the same
+    /// document lock. Saved-permission writes use this to verify the workspace
+    /// is still trusted while holding the lock, closing the check/write race
+    /// against a concurrent revoke.
+    pub(crate) fn update_managed_checked_at<T>(
+        &self,
+        now: SystemTime,
+        check: impl FnOnce(&toml::Value) -> Result<(), TrustStoreError>,
+        operation: impl FnOnce(&mut ManagedTrustDocument) -> Result<T, TrustStoreError>,
+    ) -> Result<T, TrustStoreError> {
+        let _ = now;
+        store_layout::update_section_checked(
+            &self.path,
+            &self.workspace,
+            store_layout::Section::Rules,
+            check,
+            |current| {
+                let mut managed = match current {
+                    Some(section) => store_format::parse_managed_section(&section, self.workspace)?,
+                    None => empty_managed(self.workspace),
+                };
+                let output = operation(&mut managed)?;
+                validate_managed(&managed, self.workspace)?;
+                let section = store_format::serialize_rules_section(&managed)?;
+                store_format::parse_managed_section(&section, self.workspace)?;
+                Ok((section, output))
+            },
+        )
+    }
 }
 
 fn empty_managed(workspace: WorkspaceIdentity) -> ManagedTrustDocument {

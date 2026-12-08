@@ -259,6 +259,12 @@ impl RunningTurn {
     }
 }
 
+mod validation;
+use validation::{
+    SESSION_WAKE_UP_FACT_LIMIT, is_mode_config_option, validate_config_option_value,
+    validate_prompt_blocks, wake_up_snapshot,
+};
+
 /// A handle to one ACP session thread.
 #[derive(Clone)]
 pub struct AgentThread {
@@ -791,7 +797,24 @@ impl AgentThread {
     /// Fails while a turn is running, when the model is unknown or disabled,
     /// or when the agent rejects the switch.
     pub async fn set_model(&self, model_id: impl Into<String>) -> Result<(), AgentError> {
-        self.connection.set_model(self.session_id.clone(), model_id.into()).await.map(|_| ())
+        let model_id = model_id.into();
+        if self.connection.negotiated_protocol_version() == Some(ProtocolVersion::V2) {
+            // ACP v2 has no `session/set_model`: the model is the advertised
+            // `model` config option. Fail closed when it is absent instead of
+            // sending a config option the agent never advertised.
+            if !self.config_options().iter().any(|option| option.id.0.as_ref() == "model") {
+                return Err(AgentError::invalid_params(
+                    "agent did not advertise a `model` config option; cannot switch models",
+                ));
+            }
+            return self
+                .set_config_option(
+                    SessionConfigId::new("model"),
+                    SessionConfigOptionValue::value_id(SessionConfigValueId::new(model_id)),
+                )
+                .await;
+        }
+        self.connection.set_model(self.session_id.clone(), model_id).await.map(|_| ())
     }
 
     /// Sets one session config option through `session/set_config_option`.
@@ -894,229 +917,5 @@ impl AgentThread {
         self.config_options().into_iter().find(is_mode_config_option)
     }
 }
-
-fn is_mode_config_option(option: &SessionConfigOption) -> bool {
-    matches!(option.category, Some(SessionConfigOptionCategory::Mode))
-}
-
-fn validate_prompt_blocks(
-    connection: &AgentConnection,
-    prompt: &[ContentBlock],
-) -> Result<(), AgentError> {
-    for block in prompt {
-        match block {
-            ContentBlock::Text(_) | ContentBlock::ResourceLink(_) => {}
-            ContentBlock::Image(_) if connection.supports_prompt_images() => {}
-            ContentBlock::Audio(_) if connection.supports_prompt_audio() => {}
-            ContentBlock::Resource(_) if connection.supports_prompt_embedded_context() => {}
-            ContentBlock::Image(_) => {
-                return Err(AgentError::invalid_params(
-                    "prompt content type image requires agentCapabilities.promptCapabilities.image",
-                ));
-            }
-            ContentBlock::Audio(_) => {
-                return Err(AgentError::invalid_params(
-                    "prompt content type audio requires agentCapabilities.promptCapabilities.audio",
-                ));
-            }
-            ContentBlock::Resource(_) => {
-                return Err(AgentError::invalid_params(
-                    "prompt content type resource requires agentCapabilities.promptCapabilities.embeddedContext",
-                ));
-            }
-            _ => {
-                return Err(AgentError::invalid_params(
-                    "prompt contains unsupported content type for session/prompt",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_config_option_value(
-    connection: &AgentConnection,
-    option: &SessionConfigOption,
-    value: &SessionConfigOptionValue,
-) -> Result<(), AgentError> {
-    match (&option.kind, value) {
-        (SessionConfigKind::Select(select), SessionConfigOptionValue::ValueId { value }) => {
-            if select_option_exists(&select.options, value) {
-                Ok(())
-            } else {
-                Err(AgentError::invalid_params(format!(
-                    "config option {:?} does not advertise value {:?}",
-                    option.id, value
-                )))
-            }
-        }
-        (SessionConfigKind::Boolean(_), SessionConfigOptionValue::Boolean { .. }) => {
-            if connection.supports_boolean_session_config_options() {
-                Ok(())
-            } else {
-                Err(AgentError::CapabilityUnsupported {
-                    method: "session/set_config_option".into(),
-                })
-            }
-        }
-        (SessionConfigKind::Select(_), _) => Err(AgentError::invalid_params(format!(
-            "config option {:?} expects a select value id",
-            option.id
-        ))),
-        (SessionConfigKind::Boolean(_), _) => Err(AgentError::invalid_params(format!(
-            "config option {:?} expects a boolean value",
-            option.id
-        ))),
-        _ => Err(AgentError::invalid_params(format!(
-            "config option {:?} has unsupported kind for local validation",
-            option.id
-        ))),
-    }
-}
-
-fn select_option_exists(
-    options: &SessionConfigSelectOptions,
-    value: &SessionConfigValueId,
-) -> bool {
-    match options {
-        SessionConfigSelectOptions::Ungrouped(options) => {
-            options.iter().any(|option| &option.value == value)
-        }
-        SessionConfigSelectOptions::Grouped(groups) => groups
-            .iter()
-            .flat_map(|group| group.options.iter())
-            .any(|option| &option.value == value),
-        _ => false,
-    }
-}
-
-/// Maximum active facts included in the new-session memory wake-up snapshot.
-const SESSION_WAKE_UP_FACT_LIMIT: usize = 20;
-/// Maximum rendered bytes of the wake-up snapshot; longer lines are dropped.
-const SESSION_WAKE_UP_BYTES: usize = 32 * 1024;
-
-/// Renders a bounded, byte-capped snapshot of active facts as untrusted data.
-/// Facts outside the `default` namespace or in a non-active state are skipped.
-fn wake_up_snapshot(facts: &[ee_mcp::WorkspaceFact]) -> String {
-    let mut lines = Vec::new();
-    let mut bytes = 0usize;
-    for fact in facts {
-        if fact.namespace != "default"
-            || fact.state != "active"
-            || fact.key.trim().is_empty()
-            || fact.value.trim().is_empty()
-        {
-            continue;
-        }
-        let line = format!("- {}: {} (authority={})", fact.key, fact.value, fact.authority);
-        if bytes.saturating_add(line.len()) > SESSION_WAKE_UP_BYTES {
-            break;
-        }
-        bytes += line.len();
-        lines.push(line);
-    }
-    if lines.is_empty() {
-        return String::new();
-    }
-    let truncated = facts.len() > lines.len();
-    let mut body = format!(
-        "WORKSPACE MEMORY (wake-up; {} active fact{}):{}",
-        lines.len(),
-        if lines.len() == 1 { "" } else { "s" },
-        if truncated { " truncated" } else { "" },
-    );
-    body.push('\n');
-    body.push_str(&lines.join("\n"));
-    body
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ee_agent_protocol::TextContent;
-
-    #[test]
-    fn reduced_messages_carry_blocks() {
-        let mut state = SessionState::default();
-        state.messages.push(ReducedMessage {
-            kind: MessageKind::Assistant,
-            message_id: Some("m1".into()),
-            blocks: vec![ContentBlock::Text(TextContent::new("hi"))],
-        });
-        assert_eq!(state.messages.len(), 1);
-        assert_eq!(state.messages[0].blocks.len(), 1);
-    }
-
-    #[test]
-    fn concurrent_prompt_reservation_does_not_duplicate_optimistic_message() {
-        let (events, _events_rx) = mpsc::unbounded_channel();
-        let shared = ThreadShared {
-            agent_id: String::from("agent"),
-            session_id: SessionId::new("session"),
-            state: Mutex::new(SessionState::default()),
-            order: Mutex::new(ee_agent_protocol::SessionUpdateOrder::new()),
-            turn: Mutex::new(None),
-            active_turn: Mutex::new(None),
-            paused_turn: Mutex::new(None),
-            turn_started: Mutex::new(None),
-            evidence: Mutex::new(TurnEvidenceStore::default()),
-            evidence_available: AtomicBool::new(false),
-            modes: Mutex::new(None),
-            events,
-        };
-        let prompt = vec![ContentBlock::Text(TextContent::new("fix it"))];
-
-        shared.start_turn(prompt.clone(), false).expect("first prompt reserves turn");
-        assert!(shared.has_turn_evidence());
-        assert!(matches!(shared.start_turn(prompt, false), Err(AgentError::TurnAlreadyRunning)));
-
-        let state = shared.state.lock().expect("session state poisoned");
-        assert_eq!(state.messages.len(), 1);
-        assert_eq!(state.messages[0].blocks.len(), 1);
-    }
-
-    #[test]
-    fn resume_reuses_paused_host_evidence_turn() {
-        let (events, _events_rx) = mpsc::unbounded_channel();
-        let shared = ThreadShared {
-            agent_id: String::from("agent"),
-            session_id: SessionId::new("session"),
-            state: Mutex::new(SessionState::default()),
-            order: Mutex::new(ee_agent_protocol::SessionUpdateOrder::new()),
-            turn: Mutex::new(None),
-            active_turn: Mutex::new(None),
-            paused_turn: Mutex::new(None),
-            turn_started: Mutex::new(None),
-            evidence: Mutex::new(TurnEvidenceStore::default()),
-            evidence_available: AtomicBool::new(false),
-            modes: Mutex::new(None),
-            events,
-        };
-        let prompt = vec![ContentBlock::Text(TextContent::new("fix it"))];
-        let initial = shared.start_turn(prompt.clone(), false).expect("initial turn starts");
-        let initial_key = initial.turn.clone();
-        let before = shared
-            .observe_evidence(
-                initial_key.turn_id(),
-                TurnObservation::PromptTerminal {
-                    outcome: PromptTerminalOutcome::PausedRecoverable,
-                },
-            )
-            .expect("paused prompt evidence")
-            .evidence_ids;
-        *shared.paused_turn.lock().expect("paused turn poisoned") = Some(initial_key.clone());
-        *shared.turn.lock().expect("turn state poisoned") = None;
-        *shared.active_turn.lock().expect("active turn poisoned") = None;
-
-        let resumed = shared.start_turn(prompt, true).expect("paused turn resumes");
-        assert_eq!(resumed.turn, initial_key);
-        let after = shared
-            .observe_evidence(
-                resumed.turn.turn_id(),
-                TurnObservation::PromptTerminal { outcome: PromptTerminalOutcome::Completed },
-            )
-            .expect("completed prompt evidence");
-        assert!(before.iter().all(|id| after.evidence_ids.contains(id)));
-        assert_eq!(shared.state.lock().expect("session state poisoned").messages.len(), 1);
-    }
-}
+mod tests;

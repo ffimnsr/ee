@@ -1,4 +1,4 @@
-//! `ee do doctor` command.
+//! `ee doctor` command.
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -9,7 +9,7 @@ use super::*;
 
 pub(crate) fn doctor_report(config_path: Option<&PathBuf>) -> String {
     let mut report = String::new();
-    writeln!(&mut report, "ee do doctor").unwrap();
+    writeln!(&mut report, "ee doctor").unwrap();
     writeln!(&mut report, "─────────").unwrap();
 
     if let Some(explicit) = config_path {
@@ -60,36 +60,6 @@ pub(crate) fn doctor_report(config_path: Option<&PathBuf>) -> String {
     }
 
     writeln!(&mut report).unwrap();
-    writeln!(&mut report, "  legacy agent configuration").unwrap();
-    let notes = legacy_agent_config_notes(dirs::config_dir().as_deref());
-    if notes.is_empty() {
-        writeln!(&mut report, "  none").unwrap();
-    } else {
-        for note in notes {
-            writeln!(&mut report, "  {note}").unwrap();
-        }
-    }
-
-    writeln!(&mut report).unwrap();
-    writeln!(&mut report, "  middleware").unwrap();
-    #[cfg(feature = "agents")]
-    {
-        let cwd = std::env::current_dir()
-            .ok()
-            .map(|path| {
-                crate::workspace_root::resolve_existing_workspace_root(&path).unwrap_or(path)
-            })
-            .unwrap_or_default();
-        let (lines, _) =
-            middleware_report_lines(&cwd, crate::config::xi_core_config_dir().as_deref());
-        for line in lines {
-            writeln!(&mut report, "  {line}").unwrap();
-        }
-    }
-    #[cfg(not(feature = "agents"))]
-    writeln!(&mut report, "  unavailable in this build").unwrap();
-
-    writeln!(&mut report).unwrap();
     writeln!(&mut report, "  agents, MCP, and trust").unwrap();
     #[cfg(feature = "agents")]
     {
@@ -100,6 +70,8 @@ pub(crate) fn doctor_report(config_path: Option<&PathBuf>) -> String {
                 crate::workspace_root::resolve_existing_workspace_root(&path).unwrap_or(path)
             })
             .unwrap_or_default();
+        // Legacy config and middleware notes live in the shared report so the
+        // CLI and TUI print each line exactly once.
         let diagnostics = agent_diagnostics_report(&settings, &cwd, &Default::default());
         for line in diagnostics.lines {
             writeln!(&mut report, "  {line}").unwrap();
@@ -275,7 +247,7 @@ fn legacy_agent_config_notes(config_dir: Option<&std::path::Path>) -> Vec<String
     notes
 }
 
-/// Shared agent/MCP/trust diagnostics used by `ee do doctor` and the Agents
+/// Shared agent/MCP/trust diagnostics used by `ee doctor` and the Agents
 /// TUI `/doctor` report.
 #[cfg(feature = "agents")]
 #[derive(Debug, Default)]

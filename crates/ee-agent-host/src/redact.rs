@@ -23,12 +23,32 @@ pub fn redact_pair(name: &str, value: &str) -> String {
     if is_secret_key(name) { String::from("***") } else { value.to_string() }
 }
 
+/// Shortest value worth replacing. Very short values (`1`, `on`) are
+/// configuration toggles, not secrets; replacing them would corrupt ordinary
+/// output such as status text and tool results.
+pub const MIN_REDACTED_VALUE_LEN: usize = 4;
+
+/// Whether one value is specific enough to replace verbatim. Common toggle
+/// literals are excluded even when long enough (`true`, `false`, `yes`, ...):
+/// a secret-like key with a boolean value is configuration, and replacing the
+/// word everywhere would corrupt unrelated output.
+#[must_use]
+pub fn is_redactable_secret(value: &str) -> bool {
+    value.len() >= MIN_REDACTED_VALUE_LEN
+        && !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "true" | "false" | "yes" | "no" | "on" | "off"
+        )
+}
+
 /// Redacts any occurrence of the given secret values inside `text`.
 ///
 /// Longest values are replaced first so a value that is a substring of
 /// another secret cannot leak the longer one.  Partial structured values
 /// (e.g. a JSON line containing `"apiToken":"abc123"`) are covered because
-/// the raw value itself is replaced wherever it appears.
+/// the raw value itself is replaced wherever it appears. Values shorter than
+/// [`MIN_REDACTED_VALUE_LEN`] are ignored so toggles and one-character values
+/// cannot corrupt unrelated output.
 #[must_use]
 pub fn redact_secret_values(text: &str, secrets: &[String]) -> String {
     if secrets.is_empty() {
@@ -38,7 +58,7 @@ pub fn redact_secret_values(text: &str, secrets: &[String]) -> String {
     sorted.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     let mut redacted = text.to_string();
     for secret in sorted {
-        if secret.is_empty() {
+        if !is_redactable_secret(&secret) {
             continue;
         }
         redacted = redacted.replace(&secret, "***");
@@ -283,6 +303,18 @@ mod tests {
         // The longer value is replaced first; its replacement must not then
         // be re-matched by the shorter one.
         assert_eq!(redacted, "*** cc ***");
+    }
+
+    #[test]
+    fn short_values_are_not_redacted() {
+        let text = String::from("enabled=1 ready=true mode=on token=tok-1234");
+        let secrets = vec![
+            String::from("1"),
+            String::from("true"),
+            String::from("on"),
+            String::from("tok-1234"),
+        ];
+        assert_eq!(redact_secret_values(&text, &secrets), "enabled=1 ready=true mode=on token=***");
     }
 
     #[test]

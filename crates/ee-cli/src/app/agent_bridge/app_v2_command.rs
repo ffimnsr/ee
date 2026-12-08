@@ -68,11 +68,54 @@ impl App {
             workspace_execute_unrestricted: unrestricted,
             ..TrustEvaluationFlags::default()
         };
+        let parsed = parse_terminal_command(command, &[]).ok();
+        // Persistent/session per-command deny and mandatory-confirm rules match
+        // the command identity. Evaluate them before the unrestricted grant so
+        // `--unrestricted` can never bypass an explicit command deny.
+        if let Some((executable, argv)) = parsed.clone() {
+            let request = ee_agent_protocol::CreateTerminalRequest::new(
+                ee_agent_protocol::SessionId::new(session_id),
+                executable,
+            )
+            .args(argv)
+            .cwd(Some(canonical_cwd.clone()));
+            let command_operation = TrustOperation {
+                workspace: self.primary_workspace_identity(),
+                agent: agent.clone(),
+                transport: TransportKind::Acp,
+                category: TrustCategory::Execute,
+                identity: OperationIdentity::Command {
+                    executable: request.command.clone(),
+                    argv: request.args.clone(),
+                },
+            };
+            let fingerprint = v2_command_fingerprint(&command_operation);
+            let command_decision = self.evaluate_operation_with_safeguard(
+                &command_operation,
+                session_id,
+                &fingerprint,
+                None,
+                TrustEvaluationFlags {
+                    workspace_execute: terminal_authority,
+                    workspace_execute_unrestricted: unrestricted,
+                    ..TrustEvaluationFlags::default()
+                },
+            );
+            match command_decision.outcome {
+                TrustOutcome::Allow => return V2CommandPermission::Allow,
+                TrustOutcome::Deny => return V2CommandPermission::Deny,
+                TrustOutcome::Confirm
+                    if command_decision.reason == DecisionReason::MandatoryConfirm =>
+                {
+                    return V2CommandPermission::Ask;
+                }
+                TrustOutcome::Confirm => {}
+            }
+        }
         // An explicit unrestricted terminal grant deliberately covers command
         // text the strict parser cannot normalize (pipes, redirects, globs),
-        // exactly like native ACP v1 and the built-in terminal tool. The
-        // unknown identity cannot match a per-command rule; the deny and
-        // safeguard layers above already ran.
+        // exactly like native ACP v1 and the built-in terminal tool. It only
+        // runs after the per-command and safeguard checks above.
         if unrestricted {
             let operation = TrustOperation {
                 workspace: self.primary_workspace_identity(),
@@ -94,12 +137,11 @@ impl App {
                 TrustOutcome::Confirm => V2CommandPermission::Ask,
             };
         }
-        let Ok((executable, argv)) = parse_terminal_command(command, &[]) else {
+        let Some((executable, argv)) = parsed else {
             return V2CommandPermission::Ask;
         };
-        // Persistent/session deny and mandatory-confirm rules match the
-        // command identity, while the built-in safe-read allow matches the
-        // profile identity. Evaluate both so a command deny always wins.
+        // The built-in safe-read allow matches the profile identity; evaluate
+        // it after the command identity so a command deny always wins.
         let request = ee_agent_protocol::CreateTerminalRequest::new(
             ee_agent_protocol::SessionId::new(session_id),
             executable,

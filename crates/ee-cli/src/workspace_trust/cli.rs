@@ -1,7 +1,7 @@
-//! `ee do trust workspace` / `ee do trust terminal` CLI and the first-open trust prompt.
+//! `ee trust workspace` / `ee trust terminal` CLI and the first-open trust prompt.
 
 use std::fmt::Write as _;
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::args::TerminalTrustCommands;
@@ -20,28 +20,14 @@ pub(crate) enum StartupTrust {
 }
 
 /// Startup gate: when agents are enabled and no decision was recorded yet,
-/// ask once whether the workspace is trusted. The decision is independent of
-/// whether the merged config carries workspace-layer `secret://` references.
-/// Non-interactive runs never prompt; they return a notice and stay
-/// fail-closed until `ee do trust workspace grant` records a decision.
-pub(crate) fn ensure_workspace_trust(
-    config: &EditorSettings,
-    workspace_root: &Path,
-) -> Result<StartupTrust, String> {
-    let store =
-        WorkspaceTrustStore::default_for(workspace_root).map_err(|error| error.to_string())?;
-    ensure_workspace_trust_with(
-        config,
-        workspace_root,
-        &store,
-        io::stdin().is_terminal(),
-        &mut confirm,
-    )
-}
-
-/// Non-blocking startup gate for the TUI: never reads stdin. Returns a notice
-/// when a workspace feature is gated on an undecided workspace; the agents
-/// pane then offers the inline `[y]es / [n]o / [s]ession` prompt.
+/// returns the inline-trust notice consumed by the agents pane. The decision
+/// is independent of whether the merged config carries workspace-layer
+/// `secret://` references. Non-interactive runs never prompt; they return a
+/// notice and stay fail-closed until `ee trust workspace grant` records a
+/// decision.
+///
+/// The blocking stdin variant was removed: `ee -a` and `ee agent` route
+/// through the pane's `[y]es / [n]o / [s]ession` prompt instead.
 pub(crate) fn startup_trust_notice(
     config: &EditorSettings,
     workspace_root: &Path,
@@ -79,12 +65,12 @@ pub(super) fn ensure_workspace_trust_with(
                 if !references.is_empty() {
                     return Err(String::from(
                         "workspace secret references are blocked until this workspace is trusted; \
-                         run `ee do trust workspace grant` from the workspace",
+                         run `ee trust workspace grant` from the workspace",
                     ));
                 }
                 return Ok(StartupTrust::Notice(String::from(
                     "workspace trust is not recorded; writes, terminal commands, and safe-read \
-                     profiles stay fail-closed. Run `ee do trust workspace grant` to enable them.",
+                     profiles stay fail-closed. Run `ee trust workspace grant` to enable them.",
                 )));
             }
             println!("{}", trust_prompt_text(workspace_root, &references));
@@ -97,11 +83,11 @@ pub(super) fn ensure_workspace_trust_with(
             store.set_decision(decision).map_err(|error| error.to_string())?;
             match decision {
                 WorkspaceTrustDecision::Trusted => println!(
-                    "Workspace trusted. Change this later with `ee do trust workspace revoke`."
+                    "Workspace trusted. Change this later with `ee trust workspace revoke`."
                 ),
                 WorkspaceTrustDecision::Untrusted => println!(
                     "Workspace untrusted: no workspace grants; secret references stay blocked. \
-                     Use `ee do trust workspace grant` to change this."
+                     Use `ee trust workspace grant` to change this."
                 ),
             }
             Ok(StartupTrust::NoAction)
@@ -160,19 +146,6 @@ pub(crate) fn trust_prompt_text(
     text
 }
 
-fn confirm(prompt: &str) -> Result<bool, String> {
-    print!("{prompt}");
-    io::stdout().flush().map_err(|error| format!("cannot write trust prompt: {error}"))?;
-    let mut line = String::new();
-    let read = io::stdin()
-        .read_line(&mut line)
-        .map_err(|error| format!("cannot read trust input: {error}"))?;
-    if read == 0 {
-        return Err(String::from("trust input closed"));
-    }
-    Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
-}
-
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
 pub(crate) fn workspace_root_for_cli() -> io::Result<PathBuf> {
@@ -191,7 +164,7 @@ pub(crate) fn cmd_trust_grant() -> io::Result<()> {
         match (terminal, unrestricted) {
             (_, true) => "granted (unrestricted shell commands)",
             (true, false) => "granted (simple commands with an in-workspace cwd)",
-            (false, _) => "not granted; use `ee do trust terminal grant`",
+            (false, _) => "not granted; use `ee trust terminal grant`",
         }
     );
     println!("host-local decision file: {}", store.path().display());
@@ -211,15 +184,15 @@ pub(crate) fn cmd_trust_revoke() -> io::Result<()> {
     );
     println!(
         "workspace secrets, plugins, grammar overrides, and repo-defined servers stay blocked \
-         until `ee do trust workspace grant`"
+         until `ee trust workspace grant`"
     );
     println!("host-local decision file: {}", store.path().display());
     Ok(())
 }
 
-/// `ee do trust terminal grant|revoke`: the dedicated prompt-free terminal
+/// `ee trust terminal grant|revoke`: the dedicated prompt-free terminal
 /// opt-in, separate from the workspace decision.
-pub(crate) fn run_terminal_trust(command: TerminalTrustCommands) -> io::Result<()> {
+pub(crate) fn run_terminal_trust(command: TerminalTrustCommands, json: bool) -> io::Result<()> {
     let workspace = workspace_root_for_cli()?;
     let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
     match command {
@@ -248,17 +221,17 @@ pub(crate) fn run_terminal_trust(command: TerminalTrustCommands) -> io::Result<(
                 println!("no terminal execution grant recorded for {}", workspace.display());
             }
         }
-        TerminalTrustCommands::Status => return cmd_terminal_trust_status(&workspace),
+        TerminalTrustCommands::Status => return cmd_terminal_trust_status(&workspace, json),
     }
     println!("workspace trust decision unchanged");
     println!("host-local decision file: {}", store.path().display());
     Ok(())
 }
 
-/// `ee do trust terminal status`: the one terminal authority across native
+/// `ee trust terminal status`: the one terminal authority across native
 /// ACP v1, the built-in `ee_terminal_create` tool, and ACP v2 command
 /// subjects, plus the sandbox requirement that gates prompt-free dispatch.
-pub(crate) fn cmd_terminal_trust_status(workspace: &Path) -> io::Result<()> {
+pub(crate) fn cmd_terminal_trust_status(workspace: &Path, json: bool) -> io::Result<()> {
     let store = WorkspaceTrustStore::default_for(workspace).map_err(io::Error::other)?;
     let decision = store.decision().map_err(io::Error::other)?;
     let terminal = store.terminal_execution().unwrap_or(false);
@@ -267,6 +240,30 @@ pub(crate) fn cmd_terminal_trust_status(workspace: &Path) -> io::Result<()> {
     let settings = crate::config::load_config(None);
     let sandbox = &settings.agents.sandbox.terminal;
     let probe = ee_sandbox::cached_probe();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "workspace": workspace.display().to_string(),
+                "decision": match decision {
+                    Some(WorkspaceTrustDecision::Trusted) => "trusted",
+                    Some(WorkspaceTrustDecision::Untrusted) => "untrusted",
+                    None => "undecided",
+                },
+                "terminal": terminal,
+                "unrestricted": unrestricted,
+                "effective": effective,
+                "sandbox": {
+                    "summary": probe.summary(),
+                    "available": probe.available,
+                    "mode": sandbox.mode.label(),
+                    "on_unavailable": sandbox.on_unavailable.label(),
+                },
+            }))
+            .map_err(io::Error::other)?
+        );
+        return Ok(());
+    }
     println!("workspace: {}", workspace.display());
     println!(
         "workspace trust: {}",
@@ -298,15 +295,15 @@ pub(crate) fn cmd_terminal_trust_status(workspace: &Path) -> io::Result<()> {
     );
     if !effective {
         if decision != Some(WorkspaceTrustDecision::Trusted) {
-            println!("grant the workspace first: `ee do trust workspace grant`");
+            println!("grant the workspace first: `ee trust workspace grant`");
         } else {
-            println!("grant terminal execution: `ee do trust terminal grant`");
+            println!("grant terminal execution: `ee trust terminal grant`");
         }
     }
     Ok(())
 }
 
-pub(crate) fn cmd_trust_status() -> io::Result<()> {
+pub(crate) fn cmd_trust_status(json: bool) -> io::Result<()> {
     let workspace = workspace_root_for_cli()?;
     let store = WorkspaceTrustStore::default_for(&workspace).map_err(io::Error::other)?;
     let decision = store.decision().map_err(io::Error::other)?;
@@ -317,6 +314,28 @@ pub(crate) fn cmd_trust_status() -> io::Result<()> {
         Some(WorkspaceTrustDecision::Untrusted) => "untrusted",
         None => "undecided",
     };
+    let settings = crate::config::load_config(None);
+    let sandbox = &settings.agents.sandbox.terminal;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "workspace": workspace.display().to_string(),
+                "decision": label,
+                "terminal": terminal,
+                "unrestricted": unrestricted,
+                "effective": decision == Some(WorkspaceTrustDecision::Trusted) && terminal,
+                "sandbox": {
+                    "summary": ee_sandbox::cached_probe().summary(),
+                    "available": ee_sandbox::cached_probe().available,
+                    "mode": sandbox.mode.label(),
+                    "on_unavailable": sandbox.on_unavailable.label(),
+                },
+            }))
+            .map_err(io::Error::other)?
+        );
+        return Ok(());
+    }
     println!("workspace: {}", workspace.display());
     println!("workspace trust: {label}");
     println!(
@@ -332,8 +351,6 @@ pub(crate) fn cmd_trust_status() -> io::Result<()> {
     );
     println!("host-local decision file: {}", store.path().display());
     println!("terminal sandbox: {}", ee_sandbox::cached_probe().summary());
-    let settings = crate::config::load_config(None);
-    let sandbox = &settings.agents.sandbox.terminal;
     println!(
         "terminal sandbox policy: mode={} read={} network={} on_unavailable={} write_paths={}",
         sandbox.mode.label(),
@@ -353,14 +370,14 @@ pub(crate) fn cmd_trust_status() -> io::Result<()> {
     if decision.is_none() {
         println!(
             "workspace secret references stay blocked until the workspace is trusted \
-             (`ee do trust workspace grant`)"
+             (`ee trust workspace grant`)"
         );
     }
     if !terminal {
         println!(
             "terminal commands stay on the approval path; grant simple execution with \
-             `ee do trust terminal grant` or unrestricted execution with \
-             `ee do trust terminal grant --unrestricted`"
+             `ee trust terminal grant` or unrestricted execution with \
+             `ee trust terminal grant --unrestricted`"
         );
     }
     Ok(())

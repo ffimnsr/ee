@@ -52,6 +52,51 @@ pub(crate) fn redact_env_display(env: &[EnvVariable]) -> Vec<(String, String)> {
 /// Git variable that prevents read commands from taking optional index locks.
 const GIT_OPTIONAL_LOCKS_ENV: &str = "GIT_OPTIONAL_LOCKS";
 
+/// Environment names owned by the launching host. Agent-supplied terminal env
+/// must never override them: they would forge the workspace-trust signal or
+/// approval-classifier setting for nested `ee`/agent processes.
+const RESERVED_TERMINAL_ENV: &[&str] = &[
+    "EE_WORKSPACE_TRUSTED",
+    "EE_APPROVAL_CLASSIFIER",
+    "EE_APPROVAL_CLASSIFIER_MODEL",
+    "EE_AGENT_SERVER_ID",
+];
+
+/// Strict shell identifiers only. `export {name}=` is built from this name, so
+/// anything a shell could split, quote, or expand is rejected before approval.
+pub(super) fn validate_env_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    match characters.next() {
+        Some(character) if character.is_ascii_alphabetic() || character == '_' => {}
+        _ => return false,
+    }
+    characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+pub(super) fn is_reserved_env_name(name: &str) -> bool {
+    RESERVED_TERMINAL_ENV.iter().any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
+
+/// Rejects terminal environment entries that are not safe to interpolate into
+/// the persistent shell script or that claim host-owned authority.
+pub(super) fn validate_terminal_env(request: &CreateTerminalRequest) -> Result<(), AgentError> {
+    for variable in &request.env {
+        if !validate_env_name(&variable.name) {
+            return Err(AgentError::invalid_params(format!(
+                "terminal env name {:?} is not a valid shell identifier",
+                variable.name
+            )));
+        }
+        if is_reserved_env_name(&variable.name) {
+            return Err(AgentError::invalid_params(format!(
+                "terminal env name {:?} is reserved by the host",
+                variable.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Whether a request is one of the fixed, application-owned Git read commands.
 fn is_git_readonly_profile_request(request: &CreateTerminalRequest) -> bool {
     matches!(match_profile_entry(&request.command, &request.args), Some(("git_readonly", _)))
@@ -365,6 +410,9 @@ impl AgentTerminals {
         if request.command.trim().is_empty() {
             return Err(AgentError::invalid_params("terminal command must not be empty"));
         }
+        // Reject unsafe env names before any child is spawned or approval is
+        // rendered; the persistent shell interpolates them into `export`.
+        validate_terminal_env(request)?;
         if let Some(cwd) = &request.cwd
             && !cwd.is_absolute()
         {
@@ -860,106 +908,5 @@ fn tail_at_char_boundary(text: &str, max_bytes: usize) -> String {
     }
     format!("[tail]\n{}", &text[start..])
 }
-
 #[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bounded_output_truncates_from_front_at_char_boundary() {
-        let mut output = BoundedOutput::new(10);
-        output.push(TerminalOutputStream::Stdout, "hello world".as_bytes());
-        assert!(output.truncated());
-        assert_eq!(output.as_string(), "ello world");
-        assert_eq!(output.total(), 11);
-    }
-
-    #[test]
-    fn terminal_command_line_preserves_shell_command_and_quotes_explicit_args() {
-        let mut request = CreateTerminalRequest::new(SessionId::new("s1"), "ls -la");
-        request.args = vec![String::from("path with spaces"), String::from("$(not-expanded)")];
-
-        assert_eq!(terminal_command_line(&request), "ls -la 'path with spaces' '$(not-expanded)'");
-    }
-
-    #[test]
-    fn git_readonly_profile_commands_disable_optional_index_locks() {
-        let mut request = CreateTerminalRequest::new(SessionId::new("s1"), "git");
-        request.args = vec![String::from("status")];
-        request.env = vec![EnvVariable::new(GIT_OPTIONAL_LOCKS_ENV, "1")];
-
-        let env = terminal_child_env(&request);
-        let optional_locks =
-            env.iter().filter(|(name, _)| name == GIT_OPTIONAL_LOCKS_ENV).collect::<Vec<_>>();
-        assert_eq!(
-            optional_locks,
-            vec![&(String::from(GIT_OPTIONAL_LOCKS_ENV), String::from("0"))]
-        );
-    }
-
-    #[test]
-    fn other_terminal_commands_preserve_optional_lock_environment() {
-        let mut request = CreateTerminalRequest::new(SessionId::new("s1"), "git");
-        request.args = vec![String::from("commit")];
-        request.env = vec![EnvVariable::new(GIT_OPTIONAL_LOCKS_ENV, "1")];
-
-        let env = terminal_child_env(&request);
-        assert!(env.iter().any(|(name, value)| name == GIT_OPTIONAL_LOCKS_ENV && value == "1"));
-    }
-
-    #[test]
-    fn bounded_output_keeps_final_visible_output() {
-        let mut output = BoundedOutput::new(5);
-        output.push(TerminalOutputStream::Stdout, "aaaa".as_bytes());
-        output.push(TerminalOutputStream::Stdout, "bbb".as_bytes());
-        assert_eq!(output.as_string(), "aabbb");
-        assert!(output.truncated());
-    }
-
-    #[test]
-    fn bounded_output_retains_stream_chunks_with_monotonic_sequence_ids() {
-        let mut output = BoundedOutput::new(5);
-        output.push(TerminalOutputStream::Stdout, b"abcd");
-        output.push(TerminalOutputStream::Stderr, "é!".as_bytes());
-
-        assert_eq!(output.total(), 7);
-        assert!(output.truncated());
-        assert_eq!(output.as_string(), "cdé!");
-        assert_eq!(
-            output.chunks(),
-            vec![
-                TerminalOutputChunk {
-                    sequence: 1,
-                    stream: TerminalOutputStream::Stdout,
-                    text: String::from("cd"),
-                },
-                TerminalOutputChunk {
-                    sequence: 2,
-                    stream: TerminalOutputStream::Stderr,
-                    text: String::from("é!"),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn secret_env_keys_are_detected_case_insensitively() {
-        for name in ["TOKEN", "API_KEY", "secret", "Password", "AWS_ACCESS_KEY_ID", "CREDENTIALS"] {
-            assert!(is_secret_env_key(name), "{name} must be secret-like");
-        }
-        for name in ["PATH", "HOME", "EDITOR", "SHELL"] {
-            assert!(!is_secret_env_key(name), "{name} must not be secret-like");
-        }
-    }
-
-    #[test]
-    fn env_display_redacts_secret_values() {
-        let env = vec![EnvVariable::new("PATH", "/bin"), EnvVariable::new("API_TOKEN", "hunter2")];
-        let redacted = redact_env_display(&env);
-        assert_eq!(redacted[0], ("PATH".to_string(), "/bin".to_string()));
-        assert_eq!(redacted[1], ("API_TOKEN".to_string(), "***".to_string()));
-    }
-}
+mod tests;

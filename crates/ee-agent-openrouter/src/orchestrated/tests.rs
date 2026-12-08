@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -81,7 +81,7 @@ fn durable_session_log_dir_is_opt_in_and_propagates() {
 #[test]
 fn workspace_isolation_defaults_under_the_session_state_dir() {
     let state_dir = PathBuf::from("/tmp/ee-openrouter-session-state");
-    let isolation = workspace_isolation_config(&state_dir);
+    let isolation = workspace_isolation_config(&BTreeMap::new(), &state_dir);
     assert_eq!(isolation.worktree_root.as_deref(), Some(state_dir.join("worktrees").as_path()));
 }
 

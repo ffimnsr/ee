@@ -502,11 +502,11 @@ v2 streaming maps onto the same reduced session state: structured diffs become v
 
 The MCP tools route through the same host handlers as the v1 client methods, so workspace containment, write policy, command approval, and safeguards stay shared.
 
-Agent subprocesses are defined under `[agents.servers.<id>]`; `command` is required, while frontend-only `label`, `args`, `env`, `cwd`, `protocol` (case-insensitive `"auto"` default, or explicit `"v1"`/`"v2"`), and `mcp_servers` are optional. Built-in providers also accept typed runtime fields — `model`, `base_url`, `compaction_mode`, `timeout_ms`, `headers_timeout_ms`, `chunk_timeout_ms`, `retry_max_attempts`, `retry_base_delay_ms`, and `retry_max_delay_ms` — which `ee do validate` checks and the launcher passes through the canonical `EE_AGENT_*` contract; provider-prefixed env stays a fallback. The host-global `[agents] worktree_isolation` and `[agents] keep_worktrees` booleans control provider worktree isolation for every launched agent. Legacy `agent-opencode.json`/`agent-openrouter.json` overlays remain readable but are deprecated: `ee do doctor` lists them and the agent warns once per changed file. `mcp_servers` is a per-agent allowlist of configured MCP server ids: omitted forwards every configured server, an explicit empty list forwards none, and the built-in `ee` proxy is always attached. Configure any number of server entries and set `agents.default_agent` for unambiguous no-argument startup. MCP servers are shared configuration under `[mcp.servers.<id>]` with a required `transport` of `"stdio"` (requires `command`) or `"streamable_http"` (requires an `http(s)` `url`; optional `headers` and `timeout_ms`, default 30 000) and an optional `enabled` flag. `[agents.servers]` and `[mcp.servers]` are independent namespaces, so the same id may name an agent and an MCP server.
+Agent subprocesses are defined under `[agents.servers.<id>]`; `command` is required, while frontend-only `label`, `args`, `env`, `cwd`, `protocol` (case-insensitive `"auto"` default, or explicit `"v1"`/`"v2"`), and `mcp_servers` are optional. Built-in providers also accept typed runtime fields — `model`, `base_url`, `compaction_mode`, `timeout_ms`, `headers_timeout_ms`, `chunk_timeout_ms`, `retry_max_attempts`, `retry_base_delay_ms`, and `retry_max_delay_ms` — which `ee do validate` checks and the launcher passes through the canonical `EE_AGENT_*` contract; provider-prefixed env stays a fallback. The host-global `[agents] worktree_isolation` and `[agents] keep_worktrees` booleans control provider worktree isolation for every launched agent. Legacy `agent-opencode.json`/`agent-openrouter.json` overlays remain readable but are deprecated: `ee doctor` lists them and the agent warns once per changed file. `mcp_servers` is a per-agent allowlist of configured MCP server ids: omitted forwards every configured server, an explicit empty list forwards none, and the built-in `ee` proxy is always attached. Configure any number of server entries and set `agents.default_agent` for unambiguous no-argument startup. MCP servers are shared configuration under `[mcp.servers.<id>]` with a required `transport` of `"stdio"` (requires `command`) or `"streamable_http"` (requires an `http(s)` `url`; optional `headers` and `timeout_ms`, default 30 000) and an optional `enabled` flag. `[agents.servers]` and `[mcp.servers]` are independent namespaces, so the same id may name an agent and an MCP server.
 
-Standard MCP JSON is also imported from a repository-root `.mcp.json` and `.agents/mcp.json` in workspace directories and from `$XDG_CONFIG_HOME/ee/mcp.json`, using the ecosystem-standard `mcpServers` shape (`command`/`args`/`env` for local servers, `url`/`headers` for remote servers, optional `transport` or `type`). The files are read-only import layers: explicit `[mcp.servers.<id>]` entries win on duplicate ids, `disabled = true` / `enabled = false` marks an entry inactive (a higher layer may re-enable it and `ee do agent mcp list` reports it), and HTTP+SSE entries are reported and skipped because ee only implements stdio and streamable HTTP. Stdio `env` and HTTP `headers` values may expand `${ENV_VAR}` from the process environment; workspace-layer templates require a trusted workspace and a missing variable fails that server closed. The MCP client negotiates any standard revision from `2024-11-05` through `2026-07-28` (modern `server/discover` first, legacy `initialize` fallback for older servers). A remote endpoint that only offers the retired HTTP+SSE transport fails with migration guidance instead of silently downgrading; point it at a streamable-HTTP endpoint or a stdio bridge. When an ACP agent advertises `mcp_capabilities.acp`, ee hosts configured external stdio/HTTP MCP servers itself and advertises opaque ACP server ids, so resolved env/header secrets stay in the editor process; granted servers additionally enforce their pinned tool names and schema digests.
+Standard MCP JSON is also imported from a repository-root `.mcp.json` and `.agents/mcp.json` in workspace directories and from `$XDG_CONFIG_HOME/ee/mcp.json`, using the ecosystem-standard `mcpServers` shape (`command`/`args`/`env` for local servers, `url`/`headers` for remote servers, optional `transport` or `type`). The files are read-only import layers: explicit `[mcp.servers.<id>]` entries win on duplicate ids, `disabled = true` / `enabled = false` marks an entry inactive (a higher layer may re-enable it and `ee agent mcp list` reports it), and HTTP+SSE entries are reported and skipped because ee only implements stdio and streamable HTTP. Stdio `env` and HTTP `headers` values may expand `${ENV_VAR}` from the process environment; workspace-layer templates require a trusted workspace and a missing variable fails that server closed. The MCP client negotiates any standard revision from `2024-11-05` through `2026-07-28` (modern `server/discover` first, legacy `initialize` fallback for older servers). A remote endpoint that only offers the retired HTTP+SSE transport fails with migration guidance instead of silently downgrading; point it at a streamable-HTTP endpoint or a stdio bridge. When an ACP agent advertises `mcp_capabilities.acp`, ee hosts configured external stdio/HTTP MCP servers itself and advertises opaque ACP server ids, so resolved env/header secrets stay in the editor process; granted servers additionally enforce their pinned tool names and schema digests.
 
-In the agent pane, `:agents_mcp` opens the MCP health and browse surface. `tools`, `prompts`, `resources`, and `close` drive the pickers; `reload` rebuilds every MCP host from current config and trust state (`:config_reload` does the same); `inspect <server>`, `diff <server>`, and `trust <server>` compare or re-pin an external server without leaving the TUI; and `prompt <server>/<name> [key=value ...]` loads a namespaced MCP prompt with JSON-or-string arguments into the draft. Health lines mark external servers that have no stored grant as `UNTRUSTED`. The model's `list_mcp_resources`, `read_mcp_resource`, `watch_mcp_event`, `list_mcp_prompts`, and `get_mcp_prompt` tools share the same gate: the built-in `ee` server is always allowed, external servers only while their live trust grant matches. Stdio connection failures carry a bounded, redacted `stderr:` tail instead of discarding the server's startup error.
+In the agent pane, `/mcp` opens the MCP health and browse surface. `tools`, `prompts`, `resources`, and `close` drive the pickers; `reload` rebuilds every MCP host from current config and trust state (`:config_reload` does the same); `inspect <server>`, `diff <server>`, and `trust <server>` compare or re-pin an external server without leaving the TUI; and `prompt <server>/<name> [key=value ...]` loads a namespaced MCP prompt with JSON-or-string arguments into the draft. Health lines mark external servers that have no stored grant as `UNTRUSTED`. The model's `list_mcp_resources`, `read_mcp_resource`, `watch_mcp_event`, `list_mcp_prompts`, and `get_mcp_prompt` tools share the same gate: the built-in `ee` server is always allowed, external servers only while their live trust grant matches. Stdio connection failures carry a bounded, redacted `stderr:` tail instead of discarding the server's startup error.
 
 ```toml
 [agents]
@@ -573,14 +573,14 @@ Prune stale history with:
 
 ```sh
 # inspect or move one transcript
-ee do agent sessions list [--filter TEXT] [--json]
-ee do agent sessions inspect <session-id>
-ee do agent sessions export <session-id> [--output FILE]
-ee do agent sessions delete <session-id> --yes
+ee agent sessions list [--filter TEXT] [--json]
+ee agent sessions inspect <session-id>
+ee agent sessions export <session-id> [--output FILE]
+ee agent sessions delete <session-id> --yes
 
 # prune the rest
-ee do agent sessions prune --older-than-days 30 --dry-run
-ee do agent sessions prune --older-than-days 30
+ee agent sessions prune --older-than-days 30 --dry-run
+ee agent sessions prune --older-than-days 30
 ```
 
 `--all` removes every inactive entry regardless of age. Live sessions named in
@@ -607,11 +607,11 @@ clears the canonical workspace after one-time confirmation and then disables
 the store. The same lifecycle is available headlessly:
 
 ```sh
-ee do agent memory status
-ee do agent memory list --limit 20
-ee do agent memory list --query parser
-ee do agent memory prune
-ee do agent memory clear --yes
+ee agent memory status
+ee agent memory list --limit 20
+ee agent memory list --query parser
+ee agent memory prune
+ee agent memory clear --yes
 ```
 
 ### ee MCP proxy contract
@@ -718,7 +718,7 @@ persistent rules, MCP grants, and session trust choices all clear.
 
 The full layered trust model — which grant lives in which host-local store,
 what always wins over a grant, and the sandbox defaults — is documented once
-in [`wiki/agent-trust.md`](wiki/agent-trust.md); `ee do trust` prints the
+in [`wiki/agent-trust.md`](wiki/agent-trust.md); `ee trust` prints the
 whole picture for the current workspace.
 
 ### Workspace terminal execution trust
@@ -727,10 +727,10 @@ Plain workspace trust never authorizes arbitrary command execution. To let an ag
 
 ```sh
 cd /path/to/workspace
-ee do trust terminal grant            # simple terminal execution
-ee do trust terminal grant --unrestricted  # unrestricted terminal execution
-ee do trust terminal revoke           # remove either terminal opt-in
-ee do trust workspace status
+ee trust terminal grant            # simple terminal execution
+ee trust terminal grant --unrestricted  # unrestricted terminal execution
+ee trust terminal revoke           # remove either terminal opt-in
+ee trust workspace status
 ```
 
 The first native terminal request in a trusted, writable-mode session also
@@ -797,8 +797,8 @@ read-only, masks host `/run` and IPC sockets, and denies network unless
 `on_unavailable = "deny"`, or run with an explicit warning when
 `on_unavailable = "warn"`; there is no silent unsandboxed run. Remote
 `serve` headless terminals use the same terminal policy and fail closed when
-the backend is unavailable. `ee do trust workspace status` and
-`ee do doctor` report backend capability and effective policy.
+the backend is unavailable. `ee trust workspace status` and
+`ee doctor` report backend capability and effective policy.
 
 For ACP v2, enable `[agents.sandbox.agent_process] mode = "workspace-write"`
 to confine the agent subprocess itself and host-spawned helper processes
@@ -821,10 +821,10 @@ boundaries are documented in [`wiki/agent-trust.md`](wiki/agent-trust.md).
 One explicit trust decision can cover the pinned tool surface of the built-in `ee` MCP server instead of approving each MCP write prompt:
 
 ```sh
-ee do trust mcp grant --server ee
-ee do trust mcp grant --server ee --transport stdio
-ee do trust mcp status
-ee do trust mcp revoke --server ee
+ee trust mcp grant --server ee
+ee trust mcp grant --server ee --transport stdio
+ee trust mcp status
+ee trust mcp revoke --server ee
 ```
 
 `--server` is required for both grant and revoke: the command never infers a
@@ -844,37 +844,37 @@ External servers are discovered before granting so pins use the exact advertised
 ```sh
 # Inspect exact names, schema digests, and display-only annotations
 # (readOnlyHint, destructiveHint, idempotentHint, openWorldHint)
-ee do trust mcp tools --server atlas
-ee do trust mcp tools --server atlas --json
+ee trust mcp tools --server atlas
+ee trust mcp tools --server atlas --json
 
 # Whole-server trust: every tool advertised now, Write mode only
-ee do trust mcp grant --server atlas --all-tools
+ee trust mcp grant --server atlas --all-tools
 
 # Whole-server trust plus Ask/Plan reads for selected tools
-ee do trust mcp grant --server atlas --all-tools \
+ee trust mcp grant --server atlas --all-tools \
   --read query_graph --read search_content
 
 # Explicit tiers: exact names only, no globs or wildcards
-ee do trust mcp grant --server atlas \
+ee trust mcp grant --server atlas \
   --read query_graph --create save_note --write edit_note --delete forget_fact
 
 # Execute needs an explicit per-tool opt-in unless --all-tools is used
-ee do trust mcp grant --server atlas --execute-tool run_command
+ee trust mcp grant --server atlas --execute-tool run_command
 
 # Status and revoke variants
-ee do trust mcp status --server atlas
-ee do trust mcp revoke --server atlas
+ee trust mcp status --server atlas
+ee trust mcp revoke --server atlas
 ```
 
 Execute tiers are granted with `--execute-tool <name>` on an external server
 grant; revoking the server grant removes every pinned tool including execute
 pins. External grants infer the configured transport; pass
 `--transport stdio` or `--transport streamable-http` to select one explicitly
-(`ee do trust mcp status` reports the canonical `streamable_http` spelling),
+(`ee trust mcp status` reports the canonical `streamable_http` spelling),
 and `revoke --transport ...` filters the same way. Review `tools`/`diff` before
-re-running `grant --all-tools` (or `:agents_mcp trust <id>`) to replace stale
+re-running `grant --all-tools` (or `/mcp trust <id>`) to replace stale
 pins. Terminal execution is not an MCP server grant: the workspace terminal
-authority (`ee do trust terminal grant`) covers the built-in
+authority (`ee trust terminal grant`) covers the built-in
 `ee_terminal_create` tool and external MCP servers can never inherit it.
 
 Tier semantics, drift invalidation, the store layout, and the full threat

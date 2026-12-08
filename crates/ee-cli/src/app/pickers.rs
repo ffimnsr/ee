@@ -191,7 +191,17 @@ impl App {
                     self.backend.status_message = Some(format!("code action failed: {err}"));
                 }
             }
-            crate::picker::PickerKind::Help => {}
+            crate::picker::PickerKind::Help => {
+                // Help rows are grouped category summaries that mention their
+                // commands. Enter pre-fills the command line with the first
+                // command instead of doing nothing, so the user can inspect or
+                // edit the invocation before running it.
+                if let Some(alias) = first_ex_alias(&item.label) {
+                    self.command_buffer = format!(":{alias} ");
+                    self.history_idx = None;
+                    self.mode = Mode::CommandLine;
+                }
+            }
             crate::picker::PickerKind::CommandHistory => {
                 // `q:` window: pre-fill the command line with the selection.
                 self.command_buffer = item.label;
@@ -347,4 +357,14 @@ impl App {
             }
         }
     }
+}
+
+/// First `:command` token in one help row, ignoring trailing separators.
+fn first_ex_alias(label: &str) -> Option<&str> {
+    label.split_whitespace().find_map(|token| {
+        token
+            .strip_prefix(':')
+            .map(|alias| alias.trim_end_matches(['/', ',', '|']))
+            .filter(|alias| !alias.is_empty())
+    })
 }

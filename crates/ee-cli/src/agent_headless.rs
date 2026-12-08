@@ -16,6 +16,8 @@ pub(crate) struct HeadlessAgent {
     pub(crate) manager: AgentManager,
     pub(crate) agent_id: String,
     pub(crate) root: PathBuf,
+    /// Secret-like resolved env values used to redact one-shot output.
+    pub(crate) secret_values: Vec<String>,
 }
 
 /// Result of one completed prompt turn.
@@ -76,19 +78,29 @@ pub(crate) fn resolve(agent_id: Option<&str>) -> Result<HeadlessAgent, String> {
         settings.agents.worktree_isolation,
         settings.agents.keep_worktrees,
     );
-    let selected = agent_id
-        .map(str::to_owned)
-        .or_else(|| {
-            settings.agents.default_agent.clone().filter(|id| launches.agents.contains_key(id))
-        })
-        .or_else(|| {
-            (launches.agents.len() == 1).then(|| launches.agents.keys().next().cloned()).flatten()
-        })
-        .ok_or_else(|| {
-            String::from(
-                "no default agent configured and several agents are available; pass --agent <id>",
-            )
-        })?;
+    let selected = if let Some(agent_id) = agent_id {
+        agent_id.to_owned()
+    } else if let Some(default) = settings.agents.default_agent.clone() {
+        // An explicitly configured default is a contract: a failed launch or a
+        // missing entry must fail loudly instead of silently running another
+        // agent the user did not select.
+        if let Some(failure) = launches.failures.get(&default) {
+            return Err(format!("default agent `{default}` cannot launch: {failure}"));
+        }
+        if !launches.agents.contains_key(&default) {
+            return Err(format!(
+                "default agent `{default}` is not configured; configured: {}",
+                launches.agents.keys().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        default
+    } else if launches.agents.len() == 1 {
+        launches.agents.keys().next().cloned().expect("one agent")
+    } else {
+        return Err(String::from(
+            "no default agent configured and several agents are available; pass --agent <id>",
+        ));
+    };
     if let Some(failure) = launches.failures.get(&selected) {
         return Err(format!("agent `{selected}` cannot launch: {failure}"));
     }
@@ -104,6 +116,7 @@ pub(crate) fn resolve(agent_id: Option<&str>) -> Result<HeadlessAgent, String> {
         .iter()
         .map(|(id, server)| (id.clone(), server.protocol.preference()))
         .collect();
+    let secret_values = std::mem::take(&mut launches.secret_values);
     let config = AgentManagerConfig {
         agents: launches.agents,
         protocols,
@@ -114,7 +127,7 @@ pub(crate) fn resolve(agent_id: Option<&str>) -> Result<HeadlessAgent, String> {
     };
     let (events_tx, _events_rx) = tokio::sync::mpsc::unbounded_channel();
     let manager = AgentManager::new(config, Arc::new(DenyAllHandler), events_tx);
-    Ok(HeadlessAgent { manager, agent_id: selected, root: workspace })
+    Ok(HeadlessAgent { manager, agent_id: selected, root: workspace, secret_values })
 }
 
 /// Runs one prompt through the selected agent and returns the assistant text
@@ -129,11 +142,14 @@ pub(crate) fn ask(
         .build()
         .map_err(|error| format!("cannot start the agent runtime: {error}"))?;
     runtime.block_on(async {
-        let HeadlessAgent { manager, agent_id, root } = resolve(agent_id)?;
-        let thread = manager
-            .new_session(&agent_id, vec![root], Vec::new(), None)
-            .await
-            .map_err(|error| format!("agent `{agent_id}` session failed: {error}"))?;
+        let HeadlessAgent { manager, agent_id, root, secret_values } = resolve(agent_id)?;
+        let thread = tokio::time::timeout(
+            timeout,
+            manager.new_session(&agent_id, vec![root], Vec::new(), None),
+        )
+        .await
+        .map_err(|_| format!("agent `{agent_id}` session timed out after {}s", timeout.as_secs()))?
+        .map_err(|error| format!("agent `{agent_id}` session failed: {error}"))?;
         let session_id = thread.session_id().to_string();
         let blocks = vec![ContentBlock::Text(TextContent::new(prompt))];
         let response = tokio::time::timeout(timeout, thread.send_prompt(blocks))
@@ -141,7 +157,8 @@ pub(crate) fn ask(
             .map_err(|_| format!("agent `{agent_id}` turn timed out after {}s", timeout.as_secs()))?
             .map_err(|error| format!("agent `{agent_id}` turn failed: {error}"))?;
         let _ = response;
-        let text = assistant_text(&thread);
+        let text =
+            ee_agent_host::redact::redact_secret_values(&assistant_text(&thread), &secret_values);
         manager.close_agent(&agent_id).await;
         manager.shutdown().await;
         Ok(OneShotResult { agent_id, session_id, text })
@@ -155,7 +172,7 @@ pub(crate) fn test(agent_id: &str, timeout: Duration) -> Result<AgentTestResult,
         .build()
         .map_err(|error| format!("cannot start the agent runtime: {error}"))?;
     runtime.block_on(async {
-        let HeadlessAgent { manager, agent_id, root } = resolve(Some(agent_id))?;
+        let HeadlessAgent { manager, agent_id, root, secret_values: _ } = resolve(Some(agent_id))?;
         let thread = tokio::time::timeout(
             timeout,
             manager.new_session(&agent_id, vec![root], Vec::new(), None),
