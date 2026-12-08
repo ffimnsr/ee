@@ -121,8 +121,7 @@ pub(super) enum HostCommand {
     },
     ExternalCritique {
         config: ExternalCriticConfig,
-        timeout: Duration,
-        output_limit: usize,
+        timeout: Option<Duration>,
         request: ExternalCritiqueRequest,
         cancel: watch::Receiver<bool>,
         reply: std_mpsc::Sender<ExternalCritiqueOutcome>,
@@ -370,22 +369,13 @@ pub(super) fn host_worker(
                     let result = thread.cancel().await;
                     let _ = reply.send(result.map_err(|error| error.to_string()));
                 }
-                HostCommand::ExternalCritique {
-                    config,
-                    timeout,
-                    output_limit,
-                    request,
-                    cancel,
-                    reply,
-                } => {
+                HostCommand::ExternalCritique { config, timeout, request, cancel, reply } => {
                     let manager = manager.clone();
                     lifecycle_tasks.spawn(async move {
                         let observer = Arc::new(FixedCriticRevision(request.revision.clone()));
                         let outcome = match CriticAgentBroker::with_timeout(
                             &manager, config, timeout, observer,
-                        )
-                        .and_then(|broker| broker.with_output_limit(output_limit))
-                        {
+                        ) {
                             Ok(broker) => broker.critique(request, cancel).await,
                             Err(error) => ExternalCritiqueOutcome::Failed {
                                 reason: error.to_string().chars().take(512).collect(),
@@ -625,8 +615,7 @@ impl AgentHostBridge {
     pub(super) fn request_external_critique(
         &self,
         config: ExternalCriticConfig,
-        timeout: Duration,
-        output_limit: usize,
+        timeout: Option<Duration>,
         request: ExternalCritiqueRequest,
         cancel: watch::Receiver<bool>,
     ) -> std_mpsc::Receiver<ExternalCritiqueOutcome> {
@@ -634,7 +623,6 @@ impl AgentHostBridge {
         let _ = self.commands.send(HostCommand::ExternalCritique {
             config,
             timeout,
-            output_limit,
             request,
             cancel,
             reply: reply_tx,

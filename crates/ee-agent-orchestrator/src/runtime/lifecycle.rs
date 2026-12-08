@@ -188,6 +188,10 @@ impl OrchestratorRuntime {
                 tasks.clone(),
                 budget.clone(),
                 events.clone(),
+                crate::rubber_duck::RubberDuckExecutionConfig {
+                    runtime_config: config.clone(),
+                    policy: policy.clone(),
+                },
                 config.rubber_duck.clone(),
             )
             .expect(

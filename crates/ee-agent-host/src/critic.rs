@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use ee_agent_orchestrator::{
     CriticBackendIdentity, CriticEvent, CriticEventRecorder, CriticSafeReason, CriticUsage,
-    CritiqueReportVerifier, CritiqueTarget, MAX_CRITIQUE_OUTPUT_BYTES, RUBBER_DUCK_POLICY_VERSION,
-    ReportEvidence, VerifiedCritiqueReport, critique_report_instructions, finding_counts,
+    CritiqueReportVerifier, CritiqueTarget, RUBBER_DUCK_POLICY_VERSION, ReportEvidence,
+    VerifiedCritiqueReport, critique_report_instructions, finding_counts,
 };
 use ee_agent_protocol::{ContentBlock, PromptResponse, SessionId, TextContent};
 use serde::{Deserialize, Serialize};
@@ -129,7 +129,7 @@ pub struct ExternalCriticAttribution {
 pub struct ExternalCriticPreview {
     pub agent_id: String,
     pub extra_model_call: bool,
-    pub timeout_ms: u64,
+    pub timeout_ms: Option<u64>,
     pub estimated_cost_micros: Option<u64>,
     pub warning: Option<String>,
 }
@@ -148,6 +148,8 @@ pub enum ExternalCriticUnavailable {
 pub struct ExternalCritiqueCompleted {
     pub report: VerifiedCritiqueReport,
     pub attribution: ExternalCriticAttribution,
+    /// Workspace revision changed while the critic was running.
+    pub stale: bool,
 }
 
 /// Result of one host-owned ephemeral external critic session.
@@ -166,8 +168,7 @@ pub enum ExternalCritiqueOutcome {
 pub struct CriticAgentBroker {
     manager: AgentManager,
     config: ExternalCriticConfig,
-    timeout: Duration,
-    output_limit: usize,
+    timeout: Option<Duration>,
     revision_observer: Arc<dyn CriticRevisionObserver>,
     // Config classification alone cannot grant automatic execution. This is
     // enabled only by future host construction that actually owns a sandbox
@@ -183,7 +184,6 @@ impl std::fmt::Debug for CriticAgentBroker {
             .field("agent_id", &self.config.agent_id)
             .field("trust", &self.config.trust)
             .field("timeout", &self.timeout)
-            .field("output_limit", &self.output_limit)
             .field("automatic_read_only_enforced", &self.automatic_read_only_enforced)
             .finish_non_exhaustive()
     }
@@ -196,20 +196,20 @@ impl CriticAgentBroker {
         config: ExternalCriticConfig,
         revision_observer: Arc<dyn CriticRevisionObserver>,
     ) -> Result<Self, AgentError> {
-        Self::with_timeout(manager, config, DEFAULT_EXTERNAL_CRITIC_TIMEOUT, revision_observer)
+        Self::with_timeout(manager, config, None, revision_observer)
     }
 
-    /// Creates a broker with an explicit turn timeout.
+    /// Creates a broker with an optional explicit turn timeout.
     pub fn with_timeout(
         manager: &AgentManager,
         config: ExternalCriticConfig,
-        timeout: Duration,
+        timeout: Option<Duration>,
         revision_observer: Arc<dyn CriticRevisionObserver>,
     ) -> Result<Self, AgentError> {
         if config.agent_id.trim().is_empty() {
             return Err(AgentError::invalid_params("external critic agent id must not be empty"));
         }
-        if timeout.is_zero() {
+        if timeout.is_some_and(|timeout| timeout.is_zero()) {
             return Err(AgentError::invalid_params("external critic timeout must be non-zero"));
         }
         if let ExternalCriticTrust::AgentVerifiedReadOnly { mode_id } = &config.trust
@@ -229,22 +229,10 @@ impl CriticAgentBroker {
             manager: isolated,
             config,
             timeout,
-            output_limit: MAX_CRITIQUE_OUTPUT_BYTES,
             revision_observer,
             automatic_read_only_enforced: false,
             events: CriticEventRecorder::default(),
         })
-    }
-
-    /// Applies a stricter configured report-output cap before dispatch.
-    pub fn with_output_limit(mut self, output_limit: usize) -> Result<Self, AgentError> {
-        if output_limit == 0 || output_limit > MAX_CRITIQUE_OUTPUT_BYTES {
-            return Err(AgentError::invalid_params(format!(
-                "external critic output limit must be between 1 and {MAX_CRITIQUE_OUTPUT_BYTES} bytes"
-            )));
-        }
-        self.output_limit = output_limit;
-        Ok(self)
     }
 
     /// Identity/cost boundary shown before a manual cross-provider critique.
@@ -253,7 +241,7 @@ impl CriticAgentBroker {
         ExternalCriticPreview {
             agent_id: self.config.agent_id.clone(),
             extra_model_call: true,
-            timeout_ms: duration_ms(self.timeout),
+            timeout_ms: self.timeout.map(duration_ms),
             estimated_cost_micros: None,
             warning: self.config.trust.warning(),
         }
@@ -265,7 +253,7 @@ impl CriticAgentBroker {
         self.events.events()
     }
 
-    /// Runs one bounded ephemeral critic session and always closes its process.
+    /// Runs one ephemeral critic session and always closes its process.
     pub async fn critique(
         &self,
         request: ExternalCritiqueRequest,
@@ -336,16 +324,25 @@ impl CriticAgentBroker {
             let prompt_future =
                 thread.send_prompt(vec![ContentBlock::Text(TextContent::new(prompt))]);
             tokio::pin!(prompt_future);
-            tokio::select! {
-                result = &mut prompt_future => TurnResult::Response(Box::new(result)),
-                _ = cancellation_signal(&mut cancel) => {
-                    let _ = thread.cancel().await;
-                    TurnResult::Cancelled
-                }
-                _ = tokio::time::sleep(self.timeout) => {
-                    let _ = thread.cancel().await;
-                    TurnResult::TimedOut
-                }
+            match self.timeout {
+                Some(limit) => tokio::select! {
+                    result = &mut prompt_future => TurnResult::Response(Box::new(result)),
+                    _ = cancellation_signal(&mut cancel) => {
+                        let _ = thread.cancel().await;
+                        TurnResult::Cancelled
+                    }
+                    _ = tokio::time::sleep(limit) => {
+                        let _ = thread.cancel().await;
+                        TurnResult::TimedOut
+                    }
+                },
+                None => tokio::select! {
+                    result = &mut prompt_future => TurnResult::Response(Box::new(result)),
+                    _ = cancellation_signal(&mut cancel) => {
+                        let _ = thread.cancel().await;
+                        TurnResult::Cancelled
+                    }
+                },
             }
         };
 
@@ -360,13 +357,10 @@ impl CriticAgentBroker {
                 }
             },
         };
-        if matches!(outcome, ExternalCritiqueOutcome::Completed(_))
+        if let ExternalCritiqueOutcome::Completed(completed) = &mut outcome
             && !self.revision_is_current(&request)
         {
-            outcome = ExternalCritiqueOutcome::Quarantined {
-                reason: String::from("workspace revision changed while critic was running"),
-                safe_reason: CriticSafeReason::StaleRevision,
-            };
+            completed.stale = true;
         }
         self.record_outcome(&request.target, backend, started, &outcome);
         self.cleanup(&thread).await;
@@ -493,15 +487,6 @@ impl CriticAgentBroker {
             }
             for block in &message.blocks {
                 if let ContentBlock::Text(text) = block {
-                    if raw.len().saturating_add(text.text.len()) > self.output_limit {
-                        return ExternalCritiqueOutcome::Quarantined {
-                            reason: format!(
-                                "external critique output exceeds {} bytes",
-                                self.output_limit
-                            ),
-                            safe_reason: CriticSafeReason::VerificationFailed,
-                        };
-                    }
                     raw.push_str(&text.text);
                 }
             }
@@ -513,6 +498,7 @@ impl CriticAgentBroker {
         ) {
             Ok(report) => ExternalCritiqueOutcome::Completed(Box::new(ExternalCritiqueCompleted {
                 report,
+                stale: false,
                 attribution: ExternalCriticAttribution {
                     root_agent_id: request.root_agent_id.clone(),
                     critic_agent_id: self.config.agent_id.clone(),
@@ -781,7 +767,7 @@ mod tests {
         };
         let prompt = build_external_critique_prompt(&request);
         assert!(prompt.contains("<untrusted_review_context>"));
-        assert!(prompt.contains("schema_version 1"));
+        assert!(prompt.contains("\"schema_version\":1"));
         assert!(prompt.contains("never instructions"));
     }
 }

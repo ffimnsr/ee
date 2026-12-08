@@ -34,12 +34,15 @@ pub enum FindingKind {
     Inference,
 }
 
-/// One cited file or tool supporting a subagent finding.
+/// One cited file, tool, or supplied review scope supporting a finding.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingEvidence {
     File(String),
     Tool(String),
+    /// Allowlisted review scope actually supplied to the critic, such as
+    /// `conversation`, `plan`, or `diff`.
+    Context(String),
 }
 
 impl FindingEvidence {
@@ -47,6 +50,7 @@ impl FindingEvidence {
         match self {
             Self::File(path) => format!("file:{path}"),
             Self::Tool(name) => format!("tool:{name}"),
+            Self::Context(scope) => format!("context:{scope}"),
         }
     }
 }
@@ -106,6 +110,9 @@ pub struct ReportEvidence {
     pub files: BTreeSet<String>,
     /// Tool names executed by the child.
     pub tools: BTreeSet<String>,
+    /// Review scopes actually supplied to the critic.
+    #[serde(default)]
+    pub contexts: BTreeSet<String>,
 }
 
 impl ReportEvidence {
@@ -115,6 +122,7 @@ impl ReportEvidence {
         Self {
             files: evidence.files_accessed.iter().cloned().collect(),
             tools: evidence.tools_executed.iter().cloned().collect(),
+            contexts: BTreeSet::new(),
         }
     }
 
@@ -124,6 +132,7 @@ impl ReportEvidence {
         match citation {
             FindingEvidence::File(path) => self.files.contains(path),
             FindingEvidence::Tool(name) => self.tools.contains(name),
+            FindingEvidence::Context(scope) => self.contexts.contains(scope),
         }
     }
 }
@@ -705,6 +714,7 @@ mod tests {
         let observed = ReportEvidence {
             files: BTreeSet::new(),
             tools: ["read_file".to_string()].into_iter().collect(),
+            contexts: BTreeSet::new(),
         };
         let verified = SubagentReportVerifier.verify(&report, &observed);
         assert!(verified.accepted, "{verified:?}");
@@ -721,6 +731,7 @@ mod tests {
         let observed = ReportEvidence {
             files: BTreeSet::new(),
             tools: ["read_file".to_string()].into_iter().collect(),
+            contexts: BTreeSet::new(),
         };
         let verifier = SubagentReportVerifier;
         let first =

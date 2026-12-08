@@ -252,6 +252,7 @@ pub mod rubber_duck;
 pub mod rubber_duck_config;
 #[cfg(feature = "test-utils")]
 pub mod rubber_duck_evaluation;
+mod rubber_duck_ledger;
 pub mod rubber_duck_trigger;
 pub mod runtime;
 pub mod sensitive_data;
@@ -371,10 +372,8 @@ pub use critic_observability::{
 };
 pub use critique::{
     CRITIQUE_REPORT_SCHEMA_VERSION, CritiqueFinding, CritiqueReport, CritiqueReportError,
-    CritiqueReportVerifier, CritiqueSeverity, CritiqueTarget, MAX_CRITIQUE_EVIDENCE_CHARS,
-    MAX_CRITIQUE_EVIDENCE_PER_FINDING, MAX_CRITIQUE_FINDINGS, MAX_CRITIQUE_KEY_CHARS,
-    MAX_CRITIQUE_OUTPUT_BYTES, MAX_CRITIQUE_QUESTION_CHARS, MAX_CRITIQUE_TEXT_CHARS,
-    VerifiedCritiqueReport, build_critique_messages, critique_report_instructions,
+    CritiqueReportVerifier, CritiqueSeverity, CritiqueTarget, VerifiedCritiqueReport,
+    build_critique_messages, critique_report_instructions,
 };
 pub use decision_log::{
     DECISION_DETAIL_MAX_CHARS, DEFAULT_MAX_DECISION_LOG_ENTRIES, DecisionEntry, DecisionKind,
@@ -494,9 +493,9 @@ pub use review_context::{
 };
 pub use rubber_duck::{
     FindingDecision, FindingResolution, MAX_RUBBER_DUCK_CACHE_ENTRIES, MAX_RUBBER_DUCK_FINDINGS,
-    MAX_RUBBER_DUCK_INPUT_CHARS, RUBBER_DUCK_POLICY_VERSION, RecordedCritiqueFinding,
-    RootFindingReconciliation, RubberDuckCompleted, RubberDuckFindingLedger, RubberDuckOutcome,
-    RubberDuckRequest, RubberDuckRunner, RubberDuckUnavailable,
+    RUBBER_DUCK_POLICY_VERSION, RecordedCritiqueFinding, RootFindingReconciliation,
+    RubberDuckCompleted, RubberDuckFindingLedger, RubberDuckOutcome, RubberDuckRequest,
+    RubberDuckRunner, RubberDuckUnavailable,
 };
 pub use rubber_duck_config::{
     DEFAULT_RUBBER_DUCK_CONTEXT_BYTES, DEFAULT_RUBBER_DUCK_MAX_CALLS,
@@ -581,10 +580,8 @@ pub use streaming::{
 };
 pub use stuck::{StuckConfig, StuckDetector, StuckReason};
 pub use subagent_roles::{
-    BuiltinSubagentRole, RUBBER_DUCK_MAX_CONTEXT_BYTES, RUBBER_DUCK_MAX_ITERATIONS,
-    RUBBER_DUCK_MAX_MODEL_CALLS, RUBBER_DUCK_MAX_OUTPUT_BYTES, RUBBER_DUCK_MAX_RECURSION_DEPTH,
-    RUBBER_DUCK_MAX_TOOL_CALLS, RUBBER_DUCK_TIMEOUT, RUBBER_DUCK_TOOL_TIMEOUT,
-    requires_evidence_for_name, rubber_duck_allows_tool,
+    BuiltinSubagentRole, RUBBER_DUCK_MAX_CONTEXT_BYTES, RUBBER_DUCK_MAX_RECURSION_DEPTH,
+    RUBBER_DUCK_TOOL_TIMEOUT, requires_evidence_for_name, rubber_duck_allows_tool,
 };
 pub use subagent_verifier::{
     DEFAULT_MAX_CITED_FILES, DEFAULT_MAX_CITED_TOOLS, MAX_CITATION_TOKEN_CHARS, MAX_EVIDENCE_FILES,

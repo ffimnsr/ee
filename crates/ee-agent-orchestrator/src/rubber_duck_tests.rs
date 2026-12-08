@@ -1,6 +1,15 @@
 use std::future::pending;
+use std::time::Duration;
 
+use ee_agent_acp_server::server::OutboundEvent;
+use ee_agent_acp_server::{ClientBridge, UpdateSink};
+use ee_agent_protocol::SessionId;
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use crate::completion::CompletionState;
 use crate::config::OrchestratorConfig;
+use crate::critique::CritiqueSeverity;
 use crate::delegation_quality::FindingConfidence;
 use crate::model::{ModelAdapter, ModelError, ModelFuture, ModelResponse};
 use crate::model_registry::{DEFAULT_MODEL_ID, ModelFamily, ModelIdentity, ModelRegistration};
@@ -9,6 +18,15 @@ use crate::test_support::{FakeModel, FakeTool};
 use crate::tools::{SideEffectClass, ToolIntent, ToolResult};
 
 use super::*;
+
+fn plumbing() -> (UpdateSink, ClientBridge, mpsc::UnboundedReceiver<OutboundEvent>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    (
+        UpdateSink::new_for_test(SessionId::new("session-1"), tx.clone()),
+        ClientBridge::new_for_test(Duration::from_secs(5), tx),
+        rx,
+    )
+}
 
 struct Harness {
     runner: RubberDuckRunner,
@@ -86,6 +104,10 @@ fn harness(response: ModelResponse, mut config: OrchestratorConfig) -> Harness {
         tasks,
         budget,
         EventRecorder::new(),
+        RubberDuckExecutionConfig {
+            runtime_config: config.clone(),
+            policy: Arc::new(RwLock::new(PolicyEngine::default())),
+        },
         config.rubber_duck.clone(),
     )
     .expect("rubber-duck config");
@@ -110,6 +132,7 @@ fn request(parent: TaskId, target: CritiqueTarget) -> RubberDuckRequest {
         observed_evidence: ReportEvidence {
             files: ["src/lib.rs".into()].into_iter().collect(),
             tools: BTreeSet::new(),
+            contexts: BTreeSet::new(),
         },
         automatic: false,
     }
@@ -162,11 +185,14 @@ async fn uses_contrasting_adapter_and_injects_only_verified_evidence() {
     let harness = harness(response, OrchestratorConfig::default());
     let mut transcript = Transcript::new();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (sink, client, _rx) = plumbing();
     let outcome = harness
         .runner
         .run(
             request(harness.parent.clone(), CritiqueTarget::Implementation),
             &mut transcript,
+            &sink,
+            &client,
             cancel_rx,
         )
         .await;
@@ -197,12 +223,15 @@ async fn config_off_call_limit_and_stale_revision_fail_closed() {
     config.rubber_duck.mode = RubberDuckMode::Off;
     let disabled = harness(response.clone(), config);
     let (_tx, rx) = watch::channel(false);
+    let (sink, client, _out) = plumbing();
     assert!(matches!(
         disabled
             .runner
             .run(
                 request(disabled.parent.clone(), CritiqueTarget::Implementation),
                 &mut Transcript::new(),
+                &sink,
+                &client,
                 rx,
             )
             .await,
@@ -214,12 +243,15 @@ async fn config_off_call_limit_and_stale_revision_fail_closed() {
     config.rubber_duck.max_calls = 1;
     let limited = harness(response, config);
     let (_tx, rx) = watch::channel(false);
+    let (sink, client, _out) = plumbing();
     assert!(matches!(
         limited
             .runner
             .run(
                 request(limited.parent.clone(), CritiqueTarget::Implementation),
                 &mut Transcript::new(),
+                &sink,
+                &client,
                 rx,
             )
             .await,
@@ -229,12 +261,15 @@ async fn config_off_call_limit_and_stale_revision_fail_closed() {
         .runner
         .invalidate(&ContextInvalidation::DiagnosticsRevision { session_id: "session-1".into() });
     let (_tx, rx) = watch::channel(false);
+    let (sink, client, _out) = plumbing();
     assert!(matches!(
         limited
             .runner
             .run(
                 request(limited.parent.clone(), CritiqueTarget::Implementation),
                 &mut Transcript::new(),
+                &sink,
+                &client,
                 rx,
             )
             .await,
@@ -244,6 +279,117 @@ async fn config_off_call_limit_and_stale_revision_fail_closed() {
     let mut stale = request(limited.parent, CritiqueTarget::Implementation);
     stale.observed_context.revision = Some("rev-0".into());
     assert!(validate_request(&stale, MAX_REVIEW_CONTEXT_BYTES).is_err());
+}
+
+#[tokio::test]
+async fn large_critic_response_and_reasoning_are_not_quarantined() {
+    let mut large = finding();
+    large.issue = "x".repeat(40 * 1024);
+    let response = ModelResponse::new()
+        .text(report(CritiqueTarget::Implementation, vec![large]))
+        .reasoning("y".repeat(40 * 1024))
+        .completed();
+    let harness = harness(response, OrchestratorConfig::default());
+    let (sink, client, _out) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let outcome = harness
+        .runner
+        .run(
+            request(harness.parent.clone(), CritiqueTarget::Implementation),
+            &mut Transcript::new(),
+            &sink,
+            &client,
+            cancel_rx,
+        )
+        .await;
+    assert!(
+        matches!(outcome, RubberDuckOutcome::Completed(_)),
+        "large response and reasoning must not be quarantined: {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn unbounded_read_only_loop_discovers_evidence_without_caps() {
+    let mut responses = (0..12)
+        .map(|index| {
+            ModelResponse::new().tool_intents(vec![ToolIntent::new(
+                format!("call-{index}"),
+                "read_file",
+                json!({ "path": "src/lib.rs" }),
+            )])
+        })
+        .collect::<Vec<_>>();
+    let mut finding = finding();
+    finding.evidence.push(FindingEvidence::Tool("read_file".into()));
+    responses.push(
+        ModelResponse::new()
+            .text(report(CritiqueTarget::Implementation, vec![finding]))
+            .completed(),
+    );
+    let root = FakeModel::new(vec![]);
+    let critic = FakeModel::new(responses);
+    let mut models = ModelRegistry::new();
+    models
+        .register_model(
+            DEFAULT_MODEL_ID,
+            Arc::new(root),
+            ModelRegistration::new(identity(
+                "root-model",
+                ModelFamily::OpenAi,
+                [ModelCapability::ChatCompletion, ModelCapability::Tools],
+            )),
+        )
+        .expect("root model");
+    models
+        .register_model(
+            "critic",
+            Arc::new(critic.clone()),
+            ModelRegistration::new(identity(
+                "critic-model",
+                ModelFamily::Anthropic,
+                [ModelCapability::ChatCompletion, ModelCapability::Tools],
+            ))
+            .for_roles(&[RUBBER_DUCK_ROLE])
+            .tier(ModelTier::Strong),
+        )
+        .expect("critic model");
+    let tasks = Arc::new(Mutex::new(TaskGraph::new()));
+    let parent = tasks.lock().expect("tasks").create_root("root", "root work").id;
+    let tools = Arc::new(Mutex::new(ToolRegistry::new()));
+    let read = FakeTool::new(
+        ToolDefinition::new("read_file", "read").side_effect_class(SideEffectClass::Read),
+        ToolResult::success("ok"),
+    );
+    tools.lock().expect("tools").register(Arc::new(read.clone())).expect("read tool");
+    let runner = RubberDuckRunner::with_config(
+        Arc::new(models),
+        tools,
+        tasks,
+        Arc::new(Mutex::new(BudgetTracker::new(&OrchestratorConfig::default()))),
+        EventRecorder::new(),
+        RubberDuckExecutionConfig {
+            runtime_config: OrchestratorConfig::default(),
+            policy: Arc::new(RwLock::new(PolicyEngine::default())),
+        },
+        RubberDuckConfig::default(),
+    )
+    .expect("runner");
+    let mut request = request(parent, CritiqueTarget::Implementation);
+    request.observed_evidence = ReportEvidence::default();
+    let (sink, client, _out) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let outcome = runner.run(request, &mut Transcript::new(), &sink, &client, cancel_rx).await;
+    assert!(
+        matches!(outcome, RubberDuckOutcome::Completed(_)),
+        "twelve read-only calls must not hit any cap: {outcome:?}"
+    );
+    assert_eq!(read.call_count(), 12);
+    assert_eq!(critic.call_count(), 13);
+    let requests = critic.requests();
+    assert_eq!(requests[1].budget.iterations_max, None);
+    assert_eq!(requests[1].budget.model_calls_max, None);
+    assert_eq!(requests[1].budget.tool_calls_max, None);
+    assert_eq!(requests[1].budget.output_bytes_max, None);
 }
 
 #[tokio::test]
@@ -262,11 +408,14 @@ async fn discovery_is_read_only_and_tool_intents_are_quarantined_without_dispatc
     harness.runner.tools.lock().expect("tools").register(Arc::new(write.clone())).expect("write");
     let mut transcript = Transcript::new();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (sink, client, _out) = plumbing();
     let outcome = harness
         .runner
         .run(
             request(harness.parent.clone(), CritiqueTarget::Implementation),
             &mut transcript,
+            &sink,
+            &client,
             cancel_rx,
         )
         .await;
@@ -279,6 +428,47 @@ async fn discovery_is_read_only_and_tool_intents_are_quarantined_without_dispatc
     assert_eq!(read.call_count(), 0);
     assert_eq!(write.call_count(), 0);
     assert!(transcript.messages.is_empty());
+}
+
+#[tokio::test]
+async fn write_execute_and_delegate_intents_are_quarantined_without_dispatch() {
+    for (name, class) in [
+        ("write_file", SideEffectClass::Write),
+        ("run_command", SideEffectClass::Execute),
+        ("delegate_task", SideEffectClass::Delegate),
+    ] {
+        let response =
+            ModelResponse::new().tool_intents(vec![ToolIntent::new("call-1", name, json!({}))]);
+        let harness = harness(response, OrchestratorConfig::default());
+        let denied = FakeTool::new(
+            ToolDefinition::new(name, "forbidden").side_effect_class(class),
+            ToolResult::success("must not run"),
+        );
+        harness
+            .runner
+            .tools
+            .lock()
+            .expect("tools")
+            .register(Arc::new(denied.clone()))
+            .expect("tool registered");
+        let (sink, client, _out) = plumbing();
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let outcome = harness
+            .runner
+            .run(
+                request(harness.parent.clone(), CritiqueTarget::Implementation),
+                &mut Transcript::new(),
+                &sink,
+                &client,
+                cancel_rx,
+            )
+            .await;
+        assert!(
+            matches!(outcome, RubberDuckOutcome::Quarantined { .. }),
+            "{name} must be quarantined: {outcome:?}"
+        );
+        assert_eq!(denied.call_count(), 0, "{name} must never execute");
+    }
 }
 
 #[tokio::test]
@@ -308,8 +498,15 @@ async fn unavailable_contrast_and_budget_denial_create_no_child_task() {
     );
     let mut transcript = Transcript::new();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (sink, client, _out) = plumbing();
     let outcome = runner
-        .run(request(parent, CritiqueTarget::Implementation), &mut transcript, cancel_rx)
+        .run(
+            request(parent, CritiqueTarget::Implementation),
+            &mut transcript,
+            &sink,
+            &client,
+            cancel_rx,
+        )
         .await;
     assert!(matches!(
         outcome,
@@ -327,11 +524,14 @@ async fn unavailable_contrast_and_budget_denial_create_no_child_task() {
     denied.runner.budget.lock().expect("budget").try_reserve_subagent().expect("first reservation");
     let before = denied.runner.tasks.lock().expect("tasks").len();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (sink, client, _out) = plumbing();
     let outcome = denied
         .runner
         .run(
             request(denied.parent.clone(), CritiqueTarget::Implementation),
             &mut Transcript::new(),
+            &sink,
+            &client,
             cancel_rx,
         )
         .await;
@@ -412,9 +612,15 @@ async fn inherited_cancellation_stops_critic_without_transcript_merge() {
     );
     let mut transcript = Transcript::new();
     let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (sink, client, _out) = plumbing();
     let outcome = {
-        let run =
-            runner.run(request(parent, CritiqueTarget::Implementation), &mut transcript, cancel_rx);
+        let run = runner.run(
+            request(parent, CritiqueTarget::Implementation),
+            &mut transcript,
+            &sink,
+            &client,
+            cancel_rx,
+        );
         tokio::pin!(run);
         tokio::select! {
             _ = &mut run => panic!("critic completed before cancellation"),
@@ -429,7 +635,8 @@ async fn inherited_cancellation_stops_critic_without_transcript_merge() {
 
 #[tokio::test(start_paused = true)]
 async fn dedicated_timeout_fails_without_transcript_merge() {
-    let config = OrchestratorConfig::default();
+    let mut config = OrchestratorConfig::default();
+    config.rubber_duck.timeout = Some(Duration::from_secs(60));
     let root = FakeModel::new(vec![]);
     let mut models = ModelRegistry::new();
     models
@@ -456,24 +663,36 @@ async fn dedicated_timeout_fails_without_transcript_merge() {
         .expect("critic");
     let tasks = Arc::new(Mutex::new(TaskGraph::new()));
     let parent = tasks.lock().expect("tasks").create_root("root", "work").id;
-    let runner = RubberDuckRunner::new(
+    let runner = RubberDuckRunner::with_config(
         Arc::new(models),
         Arc::new(Mutex::new(ToolRegistry::new())),
         tasks,
         Arc::new(Mutex::new(BudgetTracker::new(&config))),
         EventRecorder::new(),
-    );
+        RubberDuckExecutionConfig {
+            runtime_config: config.clone(),
+            policy: Arc::new(RwLock::new(PolicyEngine::default())),
+        },
+        config.rubber_duck.clone(),
+    )
+    .expect("runner");
     let mut transcript = Transcript::new();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (sink, client, _out) = plumbing();
     let outcome = {
-        let run =
-            runner.run(request(parent, CritiqueTarget::Implementation), &mut transcript, cancel_rx);
+        let run = runner.run(
+            request(parent, CritiqueTarget::Implementation),
+            &mut transcript,
+            &sink,
+            &client,
+            cancel_rx,
+        );
         tokio::pin!(run);
         tokio::select! {
             _ = &mut run => panic!("critic completed before timeout"),
             _ = tokio::task::yield_now() => {}
         }
-        tokio::time::advance(RUBBER_DUCK_TIMEOUT + std::time::Duration::from_secs(1)).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
         run.as_mut().await
     };
     assert_eq!(outcome, RubberDuckOutcome::Failed { reason: "rubber-duck timeout".into() });
@@ -486,10 +705,17 @@ async fn cache_is_exact_and_invalidated_by_session_state_change() {
         ModelResponse::new().text(report(CritiqueTarget::Implementation, vec![])).completed();
     let harness = harness(response, OrchestratorConfig::default());
     let mut transcript = Transcript::new();
+    let (sink, client, _out) = plumbing();
     let (_tx, rx) = watch::channel(false);
     let first = harness
         .runner
-        .run(request(harness.parent.clone(), CritiqueTarget::Implementation), &mut transcript, rx)
+        .run(
+            request(harness.parent.clone(), CritiqueTarget::Implementation),
+            &mut transcript,
+            &sink,
+            &client,
+            rx,
+        )
         .await;
     assert!(matches!(
         first,
@@ -498,7 +724,13 @@ async fn cache_is_exact_and_invalidated_by_session_state_change() {
     let (_tx, rx) = watch::channel(false);
     let second = harness
         .runner
-        .run(request(harness.parent.clone(), CritiqueTarget::Implementation), &mut transcript, rx)
+        .run(
+            request(harness.parent.clone(), CritiqueTarget::Implementation),
+            &mut transcript,
+            &sink,
+            &client,
+            rx,
+        )
         .await;
     assert!(matches!(
         second,
@@ -511,7 +743,13 @@ async fn cache_is_exact_and_invalidated_by_session_state_change() {
     let (_tx, rx) = watch::channel(false);
     let third = harness
         .runner
-        .run(request(harness.parent, CritiqueTarget::Implementation), &mut transcript, rx)
+        .run(
+            request(harness.parent, CritiqueTarget::Implementation),
+            &mut transcript,
+            &sink,
+            &client,
+            rx,
+        )
         .await;
     assert!(!matches!(
         third,
@@ -526,11 +764,14 @@ async fn root_reconciliation_controls_tasks_and_blocking_completion() {
         .completed();
     let harness = harness(response, OrchestratorConfig::default());
     let (_tx, rx) = watch::channel(false);
+    let (sink, client, _out) = plumbing();
     let outcome = harness
         .runner
         .run(
             request(harness.parent.clone(), CritiqueTarget::Implementation),
             &mut Transcript::new(),
+            &sink,
+            &client,
             rx,
         )
         .await;

@@ -522,6 +522,9 @@ pub(crate) fn validate_resolution(
                     crate::delegation_quality::FindingEvidence::Tool(tool) => {
                         validate_bounded_text("resolution tool", tool, MAX_ID_CHARS)?;
                     }
+                    crate::delegation_quality::FindingEvidence::Context(scope) => {
+                        validate_bounded_text("resolution context", scope, MAX_ID_CHARS)?;
+                    }
                 }
             }
             Ok(())

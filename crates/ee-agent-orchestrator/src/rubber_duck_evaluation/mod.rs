@@ -207,11 +207,17 @@ impl ScriptedCriticCounters {
 pub struct ReplayObservedEvidence {
     pub files: BTreeSet<String>,
     pub tools: BTreeSet<String>,
+    #[serde(default)]
+    pub contexts: BTreeSet<String>,
 }
 
 impl ReplayObservedEvidence {
     fn production_evidence(&self) -> ReportEvidence {
-        ReportEvidence { files: self.files.clone(), tools: self.tools.clone() }
+        ReportEvidence {
+            files: self.files.clone(),
+            tools: self.tools.clone(),
+            contexts: self.contexts.clone(),
+        }
     }
 }
 

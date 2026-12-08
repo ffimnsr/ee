@@ -74,7 +74,7 @@ pub(crate) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
             max_calls: Some(agents.rubber_duck.max_calls),
             max_context_bytes: Some(agents.rubber_duck.max_context_bytes),
             max_output_bytes: Some(agents.rubber_duck.max_output_bytes),
-            timeout_ms: Some(agents.rubber_duck.timeout_ms),
+            timeout_ms: agents.rubber_duck.timeout_ms,
         }),
         sandbox: Some(AgentSandboxToml {
             common: SandboxCommonToml::default(),

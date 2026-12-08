@@ -467,7 +467,7 @@ mod tests {
         let mut config = config();
         config.rubber_duck.mode = ee_agent_orchestrator::RubberDuckMode::Automatic;
         config.rubber_duck.max_calls = 3;
-        config.rubber_duck.timeout = Duration::from_secs(5);
+        config.rubber_duck.timeout = Some(Duration::from_secs(5));
 
         let orchestrator =
             openrouter_orchestrator_config(&config, PathBuf::from("/tmp/ee-agent-sessions"))

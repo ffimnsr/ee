@@ -1,4 +1,6 @@
 //! `impl OrchestratorRuntime` methods: rubber_duck.
+use std::collections::BTreeSet;
+
 use super::*;
 
 impl OrchestratorRuntime {
@@ -8,9 +10,11 @@ impl OrchestratorRuntime {
         &self,
         request: RubberDuckRequest,
         transcript: &mut Transcript,
+        sink: &UpdateSink,
+        client: &ClientBridge,
         cancel: watch::Receiver<bool>,
     ) -> RubberDuckOutcome {
-        self.rubber_duck.run(request, transcript, cancel).await
+        self.rubber_duck.run(request, transcript, sink, client, cancel).await
     }
     /// Runs explicit `/rubber-duck` before mutable per-prompt tool discovery.
     /// Critic receives bounded observed state; root then gets exactly one
@@ -21,31 +25,45 @@ impl OrchestratorRuntime {
         question: Option<String>,
         history: Vec<ModelMessage>,
         sink: UpdateSink,
+        client: ClientBridge,
         cancel: watch::Receiver<bool>,
     ) -> Result<ManualRubberDuckTurn, OrchestratorError> {
-        let target = question.as_ref().map_or(CritiqueTarget::Implementation, |question| {
-            CritiqueTarget::UserQuestion { question: question.clone() }
-        });
-        let goal = question.clone().unwrap_or_else(|| {
-            "Review current session work and identify overlooked risks or missing validation."
-                .to_string()
+        let validation =
+            self.last_turn_validation.lock().expect("last turn validation poisoned").clone();
+        let changed_files =
+            self.last_turn_changed_files.lock().expect("last turn changed files poisoned").clone();
+        let diff_excerpt = self.manual_turn_diff(session_id);
+        let dirty = !changed_files.is_empty() || diff_excerpt.is_some();
+        let target = match &question {
+            Some(question) => CritiqueTarget::UserQuestion { question: question.clone() },
+            None if dirty => CritiqueTarget::Implementation,
+            None => CritiqueTarget::Plan,
+        };
+        let goal = question.clone().unwrap_or_else(|| match &target {
+            CritiqueTarget::Implementation => {
+                "Review current session work and identify overlooked risks or missing validation."
+                    .to_string()
+            }
+            _ => "Review the active plan and last assistant response for overlooked risks."
+                .to_string(),
         });
         let root = {
             let mut tasks = self.tasks.lock().expect("task graph poisoned");
             tasks.create_root("manual rubber-duck review", &truncate(&goal, 4_000))
         };
         let root_id = root.id.clone();
-        let validation =
-            self.last_turn_validation.lock().expect("last turn validation poisoned").clone();
-        let changed_files =
-            self.last_turn_changed_files.lock().expect("last turn changed files poisoned").clone();
         let tasks = self.tasks.lock().expect("task graph poisoned").clone();
+        let diagnostic_summaries = self.manual_diagnostic_summaries();
+        let conversation_summary = manual_conversation_summary(&history);
         let revision_payload = serde_json::to_vec(&(
             session_id,
             &target,
             &changed_files,
             validation.records(),
             tasks.list(),
+            &diff_excerpt,
+            &diagnostic_summaries,
+            &conversation_summary,
         ))
         .map_err(|error| OrchestratorError::InvalidState(error.to_string()))?;
         let revision = format!("manual-{:x}", Sha256::digest(revision_payload));
@@ -53,17 +71,32 @@ impl OrchestratorRuntime {
             &[],
             &validation,
             &tasks,
-            ReviewContextMetadata { diagnostic_summaries: &[], revision: Some(&revision) },
+            ReviewContextMetadata {
+                diagnostic_summaries: &diagnostic_summaries,
+                revision: Some(&revision),
+                diff_excerpt: diff_excerpt.as_deref(),
+                conversation_summary: conversation_summary.as_deref(),
+            },
         );
         observed_context.changed_files = changed_files
             .iter()
             .take(crate::review_context::MAX_REVIEW_CONTEXT_FILES)
             .map(|file| truncate(&file.path, crate::review_context::MAX_REVIEW_CONTEXT_ITEM_CHARS))
             .collect();
-        let observed_evidence = ReportEvidence {
+        let mut observed_evidence = ReportEvidence {
             files: observed_context.changed_files.iter().cloned().collect(),
             tools: validation.records().iter().map(|record| record.command.clone()).collect(),
+            contexts: BTreeSet::new(),
         };
+        if diff_excerpt.is_some() {
+            observed_evidence.contexts.insert("diff".into());
+        }
+        if conversation_summary.is_some() {
+            observed_evidence.contexts.insert("conversation".into());
+        }
+        if !tasks.list().is_empty() {
+            observed_evidence.contexts.insert("plan".into());
+        }
         let active_task_or_plan = tasks
             .list()
             .iter()
@@ -94,6 +127,8 @@ impl OrchestratorRuntime {
                     automatic: false,
                 },
                 &mut transcript,
+                &sink,
+                &client,
                 cancel.clone(),
             )
             .await;
@@ -131,7 +166,6 @@ impl OrchestratorRuntime {
         {
             let mut budget = self.budget.lock().expect("budget tracker poisoned");
             budget.try_reserve_model_call()?;
-            budget.check_output_allowance()?;
             budget.emit(&self.events);
         }
         transcript.prepend_system(
@@ -142,11 +176,17 @@ impl OrchestratorRuntime {
         let request = ModelRequest::new(messages, Vec::new(), budget, root)
             .with_model_id(Some(DEFAULT_MODEL_ID.into()));
         let completion = self.models.default_adapter()?.complete(request, cancel.clone());
-        let response = tokio::select! {
-            _ = runtime_cancelled(cancel.clone()) => return Err(OrchestratorError::Cancellation),
-            result = tokio::time::timeout(crate::subagent_roles::RUBBER_DUCK_TIMEOUT, completion) => {
-                result.map_err(|_| OrchestratorError::Timeout("rubber-duck root synthesis timed out".into()))??
-            }
+        let response = match self.config.rubber_duck.timeout {
+            Some(limit) => tokio::select! {
+                _ = runtime_cancelled(cancel.clone()) => return Err(OrchestratorError::Cancellation),
+                result = tokio::time::timeout(limit, completion) => {
+                    result.map_err(|_| OrchestratorError::Timeout("rubber-duck root synthesis timed out".into()))??
+                }
+            },
+            None => tokio::select! {
+                _ = runtime_cancelled(cancel.clone()) => return Err(OrchestratorError::Cancellation),
+                result = completion => result?,
+            },
         };
         if !response.tool_intents.is_empty() {
             return Err(OrchestratorError::PolicyDenied(
@@ -155,11 +195,6 @@ impl OrchestratorRuntime {
         }
         let output_bytes = response.text.len()
             + response.reasoning.as_ref().map_or(0, |reasoning| reasoning.len());
-        if output_bytes > MANUAL_RUBBER_DUCK_MAX_SYNTHESIS_BYTES {
-            return Err(OrchestratorError::BudgetExceeded(format!(
-                "rubber-duck synthesis exceeded {MANUAL_RUBBER_DUCK_MAX_SYNTHESIS_BYTES} bytes"
-            )));
-        }
         self.budget.lock().expect("budget tracker poisoned").record_model_usage(
             output_bytes,
             response.usage.input_tokens,
@@ -198,6 +233,7 @@ impl OrchestratorRuntime {
         facts: &RubberDuckTriggerFacts<'_>,
         request: RubberDuckRequest,
         transcript: &mut Transcript,
+        host: (&UpdateSink, &ClientBridge),
         cancel: watch::Receiver<bool>,
     ) -> AutomaticRubberDuckTurn {
         let decision =
@@ -231,7 +267,7 @@ impl OrchestratorRuntime {
         }
         let mut request = request;
         request.automatic = true;
-        let outcome = self.run_rubber_duck(request, transcript, cancel).await;
+        let outcome = self.run_rubber_duck(request, transcript, host.0, host.1, cancel).await;
         let disposition = match &outcome {
             RubberDuckOutcome::Completed(_) => RubberDuckTriggerDisposition::Completed,
             RubberDuckOutcome::Unavailable(_) => RubberDuckTriggerDisposition::Unavailable,
@@ -286,5 +322,49 @@ impl OrchestratorRuntime {
     #[must_use]
     pub fn budget_snapshot(&self) -> crate::budget::BudgetSnapshot {
         self.budget.lock().expect("budget tracker poisoned").snapshot()
+    }
+
+    /// Latest captured turn diff for manual review, when snapshots are enabled.
+    fn manual_turn_diff(&self, session_id: &str) -> Option<String> {
+        let (workspace, _) = self.workspace_scope()?;
+        let turn = self.snapshots.latest_turn(session_id).ok().flatten()?;
+        let diff = self.snapshots.turn_diff(session_id, turn, &workspace).ok().flatten()?;
+        let patches =
+            diff.files.iter().filter_map(|file| file.patch.as_deref()).collect::<Vec<_>>();
+        (!patches.is_empty()).then(|| patches.join("\n"))
+    }
+
+    /// Diagnostics observed through the last turn's read-only inspection tools.
+    fn manual_diagnostic_summaries(&self) -> Vec<String> {
+        self.last_turn_execution_log
+            .lock()
+            .expect("last turn execution log poisoned")
+            .iter()
+            .filter(|entry| entry.tool_name.to_ascii_lowercase().contains("diagnostic"))
+            .map(|entry| format!("{}: {}", entry.tool_name, entry.summary))
+            .collect()
+    }
+}
+
+fn manual_conversation_summary(history: &[ModelMessage]) -> Option<String> {
+    let last_user = history
+        .iter()
+        .rev()
+        .find(|message| message.role == ModelRole::User)
+        .map(ModelMessage::text_content)
+        .filter(|text| !text.trim().is_empty());
+    let last_assistant = history
+        .iter()
+        .rev()
+        .find(|message| message.role == ModelRole::Assistant)
+        .map(ModelMessage::text_content)
+        .filter(|text| !text.trim().is_empty());
+    match (last_user, last_assistant) {
+        (Some(user), Some(assistant)) => Some(format!(
+            "Last user request:\n{user}\n\nLast assistant response/plan:\n{assistant}"
+        )),
+        (Some(user), None) => Some(format!("Last user request:\n{user}")),
+        (None, Some(assistant)) => Some(format!("Last assistant response/plan:\n{assistant}")),
+        (None, None) => None,
     }
 }

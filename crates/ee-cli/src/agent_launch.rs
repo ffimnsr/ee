@@ -415,10 +415,12 @@ pub(crate) fn apply_rubber_duck_settings(
                     String::from("OPENROUTER_RUBBER_DUCK_OUTPUT_BYTES"),
                     settings.max_output_bytes.to_string(),
                 );
-                process.env.insert(
-                    String::from("OPENROUTER_RUBBER_DUCK_TIMEOUT_MS"),
-                    settings.timeout_ms.to_string(),
-                );
+                if let Some(timeout_ms) = settings.timeout_ms {
+                    process.env.insert(
+                        String::from("OPENROUTER_RUBBER_DUCK_TIMEOUT_MS"),
+                        timeout_ms.to_string(),
+                    );
+                }
             }
             _ => {}
         }
@@ -848,7 +850,7 @@ mod tests {
             max_calls: 7,
             max_context_bytes: 1024,
             max_output_bytes: 512,
-            timeout_ms: 5_000,
+            timeout_ms: Some(5_000),
         };
         apply_rubber_duck_settings(&mut resolved, &servers, &settings);
 

@@ -53,9 +53,7 @@ fn args() -> Args {
         rubber_duck_max_calls: Some(DEFAULT_RUBBER_DUCK_MAX_CALLS),
         rubber_duck_context_bytes: Some(DEFAULT_RUBBER_DUCK_CONTEXT_BYTES),
         rubber_duck_output_bytes: Some(DEFAULT_RUBBER_DUCK_OUTPUT_BYTES),
-        rubber_duck_timeout_ms: Some(
-            u64::try_from(DEFAULT_RUBBER_DUCK_TIMEOUT.as_millis()).unwrap(),
-        ),
+        rubber_duck_timeout_ms: None,
         api_url: Some(String::from(DEFAULT_API_URL)),
         api_kind: Some(OpenRouterApiKind::Chat),
         responses_url: Some(String::from(DEFAULT_RESPONSES_URL)),
@@ -555,7 +553,7 @@ fn model_family_and_rubber_duck_cli_options_parse() {
     assert_eq!(config.rubber_duck.max_calls, 3);
     assert_eq!(config.rubber_duck.max_context_bytes, 4096);
     assert_eq!(config.rubber_duck.max_output_bytes, 2048);
-    assert_eq!(config.rubber_duck.timeout, Duration::from_secs(5));
+    assert_eq!(config.rubber_duck.timeout, Some(Duration::from_secs(5)));
     assert!(
         config.rubber_duck.backend.is_none(),
         "the provider-owned critic is selected by its registered role, not a config backend id"

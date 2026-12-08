@@ -54,7 +54,7 @@ fn custom_role_keeps_explicit_configuration() {
     assert_eq!(role.name, "security_auditor");
     assert_eq!(role.instructions, "inspect and execute");
     assert_eq!(role.allowed_tool_classes, vec![SideEffectClass::Read, SideEffectClass::Execute]);
-    assert_eq!(role.max_iterations, 3);
+    assert_eq!(role.max_iterations, Some(3));
     assert_eq!(role.allowed_scope_globs, vec!["src/**"]);
     assert_eq!(role.model.as_deref(), Some("special"));
     assert!(role.requires_evidence, "model cannot disable custom-role evidence policy");
@@ -112,7 +112,7 @@ fn user_defined_subagent_role_uses_file_body_and_permissions() {
     assert_eq!(role.name, "auditor");
     assert!(role.instructions.contains("Audit the assigned scope."));
     assert_eq!(role.allowed_tool_classes, vec![SideEffectClass::Read]);
-    assert_eq!(role.max_iterations, 2);
+    assert_eq!(role.max_iterations, Some(2));
     assert!(role.permission_rules.is_some());
 }
 

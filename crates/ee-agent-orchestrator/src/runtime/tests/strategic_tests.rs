@@ -5,16 +5,17 @@ use super::*;
 async fn manual_rubber_duck_uses_critic_then_one_no_tools_root_synthesis() {
     let root = FakeModel::new(vec![
         ModelResponse::new()
-            .text("No blocking findings. Plan unchanged because review was clean.")
+            .text(format!(
+                "{}No blocking findings. Plan unchanged because review was clean.",
+                "x".repeat(20 * 1024)
+            ))
             .completed(),
     ]);
     let critic = FakeModel::new(vec![
         ModelResponse::new()
             .text(
-                serde_json::to_string(&crate::CritiqueReport::clean(
-                    CritiqueTarget::Implementation,
-                ))
-                .expect("report"),
+                serde_json::to_string(&crate::CritiqueReport::clean(CritiqueTarget::Plan))
+                    .expect("report"),
             )
             .completed(),
     ]);
@@ -58,10 +59,10 @@ async fn manual_rubber_duck_uses_critic_then_one_no_tools_root_synthesis() {
         PolicyEngine::default(),
     )
     .expect("runtime");
-    let (sink, _client, mut rx) = plumbing();
+    let (sink, client, mut rx) = plumbing();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
     let turn = runtime
-        .run_manual_rubber_duck("s-1", None, Vec::new(), sink, cancel_rx)
+        .run_manual_rubber_duck("s-1", None, Vec::new(), sink, client, cancel_rx)
         .await
         .expect("manual critique succeeds");
 
@@ -69,6 +70,10 @@ async fn manual_rubber_duck_uses_critic_then_one_no_tools_root_synthesis() {
     assert_eq!(critic.call_count(), 1);
     assert_eq!(root.call_count(), 1);
     assert!(turn.synthesis.as_deref().is_some_and(|text| text.contains("Plan unchanged")));
+    assert!(
+        turn.synthesis.as_deref().is_some_and(|text| text.len() > 16 * 1024),
+        "root synthesis over the retired 16 KiB cap must survive"
+    );
     assert!(root.requests()[0].tools.is_empty(), "root synthesis cannot mutate");
     let mut update_text = String::new();
     while let Ok(event) = rx.try_recv() {

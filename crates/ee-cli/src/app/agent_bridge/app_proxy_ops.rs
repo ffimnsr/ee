@@ -60,7 +60,7 @@ impl App {
         serde_json::to_value(result).map_err(|error| AgentError::HandlerError(error.to_string()))
     }
 
-    pub(super) fn proxy_git_diff(&self) -> Result<serde_json::Value, AgentError> {
+    pub(crate) fn proxy_git_diff(&self) -> Result<serde_json::Value, AgentError> {
         let diff = self
             .proxy_git_repository()?
             .unstaged_diff(crate::git::GitReadLimits::default())
@@ -68,7 +68,7 @@ impl App {
         self.proxy_git_diff_value(diff)
     }
 
-    pub(super) fn proxy_git_diff_staged(&self) -> Result<serde_json::Value, AgentError> {
+    pub(crate) fn proxy_git_diff_staged(&self) -> Result<serde_json::Value, AgentError> {
         let diff = self
             .proxy_git_repository()?
             .staged_diff(crate::git::GitReadLimits::default())

@@ -55,10 +55,8 @@ pub(crate) use crate::subagent_handoff::{
     GENERIC_HANDOFF_INSTRUCTIONS, HandoffOutputFormat, SubagentHandoff,
 };
 pub(crate) use crate::subagent_roles::{
-    BuiltinSubagentRole, RUBBER_DUCK_MAX_CONTEXT_BYTES, RUBBER_DUCK_MAX_ITERATIONS,
-    RUBBER_DUCK_MAX_MODEL_CALLS, RUBBER_DUCK_MAX_OUTPUT_BYTES, RUBBER_DUCK_MAX_RECURSION_DEPTH,
-    RUBBER_DUCK_MAX_TOOL_CALLS, RUBBER_DUCK_TIMEOUT, RUBBER_DUCK_TOOL_TIMEOUT,
-    rubber_duck_allows_tool,
+    BuiltinSubagentRole, RUBBER_DUCK_MAX_CONTEXT_BYTES, RUBBER_DUCK_MAX_RECURSION_DEPTH,
+    RUBBER_DUCK_TOOL_TIMEOUT, rubber_duck_allows_tool,
 };
 pub(crate) use crate::subagent_verifier::{
     SubagentCitations, SubagentEvidence, SubagentQuarantine, SubagentResultVerifier,
@@ -117,8 +115,8 @@ pub struct SubagentRole {
     pub instructions: String,
     /// Tool classes the child may use; everything else is policy-denied.
     pub allowed_tool_classes: Vec<SideEffectClass>,
-    /// Child loop iteration cap.
-    pub max_iterations: usize,
+    /// Child loop iteration cap; `None` is unbounded.
+    pub max_iterations: Option<usize>,
     /// File globs narrowing the parent workspace scope for this child; empty
     /// inherits the parent scope unchanged.
     pub allowed_scope_globs: Vec<String>,
@@ -147,7 +145,7 @@ impl SubagentRole {
             name: name.into(),
             instructions: instructions.into(),
             allowed_tool_classes: vec![SideEffectClass::Read],
-            max_iterations: SUBAGENT_DEFAULT_MAX_ITERATIONS,
+            max_iterations: Some(SUBAGENT_DEFAULT_MAX_ITERATIONS),
             allowed_scope_globs: Vec::new(),
             model: None,
             requires_evidence: true,
@@ -166,7 +164,14 @@ impl SubagentRole {
     /// Sets the child loop iteration cap.
     #[must_use]
     pub fn with_max_iterations(mut self, iterations: usize) -> Self {
-        self.max_iterations = iterations;
+        self.max_iterations = Some(iterations);
+        self
+    }
+
+    /// Removes the child loop iteration cap.
+    #[must_use]
+    pub fn with_unbounded_iterations(mut self) -> Self {
+        self.max_iterations = None;
         self
     }
 
@@ -669,7 +674,7 @@ impl DelegateTool {
             .and_then(serde_json::Value::as_u64)
             .map(|value| value as usize)
             .filter(|value| *value > 0)
-            .unwrap_or(SUBAGENT_DEFAULT_MAX_ITERATIONS);
+            .or(Some(SUBAGENT_DEFAULT_MAX_ITERATIONS));
         Ok(DelegateArguments {
             role: SubagentRole {
                 name,

@@ -12,7 +12,10 @@ use ee_agent_host::{
     ExternalCriticConfig, ExternalCriticTrust, ExternalCriticUnavailable, ExternalCritiqueOutcome,
     ExternalCritiqueRequest, FakeTransportFactory, HandlerCapabilities, RecordingHandler,
 };
-use ee_agent_orchestrator::{CritiqueReport, CritiqueTarget, ReportEvidence};
+use ee_agent_orchestrator::{
+    CritiqueFinding, CritiqueReport, CritiqueSeverity, CritiqueTarget, FindingConfidence,
+    FindingEvidence, ReportEvidence,
+};
 use ee_agent_protocol::{ContentBlock, TextContent};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
@@ -242,30 +245,68 @@ async fn malformed_report_is_quarantined_and_ephemeral_session_closes() {
 }
 
 #[tokio::test]
-async fn configured_output_limit_quarantines_report_and_closes_session() {
+async fn large_external_response_is_verified_without_truncation_or_quarantine() {
     let root = ScriptedFake::new(root_script());
-    let clean =
-        serde_json::to_string(&CritiqueReport::clean(CritiqueTarget::Implementation)).unwrap();
-    let critic = ScriptedFake::new(critic_script(clean));
+    let finding = CritiqueFinding {
+        key: "large-review".into(),
+        severity: CritiqueSeverity::NonBlocking,
+        issue: "x".repeat(40 * 1024),
+        impact: "complete review content must survive".into(),
+        recommended_change: "keep the full report".into(),
+        confidence: FindingConfidence::Medium,
+        evidence: vec![FindingEvidence::File("src/lib.rs".into())],
+    };
+    let report = serde_json::to_string(&CritiqueReport {
+        schema_version: 1,
+        target: CritiqueTarget::Implementation,
+        findings: vec![finding],
+    })
+    .expect("report serializes");
+    assert!(report.len() > 32 * 1024);
+    let critic = ScriptedFake::new(critic_script(report));
     let (manager, _) = manager(&root, &critic);
     let broker = CriticAgentBroker::new(
         &manager,
         config(ExternalCriticTrust::SandboxEnforcedReadOnly),
         revision_observer(),
     )
-    .unwrap()
-    .with_output_limit(8)
     .unwrap();
     let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let mut request = request(false);
+    request.observed_evidence.files.insert("src/lib.rs".into());
 
-    let outcome = broker.critique(request(false), cancel_rx).await;
-    assert!(matches!(
-        outcome,
-        ExternalCritiqueOutcome::Quarantined { ref reason, .. }
-            if reason == "external critique output exceeds 8 bytes"
-    ));
+    let outcome = broker.critique(request, cancel_rx).await;
+    let ExternalCritiqueOutcome::Completed(completed) = outcome else {
+        panic!("large verified report must not be quarantined")
+    };
+    assert_eq!(completed.report.report().findings.len(), 1);
+    assert_eq!(completed.report.report().findings[0].issue.len(), 40 * 1024);
     let critic_agent = critic.agent().await;
     assert_eq!(critic_agent.requests_by_method("session/close").len(), 1);
+    manager.shutdown().await;
+    critic_agent.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
+async fn no_timeout_allows_a_slow_response_to_complete() {
+    let root = ScriptedFake::new(root_script());
+    let clean =
+        serde_json::to_string(&CritiqueReport::clean(CritiqueTarget::Implementation)).unwrap();
+    let critic = ScriptedFake::new(critic_script(clean).delay(50));
+    let (manager, _) = manager(&root, &critic);
+    let broker = CriticAgentBroker::new(
+        &manager,
+        config(ExternalCriticTrust::HostForwardedReadOnly),
+        revision_observer(),
+    )
+    .unwrap();
+    assert_eq!(broker.preview().timeout_ms, None);
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    assert!(matches!(
+        broker.critique(request(false), cancel_rx).await,
+        ExternalCritiqueOutcome::Completed(_)
+    ));
+    let critic_agent = critic.agent().await;
     manager.shutdown().await;
     critic_agent.join(TEST_TIMEOUT).await;
 }
@@ -286,7 +327,7 @@ async fn cancellation_propagates_and_closes_critic_process() {
     let broker = CriticAgentBroker::with_timeout(
         &manager,
         config(ExternalCriticTrust::SandboxEnforcedReadOnly),
-        TEST_TIMEOUT,
+        Some(TEST_TIMEOUT),
         revision_observer(),
     )
     .unwrap();
@@ -389,7 +430,7 @@ async fn stale_revision_and_unsafe_workspace_roots_fail_before_process_start() {
 }
 
 #[tokio::test]
-async fn revision_change_during_critique_quarantines_verified_output() {
+async fn revision_change_during_critique_marks_verified_output_stale() {
     let root = ScriptedFake::new(root_script());
     let clean =
         serde_json::to_string(&CritiqueReport::clean(CritiqueTarget::Implementation)).unwrap();
@@ -402,19 +443,14 @@ async fn revision_change_during_critique_quarantines_verified_output() {
     )
     .unwrap();
     let (_tx, rx) = watch::channel(false);
-    assert!(matches!(
-        broker.critique(request(false), rx).await,
-        ExternalCritiqueOutcome::Quarantined {
-            safe_reason: ee_agent_orchestrator::CriticSafeReason::StaleRevision,
-            ..
-        }
-    ));
+    let outcome = broker.critique(request(false), rx).await;
+    let ExternalCritiqueOutcome::Completed(completed) = outcome else {
+        panic!("revision drift must preserve verified findings")
+    };
+    assert!(completed.stale, "drifted workspace is marked stale");
     assert!(matches!(
         broker.events().last(),
-        Some(ee_agent_orchestrator::CriticEvent::Quarantined {
-            reason: ee_agent_orchestrator::CriticSafeReason::StaleRevision,
-            ..
-        })
+        Some(ee_agent_orchestrator::CriticEvent::Completed { .. })
     ));
     let critic_agent = critic.agent().await;
     manager.shutdown().await;
@@ -437,7 +473,7 @@ async fn timeout_is_distinct_from_cancellation_and_emits_terminal_event() {
     let broker = CriticAgentBroker::with_timeout(
         &manager,
         config(ExternalCriticTrust::HostForwardedReadOnly),
-        Duration::from_millis(20),
+        Some(Duration::from_millis(20)),
         revision_observer(),
     )
     .unwrap();

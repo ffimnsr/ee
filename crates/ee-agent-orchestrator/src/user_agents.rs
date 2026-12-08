@@ -175,10 +175,9 @@ impl UserAgentDefinition {
                 self.name, self.prompt
             ),
             allowed_tool_classes: self.tool_classes(),
-            max_iterations: self
-                .steps
-                .filter(|steps| *steps > 0)
-                .unwrap_or(SUBAGENT_DEFAULT_MAX_ITERATIONS),
+            max_iterations: Some(
+                self.steps.filter(|steps| *steps > 0).unwrap_or(SUBAGENT_DEFAULT_MAX_ITERATIONS),
+            ),
             allowed_scope_globs: Vec::new(),
             model: self.model_candidates().into_iter().next(),
             requires_evidence: true,
@@ -470,7 +469,7 @@ mod tests {
         let role = agent.to_subagent_role();
         assert_eq!(role.name, "reviewer");
         assert!(role.instructions.contains("Review the assigned change"));
-        assert_eq!(role.max_iterations, 3);
+        assert_eq!(role.max_iterations, Some(3));
         assert_eq!(role.model.as_deref(), Some("sonnet#high"));
         assert!(role.permission_rules.is_some());
         assert!(role.requires_evidence, "user agents fail closed on evidence");

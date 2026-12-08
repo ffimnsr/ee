@@ -72,7 +72,9 @@ pub struct RubberDuckConfig {
     pub max_calls: usize,
     pub max_context_bytes: usize,
     pub max_output_bytes: usize,
-    pub timeout: Duration,
+    /// Optional critic timeout. `None` means no forced cutoff; cancellation
+    /// still stops execution immediately.
+    pub timeout: Option<Duration>,
 }
 
 impl Default for RubberDuckConfig {
@@ -83,7 +85,7 @@ impl Default for RubberDuckConfig {
             max_calls: DEFAULT_RUBBER_DUCK_MAX_CALLS,
             max_context_bytes: DEFAULT_RUBBER_DUCK_CONTEXT_BYTES,
             max_output_bytes: DEFAULT_RUBBER_DUCK_OUTPUT_BYTES,
-            timeout: DEFAULT_RUBBER_DUCK_TIMEOUT,
+            timeout: None,
         }
     }
 }
@@ -99,7 +101,9 @@ impl RubberDuckConfig {
         }
         validate_limit("max_context_bytes", self.max_context_bytes, MAX_RUBBER_DUCK_CONTEXT_BYTES)?;
         validate_limit("max_output_bytes", self.max_output_bytes, MAX_RUBBER_DUCK_OUTPUT_BYTES)?;
-        if self.timeout.is_zero() || self.timeout > MAX_RUBBER_DUCK_TIMEOUT {
+        if let Some(timeout) = self.timeout
+            && (timeout.is_zero() || timeout > MAX_RUBBER_DUCK_TIMEOUT)
+        {
             return Err(RubberDuckConfigError::InvalidTimeout);
         }
         match &self.backend {
@@ -236,5 +240,15 @@ mod tests {
     fn invalid_limits_fail_closed() {
         let config = RubberDuckConfig { max_calls: 0, ..RubberDuckConfig::default() };
         assert!(matches!(config.validate(), Err(RubberDuckConfigError::InvalidLimit { .. })));
+    }
+
+    #[test]
+    fn timeout_is_optional_and_zero_is_rejected() {
+        let config = RubberDuckConfig::default();
+        assert_eq!(config.timeout, None);
+        config.validate().expect("no timeout is valid");
+        let config =
+            RubberDuckConfig { timeout: Some(Duration::ZERO), ..RubberDuckConfig::default() };
+        assert!(matches!(config.validate(), Err(RubberDuckConfigError::InvalidTimeout)));
     }
 }

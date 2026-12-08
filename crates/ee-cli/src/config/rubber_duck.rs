@@ -25,7 +25,6 @@ const DEFAULT_CRITIC_CONTEXT_BYTES: usize = 64 * 1024;
 const MAX_CRITIC_CONTEXT_BYTES: usize = 64 * 1024;
 const DEFAULT_CRITIC_OUTPUT_BYTES: usize = 32 * 1024;
 const MAX_CRITIC_OUTPUT_BYTES: usize = 32 * 1024;
-const DEFAULT_CRITIC_TIMEOUT_MS: u64 = 90_000;
 const MAX_CRITIC_TIMEOUT_MS: u64 = 300_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -44,7 +43,7 @@ pub(crate) struct RubberDuckSettings {
     pub max_calls: usize,
     pub max_context_bytes: usize,
     pub max_output_bytes: usize,
-    pub timeout_ms: u64,
+    pub timeout_ms: Option<u64>,
 }
 
 impl Default for RubberDuckSettings {
@@ -55,7 +54,7 @@ impl Default for RubberDuckSettings {
             max_calls: DEFAULT_CRITIC_MAX_CALLS,
             max_context_bytes: DEFAULT_CRITIC_CONTEXT_BYTES,
             max_output_bytes: DEFAULT_CRITIC_OUTPUT_BYTES,
-            timeout_ms: DEFAULT_CRITIC_TIMEOUT_MS,
+            timeout_ms: None,
         }
     }
 }
@@ -81,7 +80,7 @@ impl RubberDuckSettings {
             max_calls: self.max_calls,
             max_context_bytes: self.max_context_bytes,
             max_output_bytes: self.max_output_bytes,
-            timeout: std::time::Duration::from_millis(self.timeout_ms),
+            timeout: self.timeout_ms.map(std::time::Duration::from_millis),
         };
         config.resolve(agent_ids).map_err(|error| error.to_string())
     }
@@ -114,7 +113,7 @@ pub(super) fn merge_rubber_duck(
         resolved.max_output_bytes = value;
     }
     if let Some(value) = patch.timeout_ms {
-        resolved.timeout_ms = value;
+        resolved.timeout_ms = Some(value);
     }
     Ok(resolved)
 }

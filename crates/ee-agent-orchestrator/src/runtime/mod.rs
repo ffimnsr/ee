@@ -98,7 +98,6 @@ const MAX_TASK_DESCRIPTION_CHARS: usize = 4_000;
 /// Title used when the prompt has no text blocks.
 const UNTITLED_TASK: &str = "untitled task";
 const REPAIR_CONTEXT_TOOL_CALL_PREFIX: &str = "repair-context";
-const MANUAL_RUBBER_DUCK_MAX_SYNTHESIS_BYTES: usize = 16 * 1024;
 
 /// Server-observed validation results available to the repair controller.
 /// They are not host-selected completion evidence.

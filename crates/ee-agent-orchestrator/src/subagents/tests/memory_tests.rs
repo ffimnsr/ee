@@ -17,12 +17,12 @@ fn subagent_role_defaults_are_read_only() {
     let role = SubagentRole::new("worker", "do good work");
     assert_eq!(role.name, "worker");
     assert_eq!(role.allowed_tool_classes, vec![SideEffectClass::Read]);
-    assert_eq!(role.max_iterations, SUBAGENT_DEFAULT_MAX_ITERATIONS);
+    assert_eq!(role.max_iterations, Some(SUBAGENT_DEFAULT_MAX_ITERATIONS));
     assert!(role.requires_evidence, "custom roles default fail closed");
     let role =
         role.with_allowed_tool_classes(vec![SideEffectClass::Execute]).with_max_iterations(4);
     assert_eq!(role.allowed_tool_classes, vec![SideEffectClass::Execute]);
-    assert_eq!(role.max_iterations, 4);
+    assert_eq!(role.max_iterations, Some(4));
 }
 
 #[test]

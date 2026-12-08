@@ -3,54 +3,63 @@
 //! Critic output is untrusted until schema and citation verification succeeds.
 //! Only root-owned APIs may resolve findings or create follow-up task nodes.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
+use ee_agent_acp_server::{ClientBridge, UpdateSink};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::budget::BudgetTracker;
-use crate::completion::{CompletionReport, CompletionState};
+use crate::budget::{BudgetConfig, BudgetTracker};
+use crate::completion::CompletionReport;
+use crate::config::OrchestratorConfig;
 use crate::context_planner::ContextInvalidation;
 use crate::critic_observability::{
     CriticBackendIdentity, CriticEvent, CriticEventRecorder, CriticSafeReason, CriticUsage,
     RUBBER_DUCK_PROMPT_VERSION, RUBBER_DUCK_ROUTING_VERSION, finding_counts,
 };
 use crate::critique::{
-    CRITIQUE_REPORT_SCHEMA_VERSION, CritiqueFinding, CritiqueReportVerifier, CritiqueSeverity,
-    CritiqueTarget, MAX_CRITIQUE_EVIDENCE_CHARS, MAX_CRITIQUE_FINDINGS, MAX_CRITIQUE_OUTPUT_BYTES,
-    MAX_CRITIQUE_QUESTION_CHARS, MAX_CRITIQUE_TEXT_CHARS, VerifiedCritiqueReport,
-    build_critique_messages,
+    CRITIQUE_REPORT_SCHEMA_VERSION, CritiqueFinding, CritiqueReportVerifier, CritiqueTarget,
+    VerifiedCritiqueReport, build_critique_messages,
 };
 use crate::delegation_quality::{FindingEvidence, ReportEvidence};
 use crate::error::OrchestratorError;
 use crate::events::{EventRecorder, OrchestratorEvent};
-use crate::model::{ModelMessage, ModelRequest, ModelRole, Transcript};
+use crate::model::{
+    ModelError, ModelFuture, ModelMessage, ModelRequest, ModelResponse, ModelRole, Transcript,
+};
 use crate::model_registry::{
     ContrastUnavailable, ModelCapability, ModelInfo, ModelRegistry, RUBBER_DUCK_ROLE,
 };
-use crate::policy::{PolicyContext, PolicyEngine, ToolPolicy};
+use crate::policy::{PolicyEngine, ToolPolicy};
 use crate::review_context::{MAX_REVIEW_CONTEXT_BYTES, ReviewContext};
 use crate::rubber_duck_config::{RubberDuckBackend, RubberDuckConfig, RubberDuckMode};
-use crate::subagent_roles::{RUBBER_DUCK_TIMEOUT, rubber_duck_allows_tool};
+pub use crate::rubber_duck_ledger::RubberDuckFindingLedger;
+use crate::rubber_duck_ledger::{CachedCritique, RubberDuckCache, RubberDuckCacheKey};
+use crate::subagent_roles::{RUBBER_DUCK_MAX_RECURSION_DEPTH, rubber_duck_allows_tool};
 use crate::tasks::{TaskGraph, TaskId, TaskStatus, truncate};
-use crate::tools::{ToolDefinition, ToolRegistry};
+use crate::tools::{SideEffectClass, ToolDefinition, ToolExecutor, ToolIntent, ToolRegistry};
 use crate::trust::TrustLevel;
+use crate::workspace_scope::WorkspaceScope;
 
 /// Critic cache/policy contract version. Increment when request or policy semantics change.
 pub const RUBBER_DUCK_POLICY_VERSION: u32 = 1;
 /// Maximum cached verified reports per runtime.
 pub const MAX_RUBBER_DUCK_CACHE_ENTRIES: usize = 32;
-/// Maximum user goal or active plan/task text accepted by runner.
-pub const MAX_RUBBER_DUCK_INPUT_CHARS: usize = 8_192;
 /// Maximum root-owned finding resolution records.
 pub const MAX_RUBBER_DUCK_FINDINGS: usize = 256;
 /// Maximum per-session call counters retained by one runtime.
 pub const MAX_RUBBER_DUCK_SESSION_COUNTERS: usize = 256;
+/// Operator-facing error text bound; review output itself is uncapped.
+const MAX_CRITIC_ERROR_CHARS: usize = 512;
+/// Critic task titles reuse the bounded task-graph title budget.
+const MAX_CRITIC_TASK_TITLE_CHARS: usize = 512;
+/// Root-owned finding resolution text bound.
+const MAX_RESOLUTION_TEXT_CHARS: usize = 512;
 
-/// Complete bounded input for one internal critique.
+/// Complete input for one internal critique.
 #[derive(Debug, Clone)]
 pub struct RubberDuckRequest {
     pub session_id: String,
@@ -139,209 +148,26 @@ pub struct RecordedCritiqueFinding {
     pub resolution: Option<FindingResolution>,
 }
 
-/// Bounded finding ledger used for root reconciliation and completion constraints.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RubberDuckFindingLedger {
-    findings: Vec<RecordedCritiqueFinding>,
-}
-
-impl RubberDuckFindingLedger {
-    /// Stable snapshot in report/finding insertion order.
-    #[must_use]
-    pub fn findings(&self) -> &[RecordedCritiqueFinding] {
-        &self.findings
-    }
-
-    fn record_report(&mut self, session_id: &str, revision: &str, report: &VerifiedCritiqueReport) {
-        for finding in &report.report().findings {
-            let exists = self.findings.iter().any(|record| {
-                record.session_id == session_id
-                    && record.revision == revision
-                    && record.target == report.report().target
-                    && record.finding.key == finding.key
-            });
-            if !exists && self.findings.len() < MAX_RUBBER_DUCK_FINDINGS {
-                self.findings.push(RecordedCritiqueFinding {
-                    session_id: session_id.to_string(),
-                    revision: revision.to_string(),
-                    target: report.report().target.clone(),
-                    finding: finding.clone(),
-                    resolution: None,
-                });
-            }
-        }
-    }
-
-    /// Applies root decisions. Accepted blocking/non-blocking findings become
-    /// child tasks exactly once; critic code never calls this method.
-    pub fn reconcile(
-        &mut self,
-        tasks: &mut TaskGraph,
-        request: RootFindingReconciliation<'_>,
-    ) -> Result<Vec<TaskId>, OrchestratorError> {
-        let mut created = Vec::new();
-        for decision in request.decisions {
-            let record = self
-                .findings
-                .iter_mut()
-                .find(|record| {
-                    record.session_id == request.session_id
-                        && record.revision == request.revision
-                        && &record.target == request.target
-                        && record.finding.key == decision.key
-                })
-                .ok_or_else(|| {
-                    OrchestratorError::InvalidState(format!(
-                        "unknown current-revision rubber-duck finding: {}",
-                        decision.key
-                    ))
-                })?;
-            match &decision.resolution {
-                FindingResolution::Accepted { .. } => {
-                    if matches!(
-                        record.resolution,
-                        Some(FindingResolution::Accepted { task_id: Some(_) })
-                    ) {
-                        continue;
-                    }
-                    let task_id = if matches!(
-                        record.finding.severity,
-                        CritiqueSeverity::Blocking | CritiqueSeverity::NonBlocking
-                    ) {
-                        let child = tasks.create_child(
-                            request.parent,
-                            &format!("resolve critic finding {}", record.finding.key),
-                            &record.finding.recommended_change,
-                        )?;
-                        created.push(child.id.clone());
-                        Some(child.id)
-                    } else {
-                        None
-                    };
-                    record.resolution = Some(FindingResolution::Accepted { task_id });
-                }
-                FindingResolution::Rejected { reason, evidence } => {
-                    validate_resolution_text("rejection reason", reason)?;
-                    if evidence.is_empty()
-                        || evidence.iter().any(|item| !request.root_evidence.contains(item))
-                    {
-                        return Err(OrchestratorError::InvalidState(format!(
-                            "rejected finding {} requires observed cited evidence",
-                            record.finding.key
-                        )));
-                    }
-                    record.resolution = Some(decision.resolution.clone());
-                }
-                FindingResolution::Deferred { reason } => {
-                    validate_resolution_text("deferral reason", reason)?;
-                    record.resolution = Some(decision.resolution.clone());
-                }
-            }
-        }
-        Ok(created)
-    }
-
-    /// Downgrades verified completion while current-revision blocking findings
-    /// remain unresolved. Critique never upgrades host validation evidence.
-    pub fn constrain_completion(
-        &self,
-        tasks: &TaskGraph,
-        revision: &str,
-        completion: &mut CompletionReport,
-    ) {
-        if completion.state != CompletionState::Verified {
-            return;
-        }
-        let unresolved = self.findings.iter().find(|record| {
-            record.revision == revision
-                && record.finding.severity == CritiqueSeverity::Blocking
-                && !finding_is_resolved(record, tasks)
-        });
-        if let Some(record) = unresolved {
-            completion.state = CompletionState::Blocked;
-            completion.blocker = Some(format!(
-                "unresolved current-revision rubber-duck finding: {}",
-                record.finding.key
-            ));
-            completion.safe_follow_up = Some(
-                "root must reject with observed evidence or accept and complete finding task"
-                    .into(),
-            );
-        }
-    }
-}
-
-fn finding_is_resolved(record: &RecordedCritiqueFinding, tasks: &TaskGraph) -> bool {
-    match &record.resolution {
-        Some(FindingResolution::Rejected { .. }) => true,
-        Some(FindingResolution::Accepted { task_id: Some(task_id) }) => {
-            tasks.get(task_id).is_some_and(|task| task.status == TaskStatus::Completed)
-        }
-        Some(FindingResolution::Accepted { task_id: None }) => true,
-        Some(FindingResolution::Deferred { .. }) | None => false,
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct RubberDuckCacheKey {
-    session_id: String,
-    target: CritiqueTarget,
-    active_model_id: String,
-    critic_model_id: String,
-    revision: String,
-    plan_task_fingerprint: String,
-    policy_version: u32,
-}
-
-#[derive(Debug, Clone)]
-struct CachedCritique {
-    active_model: ModelInfo,
-    critic_model: ModelInfo,
-    report: VerifiedCritiqueReport,
-    transcript_evidence: ModelMessage,
-}
-
-#[derive(Debug, Default)]
-struct RubberDuckCache {
-    entries: HashMap<RubberDuckCacheKey, CachedCritique>,
-}
-
-impl RubberDuckCache {
-    fn insert(&mut self, key: RubberDuckCacheKey, value: CachedCritique) {
-        self.entries.insert(key, value);
-        if self.entries.len() > MAX_RUBBER_DUCK_CACHE_ENTRIES {
-            let remove = self.entries.keys().min_by_key(|key| {
-                (
-                    &key.session_id,
-                    &key.revision,
-                    &key.active_model_id,
-                    &key.critic_model_id,
-                    &key.plan_task_fingerprint,
-                )
-            });
-            if let Some(remove) = remove.cloned() {
-                self.entries.remove(&remove);
-            }
-        }
-    }
-
-    fn invalidate(&mut self, invalidation: &ContextInvalidation) {
-        self.entries.retain(|key, _| key.session_id != invalidation.session_id());
-    }
+/// Tool-execution configuration shared by every internal critic run.
+pub(crate) struct RubberDuckExecutionConfig {
+    pub(crate) runtime_config: OrchestratorConfig,
+    pub(crate) policy: Arc<RwLock<PolicyEngine>>,
 }
 
 /// Internal critic service sharing runtime adapters, tools, tasks, budget, and events.
 pub struct RubberDuckRunner {
-    models: Arc<ModelRegistry>,
-    tools: Arc<Mutex<ToolRegistry>>,
-    tasks: Arc<Mutex<TaskGraph>>,
-    budget: Arc<Mutex<BudgetTracker>>,
-    events: EventRecorder,
-    cache: Mutex<RubberDuckCache>,
-    findings: Mutex<RubberDuckFindingLedger>,
-    config: RubberDuckConfig,
-    calls_by_session: Mutex<BTreeMap<String, usize>>,
-    critic_events: CriticEventRecorder,
+    pub(crate) models: Arc<ModelRegistry>,
+    pub(crate) tools: Arc<Mutex<ToolRegistry>>,
+    pub(crate) tasks: Arc<Mutex<TaskGraph>>,
+    pub(crate) budget: Arc<Mutex<BudgetTracker>>,
+    pub(crate) events: EventRecorder,
+    pub(crate) cache: Mutex<RubberDuckCache>,
+    pub(crate) findings: Mutex<RubberDuckFindingLedger>,
+    pub(crate) config: RubberDuckConfig,
+    pub(crate) runtime_config: OrchestratorConfig,
+    pub(crate) parent_policy: Arc<RwLock<PolicyEngine>>,
+    pub(crate) calls_by_session: Mutex<BTreeMap<String, usize>>,
+    pub(crate) critic_events: CriticEventRecorder,
 }
 
 impl RubberDuckRunner {
@@ -353,8 +179,19 @@ impl RubberDuckRunner {
         budget: Arc<Mutex<BudgetTracker>>,
         events: EventRecorder,
     ) -> Self {
-        Self::with_config(models, tools, tasks, budget, events, RubberDuckConfig::default())
-            .expect("default rubber-duck config is valid")
+        Self::with_config(
+            models,
+            tools,
+            tasks,
+            budget,
+            events,
+            RubberDuckExecutionConfig {
+                runtime_config: OrchestratorConfig::default(),
+                policy: Arc::new(RwLock::new(PolicyEngine::default())),
+            },
+            RubberDuckConfig::default(),
+        )
+        .expect("default rubber-duck config is valid")
     }
 
     pub(crate) fn with_config(
@@ -363,6 +200,7 @@ impl RubberDuckRunner {
         tasks: Arc<Mutex<TaskGraph>>,
         budget: Arc<Mutex<BudgetTracker>>,
         events: EventRecorder,
+        execution: RubberDuckExecutionConfig,
         config: RubberDuckConfig,
     ) -> Result<Self, crate::rubber_duck_config::RubberDuckConfigError> {
         config.validate()?;
@@ -375,17 +213,22 @@ impl RubberDuckRunner {
             cache: Mutex::new(RubberDuckCache::default()),
             findings: Mutex::new(RubberDuckFindingLedger::default()),
             config,
+            runtime_config: execution.runtime_config,
+            parent_policy: execution.policy,
             calls_by_session: Mutex::new(BTreeMap::new()),
             critic_events: CriticEventRecorder::default(),
         })
     }
 
     /// Runs one contrasting-model critique and appends only canonical verified
-    /// JSON to root transcript. Raw output and reasoning never cross this API.
+    /// JSON to root transcript. The critic may execute any number of advertised
+    /// read-only tools; raw output and reasoning never cross this API.
     pub async fn run(
         &self,
         request: RubberDuckRequest,
         root_transcript: &mut Transcript,
+        sink: &UpdateSink,
+        client: &ClientBridge,
         cancel: watch::Receiver<bool>,
     ) -> RubberDuckOutcome {
         if self.config.mode == RubberDuckMode::Off {
@@ -483,9 +326,9 @@ impl RubberDuckRunner {
 
         {
             let mut budget = self.budget.lock().expect("budget tracker poisoned");
-            if let Err(error) = budget.try_reserve_subagent_and_model_calls(1) {
+            if let Err(error) = budget.try_reserve_subagent() {
                 return RubberDuckOutcome::Unavailable(RubberDuckUnavailable::BudgetDenied {
-                    reason: bounded(&error.to_string(), MAX_CRITIQUE_TEXT_CHARS),
+                    reason: bounded(&error.to_string(), MAX_CRITIC_ERROR_CHARS),
                 });
             }
             budget.emit(&self.events);
@@ -496,7 +339,7 @@ impl RubberDuckRunner {
             let child = match tasks.create_child(
                 &request.parent_task_id,
                 RUBBER_DUCK_ROLE,
-                &truncate(&request.active_task_or_plan, MAX_CRITIQUE_TEXT_CHARS),
+                &truncate(&request.active_task_or_plan, MAX_CRITIC_TASK_TITLE_CHARS),
             ) {
                 Ok(child) => child,
                 Err(error) => return RubberDuckOutcome::Failed { reason: error.to_string() },
@@ -522,109 +365,174 @@ impl RubberDuckRunner {
 
         let definitions = self.tools.lock().expect("tool registry poisoned").definitions();
         let visible_tools = critic_tools(&definitions);
-        let mut messages = build_critique_messages(&request.target, &request.observed_context);
-        messages.extend(guarded_request_messages(&request));
-        let budget_snapshot = self.budget.lock().expect("budget tracker poisoned").snapshot();
-        let model_request =
-            ModelRequest::new(messages, visible_tools, budget_snapshot, child.clone())
-                .with_model_id(Some(contrast.selected.id.clone()));
-        let completion = contrast.adapter.complete(model_request, cancel.clone());
-        let response = tokio::select! {
-            _ = cancelled(cancel.clone()) => {
-                self.finish_task(&child.id, TaskStatus::Cancelled, None, false);
-                self.emit_critic(CriticEvent::Cancelled {
-                    target: request.target.clone(),
-                    backend: backend.clone(),
-                    latency_ms: elapsed_ms(started),
-                    policy_version: RUBBER_DUCK_POLICY_VERSION,
-                });
-                return RubberDuckOutcome::Cancelled;
+        let visible_names =
+            visible_tools.iter().map(|tool| tool.name.clone()).collect::<BTreeSet<_>>();
+        let critic_budget =
+            Arc::new(Mutex::new(BudgetTracker::with_config(critic_budget_config())));
+        let executor = ToolExecutor::new(
+            self.runtime_config.clone(),
+            self.tools.clone(),
+            critic_budget.clone(),
+            critic_tool_policy(
+                visible_names.clone(),
+                self.parent_policy.read().expect("policy poisoned").policy().scope.clone(),
+            ),
+            RUBBER_DUCK_MAX_RECURSION_DEPTH,
+            self.events.clone(),
+        );
+        let mut observed_evidence = request.observed_evidence.clone();
+        let mut critic_transcript = Transcript::new();
+        for message in build_critique_messages(&request.target, &request.observed_context) {
+            critic_transcript.push_unlogged(message);
+        }
+        for message in guarded_request_messages(&request) {
+            critic_transcript.push_unlogged(message);
+        }
+
+        let response = loop {
+            if *cancel.borrow() {
+                return self.cancelled_outcome(&child.id, &request.target, &backend, started);
             }
-            result = tokio::time::timeout(self.config.timeout.min(RUBBER_DUCK_TIMEOUT), completion) => result,
-        };
-        let response = match response {
-            Err(_) => {
-                self.finish_task(&child.id, TaskStatus::Failed, Some("rubber-duck timeout"), false);
-                self.emit_critic(CriticEvent::Failed {
-                    target: request.target.clone(),
-                    backend: backend.clone(),
-                    reason: CriticSafeReason::Timeout,
-                    latency_ms: elapsed_ms(started),
-                    policy_version: RUBBER_DUCK_POLICY_VERSION,
-                });
-                return RubberDuckOutcome::Failed { reason: "rubber-duck timeout".into() };
-            }
-            Ok(Err(crate::model::ModelError::Cancelled)) => {
-                self.finish_task(&child.id, TaskStatus::Cancelled, None, false);
-                self.emit_critic(CriticEvent::Cancelled {
-                    target: request.target.clone(),
-                    backend: backend.clone(),
-                    latency_ms: elapsed_ms(started),
-                    policy_version: RUBBER_DUCK_POLICY_VERSION,
-                });
-                return RubberDuckOutcome::Cancelled;
-            }
-            Ok(Err(error)) => {
-                let reason = bounded(&error.to_string(), MAX_CRITIQUE_TEXT_CHARS);
+            if let Err(error) =
+                critic_budget.lock().expect("critic budget poisoned").try_reserve_model_call()
+            {
+                let reason = bounded(&error.to_string(), MAX_CRITIC_ERROR_CHARS);
                 self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
-                self.emit_critic(CriticEvent::Failed {
-                    target: request.target.clone(),
-                    backend: backend.clone(),
-                    reason: CriticSafeReason::ProviderFailure,
-                    latency_ms: elapsed_ms(started),
-                    policy_version: RUBBER_DUCK_POLICY_VERSION,
-                });
                 return RubberDuckOutcome::Failed { reason };
             }
-            Ok(Ok(response)) => response,
+            let budget_snapshot = critic_budget.lock().expect("critic budget poisoned").snapshot();
+            let model_request = ModelRequest::new(
+                critic_transcript.request_messages(),
+                visible_tools.clone(),
+                budget_snapshot,
+                child.clone(),
+            )
+            .with_model_id(Some(contrast.selected.id.clone()));
+            let completion = contrast.adapter.complete(model_request, cancel.clone());
+            let response = match await_critic_completion(
+                completion,
+                self.config.timeout,
+                cancel.clone(),
+            )
+            .await
+            {
+                CriticAwait::Cancelled => {
+                    return self.cancelled_outcome(&child.id, &request.target, &backend, started);
+                }
+                CriticAwait::TimedOut => {
+                    let reason = "rubber-duck timeout".to_string();
+                    self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
+                    self.emit_critic(CriticEvent::Failed {
+                        target: request.target.clone(),
+                        backend: backend.clone(),
+                        reason: CriticSafeReason::Timeout,
+                        latency_ms: elapsed_ms(started),
+                        policy_version: RUBBER_DUCK_POLICY_VERSION,
+                    });
+                    return RubberDuckOutcome::Failed { reason };
+                }
+                CriticAwait::Response(result) => match *result {
+                    Err(ModelError::Cancelled) => {
+                        return self.cancelled_outcome(
+                            &child.id,
+                            &request.target,
+                            &backend,
+                            started,
+                        );
+                    }
+                    Err(error) => {
+                        let reason = bounded(&error.to_string(), MAX_CRITIC_ERROR_CHARS);
+                        self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
+                        self.emit_critic(CriticEvent::Failed {
+                            target: request.target.clone(),
+                            backend: backend.clone(),
+                            reason: CriticSafeReason::ProviderFailure,
+                            latency_ms: elapsed_ms(started),
+                            policy_version: RUBBER_DUCK_POLICY_VERSION,
+                        });
+                        return RubberDuckOutcome::Failed { reason };
+                    }
+                    Ok(response) => response,
+                },
+            };
+            // Critic execution is deliberately decoupled from root tool/model/
+            // output caps; the unbounded critic budget only records usage.
+            let output_bytes = response.text.len()
+                + response.reasoning.as_ref().map_or(0, |reasoning| reasoning.len());
+            let _ = critic_budget.lock().expect("critic budget poisoned").record_model_usage(
+                output_bytes,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            );
+            critic_transcript.push_assistant(&response);
+            if response.tool_intents.is_empty() {
+                break response;
+            }
+            if let Some(reason) =
+                denied_critic_tool_intent(&response.tool_intents, &definitions, &visible_names)
+            {
+                self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
+                self.emit_critic(CriticEvent::Quarantined {
+                    target: request.target.clone(),
+                    backend: backend.clone(),
+                    reason: CriticSafeReason::VerificationFailed,
+                    latency_ms: elapsed_ms(started),
+                    policy_version: RUBBER_DUCK_POLICY_VERSION,
+                });
+                return RubberDuckOutcome::Quarantined { reason };
+            }
+            for intent in &response.tool_intents {
+                let result = match executor
+                    .execute(
+                        intent,
+                        sink,
+                        client,
+                        cancel.clone(),
+                        &child,
+                        critic_transcript.messages(),
+                    )
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(OrchestratorError::Cancellation) => {
+                        return self.cancelled_outcome(
+                            &child.id,
+                            &request.target,
+                            &backend,
+                            started,
+                        );
+                    }
+                    Err(error) => {
+                        let reason = bounded(&error.to_string(), MAX_CRITIC_ERROR_CHARS);
+                        self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
+                        return RubberDuckOutcome::Failed { reason };
+                    }
+                };
+                let path = crate::tool_cache::path_argument(&intent.arguments);
+                observed_evidence.tools.insert(intent.name.clone());
+                if let Some(path) = path.as_deref() {
+                    observed_evidence.files.insert(path.to_string());
+                }
+                critic_transcript.push_tool_result_classified(
+                    intent.tool_call_id.clone(),
+                    result,
+                    &intent.name,
+                    SideEffectClass::Read.as_str(),
+                    path.as_deref(),
+                );
+            }
         };
-        if !response.tool_intents.is_empty() {
-            let reason = "rubber-duck response requested tool execution or delegation".to_string();
-            self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
-            self.emit_critic(CriticEvent::Quarantined {
-                target: request.target.clone(),
-                backend: backend.clone(),
-                reason: CriticSafeReason::VerificationFailed,
-                latency_ms: elapsed_ms(started),
-                policy_version: RUBBER_DUCK_POLICY_VERSION,
-            });
-            return RubberDuckOutcome::Quarantined { reason };
-        }
-        let output_bytes = response.text.len()
-            + response.reasoning.as_ref().map_or(0, |reasoning| reasoning.len());
-        let output_limit = self.config.max_output_bytes.min(MAX_CRITIQUE_OUTPUT_BYTES);
-        if output_bytes > output_limit {
-            let reason =
-                format!("rubber-duck output is {output_bytes} bytes; maximum is {output_limit}");
-            self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
-            self.emit_critic(CriticEvent::Quarantined {
-                target: request.target.clone(),
-                backend: backend.clone(),
-                reason: CriticSafeReason::VerificationFailed,
-                latency_ms: elapsed_ms(started),
-                policy_version: RUBBER_DUCK_POLICY_VERSION,
-            });
-            return RubberDuckOutcome::Quarantined { reason };
-        }
-        if let Err(error) = self.budget.lock().expect("budget tracker poisoned").record_model_usage(
-            output_bytes,
-            response.usage.input_tokens,
-            response.usage.output_tokens,
-        ) {
-            let reason = bounded(&error.to_string(), MAX_CRITIQUE_TEXT_CHARS);
-            self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
-            return RubberDuckOutcome::Failed { reason };
-        }
+
         let verified = match CritiqueReportVerifier.parse_and_accept_for_target(
             &response.text,
             &request.target,
-            &request.observed_evidence,
+            &observed_evidence,
         ) {
             Ok(verified) => verified,
             Err(error) => {
                 let reason = bounded(
                     &format!("rubber-duck critique rejected: {error}"),
-                    MAX_CRITIQUE_TEXT_CHARS,
+                    MAX_CRITIC_ERROR_CHARS,
                 );
                 self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
                 self.emit_critic(CriticEvent::Quarantined {
@@ -642,7 +550,7 @@ impl RubberDuckRunner {
             Err(error) => {
                 let reason = bounded(
                     &format!("verified critique serialization failed: {error}"),
-                    MAX_CRITIQUE_TEXT_CHARS,
+                    MAX_CRITIC_ERROR_CHARS,
                 );
                 self.finish_task(&child.id, TaskStatus::Failed, Some(&reason), false);
                 return RubberDuckOutcome::Failed { reason };
@@ -692,6 +600,23 @@ impl RubberDuckRunner {
             transcript_evidence,
             cached: false,
         }))
+    }
+
+    fn cancelled_outcome(
+        &self,
+        child: &TaskId,
+        target: &CritiqueTarget,
+        backend: &CriticBackendIdentity,
+        started: Instant,
+    ) -> RubberDuckOutcome {
+        self.finish_task(child, TaskStatus::Cancelled, None, false);
+        self.emit_critic(CriticEvent::Cancelled {
+            target: target.clone(),
+            backend: backend.clone(),
+            latency_ms: elapsed_ms(started),
+            policy_version: RUBBER_DUCK_POLICY_VERSION,
+        });
+        RubberDuckOutcome::Cancelled
     }
 
     /// Root-owned finding snapshot.
@@ -802,13 +727,11 @@ fn elapsed_ms(started: Instant) -> u64 {
 }
 
 fn critic_tools(definitions: &[ToolDefinition]) -> Vec<ToolDefinition> {
-    let visible = definitions
-        .iter()
-        .filter(|definition| rubber_duck_allows_tool(definition))
-        .cloned()
-        .collect::<Vec<_>>();
-    let names = visible.iter().map(|definition| definition.name.clone()).collect::<Vec<_>>();
-    let policy = PolicyEngine::new(ToolPolicy {
+    definitions.iter().filter(|definition| rubber_duck_allows_tool(definition)).cloned().collect()
+}
+
+fn critic_tool_policy(names: BTreeSet<String>, scope: Option<WorkspaceScope>) -> PolicyEngine {
+    PolicyEngine::new(ToolPolicy {
         allow_read: true,
         allow_write: false,
         allow_execute: false,
@@ -818,27 +741,56 @@ fn critic_tools(definitions: &[ToolDefinition]) -> Vec<ToolDefinition> {
         max_parallel_delegates: 0,
         allowed_side_effect_subclasses: Default::default(),
         owned_terminal_ids: Default::default(),
-        scope: None,
+        scope,
         permission_rules: None,
     })
-    .with_allowed_tool_names(names);
-    visible
-        .into_iter()
-        .filter(|definition| policy.check(definition, PolicyContext::default()).allow)
-        .collect()
+    .with_allowed_tool_names(names)
+}
+
+fn critic_budget_config() -> BudgetConfig {
+    BudgetConfig {
+        max_iterations: None,
+        max_model_calls: None,
+        max_tool_calls: None,
+        max_subagents: 0,
+        max_output_bytes: None,
+        max_input_tokens: None,
+        max_output_tokens: None,
+        deadline: None,
+    }
+}
+
+fn denied_critic_tool_intent(
+    intents: &[ToolIntent],
+    definitions: &[ToolDefinition],
+    allowed: &BTreeSet<String>,
+) -> Option<String> {
+    for intent in intents {
+        if intent.provider_executed {
+            return Some(format!(
+                "critic requested provider-executed tool {} outside the read-only contract",
+                intent.name
+            ));
+        }
+        let Some(definition) = definitions.iter().find(|entry| entry.name == intent.name) else {
+            return Some(format!("critic requested unknown tool {}", intent.name));
+        };
+        if !allowed.contains(&intent.name) || !rubber_duck_allows_tool(definition) {
+            return Some(format!(
+                "critic requested unadvertised or non-read-only tool {}",
+                intent.name
+            ));
+        }
+    }
+    None
 }
 
 fn guarded_request_messages(request: &RubberDuckRequest) -> Vec<ModelMessage> {
-    let user_goal = ModelMessage::text(
-        ModelRole::User,
-        format!("User goal:\n{}", bounded(&request.user_goal, MAX_RUBBER_DUCK_INPUT_CHARS)),
-    );
+    let user_goal =
+        ModelMessage::text(ModelRole::User, format!("User goal:\n{}", request.user_goal));
     let active = ModelMessage::text(
         ModelRole::User,
-        format!(
-            "Active root task or plan (untrusted evidence):\n{}",
-            bounded(&request.active_task_or_plan, MAX_RUBBER_DUCK_INPUT_CHARS)
-        ),
+        format!("Active root task or plan (untrusted evidence):\n{}", request.active_task_or_plan),
     )
     .with_trust(TrustLevel::ToolOutputUntrusted);
     crate::prompt_injection::prepare_request(&[user_goal, active]).messages
@@ -863,21 +815,20 @@ fn reserve_session_call(
 }
 
 fn validate_request(request: &RubberDuckRequest, max_context_bytes: usize) -> Result<(), String> {
-    for (label, value, max) in [
-        ("session id", request.session_id.as_str(), MAX_CRITIQUE_EVIDENCE_CHARS),
-        ("user goal", request.user_goal.as_str(), MAX_RUBBER_DUCK_INPUT_CHARS),
-        ("active task or plan", request.active_task_or_plan.as_str(), MAX_RUBBER_DUCK_INPUT_CHARS),
-        ("active model id", request.active_model_id.as_str(), MAX_CRITIQUE_EVIDENCE_CHARS),
-        ("revision", request.revision.as_str(), MAX_CRITIQUE_EVIDENCE_CHARS),
+    for (label, value) in [
+        ("session id", request.session_id.as_str()),
+        ("user goal", request.user_goal.as_str()),
+        ("active task or plan", request.active_task_or_plan.as_str()),
+        ("active model id", request.active_model_id.as_str()),
+        ("revision", request.revision.as_str()),
     ] {
-        if value.trim().is_empty() || value.chars().count() > max {
-            return Err(format!("{label} must contain 1 through {max} characters"));
+        if value.trim().is_empty() {
+            return Err(format!("{label} must not be empty"));
         }
     }
     match (&request.target, &request.user_question) {
         (CritiqueTarget::UserQuestion { question }, Some(request_question))
-            if question == request_question
-                && question.chars().count() <= MAX_CRITIQUE_QUESTION_CHARS => {}
+            if question == request_question => {}
         (CritiqueTarget::UserQuestion { .. }, _) => {
             return Err("user-question target must match optional user question".into());
         }
@@ -892,30 +843,50 @@ fn validate_request(request: &RubberDuckRequest, max_context_bytes: usize) -> Re
     {
         return Err(format!("observed context exceeds {MAX_REVIEW_CONTEXT_BYTES} bytes"));
     }
-    let max_evidence = MAX_CRITIQUE_FINDINGS * 8;
-    if request.observed_evidence.files.len() + request.observed_evidence.tools.len() > max_evidence
-    {
-        return Err(format!("observed evidence exceeds {max_evidence} entries"));
-    }
     if request
         .observed_evidence
         .files
         .iter()
         .chain(request.observed_evidence.tools.iter())
-        .any(|value| value.trim().is_empty() || value.chars().count() > MAX_CRITIQUE_EVIDENCE_CHARS)
+        .chain(request.observed_evidence.contexts.iter())
+        .any(|value| value.trim().is_empty())
     {
-        return Err("observed evidence contains empty or oversized identity".into());
+        return Err("observed evidence contains an empty identity".into());
     }
     Ok(())
 }
 
-fn validate_resolution_text(label: &str, value: &str) -> Result<(), OrchestratorError> {
-    if value.trim().is_empty() || value.chars().count() > MAX_CRITIQUE_TEXT_CHARS {
+pub(crate) fn validate_resolution_text(label: &str, value: &str) -> Result<(), OrchestratorError> {
+    if value.trim().is_empty() || value.chars().count() > MAX_RESOLUTION_TEXT_CHARS {
         return Err(OrchestratorError::InvalidState(format!(
-            "{label} must contain 1 through {MAX_CRITIQUE_TEXT_CHARS} characters"
+            "{label} must contain 1 through {MAX_RESOLUTION_TEXT_CHARS} characters"
         )));
     }
     Ok(())
+}
+
+enum CriticAwait {
+    Response(Box<Result<ModelResponse, ModelError>>),
+    Cancelled,
+    TimedOut,
+}
+
+async fn await_critic_completion(
+    completion: ModelFuture<Result<ModelResponse, ModelError>>,
+    timeout: Option<Duration>,
+    cancel: watch::Receiver<bool>,
+) -> CriticAwait {
+    match timeout {
+        Some(limit) => tokio::select! {
+            _ = cancelled(cancel) => CriticAwait::Cancelled,
+            result = completion => CriticAwait::Response(Box::new(result)),
+            _ = tokio::time::sleep(limit) => CriticAwait::TimedOut,
+        },
+        None => tokio::select! {
+            _ = cancelled(cancel) => CriticAwait::Cancelled,
+            result = completion => CriticAwait::Response(Box::new(result)),
+        },
+    }
 }
 
 fn request_fingerprint(request: &RubberDuckRequest) -> String {

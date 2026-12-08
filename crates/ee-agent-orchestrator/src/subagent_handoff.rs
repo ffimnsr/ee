@@ -142,6 +142,9 @@ impl SubagentHandoff {
                 match evidence {
                     FindingEvidence::File(path) => push_unique(&mut citations.files, path.clone()),
                     FindingEvidence::Tool(name) => push_unique(&mut citations.tools, name.clone()),
+                    // Context scopes are critic-only; they never become subagent
+                    // file or tool citations.
+                    FindingEvidence::Context(_) => {}
                 }
             }
         }
@@ -233,6 +236,9 @@ impl SubagentHandoff {
             for evidence in &mut finding.evidence {
                 match evidence {
                     FindingEvidence::File(value) | FindingEvidence::Tool(value) => {
+                        *value = truncate(value, MAX_HANDOFF_ITEM_CHARS);
+                    }
+                    FindingEvidence::Context(value) => {
                         *value = truncate(value, MAX_HANDOFF_ITEM_CHARS);
                     }
                 }

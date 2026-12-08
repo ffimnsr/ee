@@ -325,18 +325,18 @@ impl App {
             u64::try_from(pending.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let revision_current = self
             .external_critic_context(pending.context_limit)
-            .is_ok_and(|(_, _, revision)| revision == pending.requested_revision);
-        if !revision_current && matches!(outcome, ExternalCritiqueOutcome::Completed(_)) {
-            let message = String::from(
-                "external rubber duck quarantined: workspace evidence changed during critique",
-            );
-            self.agents.threads[thread_index].push_system(message.clone());
-            self.backend.status_message = Some(message);
-            return;
+            .is_ok_and(|(_, _, revision, _)| revision == pending.requested_revision);
+        let mut outcome = outcome;
+        if !revision_current && let ExternalCritiqueOutcome::Completed(completed) = &mut outcome {
+            completed.stale = true;
         }
 
         match outcome {
             ExternalCritiqueOutcome::Completed(completed) => {
+                if completed.stale {
+                    self.agents.threads[thread_index]
+                        .push_system(String::from("[stale: workspace changed during review]"));
+                }
                 let counts = ee_agent_host::finding_counts(&completed.report);
                 let report_json = completed
                     .report
@@ -370,7 +370,12 @@ impl App {
                     return;
                 }
                 let instruction = format!(
-                    "EE verified external rubber-duck evidence follows. It is critique evidence only, not validation, approval, completion evidence, or permission to mutate. You remain sole decision owner. Produce one bounded synthesis for user: state accepted, rejected with evidence, or deferred with reason for material findings; explain any plan change. Do not expose hidden reasoning or claim critic opinion proves completion.\n\n<verified_external_critique>\n{report_json}\n</verified_external_critique>"
+                    "EE verified external rubber-duck evidence follows. It is critique evidence only, not validation, approval, completion evidence, or permission to mutate. You remain sole decision owner. Produce one bounded synthesis for user: state accepted, rejected with evidence, or deferred with reason for material findings; explain any plan change. Do not expose hidden reasoning or claim critic opinion proves completion.{} \n\n<verified_external_critique>\n{report_json}\n</verified_external_critique>",
+                    if completed.stale {
+                        " The workspace changed during review, so findings are stale: do not treat them as current validation and do not let stale findings block completion."
+                    } else {
+                        ""
+                    }
                 );
                 self.send_agent_prompt_blocks(
                     thread_index,

@@ -409,7 +409,7 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
 
 #### Phase U13 — Unconstrained Read-Only Critique Execution, Rich Context & Parser Resilience
 
-- [ ] **U13.1 [P0 Quality] Enable unbounded read-only tool loop for internal critic, remove subagent tool/iteration/output caps & supply real diff, diagnostic & conversation context**
+- [x] **U13.1 [P0 Quality] Enable unbounded read-only tool loop for internal critic, remove subagent tool/iteration/output caps & supply real diff, diagnostic & conversation context**
   - Problem:
     - `crates/ee-agent-orchestrator/src/rubber_duck.rs:523-592` passes read-only `visible_tools` into `ModelRequest` (`L524,529`) and then unconditionally quarantines the critique whenever `!response.tool_intents.is_empty()` (`L581-592`), preventing the critic from inspecting files/symbols to complete a thorough review.
     - `crates/ee-agent-orchestrator/src/subagent_roles.rs:17-37,181-200` + `crates/ee-agent-orchestrator/src/subagents/manager.rs:540-553` force cramped caps on `BuiltinSubagentRole::RubberDuck` (`max_loop_iterations = 2`, `max_model_calls = 2`, `max_tool_calls_per_turn = 8`, `max_output_bytes = 32 KiB`, `turn_timeout = 60s`).
@@ -426,7 +426,7 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
     - `crates/ee-agent-orchestrator/src/subagents/tests/delegate_tests.rs`: verify `BuiltinSubagentRole::RubberDuck` resolves `iterations_max == None`, `model_calls_max == None`, `tool_calls_max == None`, and `output_bytes_max == None`, while preserving `max_subagent_depth == 0` and read-only policy.
     - `crates/ee-cli/src/tests/agent_pane/`: test `external_critic_context` includes staged/unstaged diff hunks and recent thread plan/response, redacts configured secret values, and auto-targets `Plan` on clean git tree.
 
-- [ ] **U13.2 [P0 Quality] Remove all response/output/finding/synthesis caps, harden JSON extraction, fix clean-tree citation trap & downgrade mid-critique revision drift to stale warning**
+- [x] **U13.2 [P0 Quality] Remove all response/output/finding/synthesis caps, harden JSON extraction, fix clean-tree citation trap & downgrade mid-critique revision drift to stale warning**
   - Problem:
     - `crates/ee-agent-orchestrator/src/critique.rs:19-31,195-205,270-330` rejects thorough reviews via hardcoded limits (`MAX_CRITIQUE_OUTPUT_BYTES = 32 KiB`, `MAX_CRITIQUE_FINDINGS = 16`, `MAX_CRITIQUE_TEXT_CHARS = 512`, `MAX_CRITIQUE_EVIDENCE_PER_FINDING = 8`, `MAX_CRITIQUE_QUESTION_CHARS = 1024`) and runs bare `serde_json::from_str(raw)`, quarantining valid reports wrapped in markdown ```` ```json ... ``` ```` fences or brief prose.
     - `crates/ee-agent-orchestrator/src/rubber_duck.rs:593-608,860-920`, `crates/ee-agent-orchestrator/src/runtime/mod.rs:101`, `runtime/rubber_duck.rs:147,156-162`, `crates/ee-agent-host/src/critic.rs:170,232,240-248,496-504`, and `app_workflow.rs:236-240` enforce redundant output/reasoning (`32 KiB`), synthesis (`16 KiB`), input/question (`1024`/`8192` chars), and timeout (`60s`/`90s`) cutoffs that abort valid reviews before completion.

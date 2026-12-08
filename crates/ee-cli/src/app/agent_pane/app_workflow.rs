@@ -21,6 +21,16 @@ use super::state::PendingExternalCritic;
 use super::thread_ui::ThreadUiState;
 use super::{current_effort, current_model_id};
 use crate::clipboard::ClipboardSelection;
+
+fn diff_text(value: &Option<serde_json::Value>) -> Option<String> {
+    value
+        .as_ref()
+        .and_then(|value| value.get("diff"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_string)
+}
+
 impl App {
     pub(super) fn agents_show_help(&mut self) {
         let secrets = self.agents_secret_values();
@@ -218,6 +228,7 @@ impl App {
     }
 
     pub(super) fn agents_submit_external_rubber_duck(&mut self, question: &str) {
+        let question = question.trim();
         let Some(active) = self.agents.active_thread_index() else {
             self.backend.status_message = Some(String::from("no active agent session"));
             return;
@@ -231,11 +242,6 @@ impl App {
             self.backend.status_message = Some(String::from(
                 "root session must be ready before external rubber duck critique",
             ));
-            return;
-        }
-        if question.chars().count() > 1_024 {
-            self.backend.status_message =
-                Some(String::from("rubber duck question must be at most 1024 characters"));
             return;
         }
 
@@ -286,7 +292,7 @@ impl App {
             return;
         }
 
-        let (context, observed_evidence, revision) =
+        let (context, observed_evidence, revision, dirty) =
             match self.external_critic_context(resolved.config.max_context_bytes) {
                 Ok(value) => value,
                 Err(error) => {
@@ -304,7 +310,7 @@ impl App {
             }
         };
         let target = if question.is_empty() {
-            CritiqueTarget::Implementation
+            if dirty { CritiqueTarget::Implementation } else { CritiqueTarget::Plan }
         } else {
             CritiqueTarget::UserQuestion { question: question.to_string() }
         };
@@ -324,14 +330,12 @@ impl App {
             mcp_servers: self.mcp_forward_entries(&agent_id),
         };
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        let reply =
-            self.agents.host.as_ref().expect("agent host validated").request_external_critique(
-                critic_config,
-                resolved.config.timeout,
-                resolved.config.max_output_bytes,
-                request,
-                cancel_rx,
-            );
+        let reply = self
+            .agents
+            .host
+            .as_ref()
+            .expect("agent host validated")
+            .request_external_critique(critic_config, resolved.config.timeout, request, cancel_rx);
         self.agents.rubber_duck_calls.insert(root_session_id.clone(), used + 1);
         self.agents.pending_external_critic = Some(PendingExternalCritic {
             root_session_id,
@@ -342,21 +346,25 @@ impl App {
             reply,
         });
         let warning = "host-forwarded read-only only; agent-native filesystem and terminal tools remain outside EE control";
+        let timeout = resolved
+            .config
+            .timeout
+            .map_or_else(|| String::from("none"), |timeout| format!("{}ms", timeout.as_millis()));
         let notice = format!(
-            "external rubber duck selected: {agent_id}; extra provider/model call; timeout {}ms; estimated cost unknown; manual-only; warning: {warning}",
-            resolved.config.timeout.as_millis()
+            "external rubber duck selected: {agent_id}; extra provider/model call; timeout {timeout}; estimated cost unknown; manual-only; warning: {warning}"
         );
         self.agents.threads[active].push_system(notice.clone());
         self.backend.status_message = Some(notice);
     }
 
-    pub(super) fn external_critic_context(
+    pub(crate) fn external_critic_context(
         &mut self,
         max_bytes: usize,
-    ) -> Result<(String, ReportEvidence, String), String> {
-        let evidence = self.proxy_review_context().map_err(|error| error.to_string())?;
-        let files = evidence
-            .get("changed_files")
+    ) -> Result<(String, ReportEvidence, String, bool), String> {
+        let review_context = self.proxy_review_context().map_err(|error| error.to_string())?;
+        let files = review_context
+            .get("changedFiles")
+            .or_else(|| review_context.get("changed_files"))
             .and_then(|value| value.get("files"))
             .and_then(serde_json::Value::as_array)
             .into_iter()
@@ -364,8 +372,28 @@ impl App {
             .filter_map(|entry| entry.get("path").and_then(serde_json::Value::as_str))
             .map(str::to_string)
             .collect::<BTreeSet<_>>();
+        let unstaged_diff = self.proxy_git_diff().ok();
+        let staged_diff = self.proxy_git_diff_staged().ok();
+        let diff_present = diff_text(&unstaged_diff).is_some() || diff_text(&staged_diff).is_some();
+        let (conversation, plan) = self.external_critic_conversation();
+        let review_snapshot = serde_json::json!({
+            "changed_files": files.clone(),
+            "unstaged_diff": diff_text(&unstaged_diff).unwrap_or_default(),
+            "staged_diff": diff_text(&staged_diff).unwrap_or_default(),
+        });
+        let revision = critic_context_revision(
+            &serde_json::to_string(&review_snapshot).map_err(|error| error.to_string())?,
+        );
+        let dirty = !files.is_empty() || diff_present;
+        let payload = serde_json::json!({
+            "review_context": review_context,
+            "unstaged_diff": unstaged_diff,
+            "staged_diff": staged_diff,
+            "conversation": conversation,
+            "plan": plan,
+        });
         let secrets = self.agents_secret_values();
-        let redacted = ee_agent_host::redact::redact_json(&evidence);
+        let redacted = ee_agent_host::redact::redact_json(&payload);
         let mut context =
             serde_json::to_string_pretty(&redacted).map_err(|error| error.to_string())?;
         context = ee_agent_host::redact::redact_secret_values(&context, &secrets);
@@ -382,8 +410,50 @@ impl App {
         }
         let mut observed_evidence = ReportEvidence::default();
         observed_evidence.files = files.into_iter().filter(|path| context.contains(path)).collect();
-        let revision = critic_context_revision(&context);
-        Ok((context, observed_evidence, revision))
+        if diff_present {
+            observed_evidence.contexts.insert("diff".into());
+        }
+        if conversation.is_some() {
+            observed_evidence.contexts.insert("conversation".into());
+        }
+        if plan.is_some() {
+            observed_evidence.contexts.insert("plan".into());
+        }
+        Ok((context, observed_evidence, revision, dirty))
+    }
+
+    fn external_critic_conversation(&self) -> (Option<String>, Option<String>) {
+        let Some(active) = self.agents.active_thread_index() else {
+            return (None, None);
+        };
+        let thread = &self.agents.threads[active];
+        let last_user = thread.transcript.iter().rev().find_map(|item| match item {
+            super::thread_ui::TranscriptItem::Message {
+                kind: super::thread_ui::MessageRenderKind::User,
+                text,
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        });
+        let last_assistant = thread
+            .completed_assistant_response_groups()
+            .into_iter()
+            .last()
+            .map(|group| thread.assistant_response_text(group))
+            .filter(|text| !text.trim().is_empty());
+        let plan = if thread.current_plan.is_empty() {
+            last_assistant
+        } else {
+            Some(
+                thread
+                    .current_plan
+                    .iter()
+                    .map(|(content, marker)| format!("{marker} {content}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        };
+        (last_user, plan)
     }
 
     fn external_critic_roots(&self) -> Result<Vec<PathBuf>, String> {

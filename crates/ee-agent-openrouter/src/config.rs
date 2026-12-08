@@ -11,9 +11,8 @@ use std::time::Duration;
 use clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ee_agent_orchestrator::{
     DEFAULT_RUBBER_DUCK_CONTEXT_BYTES, DEFAULT_RUBBER_DUCK_MAX_CALLS,
-    DEFAULT_RUBBER_DUCK_OUTPUT_BYTES, DEFAULT_RUBBER_DUCK_TIMEOUT, MAX_RUBBER_DUCK_CONTEXT_BYTES,
-    MAX_RUBBER_DUCK_MAX_CALLS, MAX_RUBBER_DUCK_OUTPUT_BYTES, MAX_RUBBER_DUCK_TIMEOUT,
-    RubberDuckConfig, RubberDuckMode,
+    DEFAULT_RUBBER_DUCK_OUTPUT_BYTES, MAX_RUBBER_DUCK_CONTEXT_BYTES, MAX_RUBBER_DUCK_MAX_CALLS,
+    MAX_RUBBER_DUCK_OUTPUT_BYTES, MAX_RUBBER_DUCK_TIMEOUT, RubberDuckConfig, RubberDuckMode,
 };
 use ee_chat_completions::Timeouts;
 
@@ -652,18 +651,14 @@ impl Config {
                     )?)
                     .unwrap_or(DEFAULT_RUBBER_DUCK_OUTPUT_BYTES),
 
-                timeout: Duration::from_millis(
-                    args.rubber_duck_timeout_ms
-                        .or(env_option(
-                            &lookup,
-                            "OPENROUTER_RUBBER_DUCK_TIMEOUT_MS",
-                            parse_rubber_duck_timeout_ms,
-                        )?)
-                        .unwrap_or_else(|| {
-                            u64::try_from(DEFAULT_RUBBER_DUCK_TIMEOUT.as_millis())
-                                .unwrap_or(u64::MAX)
-                        }),
-                ),
+                timeout: args
+                    .rubber_duck_timeout_ms
+                    .or(env_option(
+                        &lookup,
+                        "OPENROUTER_RUBBER_DUCK_TIMEOUT_MS",
+                        parse_rubber_duck_timeout_ms,
+                    )?)
+                    .map(Duration::from_millis),
             },
 
             rubber_duck_model: small_model,

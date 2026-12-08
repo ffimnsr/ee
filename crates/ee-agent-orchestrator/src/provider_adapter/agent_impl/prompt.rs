@@ -255,6 +255,7 @@ macro_rules! prompt_method {
                         command.instructions,
                         history,
                         sink,
+                        client.clone(),
                         cancel,
                     )
                     .await

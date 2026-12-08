@@ -180,9 +180,11 @@ enabled = false
     assert_eq!(alpha.agent().requests_by_method("session/prompt").len(), 1);
     assert_eq!(app.agents.threads.len(), 1, "ephemeral critic must not become an editor thread");
 
-    let critic_prompt = beta.agent().requests_by_method("session/prompt")[0].to_string();
+    let critic_prompt_value = beta.agent().requests_by_method("session/prompt")[0].clone();
+    let critic_prompt =
+        critic_prompt_value["params"]["prompt"][0]["text"].as_str().expect("critic prompt text");
     assert!(critic_prompt.contains("<untrusted_review_context>"));
-    assert!(critic_prompt.contains("schema_version 1"));
+    assert!(critic_prompt.contains("\"schema_version\":1"));
     let synthesis_prompt = alpha.agent().requests_by_method("session/prompt")[0].to_string();
     assert!(synthesis_prompt.contains("<verified_external_critique>"));
     assert!(synthesis_prompt.contains("not validation, approval, completion evidence"));
@@ -191,6 +193,350 @@ enabled = false
             .system_notices()
             .iter()
             .any(|notice| notice.contains("host-forwarded read-only only"))
+    );
+}
+
+#[test]
+fn external_critic_context_includes_staged_unstaged_diffs_and_redacts_secrets() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join(".ee.toml"),
+        r#"
+root = true
+
+[agents]
+enabled = true
+
+[agents.servers.alpha]
+command = "unused-alpha"
+env = { API_KEY = "super-secret-value" }
+
+[agents.workspace_memory]
+enabled = false
+
+[mcp.proxy]
+enabled = false
+"#,
+    )
+    .unwrap();
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+    fs::write(temp.path().join("staged.rs"), "pub fn staged() -> u8 { 1 }\n").unwrap();
+    commit_git_baseline(temp.path());
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 2 } // super-secret-value\n")
+        .unwrap();
+    fs::write(temp.path().join("staged.rs"), "pub fn staged() -> u8 { 2 }\n").unwrap();
+    {
+        let repository = Repository::open(temp.path()).unwrap();
+        let mut index = repository.index().unwrap();
+        index.add_path(Path::new("staged.rs")).unwrap();
+        index.write().unwrap();
+    }
+
+    let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+    let _cwd_restore = CurrentDirGuard::capture();
+    std::env::set_current_dir(temp.path()).unwrap();
+    let mut app = App::from_path(None).unwrap();
+    drop(_cwd_restore);
+    drop(_cwd_lock);
+    app.config.agents.workspace_servers.clear();
+    app.config.mcp.workspace_servers.clear();
+
+    let (context, evidence, _revision, dirty) =
+        app.external_critic_context(64 * 1024).expect("critic context");
+    assert!(dirty, "staged/unstaged changes are dirty");
+    assert!(context.contains("unstaged_diff"), "unstaged diff section present");
+    assert!(context.contains("staged_diff"), "staged diff section present");
+    assert!(context.contains("+pub fn value() -> u8 { 2 }"), "unstaged hunk present");
+    assert!(context.contains("+pub fn staged() -> u8 { 2 }"), "staged hunk present");
+    assert!(!context.contains("super-secret-value"), "configured secret must be redacted");
+    assert!(evidence.contexts.contains("diff"));
+    assert!(evidence.files.iter().any(|path| path.ends_with("lib.rs")));
+    assert!(evidence.files.iter().any(|path| path.ends_with("staged.rs")));
+}
+
+#[test]
+fn external_critic_context_includes_recent_conversation_and_plan() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join(".ee.toml"),
+        r#"
+root = true
+
+[agents]
+enabled = true
+
+[agents.servers.alpha]
+command = "unused-alpha"
+
+[agents.servers.beta]
+command = "unused-beta"
+
+[agents.workspace_memory]
+enabled = false
+
+[mcp.proxy]
+enabled = false
+"#,
+    )
+    .unwrap();
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+    commit_git_baseline(temp.path());
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 2 }\n").unwrap();
+
+    let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+    let _cwd_restore = CurrentDirGuard::capture();
+    std::env::set_current_dir(temp.path()).unwrap();
+    let mut app = App::from_path(None).unwrap();
+    drop(_cwd_restore);
+    drop(_cwd_lock);
+    app.config.agents.workspace_servers.clear();
+    app.config.mcp.workspace_servers.clear();
+
+    let alpha = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "alpha-root" }))
+            .wait_for("session/set_mode")
+            .respond(json!({})),
+    );
+    app.agents.test_fake_transports.insert(String::from("alpha"), Arc::new(alpha));
+    app.agents
+        .test_fake_transports
+        .insert(String::from("beta"), Arc::new(ScriptedFake::new(FakeAgentScript::new())));
+    run_ex(&mut app, "agents_new alpha");
+    wait_until(&mut app, "root thread ready", |app| {
+        app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
+    });
+    let thread = &mut app.agents.threads[0];
+    thread.transcript.push(TranscriptItem::Message {
+        nick: String::from("you"),
+        text: String::from("Please review the payment flow"),
+        kind: MessageRenderKind::User,
+        message_id: None,
+        response_group: None,
+        at: SystemTime::now(),
+    });
+    thread.transcript.push(TranscriptItem::Message {
+        nick: String::from("agent"),
+        text: String::from("Plan: validate amounts before charging"),
+        kind: MessageRenderKind::Assistant,
+        message_id: None,
+        response_group: Some(1),
+        at: SystemTime::now(),
+    });
+    thread.current_plan = vec![(String::from("validate amounts"), '>')];
+
+    let (context, evidence, _revision, dirty) =
+        app.external_critic_context(64 * 1024).expect("critic context");
+    assert!(dirty);
+    assert!(context.contains("Please review the payment flow"));
+    assert!(context.contains("> validate amounts"));
+    assert!(evidence.contexts.contains("conversation"));
+    assert!(evidence.contexts.contains("plan"));
+}
+
+#[test]
+fn clean_tree_rubber_duck_auto_targets_plan() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join(".ee.toml"),
+        r#"
+root = true
+
+[agents]
+enabled = true
+
+[agents.rubber_duck]
+mode = "manual"
+external_agent_id = "beta"
+timeout_ms = 5000
+
+[agents.servers.alpha]
+command = "unused-alpha"
+
+[agents.servers.beta]
+command = "unused-beta"
+
+[agents.workspace_memory]
+enabled = false
+
+[mcp.proxy]
+enabled = false
+"#,
+    )
+    .unwrap();
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+    commit_git_baseline(temp.path());
+
+    let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+    let _cwd_restore = CurrentDirGuard::capture();
+    std::env::set_current_dir(temp.path()).unwrap();
+    let mut app = App::from_path(None).unwrap();
+    drop(_cwd_restore);
+    drop(_cwd_lock);
+    app.config.agents.workspace_servers.clear();
+    app.config.mcp.workspace_servers.clear();
+
+    let alpha = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "alpha-root" }))
+            .wait_for("session/set_mode")
+            .respond(json!({}))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "alpha-root",
+                wire::agent_message_chunk("root-synthesis", "Plan reviewed; no findings."),
+            ))
+            .respond(json!({ "stopReason": "end_turn" })),
+    );
+    let report = r#"{"schema_version":1,"target":{"kind":"plan"},"findings":[]}"#;
+    let beta = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "beta-critic" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "beta-critic",
+                wire::agent_message_chunk("critic-report", report),
+            ))
+            .respond(json!({ "stopReason": "end_turn" })),
+    );
+    app.agents.test_fake_transports.insert(String::from("alpha"), Arc::new(alpha));
+    app.agents.test_fake_transports.insert(String::from("beta"), Arc::new(beta.clone()));
+
+    run_ex(&mut app, "agents_new alpha");
+    wait_until(&mut app, "root thread ready", |app| {
+        app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
+    });
+    type_text(&mut app, "/rubber-duck");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "plan synthesis completed", |app| {
+        app.agents.threads[0]
+            .message_pairs()
+            .iter()
+            .any(|(_, text)| text.contains("Plan reviewed; no findings."))
+    });
+    let critic_prompt = beta.agent().requests_by_method("session/prompt");
+    assert_eq!(critic_prompt.len(), 1);
+    let prompt_text =
+        critic_prompt[0]["params"]["prompt"][0]["text"].as_str().expect("critic prompt text");
+    assert!(
+        prompt_text.contains("\"kind\":\"plan\""),
+        "clean tree must auto-target the active plan: {prompt_text}"
+    );
+}
+
+#[test]
+fn mid_critique_workspace_change_surfaces_stale_warning_and_keeps_findings() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join(".ee.toml"),
+        r#"
+root = true
+
+[agents]
+enabled = true
+
+[agents.rubber_duck]
+mode = "manual"
+external_agent_id = "beta"
+timeout_ms = 5000
+
+[agents.servers.alpha]
+command = "unused-alpha"
+
+[agents.servers.beta]
+command = "unused-beta"
+
+[agents.workspace_memory]
+enabled = false
+
+[mcp.proxy]
+enabled = false
+"#,
+    )
+    .unwrap();
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+    commit_git_baseline(temp.path());
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 2 }\n").unwrap();
+
+    let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+    let _cwd_restore = CurrentDirGuard::capture();
+    std::env::set_current_dir(temp.path()).unwrap();
+    let mut app = App::from_path(None).unwrap();
+    drop(_cwd_restore);
+    drop(_cwd_lock);
+    app.config.agents.workspace_servers.clear();
+    app.config.mcp.workspace_servers.clear();
+
+    let alpha = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "alpha-root" }))
+            .wait_for("session/set_mode")
+            .respond(json!({}))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "alpha-root",
+                wire::agent_message_chunk("root-synthesis", "Stale review synthesized."),
+            ))
+            .respond(json!({ "stopReason": "end_turn" })),
+    );
+    let report = r#"{"schema_version":1,"target":{"kind":"implementation"},"findings":[]}"#;
+    let beta = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "beta-critic" }))
+            .wait_for("session/prompt")
+            .delay(200)
+            .emit(wire::session_update(
+                "beta-critic",
+                wire::agent_message_chunk("critic-report", report),
+            ))
+            .respond(json!({ "stopReason": "end_turn" })),
+    );
+    let beta_handle = beta.clone();
+    app.agents.test_fake_transports.insert(String::from("alpha"), Arc::new(alpha));
+    app.agents.test_fake_transports.insert(String::from("beta"), Arc::new(beta));
+
+    run_ex(&mut app, "agents_new alpha");
+    wait_until(&mut app, "root thread ready", |app| {
+        app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
+    });
+    type_text(&mut app, "/rubber-duck");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "critic prompt started", |_| {
+        beta_handle
+            .handle
+            .lock()
+            .expect("beta handle")
+            .as_ref()
+            .is_some_and(|agent| !agent.requests_by_method("session/prompt").is_empty())
+    });
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 3 }\n").unwrap();
+    wait_until(&mut app, "stale synthesis completed", |app| {
+        app.agents.threads[0]
+            .message_pairs()
+            .iter()
+            .any(|(_, text)| text.contains("Stale review synthesized."))
+    });
+    assert!(
+        app.agents.threads[0]
+            .system_notices()
+            .iter()
+            .any(|notice| notice.contains("[stale: workspace changed during review]")),
+        "verified findings stay visible with a stale warning"
     );
 }
 
