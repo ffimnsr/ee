@@ -1,5 +1,5 @@
 //! Family table tests: completeness against the catalog, no stale rows, and the
-//! contrast property the rubber-duck registry relies on.
+//! distinct-family property advertised to clients.
 
 use std::collections::BTreeSet;
 
@@ -51,7 +51,7 @@ fn shared_ids_keep_one_family_across_surfaces() {
 
 #[test]
 fn documented_vendors_keep_distinct_families() {
-    // The pairs the critic rule must reject and accept.
+    // The client's contrast rule must reject and accept these pairs.
     let openai = family_for("gpt-5.5").expect("openai family");
     let grok = family_for("grok-4.5").expect("xai family");
     let claude = family_for("claude-opus-4-5").expect("anthropic family");

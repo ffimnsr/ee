@@ -174,12 +174,6 @@ pub fn is_compact_command(text: &str) -> bool {
     parse_slash_command(text).is_some_and(|command| command.name == COMPACT_COMMAND_NAME)
 }
 
-/// Whether the prompt is exactly `/rubber-duck` with optional question text.
-#[must_use]
-pub fn is_rubber_duck_command(text: &str) -> bool {
-    parse_slash_command(text).is_some_and(|command| command.name == RUBBER_DUCK_COMMAND_NAME)
-}
-
 /// Explicit review target selected by a `/rubber-duck` shorthand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RubberDuckReviewTarget {
@@ -202,7 +196,7 @@ pub enum RubberDuckUseTarget {
     Model(String),
 }
 
-/// Parsed `/rubber-duck` grammar shared by the host and first-party providers.
+/// Parsed `/rubber-duck` grammar owned by the client-side critic handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RubberDuckCommand {
     /// Run a review. `target` is an explicit shorthand; `None` means auto.
@@ -301,19 +295,6 @@ pub fn primary_agent_available_command() -> AvailableCommand {
     )
     .input(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
         "agent name (omit to list)",
-    )))
-}
-
-/// The `/rubber-duck` command advertised only by providers that support the
-/// verified contrasting-model critique flow.
-#[must_use]
-pub fn rubber_duck_available_command() -> AvailableCommand {
-    AvailableCommand::new(
-        RUBBER_DUCK_COMMAND_NAME,
-        "Request a bounded read-only second opinion, then let the root model summarize findings and any plan change.",
-    )
-    .input(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
-        "optional focused question",
     )))
 }
 
@@ -534,11 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn rubber_duck_detection_is_exact_and_preserves_question() {
-        assert!(is_rubber_duck_command("/rubber-duck"));
-        assert!(is_rubber_duck_command(" /rubber-duck   Why  this API? "));
-        assert!(!is_rubber_duck_command("/rubber-ducking"));
-        assert!(!is_rubber_duck_command("rubber-duck"));
+    fn rubber_duck_slash_command_preserves_question() {
         assert_eq!(
             parse_slash_command("/rubber-duck   Why  this API? "),
             Some(SlashCommand {
@@ -678,14 +655,6 @@ mod tests {
         let restored: AvailableCommand = serde_json::from_str(&json).expect("parses");
         assert_eq!(restored, command);
         assert!(json.contains("resume"), "{json}");
-    }
-
-    #[test]
-    fn advertised_rubber_duck_command_carries_description_and_input_hint() {
-        let command = rubber_duck_available_command();
-        assert_eq!(command.name, RUBBER_DUCK_COMMAND_NAME);
-        assert!(!command.description.is_empty());
-        assert!(matches!(command.input, Some(AvailableCommandInput::Unstructured(_))));
     }
 
     #[test]

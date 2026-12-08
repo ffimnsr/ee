@@ -385,10 +385,6 @@ impl App {
                 self.config.agents.worktree_isolation,
                 self.config.agents.keep_worktrees,
             );
-            crate::agent_launch::apply_rubber_duck_settings(
-                &mut launches,
-                &self.config.agents.rubber_duck,
-            );
             launches
         };
         self.agents.launch_failures.clear();

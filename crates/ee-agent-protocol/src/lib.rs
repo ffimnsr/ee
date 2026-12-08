@@ -43,6 +43,7 @@ pub mod prompt_delivery;
 pub mod provider_runtime;
 pub mod recovery;
 pub mod registry;
+pub mod rubber_duck_config;
 pub mod session_model;
 pub mod setup;
 pub mod slash_command;
@@ -61,6 +62,7 @@ pub use prompt_delivery::PromptDelivery;
 pub use provider_runtime::RuntimeOverrides;
 pub use recovery::*;
 pub use registry::*;
+pub use rubber_duck_config::*;
 pub use session_model::{
     SESSION_SET_MODEL_METHOD_NAME, SetSessionModelRequest, SetSessionModelResponse,
 };

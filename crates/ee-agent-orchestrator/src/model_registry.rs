@@ -13,8 +13,6 @@ use crate::model_router::ModelTier;
 
 /// Id of the default parent adapter in a registry.
 pub const DEFAULT_MODEL_ID: &str = "default";
-/// Stable role name preferred for bounded critic work.
-pub const RUBBER_DUCK_ROLE: &str = "rubber_duck";
 const MAX_CAPABILITIES: usize = 16;
 const MAX_ROLES: usize = 16;
 
@@ -457,13 +455,10 @@ impl ModelRegistry {
             return Err(ContrastUnavailable::DisabledRoute);
         }
         enabled.sort_by(|(a_id, a), (b_id, b)| {
-            let a_role = a.registration.roles.iter().any(|role| role == RUBBER_DUCK_ROLE);
-            let b_role = b.registration.roles.iter().any(|role| role == RUBBER_DUCK_ROLE);
             let a_strong = a.registration.tier == ModelTier::Strong;
             let b_strong = b.registration.tier == ModelTier::Strong;
-            b_role
-                .cmp(&a_role)
-                .then(b_strong.cmp(&a_strong))
+            b_strong
+                .cmp(&a_strong)
                 .then(a_id.cmp(b_id))
                 .then(a.registration.identity.model_id.cmp(&b.registration.identity.model_id))
         });
@@ -616,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn contrast_excludes_same_family_and_prefers_role_then_tier_stably() {
+    fn contrast_excludes_same_family_and_prefers_strong_tier_stably() {
         let mut registry = ModelRegistry::new();
         registry
             .register_model(
@@ -649,8 +644,7 @@ mod tests {
                     "critic-z",
                     ModelFamily::Google,
                     &[ModelCapability::ChatCompletion, ModelCapability::Tools],
-                ))
-                .for_roles(&[RUBBER_DUCK_ROLE]),
+                )),
             )
             .unwrap();
         registry
@@ -662,14 +656,13 @@ mod tests {
                     ModelFamily::Anthropic,
                     &[ModelCapability::ChatCompletion, ModelCapability::Tools],
                 ))
-                .for_roles(&[RUBBER_DUCK_ROLE])
                 .tier(ModelTier::Strong),
             )
             .unwrap();
         let required = BTreeSet::from([ModelCapability::ChatCompletion, ModelCapability::Tools]);
         let selected = registry.select_contrasting(DEFAULT_MODEL_ID, &required).unwrap();
         assert_eq!(selected.active.identity.model_id, "root");
-        assert_eq!(selected.selected.id, "z-duck");
+        assert_eq!(selected.selected.id, "a-strong");
         assert_ne!(selected.active.identity.family, selected.selected.identity.family);
     }
 
@@ -721,7 +714,7 @@ mod tests {
             ),
             display_name: Some("provider/model".into()),
             capabilities: vec!["chat_completion".into()],
-            roles: vec![RUBBER_DUCK_ROLE.into()],
+            roles: Vec::new(),
             tier: ModelTier::Strong,
             enabled: true,
         };

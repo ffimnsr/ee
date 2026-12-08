@@ -10,7 +10,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use clap::{ArgAction, Parser, builder::BoolishValueParser};
-use ee_agent_orchestrator::{ModelFamily, RubberDuckConfig, RubberDuckMode};
+use ee_agent_orchestrator::ModelFamily;
 use ee_chat_completions::Timeouts;
 
 pub use crate::config_file::ConfigError;
@@ -147,31 +147,8 @@ fn parse_bool_value(raw: &str) -> Result<bool, String> {
     }
 }
 
-/// Parses the canonical `EE_CRITIC_ENABLED` flag.
-fn parse_critic_enabled(value: &str) -> Result<bool, ConfigError> {
-    parse_bool_value(value).map_err(|detail| ConfigError::InvalidOption {
-        variable: String::from(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV),
-        detail,
-    })
-}
-
-fn parse_critic_timeout_ms(value: &str) -> Result<u64, ConfigError> {
-    let parsed = value.parse::<u64>().map_err(|_| ConfigError::InvalidOption {
-        variable: String::from(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV),
-        detail: String::from("must be a positive integer"),
-    })?;
-    if parsed == 0 {
-        return Err(ConfigError::InvalidOption {
-            variable: String::from(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV),
-            detail: String::from("must be at least 1"),
-        });
-    }
-    Ok(parsed)
-}
-
 /// Typed family for a known vendor prefix, or an explicit `other:` family for
-/// unrecognized vendors. Custom explicit critic ids get a family from this
-/// prefix before the provider fails.
+/// unrecognized vendors.
 fn vendor_family(model_id: &str) -> Option<ModelFamily> {
     let vendor = model_id.rsplit_once('/')?.0.trim().to_ascii_lowercase();
     if vendor.is_empty() {
@@ -191,7 +168,7 @@ fn vendor_family(model_id: &str) -> Option<ModelFamily> {
     family.validate().ok()
 }
 
-fn family_for_model(model_id: &str) -> Option<ModelFamily> {
+pub(crate) fn family_for_model(model_id: &str) -> Option<ModelFamily> {
     let base = base_model_id(model_id);
     // Vendor identity wins over the catalog's upstream model-family slug: two
     // ids from the same vendor must not be treated as contrasting families.
@@ -220,39 +197,6 @@ fn family_label(family: &ModelFamily) -> String {
         ModelFamily::Other(identity) => format!("other:{identity}"),
         _ => String::from("other:unknown"),
     }
-}
-
-fn is_free_model(entry: &crate::catalog::CatalogModel) -> bool {
-    entry.cost.is_some_and(|cost| cost.input_micros == 0 && cost.output_micros == 0)
-}
-
-/// Picks the zero-config critic: the first catalog chat model whose vendor
-/// family differs from the root, skipping disabled and filtered-free entries.
-fn auto_critic_model(
-    root_model: &str,
-    root_family: Option<&ModelFamily>,
-    disable_free_models: bool,
-    file: &crate::config_file::FileConfig,
-) -> Option<(String, ModelFamily)> {
-    let root_family = root_family?;
-    for model_id in crate::catalog::chat_model_ids() {
-        if model_id == root_model || file.resolve(model_id).disabled {
-            continue;
-        }
-        let Some(entry) = crate::catalog::find(model_id) else {
-            continue;
-        };
-        if disable_free_models && is_free_model(entry) {
-            continue;
-        }
-        let Some(family) = family_for_model(model_id) else {
-            continue;
-        };
-        if &family != root_family {
-            return Some((model_id.to_string(), family));
-        }
-    }
-    None
 }
 
 fn parse_percentage(value: &str) -> Result<u8, String> {
@@ -436,12 +380,6 @@ pub struct Config {
     pub model: String,
     /// Explicit root model family identity.
     pub model_family: Option<String>,
-    /// Optional independent rubber-duck critic model id.
-    pub rubber_duck_model: Option<String>,
-    /// Explicit critic model family identity.
-    pub rubber_duck_model_family: Option<String>,
-    /// Resolved internal critic mode and resource policy.
-    pub rubber_duck: RubberDuckConfig,
     /// Chat completions endpoint.
     pub api_url: String,
     /// Protocol route: chat completions or OpenAI Responses.
@@ -506,9 +444,6 @@ impl std::fmt::Debug for Config {
             .debug_struct("Config")
             .field("model", &self.model)
             .field("model_family", &self.model_family)
-            .field("rubber_duck_model", &self.rubber_duck_model)
-            .field("rubber_duck_model_family", &self.rubber_duck_model_family)
-            .field("rubber_duck", &self.rubber_duck)
             .field("api_url", &self.api_url)
             .field("api_kind", &self.api_kind)
             .field("responses_url", &self.responses_url)
@@ -636,20 +571,6 @@ impl Config {
             .or(env_option(&lookup, "OPENROUTER_CONTEXT_WINDOW", parse_positive_u64)?)
             .or_else(|| catalog_limits.map(|limits| limits.context))
             .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS);
-        // Canonical host critic contract. Provider-prefixed `OPENROUTER_RUBBER_DUCK_*`
-        // knobs and `small_model` no longer select a critic.
-        let critic_enabled = lookup(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV)
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| parse_critic_enabled(&value))
-            .transpose()?
-            .unwrap_or(true);
-        let critic_timeout = lookup(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV)
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| parse_critic_timeout_ms(&value))
-            .transpose()?
-            .map(Duration::from_millis);
-        let critic_selector = lookup(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV)
-            .filter(|value| !value.trim().is_empty());
         // Catalog rows and vendor prefixes carry the family identity, so setup
         // and ad-hoc config no longer have to hand-type `OPENROUTER_MODEL_FAMILY`;
         // an explicit value still wins.
@@ -657,38 +578,11 @@ impl Config {
             .model_family
             .or_else(|| lookup("OPENROUTER_MODEL_FAMILY"))
             .or_else(|| family_for_model(&model).map(|family| family_label(&family)));
-        let root_family =
-            model_family.as_deref().and_then(|value| ModelFamily::from_str(value).ok());
-        let disable_free_models = runtime.disable_free_models.unwrap_or(false);
-        let (rubber_duck_model, rubber_duck_model_family) = if !critic_enabled {
-            (None, None)
-        } else {
-            match critic_selector.as_deref() {
-                Some(value) if value.trim() != "auto" => {
-                    let model_id = value.trim().to_string();
-                    let family = family_for_model(&model_id).map(|family| family_label(&family));
-                    (Some(model_id), family)
-                }
-                _ => auto_critic_model(&model, root_family.as_ref(), disable_free_models, &file)
-                    .map(|(model_id, family)| (Some(model_id), Some(family_label(&family))))
-                    .unwrap_or((None, None)),
-            }
-        };
         let resolved = file.resolve(base_model_id(&model));
         Ok(Self {
             dotenv: dotenv.clone(),
             model,
             model_family,
-            rubber_duck: RubberDuckConfig {
-                mode: if critic_enabled { RubberDuckMode::Manual } else { RubberDuckMode::Off },
-                backend: None,
-                timeout: critic_timeout,
-            },
-
-            rubber_duck_model,
-
-            rubber_duck_model_family,
-
             api_url: args
                 .api_url
                 .or(runtime.base_url)

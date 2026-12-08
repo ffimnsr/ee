@@ -20,8 +20,8 @@ use ee_agent_acp_server::{
 };
 use ee_agent_opencode::config::{self, Args, Config};
 use ee_agent_opencode::config_file;
-use ee_agent_opencode::critic::opencode_multi_model_provider;
 use ee_agent_opencode::discovery::{self, HttpMetadataFetcher};
+use ee_agent_opencode::provider::opencode_provider;
 use ee_agent_opencode::routes::{self, OpenCodeRoute, OpenCodeSurface};
 use ee_agent_opencode::usage::{self, UsageProbe};
 use serde_json::{Value, json};
@@ -263,8 +263,8 @@ async fn print_usage() -> Result<(), String> {
     print_json(&report.to_json())
 }
 
-/// Runs the production path: resolve config, build the routed adapter (plus the
-/// configured critic), serve ACP over stdio.
+/// Runs the production path: resolve config, build the routed adapter, serve
+/// ACP over stdio.
 async fn run(args: Args) -> Result<(), String> {
     warn_legacy_config();
     let dotenv = read_dotenv();
@@ -275,11 +275,7 @@ async fn run(args: Args) -> Result<(), String> {
     if let Some(note) = config.reasoning_effort_note() {
         eprintln!("ee-agent-opencode: warning: {note}");
     }
-    let (provider, critic_warning) =
-        opencode_multi_model_provider(&config, default_session_state_dir()?, &dotenv)?;
-    if let Some(warning) = critic_warning {
-        eprintln!("ee-agent-opencode: warning: {warning}");
-    }
+    let provider = opencode_provider(&config, default_session_state_dir()?, &dotenv)?;
     AcpAgentServer::new(provider, AcpAgentServerConfig::default())
         .run_stdio()
         .await
@@ -459,8 +455,8 @@ mod tests {
 
         assert_eq!(choices_request_key(args(&["--ee-config-choices=model"])), Some("model".into()));
         assert_eq!(
-            choices_request_key(args(&["--ee-config-choices", "critic_model"])),
-            Some("critic_model".into())
+            choices_request_key(args(&["--ee-config-choices", "model_family"])),
+            Some("model_family".into())
         );
         assert_eq!(choices_request_key(args(&["--list-models", "--json"])), None);
         assert_eq!(choices_request_key(args(&["--ee-config-choices"])), None);

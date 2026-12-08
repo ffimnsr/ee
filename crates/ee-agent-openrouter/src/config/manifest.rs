@@ -96,19 +96,13 @@ pub fn setup_manifest() -> SetupManifest {
             {
                 let mut classifier_model = input(
                     "approval_classifier_model",
-                    "Approval classifier model slot (default: root model; rubber_duck: registered critic model when available, otherwise default)",
+                    "Approval classifier model slot (default: root model; an explicit registered model id)",
                     None,
                     false,
                     BEHAVIOR_SECTION,
                     "EE_APPROVAL_CLASSIFIER_MODEL",
                 );
-                classifier_model.choices = vec![
-                    choice("default", Some("default: root model")),
-                    choice(
-                        "rubber_duck",
-                        Some("rubber_duck: registered critic model when available"),
-                    ),
-                ];
+                classifier_model.choices = vec![choice("default", Some("default: root model"))];
                 classifier_model
             },
             {

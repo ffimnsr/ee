@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::time::Instant;
 
-use ee_agent_host::{AgentThread, ExternalCritiqueOutcome, PermissionRequestId};
+use ee_agent_host::{
+    AgentThread, CriticProgressEvent, ExternalCritiqueOutcome, PermissionRequestId,
+};
 use ee_agent_protocol::{ContentBlock, PermissionOption, SessionUpdate};
 use tokio::sync::watch;
 
@@ -109,12 +111,16 @@ pub(crate) struct TerminalStopConfirmation {
 pub(super) type SessionLifecycleResult =
     Result<Result<AgentThread, ee_agent_host::AgentError>, ee_agent_host::AgentError>;
 
-pub(super) struct PendingExternalCritic {
-    pub(super) root_session_id: String,
-    pub(super) requested_revision: String,
-    pub(super) started_at: Instant,
-    pub(super) cancel: watch::Sender<bool>,
-    pub(super) reply: std_mpsc::Receiver<ExternalCritiqueOutcome>,
+pub(crate) struct PendingExternalCritic {
+    pub(crate) root_session_id: String,
+    pub(crate) requested_revision: String,
+    pub(crate) started_at: Instant,
+    pub(crate) cancel: watch::Sender<bool>,
+    pub(crate) reply: std_mpsc::Receiver<ExternalCritiqueOutcome>,
+    pub(crate) progress: std_mpsc::Receiver<CriticProgressEvent>,
+    pub(crate) tools_seen: usize,
+    pub(crate) last_activity: String,
+    pub(crate) route_label: String,
 }
 
 /// Stable identity for one create/load/resume operation.
@@ -300,7 +306,7 @@ pub(crate) struct AgentPaneState {
     pub(crate) remote_sessions: Vec<RemoteAgentSession>,
 
     pub(super) pending_thread_action: Option<PendingThreadAction>,
-    pub(super) pending_external_critic: Option<PendingExternalCritic>,
+    pub(crate) pending_external_critic: Option<PendingExternalCritic>,
     /// Pending permission requests, FIFO within each session.
     pub(crate) permissions: BTreeMap<String, VecDeque<PermissionPrompt>>,
     pub(crate) mode_selection: Option<ModeSelectionPrompt>,

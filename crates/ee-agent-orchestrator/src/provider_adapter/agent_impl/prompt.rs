@@ -112,13 +112,11 @@ macro_rules! prompt_method {
             )
             .map_err(ProviderError::InvalidRequest)?;
             let user_commands = runtime.user_commands_snapshot();
-            let rubber_duck = runtime.rubber_duck_command_available();
             // Refresh completion when the template set changed; builtins are
             // always included so the list replaces the previous session state.
             let mut command_names = initial_commands_with(
                 runtime.config().recovery.enabled,
                 &additional_commands,
-                rubber_duck,
             )
             .into_iter()
                     .map(|command| command.name)
@@ -128,7 +126,6 @@ macro_rules! prompt_method {
                 let mut commands = initial_commands_with(
                     runtime.config().recovery.enabled,
                     &additional_commands,
-                    rubber_duck,
                 );
                 commands.extend(user_commands.available_commands());
                 if runtime.mark_commands_advertised(&command_names) {
@@ -247,71 +244,6 @@ macro_rules! prompt_method {
                         telemetry_event_start,
                     },
                 );
-            }
-            // Manual critique is handled before MCP discovery and mutable tool
-            // registration. Existing built-ins remain registered but critic
-            // discovery/policy exposes read-only definitions only.
-            if let Some(command) = parse_slash_command(&prompt_text)
-                && command.name == RUBBER_DUCK_COMMAND_NAME
-            {
-                let (target, question) =
-                    match parse_manual_rubber_duck(command.instructions.as_deref()) {
-                        ParsedManualRubberDuck::Review { target, question } => (target, question),
-                        ParsedManualRubberDuck::Message(message) => {
-                            let _ = sink.agent_message_chunk("rubber-duck", message);
-                            finish_provider_telemetry(
-                                &telemetry,
-                                ProviderTelemetryTurn {
-                                    turn_id: &telemetry_turn,
-                                    started_at: telemetry_started_at,
-                                    events: &runtime.event_snapshot()[telemetry_event_start..],
-                                    outcome: TelemetryTurnOutcome::Succeeded,
-                                    terminal_state: None,
-                                    evidence_ids: Vec::new(),
-                                    usage: None,
-                                },
-                            );
-                            return Ok(PromptResult::new(StopReason::EndTurn));
-                        }
-                    };
-                let history = model_history(&model_transcript);
-                record_user_message(&conversation, prompt_text.clone());
-                let turn = runtime
-                    .run_manual_rubber_duck(
-                        &session_id.to_string(),
-                        crate::ManualRubberDuckInput { target, question },
-                        history,
-                        sink,
-                        client.clone(),
-                        cancel,
-                    )
-                    .await
-                    .map_err(ProviderError::from)?;
-                if let Some(synthesis) = &turn.synthesis {
-                    record_agent_message(&conversation, synthesis);
-                } else {
-                    record_agent_message(&conversation, &turn.timeline_summary);
-                }
-                let events = runtime.event_snapshot();
-                finish_provider_telemetry(
-                    &telemetry,
-                    ProviderTelemetryTurn {
-                        turn_id: &telemetry_turn,
-                        started_at: telemetry_started_at,
-                        events: &events[telemetry_event_start..],
-                        outcome: TelemetryTurnOutcome::Succeeded,
-                        terminal_state: None,
-                        evidence_ids: Vec::new(),
-                        usage: None,
-                    },
-                );
-                persist_session_snapshot(
-                    &session_store,
-                    &implementation_name,
-                    &session_id,
-                    &sessions,
-                )?;
-                return Ok(turn.prompt_result);
             }
             // `/reflect` curates the last task into the workspace experience
             // library. The write is approval-gated and emits one bounded summary.

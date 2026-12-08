@@ -25,8 +25,8 @@ use std::sync::Arc;
 use ee_agent_orchestrator::{
     DEFAULT_MODEL_ID, ModelAdapter, ModelCapability, ModelError, ModelFamily, ModelFuture,
     ModelIdentity, ModelRegistration, ModelRequest, ModelResponse, ModelTier, OrchestratorConfig,
-    OrchestratorProvider, OrchestratorProviderConfig, RUBBER_DUCK_ROLE, ReasoningEffortControl,
-    ReasoningProtocol, StreamSink,
+    OrchestratorProvider, OrchestratorProviderConfig, ReasoningEffortControl, ReasoningProtocol,
+    StreamSink,
 };
 use ee_agent_protocol::Implementation;
 #[cfg(any(test, feature = "test-utils"))]
@@ -58,7 +58,6 @@ pub fn openrouter_orchestrator_config(
             context_window_tokens: config.context_window,
             max_loop_iterations: config.max_iterations,
             max_model_calls: config.max_iterations,
-            rubber_duck: config.rubber_duck.clone(),
             // Recovery remains same-process only until EE_CHECKPOINT_DIR supplies
             // explicit durable storage; never imply crash recovery without it.
             recovery: match config.checkpoint_dir.clone() {
@@ -177,12 +176,13 @@ pub fn openrouter_orchestrated_provider_with_turn_timeout(
     )
 }
 
-/// Production registry build. Invalid or unsafe critic metadata degrades to
-/// root-only operation and returns one bounded, non-secret diagnostic.
+/// Production registry build: the root route plus every catalog chat model so
+/// the client can select a contrasting model through standard ACP config
+/// options. No provider-side critic is registered.
 pub fn openrouter_multi_model_provider(
     config: &Config,
     session_state_dir: PathBuf,
-) -> Result<(OrchestratorProvider, Option<String>), String> {
+) -> Result<OrchestratorProvider, String> {
     let mut builder = reqwest::Client::builder();
     if let Some(total) = config.timeouts.total {
         builder = builder.timeout(total);
@@ -190,23 +190,21 @@ pub fn openrouter_multi_model_provider(
     let http = builder.build().map_err(|error| format!("failed to build HTTP client: {error}"))?;
     let root = OpenRouterModelAdapter::with_http(config.clone(), http.clone())
         .map_err(|error| error.to_string())?;
-    let root_family = config
+    let declared_root_family = config
         .model_family
         .as_deref()
         .map(ModelFamily::from_str)
         .transpose()
-        .map_err(|error| format!("invalid OPENROUTER_MODEL_FAMILY: {error}"));
+        .ok()
+        .flatten()
+        .or_else(|| crate::config::family_for_model(config.base_model()))
+        .unwrap_or_else(|| ModelFamily::Other("undeclared".into()));
 
     let mut registry = ee_agent_orchestrator::ModelRegistry::new();
-    let declared_root_family = root_family
-        .as_ref()
-        .ok()
-        .and_then(Clone::clone)
-        .unwrap_or_else(|| ModelFamily::Other("undeclared".into()));
     let root_identity = ModelIdentity::new(
         config.base_model().to_string(),
         "openrouter",
-        declared_root_family.clone(),
+        declared_root_family,
         config.base_model().to_string(),
         [ModelCapability::ChatCompletion, ModelCapability::Tools, ModelCapability::Streaming],
     )
@@ -219,53 +217,35 @@ pub fn openrouter_multi_model_provider(
         )
         .map_err(|error| error.to_string())?;
 
-    let critic_warning = if config.rubber_duck.mode == ee_agent_orchestrator::RubberDuckMode::Off {
-        None
-    } else {
-        match (
-            config.rubber_duck_model.as_deref(),
-            config.rubber_duck_model_family.as_deref(),
-        ) {
-            (None, _) => Some(
-                "rubber duck unavailable: no contrasting model found in the catalog".to_string(),
-            ),
-            (Some(_), None) => Some(
-                "rubber duck unavailable: no vendor family could be derived for the critic model"
-                    .to_string(),
-            ),
-            (Some(model_id), Some(family)) => match &root_family {
-                Err(error) => Some(format!(
-                    "rubber duck unavailable: invalid root model family metadata: {error}"
-                )),
-                Ok(None) => Some(
-                    "rubber duck unavailable: root model family is not declared; set model `vendor/<id>` or OPENROUTER_MODEL_FAMILY"
-                        .to_string(),
-                ),
-                Ok(Some(root)) => match ModelFamily::from_str(family) {
-                    Err(error) => Some(format!(
-                        "rubber duck unavailable: invalid critic model family metadata: {error}"
-                    )),
-                    Ok(_) if model_id == config.model => Some(
-                        "rubber duck unavailable: critic model id must differ from root model id"
-                            .to_string(),
-                    ),
-                    Ok(critic_family) if &critic_family == root => Some(
-                        "rubber duck unavailable: critic model family must differ from root model family"
-                            .to_string(),
-                    ),
-                    Ok(critic_family) => register_openrouter_critic(
-                        &mut registry,
-                        config,
-                        model_id,
-                        critic_family,
-                        http,
-                    )
-                    .err()
-                    .map(|error| format!("rubber duck unavailable: {error}")),
-                },
-            },
+    let root_model = config.base_model();
+    for model_id in crate::catalog::chat_model_ids() {
+        if model_id == root_model {
+            continue;
         }
-    };
+        let Some(family) = crate::config::family_for_model(model_id) else {
+            continue;
+        };
+        let Ok(adapter) = OpenRouterModelAdapter::with_http(
+            Config { model: model_id.to_string(), ..config.clone() },
+            http.clone(),
+        ) else {
+            continue;
+        };
+        let Ok(identity) = ModelIdentity::new(
+            model_id,
+            "openrouter",
+            family,
+            model_id,
+            [ModelCapability::ChatCompletion, ModelCapability::Tools, ModelCapability::Streaming],
+        ) else {
+            continue;
+        };
+        let _ = registry.register_model(
+            model_id,
+            Arc::new(adapter),
+            ModelRegistration::new(identity).tier(ModelTier::Strong),
+        );
+    }
 
     let provider_config = openrouter_orchestrator_config(config, session_state_dir);
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -277,43 +257,13 @@ pub fn openrouter_multi_model_provider(
         .map_err(|error| error.to_string())?,
     );
     plugins.models().adopt_registry(&registry).map_err(|error| error.to_string())?;
-    let provider = OrchestratorProvider::with_model_registry_and_host(
+    OrchestratorProvider::with_model_registry_and_host(
         provider_config,
         registry,
         openrouter_orchestrated_policy(),
         plugins,
     )
-    .map_err(|error| error.to_string())?;
-    Ok((provider, critic_warning))
-}
-
-fn register_openrouter_critic(
-    registry: &mut ee_agent_orchestrator::ModelRegistry,
-    config: &Config,
-    model_id: &str,
-    family: ModelFamily,
-    http: reqwest::Client,
-) -> Result<(), String> {
-    let identity = ModelIdentity::new(
-        model_id,
-        "openrouter",
-        family,
-        model_id,
-        [ModelCapability::ChatCompletion, ModelCapability::Tools, ModelCapability::Streaming],
-    )
-    .map_err(|error| format!("invalid critic model metadata: {error}"))?;
-    let critic = OpenRouterModelAdapter::with_http(
-        Config { model: model_id.to_string(), ..config.clone() },
-        http,
-    )
-    .map_err(|error| format!("invalid critic model configuration: {error}"))?;
-    registry
-        .register_model(
-            RUBBER_DUCK_ROLE,
-            Arc::new(critic),
-            ModelRegistration::new(identity).for_roles(&[RUBBER_DUCK_ROLE]).tier(ModelTier::Strong),
-        )
-        .map_err(|error| format!("invalid critic model route: {error}"))
+    .map_err(|error| error.to_string())
 }
 
 /// OpenRouter as a normalized [`ModelAdapter`].

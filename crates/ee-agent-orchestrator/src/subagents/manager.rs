@@ -528,33 +528,12 @@ impl SubagentManager {
             .expect("child task exists while running");
         let depth = self.task_depth(&child.id);
         let subagent_id = SubagentId::new(child.id.as_str());
-        let is_rubber_duck = BuiltinSubagentRole::by_name(&request.role.name)
-            == Some(BuiltinSubagentRole::RubberDuck);
-        // Reduced config: generic children inherit bounded root settings;
-        // rubber ducks run unbounded while keeping read-only, recursion, and
-        // subagent safety boundaries.
-        let mut child_config = OrchestratorConfig {
+        // Reduced config: generic children inherit bounded root settings.
+        let child_config = OrchestratorConfig {
             max_loop_iterations: request.role.max_iterations,
             turn_timeout: Some(remaining_timeout),
             ..self.config.clone()
         };
-        if is_rubber_duck {
-            // Unbounded read-only review: only cancellation and an explicitly
-            // configured critic timeout may stop execution. Recursion,
-            // subagents, and side effects remain strictly denied.
-            child_config.max_loop_iterations = None;
-            child_config.max_model_calls = None;
-            child_config.max_tool_calls_per_turn = None;
-            child_config.memory_limit_bytes = RUBBER_DUCK_MAX_CONTEXT_BYTES;
-            child_config.max_output_bytes = None;
-            child_config.turn_timeout = None;
-            child_config.tool_timeouts =
-                self.config.tool_timeouts.clone().capped(RUBBER_DUCK_TOOL_TIMEOUT);
-            child_config.max_subagent_depth = RUBBER_DUCK_MAX_RECURSION_DEPTH;
-            child_config.max_subagents = 0;
-            child_config.max_parallel_subagents = 0;
-            child_config.max_parallel_tools = child_config.max_parallel_tools.min(2);
-        }
         let child_budget = Arc::new(Mutex::new(BudgetTracker::new(&child_config)));
         let child_policy = intersection_with_parent(
             ToolPolicy {
@@ -568,17 +547,9 @@ impl SubagentManager {
                     .role
                     .allowed_tool_classes
                     .contains(&SideEffectClass::Delegate),
-                allow_host_approved_side_effects: !is_rubber_duck,
-                max_delegate_depth: if is_rubber_duck {
-                    RUBBER_DUCK_MAX_RECURSION_DEPTH
-                } else {
-                    self.config.max_subagent_depth
-                },
-                max_parallel_delegates: if is_rubber_duck {
-                    0
-                } else {
-                    self.config.max_parallel_subagents
-                },
+                allow_host_approved_side_effects: true,
+                max_delegate_depth: self.config.max_subagent_depth,
+                max_parallel_delegates: self.config.max_parallel_subagents,
                 // Destructive subclasses default to denied for children; scope
                 // narrows from the parent's active scope. An isolated child sees
                 // only its worktree root with the parent's glob narrowing.
@@ -599,21 +570,6 @@ impl SubagentManager {
             },
             request.parent_policy.as_ref(),
         );
-        // Discovery and dispatch use same exact immutable critic tool set.
-        let visible_tool_names = is_rubber_duck.then(|| {
-            self.tools
-                .lock()
-                .expect("tool registry poisoned")
-                .definitions()
-                .into_iter()
-                .filter(rubber_duck_allows_tool)
-                .map(|tool| tool.name)
-                .collect::<std::collections::HashSet<_>>()
-        });
-        let mut policy = PolicyEngine::new(child_policy);
-        if let Some(names) = &visible_tool_names {
-            policy = policy.with_allowed_tool_names(names.iter().cloned());
-        }
         // The child's execution log becomes verification evidence before any
         // memory merge or parent-visible success.
         let execution_log = Arc::new(Mutex::new(Vec::new()));
@@ -622,7 +578,7 @@ impl SubagentManager {
             model.adapter,
             self.tools.clone(),
             child_budget.clone(),
-            policy,
+            PolicyEngine::new(child_policy),
             events.clone(),
             LoopOptions {
                 depth,
@@ -630,7 +586,6 @@ impl SubagentManager {
                 execution_log: Some(execution_log.clone()),
                 available_models: self.models.advertised(),
                 model_id: model.id,
-                visible_tool_names,
                 workspace_remap: worktree.as_ref().map(|worktree| Arc::new(worktree.remap())),
                 ..LoopOptions::default()
             },
@@ -642,9 +597,7 @@ impl SubagentManager {
         if !request.role.instructions.is_empty() {
             transcript.prepend_system(request.role.instructions.clone());
         }
-        if !is_rubber_duck {
-            transcript.prepend_system(GENERIC_HANDOFF_INSTRUCTIONS);
-        }
+        transcript.prepend_system(GENERIC_HANDOFF_INSTRUCTIONS);
         // A resumed child continues its prior transcript. Prior system seeds
         // are dropped because this run re-adds the current role and handoff
         // policy; tool results and turns are preserved.
@@ -700,14 +653,7 @@ impl SubagentManager {
         let evidence = SubagentEvidence::from_execution_log(
             &execution_log.lock().expect("execution log poisoned"),
         );
-        let handoff = if is_rubber_duck {
-            let mut handoff =
-                SubagentHandoff::terminal(&request.role.name, subagent_id.as_str(), status);
-            handoff.summary = raw_output;
-            handoff.claimed_citations = SubagentCitations::extract(&handoff.summary);
-            handoff.observed_evidence = evidence.clone();
-            handoff
-        } else if status == SubagentStatus::Completed {
+        let handoff = if status == SubagentStatus::Completed {
             SubagentHandoff::from_completed_output(
                 &request.role.name,
                 subagent_id.as_str(),
@@ -732,28 +678,6 @@ impl SubagentManager {
         // Rubber-duck output becomes parent-visible only after strict JSON,
         // bounds, and observed-evidence verification. Invalid raw output stays
         // in quarantine and returns failure, never a successful tool result.
-        if is_rubber_duck && result.handoff.status == SubagentStatus::Completed {
-            let observed = ReportEvidence::from_subagent_evidence(&evidence);
-            match CritiqueReportVerifier.parse_and_accept(&result.handoff.summary, &observed) {
-                Ok(verified) => match verified.to_json() {
-                    Ok(summary) => result.handoff.summary = summary,
-                    Err(error) => {
-                        result.handoff.status = SubagentStatus::Failed;
-                        result.error_summary = Some(truncate(
-                            &format!("verified critique serialization failed: {error}"),
-                            SUBAGENT_SUMMARY_MAX_CHARS,
-                        ));
-                    }
-                },
-                Err(error) => {
-                    result.handoff.status = SubagentStatus::Failed;
-                    result.error_summary = Some(truncate(
-                        &format!("rubber-duck critique rejected: {error}"),
-                        SUBAGENT_SUMMARY_MAX_CHARS,
-                    ));
-                }
-            }
-        }
 
         let summary_item = MemoryItem::from_task(
             format!("subagent:{}", result.subagent_id),
@@ -767,9 +691,6 @@ impl SubagentManager {
             let mut memory = self.memory.lock().expect("memory store poisoned");
             let mut quarantine = self.quarantine.lock().expect("subagent quarantine poisoned");
             match result.handoff.status {
-                SubagentStatus::Completed if is_rubber_duck => {
-                    merge_memory_items(&mut memory, &result.produced_memory_items);
-                }
                 SubagentStatus::Completed => {
                     let verification =
                         SubagentResultVerifier::new().verify(&request.role, &result, &evidence);

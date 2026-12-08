@@ -304,7 +304,7 @@ impl App {
         }
     }
 
-    pub(super) fn pump_external_critic_reply(&mut self) {
+    pub(crate) fn pump_external_critic_reply(&mut self) {
         let result = match self.agents.pending_external_critic.as_ref() {
             Some(pending) => pending.reply.try_recv(),
             None => return,
@@ -337,12 +337,16 @@ impl App {
                     .to_json()
                     .unwrap_or_else(|_| String::from(r#"{\"schema_version\":1,\"findings\":[]}"#));
                 let attribution = &completed.attribution;
+                let critic_label = attribution.critic_model_id.as_ref().map_or_else(
+                    || attribution.critic_agent_id.clone(),
+                    |model_id| format!("{}/{model_id}", attribution.critic_agent_id),
+                );
                 let status = ee_agent_host::format_critique_status(
-                    &attribution.critic_agent_id,
+                    &critic_label,
                     completed.report.report(),
                     std::time::Duration::from_millis(elapsed_ms),
                     completed.stale,
-                    Some("read-only; agent-native tools outside EE control"),
+                    attribution.trust.warning().as_deref(),
                 );
                 self.agents.threads[thread_index].push_system(status.clone());
                 let findings = ee_agent_host::format_critique_findings(completed.report.report());
@@ -379,7 +383,7 @@ impl App {
                 self.backend.status_message = Some(status);
             }
             ExternalCritiqueOutcome::Unavailable(reason) => {
-                let message = format!("external rubber duck skipped: {reason:?}");
+                let message = format!("external rubber duck skipped: {reason}");
                 self.agents.threads[thread_index].push_system(message.clone());
                 self.backend.status_message = Some(message);
             }

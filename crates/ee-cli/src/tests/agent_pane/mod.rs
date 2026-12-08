@@ -298,9 +298,6 @@ fn openrouter_fixture_config() -> OpenRouterConfig {
         dotenv: Default::default(),
         model: String::from("test/model"),
         model_family: Some(String::from("other:test-root")),
-        rubber_duck_model: None,
-        rubber_duck_model_family: None,
-        rubber_duck: ee_agent_orchestrator::RubberDuckConfig::default(),
         api_url: String::from("https://openrouter.invalid/api/v1"),
         api_kind: ee_agent_openrouter::config::OpenRouterApiKind::Chat,
         responses_url: String::from(ee_agent_openrouter::config::DEFAULT_RESPONSES_URL),
@@ -416,6 +413,28 @@ fn fake_agents_app(script: FakeAgentScript) -> (App, tempfile::TempDir, Scripted
 }
 
 fn two_fake_agents_app() -> (App, tempfile::TempDir, ScriptedFake, ScriptedFake) {
+    two_fake_agents_app_with_scripts(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "alpha-session" }))
+            .wait_for("session/set_mode")
+            .respond(json!({})),
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "beta-session" }))
+            .wait_for("session/set_mode")
+            .respond(json!({})),
+    )
+}
+
+fn two_fake_agents_app_with_scripts(
+    alpha_script: FakeAgentScript,
+    beta_script: FakeAgentScript,
+) -> (App, tempfile::TempDir, ScriptedFake, ScriptedFake) {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join(".ee.toml"), TWO_AGENTS_TOML).unwrap();
     let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
@@ -428,24 +447,8 @@ fn two_fake_agents_app() -> (App, tempfile::TempDir, ScriptedFake, ScriptedFake)
     app.config.agents.workspace_servers.clear();
     app.config.mcp.workspace_servers.clear();
 
-    let alpha = ScriptedFake::new(
-        FakeAgentScript::new()
-            .wait_for("initialize")
-            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
-            .wait_for("session/new")
-            .respond(json!({ "sessionId": "alpha-session" }))
-            .wait_for("session/set_mode")
-            .respond(json!({})),
-    );
-    let beta = ScriptedFake::new(
-        FakeAgentScript::new()
-            .wait_for("initialize")
-            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
-            .wait_for("session/new")
-            .respond(json!({ "sessionId": "beta-session" }))
-            .wait_for("session/set_mode")
-            .respond(json!({})),
-    );
+    let alpha = ScriptedFake::new(alpha_script);
+    let beta = ScriptedFake::new(beta_script);
     app.agents.test_fake_transports.insert(String::from("alpha"), Arc::new(alpha.clone()));
     app.agents.test_fake_transports.insert(String::from("beta"), Arc::new(beta.clone()));
     (app, temp, alpha, beta)

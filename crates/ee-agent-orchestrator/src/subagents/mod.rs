@@ -38,9 +38,9 @@ pub(crate) use crate::child_registry::{
     ChildProgress, ChildRegistry, ChildState, MAX_CHILD_ROLE_CHARS,
 };
 pub(crate) use crate::config::OrchestratorConfig;
-pub(crate) use crate::critique::CritiqueReportVerifier;
+
 pub(crate) use crate::decision_log::DecisionLog;
-pub(crate) use crate::delegation_quality::ReportEvidence;
+
 pub(crate) use crate::error::OrchestratorError;
 pub(crate) use crate::events::{EventRecorder, OrchestratorEvent};
 pub(crate) use crate::loop_engine::{LoopEngine, LoopOptions};
@@ -54,12 +54,9 @@ pub use crate::subagent_handoff::SubagentStatus;
 pub(crate) use crate::subagent_handoff::{
     GENERIC_HANDOFF_INSTRUCTIONS, HandoffOutputFormat, SubagentHandoff,
 };
-pub(crate) use crate::subagent_roles::{
-    BuiltinSubagentRole, RUBBER_DUCK_MAX_CONTEXT_BYTES, RUBBER_DUCK_MAX_RECURSION_DEPTH,
-    RUBBER_DUCK_TOOL_TIMEOUT, rubber_duck_allows_tool,
-};
+pub(crate) use crate::subagent_roles::BuiltinSubagentRole;
 pub(crate) use crate::subagent_verifier::{
-    SubagentCitations, SubagentEvidence, SubagentQuarantine, SubagentResultVerifier,
+    SubagentEvidence, SubagentQuarantine, SubagentResultVerifier,
 };
 pub(crate) use crate::tasks::{TaskGraph, TaskId, TaskStatus, truncate};
 pub(crate) use crate::tool_dependencies::{ToolDataClass, ToolDependency};
@@ -872,12 +869,6 @@ impl ServerTool for DelegateTool {
             }
             match manager.spawn(request, client, cancel, context.events).await {
                 Ok(result) => match result.handoff.status {
-                    SubagentStatus::Completed
-                        if BuiltinSubagentRole::by_name(&result.handoff.role)
-                            == Some(BuiltinSubagentRole::RubberDuck) =>
-                    {
-                        ToolResult::success(result.handoff.summary)
-                    }
                     SubagentStatus::Completed => match result.handoff.to_json() {
                         Ok(handoff) => ToolResult::success(handoff),
                         Err(error) => ToolResult::failure(

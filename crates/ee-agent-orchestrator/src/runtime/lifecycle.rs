@@ -181,23 +181,6 @@ impl OrchestratorRuntime {
             .expect("tool registry poisoned")
             .register(Arc::new(DelegateTool::new(manager.clone(), policy.clone())))
             .expect("registers delegate_task");
-        let rubber_duck = Arc::new(
-            RubberDuckRunner::with_config(
-                models.clone(),
-                tools.clone(),
-                tasks.clone(),
-                budget.clone(),
-                events.clone(),
-                crate::rubber_duck::RubberDuckExecutionConfig {
-                    runtime_config: config.clone(),
-                    policy: policy.clone(),
-                },
-                config.rubber_duck.clone(),
-            )
-            .expect(
-                "orchestrator rubber-duck config must be validated before runtime construction",
-            ),
-        );
         let session_logs = SessionLogStore::from_config(&config.session_log);
         let snapshots = crate::workspace_snapshot::WorkspaceSnapshotStore::from_config(
             &config.snapshots,
@@ -224,7 +207,6 @@ impl OrchestratorRuntime {
             validation_workspace: Mutex::new(WorkspaceValidationConfig::default()),
             validation_changed_symbols: Mutex::new(Vec::new()),
             context_cache: Mutex::new(ContextPlanCache::new()),
-            rubber_duck,
             last_repair_stop: Mutex::new(None),
             runtime_snapshots: Mutex::new(HashMap::new()),
             session_logs,
@@ -809,21 +791,6 @@ impl OrchestratorRuntime {
     #[must_use]
     pub fn config(&self) -> &OrchestratorConfig {
         &self.config
-    }
-    /// Whether the provider should advertise `/rubber-duck`.
-    ///
-    /// Requires an enabled critic and a registered contrasting model, so a
-    /// disabled route or a registry without contrast never advertises it.
-    #[must_use]
-    pub(crate) fn rubber_duck_command_available(&self) -> bool {
-        if self.config.rubber_duck.mode == crate::rubber_duck_config::RubberDuckMode::Off {
-            return false;
-        }
-        let required = std::collections::BTreeSet::from([
-            crate::model_registry::ModelCapability::ChatCompletion,
-            crate::model_registry::ModelCapability::Tools,
-        ]);
-        self.models.select_contrasting(crate::model_registry::DEFAULT_MODEL_ID, &required).is_ok()
     }
     /// Session log handle for one session, when durable logging is enabled.
     pub(crate) fn session_log_for(

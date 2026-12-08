@@ -1,4 +1,7 @@
 //! Resolved rubber-duck policy translated from frontend-owned configuration.
+//!
+//! The critic itself is client-owned over ACP; this module only carries the
+//! single selected route, timeout, and host configuration state.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -11,8 +14,7 @@ pub const MAX_RUBBER_DUCK_TIMEOUT: Duration = Duration::from_secs(300);
 /// User-selected critique mode.
 ///
 /// `Off` disables the critic entirely; `Manual` keeps it available for explicit
-/// `/rubber-duck` requests. Automatic critique is not exposed because no
-/// runtime consumer wires it: every critic run is an explicit request.
+/// `/rubber-duck` requests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RubberDuckMode {
@@ -23,14 +25,13 @@ pub enum RubberDuckMode {
 
 /// One unambiguous critic backend route.
 ///
-/// `None` on [`RubberDuckConfig::backend`] means the provider-owned in-process
-/// critic selects a contrasting model from its registry. `ExternalAgent` is
-/// host-owned: the provider must not run a second in-process critic.
+/// `Internal` means a contrasting model on the active ACP server, executed by
+/// the client in an isolated read-only session. `ExternalAgent` means a second
+/// configured ACP server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RubberDuckBackend {
-    /// Provider-owned built-in critic. The model is chosen from the
-    /// provider's registered `rubber_duck` role at runtime.
+    /// Contrasting model on the active ACP server.
     Internal,
     ExternalAgent {
         agent_id: String,
@@ -39,10 +40,6 @@ pub enum RubberDuckBackend {
 
 impl RubberDuckBackend {
     /// Resolves the one frontend-owned external backend id.
-    ///
-    /// The retired `internal_model_id` key is not accepted; a provider-owned
-    /// built-in critic is selected by registering its model with the
-    /// `rubber_duck` role, not by naming a model here.
     pub fn from_external_id(
         external_agent_id: Option<String>,
     ) -> Result<Option<Self>, RubberDuckConfigError> {
@@ -82,12 +79,8 @@ impl RubberDuckConfig {
         {
             return Err(RubberDuckConfigError::InvalidTimeout);
         }
-        match &self.backend {
-            Some(RubberDuckBackend::Internal) => {}
-            Some(RubberDuckBackend::ExternalAgent { agent_id }) => {
-                validate_id("critic agent id", agent_id)?
-            }
-            None => {}
+        if let Some(RubberDuckBackend::ExternalAgent { agent_id }) = &self.backend {
+            validate_id("critic agent id", agent_id)?;
         }
         Ok(())
     }

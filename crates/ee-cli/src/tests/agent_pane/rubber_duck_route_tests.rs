@@ -10,25 +10,62 @@ fn start_alpha(app: &mut App) {
     });
 }
 
-fn advertise_rubber_duck(app: &mut App) {
-    app.agents.threads[0].available_commands.push(ee_agent_protocol::AvailableCommand::new(
-        "rubber-duck",
-        "provider-owned second opinion",
-    ));
+fn alpha_with_models(models: serde_json::Value) -> FakeAgentScript {
+    FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+        .wait_for("session/new")
+        .respond(json!({
+            "sessionId": "alpha-session",
+            "configOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "claude-sonnet-4",
+                "options": models,
+            }]
+        }))
+        .wait_for("session/set_mode")
+        .respond(json!({}))
+}
+
+fn beta_script() -> FakeAgentScript {
+    FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "beta-session" }))
+        .wait_for("session/set_mode")
+        .respond(json!({}))
 }
 
 #[test]
-fn auto_routes_to_the_active_provider_when_it_advertises_the_critic() {
-    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+fn auto_selects_a_contrasting_model_on_the_active_acp_server() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app_with_scripts(
+        alpha_with_models(json!([
+            { "value": "claude-sonnet-4", "name": "Sonnet" },
+            { "value": "gemini-3-pro", "name": "Gemini" }
+        ])),
+        beta_script(),
+    );
     start_alpha(&mut app);
-    advertise_rubber_duck(&mut app);
 
-    assert_eq!(app.resolve_rubber_duck_route(), RubberDuckRoute::SameProvider);
+    assert_eq!(
+        app.resolve_rubber_duck_route(),
+        RubberDuckRoute::SameProvider { model_id: String::from("gemini-3-pro") }
+    );
 }
 
 #[test]
-fn auto_falls_back_to_another_configured_agent() {
-    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+fn auto_falls_back_to_another_configured_agent_when_only_one_family_exists() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app_with_scripts(
+        alpha_with_models(json!([
+            { "value": "claude-sonnet-4", "name": "Sonnet" },
+            { "value": "claude-opus-4", "name": "Opus" }
+        ])),
+        beta_script(),
+    );
     start_alpha(&mut app);
 
     assert_eq!(
@@ -38,21 +75,20 @@ fn auto_falls_back_to_another_configured_agent() {
 }
 
 #[test]
-fn auto_reports_a_hint_when_no_cross_provider_fallback_exists() {
+fn auto_reports_a_hint_when_no_model_or_cross_provider_fallback_exists() {
     let (mut app, _temp, _fake) = fake_agents_app(base_script());
     open_pane_and_wait_ready(&mut app);
 
     let RubberDuckRoute::Unavailable { reason } = app.resolve_rubber_duck_route() else {
-        panic!("a single non-critic agent cannot route auto");
+        panic!("a single model-less agent cannot route auto");
     };
-    assert!(reason.contains("add another provider/agent"), "{reason}");
+    assert!(reason.contains("add another ACP server"), "{reason}");
 }
 
 #[test]
 fn explicit_agent_always_routes_cross_provider_and_rejects_the_active_agent() {
     let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
     start_alpha(&mut app);
-    advertise_rubber_duck(&mut app);
 
     app.config.agents.rubber_duck.target =
         crate::config::RubberDuckTarget::Agent(String::from("beta"));
@@ -70,27 +106,42 @@ fn explicit_agent_always_routes_cross_provider_and_rejects_the_active_agent() {
 }
 
 #[test]
-fn explicit_model_requires_a_same_provider_critic_route() {
+fn explicit_model_requires_an_advertised_model_option() {
     let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
     start_alpha(&mut app);
     app.config.agents.rubber_duck.target =
         crate::config::RubberDuckTarget::Model(String::from("openai/gpt-5"));
 
     let RubberDuckRoute::Unavailable { reason } = app.resolve_rubber_duck_route() else {
-        panic!("an external provider without a critic advertises no same-provider route");
+        panic!("a server without a model config option cannot route an explicit model");
     };
-    assert!(reason.contains("does not support same-provider critic models"), "{reason}");
+    assert!(reason.contains("does not advertise a model config option"), "{reason}");
     assert!(reason.contains("agent:<id>"), "{reason}");
+}
 
-    advertise_rubber_duck(&mut app);
-    assert_eq!(app.resolve_rubber_duck_route(), RubberDuckRoute::SameProvider);
+#[test]
+fn explicit_model_routes_to_an_advertised_option_value() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app_with_scripts(
+        alpha_with_models(json!([
+            { "value": "claude-sonnet-4", "name": "Sonnet" },
+            { "value": "openai/gpt-5", "name": "GPT-5" }
+        ])),
+        beta_script(),
+    );
+    start_alpha(&mut app);
+    app.config.agents.rubber_duck.target =
+        crate::config::RubberDuckTarget::Model(String::from("openai/gpt-5"));
+
+    assert_eq!(
+        app.resolve_rubber_duck_route(),
+        RubberDuckRoute::SameProvider { model_id: String::from("openai/gpt-5") }
+    );
 }
 
 #[test]
 fn disabled_rubber_duck_routes_nowhere() {
     let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
     start_alpha(&mut app);
-    advertise_rubber_duck(&mut app);
     app.config.agents.rubber_duck.enabled = false;
 
     assert_eq!(app.resolve_rubber_duck_route(), RubberDuckRoute::Disabled);
@@ -100,7 +151,10 @@ fn disabled_rubber_duck_routes_nowhere() {
 fn help_shows_rubber_duck_at_most_once() {
     let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
     start_alpha(&mut app);
-    advertise_rubber_duck(&mut app);
+    app.agents.threads[0].available_commands.push(ee_agent_protocol::AvailableCommand::new(
+        "rubber-duck",
+        "stale provider advertisement",
+    ));
 
     type_text(&mut app, "/help");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);

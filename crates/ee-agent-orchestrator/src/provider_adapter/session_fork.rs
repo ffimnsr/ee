@@ -145,10 +145,9 @@ pub(super) fn fork_session(
             selected_effort,
         );
         let advertised_models = models.advertised();
-        let rubber_duck = entry.runtime.rubber_duck_command_available();
         sessions.lock().expect("adapter sessions poisoned").insert(session_id.to_string(), entry);
         Ok(SessionInit::new(session_id)
-            .commands(initial_commands_with(recovery_enabled, &additional_commands, rubber_duck))
+            .commands(initial_commands_with(recovery_enabled, &additional_commands))
             .modes(session_modes(parent.mode.clone()))
             .config_options(super::config_options_with_session(
                 config_options,

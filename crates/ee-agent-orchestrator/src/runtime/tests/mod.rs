@@ -12,9 +12,6 @@ use tokio::sync::{mpsc, watch};
 use super::*;
 use crate::events::OrchestratorEvent;
 use crate::model::{ModelResponse, ModelRole};
-use crate::model_registry::{
-    ModelCapability, ModelFamily, ModelIdentity, ModelRegistration, RUBBER_DUCK_ROLE,
-};
 use crate::policy::{PolicyEngine, ToolPolicy};
 use crate::strategy::StrategicInput;
 use crate::test_support::{

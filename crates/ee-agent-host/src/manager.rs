@@ -660,15 +660,37 @@ impl AgentManager {
         self.options.clone()
     }
 
+    /// Configured read-only mode ids used by critic session negotiation.
+    pub(crate) fn read_only_modes(&self) -> std::collections::BTreeSet<String> {
+        self.config.read().expect("manager config poisoned").read_only_modes.clone()
+    }
+
     /// Builds a lazy isolated manager for one configured agent using a distinct
     /// inbound handler and connection profile. Used by host-owned ephemeral
     /// critic work so root sessions and critic sessions never share process,
     /// connection, permission, MCP, or thread state.
+    ///
+    /// Returns the private event receiver so a critic watcher can stream live
+    /// progress and capture inspected read-only evidence without exposing
+    /// critic sessions to the editor's root event stream.
     pub(crate) fn isolated_for_agent(
         &self,
         agent_id: &str,
         handler: Arc<dyn ClientRequestHandler>,
         options: AgentConnectionOptions,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<AgentEvent>), AgentError> {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let manager = self.isolated_for_agent_with_events(agent_id, handler, options, events)?;
+        Ok((manager, receiver))
+    }
+
+    /// Builds a lazy isolated manager using a caller-owned private event sender.
+    pub(crate) fn isolated_for_agent_with_events(
+        &self,
+        agent_id: &str,
+        handler: Arc<dyn ClientRequestHandler>,
+        options: AgentConnectionOptions,
+        events: mpsc::UnboundedSender<AgentEvent>,
     ) -> Result<Self, AgentError> {
         let snapshot = self.config.read().expect("manager config poisoned").clone();
         let process = snapshot
@@ -696,9 +718,8 @@ impl AgentManager {
                 .unwrap_or_default(),
         };
         // Ephemeral critic lifecycle must never appear as a root/editor thread.
-        // Dropped receiver intentionally makes critic events private; broker emits
-        // only verified, privacy-safe critic outcomes through its own channel.
-        let (events, _private_events) = mpsc::unbounded_channel();
+        // The caller owns the private event receiver and forwards only bounded
+        // progress plus verified evidence to the editor.
         Ok(Self::with_options_and_workspace_memory(
             config,
             handler,

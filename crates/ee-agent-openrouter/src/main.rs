@@ -245,11 +245,7 @@ fn model_line(entry: &ee_agent_openrouter::catalog::CatalogModel) -> String {
 /// answers model calls.
 async fn run_orchestrated(config: Config) -> Result<(), String> {
     let usage_probe = UsageProbe::resolve(&config)?;
-    let (provider, critic_warning) =
-        openrouter_multi_model_provider(&config, default_session_state_dir()?)?;
-    if let Some(warning) = critic_warning {
-        eprintln!("ee-agent-openrouter: warning: {warning}");
-    }
+    let provider = openrouter_multi_model_provider(&config, default_session_state_dir()?)?;
     let provider =
         CommandProvider::new(provider, std::sync::Arc::new(UsageCommand::new(usage_probe)));
     AcpAgentServer::new(provider, AcpAgentServerConfig::default())
@@ -377,9 +373,6 @@ mod tests {
             dotenv: std::collections::BTreeMap::new(),
             model: String::from("test/model"),
             model_family: None,
-            rubber_duck_model: None,
-            rubber_duck_model_family: None,
-            rubber_duck: ee_agent_orchestrator::RubberDuckConfig::default(),
             api_url: String::from(DEFAULT_API_URL),
             api_kind: OpenRouterApiKind::Chat,
             responses_url: String::from(DEFAULT_RESPONSES_URL),
@@ -417,8 +410,8 @@ mod tests {
             Some(String::from("model"))
         );
         assert_eq!(
-            choices_request_key(args(&["--ee-config-choices", "rubber_duck_model"])),
-            Some(String::from("rubber_duck_model"))
+            choices_request_key(args(&["--ee-config-choices", "reasoning_effort"])),
+            Some(String::from("reasoning_effort"))
         );
         assert_eq!(choices_request_key(args(&["--list-models", "--json"])), None);
         assert_eq!(choices_request_key(args(&["--ee-config-choices"])), None);
@@ -460,19 +453,6 @@ mod tests {
 
         assert_eq!(orchestrator.max_loop_iterations, Some(64));
         assert_eq!(orchestrator.max_model_calls, Some(64));
-    }
-
-    #[test]
-    fn rubber_duck_policy_reaches_production_orchestrator_config() {
-        let mut config = config();
-        config.rubber_duck.mode = ee_agent_orchestrator::RubberDuckMode::Manual;
-        config.rubber_duck.timeout = Some(Duration::from_secs(5));
-
-        let orchestrator =
-            openrouter_orchestrator_config(&config, PathBuf::from("/tmp/ee-agent-sessions"))
-                .orchestrator;
-
-        assert_eq!(orchestrator.rubber_duck, config.rubber_duck);
     }
 
     #[test]

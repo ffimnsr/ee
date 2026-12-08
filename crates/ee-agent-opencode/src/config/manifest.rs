@@ -97,16 +97,13 @@ pub fn setup_manifest() -> SetupManifest {
 
     let mut approval_classifier_model = input(
         "approval_classifier_model",
-        "Approval classifier model slot (default: root model; rubber_duck: registered critic model when available, otherwise default)",
+        "Approval classifier model slot (default: root model; an explicit registered model id)",
         None,
         false,
         BEHAVIOR_SECTION,
         APPROVAL_CLASSIFIER_MODEL_ENV,
     );
-    approval_classifier_model.choices = vec![
-        choice("default", "default: root model"),
-        choice("rubber_duck", "rubber_duck: registered critic model when available"),
-    ];
+    approval_classifier_model.choices = vec![choice("default", "default: root model")];
 
     // Effort levels are per model: the host fetches the selected model's
     // catalog variants through `remote_choices` once `OPENCODE_MODEL` is set.

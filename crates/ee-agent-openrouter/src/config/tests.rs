@@ -94,8 +94,6 @@ fn dotenv_supplies_every_runtime_option() {
         (String::from("OPENROUTER_RETRY_MAX_DELAY_MS"), String::from("20")),
         (String::from("OPENROUTER_COMPACTION_MODE"), String::from("auto")),
         (String::from("OPENROUTER_SESSION_HEADERS"), String::from("false")),
-        (String::from("EE_CRITIC_MODEL"), String::from("openai/gpt-5")),
-        (String::from("EE_CRITIC_TIMEOUT_MS"), String::from("5000")),
         (String::from("OPENROUTER_MAX_ITERATIONS"), String::from("7")),
         (String::from("OPENROUTER_CONTEXT_WINDOW"), String::from("4096")),
         (String::from("OPENROUTER_AUTO_COMPACT_THRESHOLD_PERCENT"), String::from("50")),
@@ -119,10 +117,6 @@ fn dotenv_supplies_every_runtime_option() {
     assert_eq!(config.retry_max_delay, Duration::from_millis(20));
     assert_eq!(config.compaction_mode, ee_agent_orchestrator::CompactionMode::Auto);
     assert!(!config.session_headers);
-    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Manual);
-    assert_eq!(config.rubber_duck.timeout, Some(Duration::from_secs(5)));
-    assert_eq!(config.rubber_duck_model.as_deref(), Some("openai/gpt-5"));
-    assert_eq!(config.rubber_duck_model_family.as_deref(), Some("openai"));
     assert_eq!(config.max_iterations, Some(7));
     assert_eq!(config.context_window, 4096);
     assert_eq!(config.auto_compact_threshold_percent, 50);
@@ -277,7 +271,6 @@ fn from_args_and_dotenv_keeps_all_args() {
     let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
 
     assert_eq!(config.model, "test/model");
-    assert_eq!(config.rubber_duck, RubberDuckConfig::default());
     assert_eq!(config.api_url, DEFAULT_API_URL);
     assert_eq!(config.app_title, "ee-test");
     assert_eq!(config.timeouts.total, Some(Duration::from_millis(42_000)));
@@ -324,7 +317,7 @@ fn setup_manifest_advertises_required_values_and_defaults() {
     assert!(!manifest.inputs[3].remote_choices);
     assert_eq!(
         manifest.inputs[3].choices.iter().map(|choice| choice.value.as_str()).collect::<Vec<_>>(),
-        ["default", "rubber_duck"]
+        ["default"]
     );
     assert!(
         !manifest.inputs[3].label.contains("built-in critic"),
@@ -494,79 +487,6 @@ fn setup_manifest_stays_under_the_host_byte_cap() {
 }
 
 #[test]
-fn canonical_critic_settings_parse_without_provider_knobs() {
-    let parsed = Args::try_parse_from(["ee-agent-openrouter", "--model-family", "anthropic"])
-        .expect("model online metadata parses");
-    assert_eq!(parsed.model_family.as_deref(), Some("anthropic"));
-    let config = Config::from_args_and_dotenv(
-        parsed,
-        &BTreeMap::from([
-            (String::from("EE_CRITIC_MODEL"), String::from("openai/gpt-5")),
-            (String::from("EE_CRITIC_TIMEOUT_MS"), String::from("5000")),
-        ]),
-    )
-    .expect("config resolves");
-    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Manual);
-    assert_eq!(config.rubber_duck.timeout, Some(Duration::from_secs(5)));
-    assert_eq!(config.rubber_duck_model.as_deref(), Some("openai/gpt-5"));
-    assert_eq!(config.rubber_duck_model_family.as_deref(), Some("openai"));
-    assert!(
-        config.rubber_duck.backend.is_none(),
-        "the provider-owned critic is selected by its registered role, not a config backend id"
-    );
-}
-
-#[test]
-fn auto_critic_picks_a_contrasting_family_with_zero_manual_setup() {
-    for root in ["deepseek/deepseek-v4-flash", "anthropic/claude-sonnet-5", "openai/gpt-5.5"] {
-        let mut parsed = args();
-        parsed.model = Some(String::from(root));
-        let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config");
-        let critic =
-            config.rubber_duck_model.as_deref().unwrap_or_else(|| panic!("auto critic for {root}"));
-        assert_ne!(critic, root, "critic must differ from the root model");
-        let root_family = config.model_family.clone().unwrap_or_default();
-        let critic_family = config.rubber_duck_model_family.clone().unwrap_or_default();
-        assert_ne!(critic_family, root_family, "{root} critic must contrast");
-    }
-}
-
-#[test]
-fn disabled_critic_and_small_model_never_register_a_critic() {
-    let file = crate::config_file::parse(&serde_json::json!({
-        "small_model": "openai/gpt-5"
-    }))
-    .expect("file parses");
-    let mut parsed = args();
-    parsed.model = Some(String::from("deepseek/deepseek-v4-flash"));
-    let config = Config::from_args_and_dotenv_with_file(
-        parsed,
-        &BTreeMap::from([(String::from("EE_CRITIC_ENABLED"), String::from("0"))]),
-        file,
-    )
-    .expect("config resolves");
-    assert!(config.rubber_duck_model.is_none(), "EE_CRITIC_ENABLED=0 wins over small_model");
-    assert!(config.rubber_duck_model_family.is_none());
-    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Off);
-}
-
-#[test]
-fn explicit_critic_id_derives_family_from_vendor_prefix() {
-    let mut parsed = args();
-    parsed.model = Some(String::from("deepseek/deepseek-v4-flash"));
-    let config = Config::from_args_and_dotenv(
-        parsed,
-        &BTreeMap::from([(
-            String::from("EE_CRITIC_MODEL"),
-            String::from("openai/custom-private-model"),
-        )]),
-    )
-    .expect("config resolves");
-    assert_eq!(config.rubber_duck_model.as_deref(), Some("openai/custom-private-model"));
-    assert_eq!(config.rubber_duck_model_family.as_deref(), Some("openai"));
-}
-
-#[test]
 fn ee_config_flag_parses() {
     let parsed = Args::try_parse_from(["ee-agent-openrouter", "--ee-config"])
         .expect("setup manifest flag parses");
@@ -634,11 +554,6 @@ fn config_file_default_model_applies_when_unset_and_small_model_is_not_a_critic(
     let config = Config::from_args_and_dotenv_with_file(plain, &BTreeMap::new(), file)
         .expect("default model resolves");
     assert_eq!(config.model, "deepseek/deepseek-v4-flash");
-    assert_ne!(
-        config.rubber_duck_model.as_deref(),
-        Some("deepseek/deepseek-v4-flash"),
-        "the retired small_model path never selects the critic"
-    );
 }
 
 #[test]

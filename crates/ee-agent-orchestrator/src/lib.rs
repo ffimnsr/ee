@@ -249,12 +249,6 @@ pub mod replay;
 pub mod retries;
 pub mod review_context;
 pub mod rollout_view;
-pub mod rubber_duck;
-pub mod rubber_duck_config;
-#[cfg(feature = "test-utils")]
-pub mod rubber_duck_evaluation;
-mod rubber_duck_ledger;
-pub mod rubber_duck_trigger;
 pub mod runtime;
 pub mod sensitive_data;
 pub mod session_context;
@@ -368,8 +362,8 @@ pub use context_planner::{
 };
 pub use critic_observability::{
     CriticBackendIdentity, CriticEvent, CriticEventRecorder, CriticFindingCounts, CriticSafeReason,
-    CriticUsage, RUBBER_DUCK_PROMPT_VERSION, RUBBER_DUCK_ROUTING_VERSION, SafeFindingResolution,
-    finding_counts,
+    CriticUsage, RUBBER_DUCK_POLICY_VERSION, RUBBER_DUCK_PROMPT_VERSION,
+    RUBBER_DUCK_ROUTING_VERSION, SafeFindingResolution, finding_counts,
 };
 pub use critique::{
     CRITIQUE_REPORT_SCHEMA_VERSION, CritiqueFinding, CritiqueReport, CritiqueReportError,
@@ -442,7 +436,7 @@ pub use model_metadata::{
 };
 pub use model_registry::{
     ContrastUnavailable, ContrastingModel, DEFAULT_MODEL_ID, ModelCapability, ModelFamily,
-    ModelIdentity, ModelInfo, ModelRegistration, ModelRegistry, RUBBER_DUCK_ROLE,
+    ModelIdentity, ModelInfo, ModelRegistration, ModelRegistry,
 };
 pub use model_router::{ModelRoute, ModelRouter, ModelTier, TaskKind, preferred_tier};
 pub use observability::{
@@ -493,34 +487,7 @@ pub use review_context::{
     MAX_REVIEW_CONTEXT_VALIDATIONS, ReviewContext, ReviewContextMetadata, build_review_context,
     build_review_context_with_metadata, render_review_context, review_context_message,
 };
-pub use rubber_duck::{
-    FindingDecision, FindingResolution, MAX_RUBBER_DUCK_CACHE_ENTRIES, MAX_RUBBER_DUCK_FINDINGS,
-    RUBBER_DUCK_POLICY_VERSION, RecordedCritiqueFinding, RootFindingReconciliation,
-    RubberDuckCompleted, RubberDuckFindingLedger, RubberDuckOutcome, RubberDuckRequest,
-    RubberDuckRunner, RubberDuckUnavailable,
-};
-pub use rubber_duck_config::{
-    MAX_RUBBER_DUCK_TIMEOUT, ResolvedRubberDuckConfig, RubberDuckBackend, RubberDuckConfig,
-    RubberDuckConfigError, RubberDuckConfigUnavailable, RubberDuckMode,
-};
-#[cfg(feature = "test-utils")]
-pub use rubber_duck_evaluation::{
-    DEFAULT_RUBBER_DUCK_ROLLOUT, PINNED_RUBBER_DUCK_GATE_THRESHOLDS,
-    REQUIRED_EXTERNAL_FIXTURE_COUNT, REQUIRED_INTERNAL_FIXTURE_COUNT,
-    REQUIRED_RUBBER_DUCK_BASELINE, REQUIRED_RUBBER_DUCK_FIXTURE_SUITE,
-    RUBBER_DUCK_EVALUATION_SCHEMA_VERSION, ReplayCriticBackend, ReplayCriticTerminal,
-    ReplayFindingResolution, ReplayMetric, ReplayObservedEvidence, ReplayOracle, ReplayResource,
-    ReplayTriggerExpectation, ReplayTriggerFacts, RubberDuckAggregate,
-    RubberDuckEvaluationBaseline, RubberDuckEvaluationError, RubberDuckEvaluationFixture,
-    RubberDuckGateFailure, RubberDuckGateReport, RubberDuckGateThresholds, RubberDuckReplayMetrics,
-    RubberDuckReplayRun, RubberDuckReplaySummary, RubberDuckRollout, RubberDuckScenario,
-    ScriptedCriticCounters, ScriptedCriticOutcome, aggregate_rubber_duck_runs,
-    checked_in_rubber_duck_rollout_eligibility, evaluate_rubber_duck_gate,
-    load_rubber_duck_baseline, load_rubber_duck_fixture_suite, require_rubber_duck_gate_pass,
-    required_rubber_duck_baseline, required_rubber_duck_fixture_suite,
-    rubber_duck_rollout_eligibility, run_required_rubber_duck_suite, run_rubber_duck_fixture,
-    summarize_rubber_duck_runs,
-};
+
 pub use session_context::SessionContext;
 pub use subagent_handoff::{
     GENERIC_HANDOFF_INSTRUCTIONS, HandoffOutputFormat, MAX_HANDOFF_EVIDENCE_ITEMS,
@@ -546,16 +513,10 @@ pub use workspace_isolation::{
     WorkspacePathRemap, WorktreeCapture, WorktreeWorkspace,
 };
 
-pub use rubber_duck_trigger::{
-    RubberDuckTrigger, RubberDuckTriggerConfig, RubberDuckTriggerController,
-    RubberDuckTriggerDecision, RubberDuckTriggerDisposition, RubberDuckTriggerFacts,
-    RubberDuckTriggerKey, RubberDuckTriggerMode, RubberDuckTriggerPolicy, RubberDuckTriggerReason,
-    RubberDuckTriggerSkipReason, WorkImpact,
-};
 pub use runtime::{
-    ManualRubberDuckInput, ManualRubberDuckTurn, OrchestratorRuntime, StrategicRecoveryContext,
-    StrategicRecoveryTurn, StrategicTurnOutcome,
+    OrchestratorRuntime, StrategicRecoveryContext, StrategicRecoveryTurn, StrategicTurnOutcome,
 };
+
 pub use sensitive_data::{SensitiveDataGuard, is_secret_like, redact_values};
 pub use session_log::{
     BranchOutcome, DEFAULT_MAX_SESSION_LOG_BYTES, DEFAULT_MAX_SESSION_LOG_RECORDS,
@@ -578,10 +539,7 @@ pub use streaming::{
     StreamingModelFuture, run_streaming, run_streaming_response, stream_channel,
 };
 pub use stuck::{StuckConfig, StuckDetector, StuckReason};
-pub use subagent_roles::{
-    BuiltinSubagentRole, RUBBER_DUCK_MAX_CONTEXT_BYTES, RUBBER_DUCK_MAX_RECURSION_DEPTH,
-    RUBBER_DUCK_TOOL_TIMEOUT, requires_evidence_for_name, rubber_duck_allows_tool,
-};
+pub use subagent_roles::{BuiltinSubagentRole, requires_evidence_for_name};
 pub use subagent_verifier::{
     DEFAULT_MAX_CITED_FILES, DEFAULT_MAX_CITED_TOOLS, MAX_CITATION_TOKEN_CHARS, MAX_EVIDENCE_FILES,
     MAX_EVIDENCE_TOOLS, QuarantineEntry, SubagentCitations, SubagentEvidence, SubagentQuarantine,

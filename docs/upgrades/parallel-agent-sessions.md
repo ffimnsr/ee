@@ -12,21 +12,26 @@ target = "auto" # auto | agent:<id> | model:<id>
 # timeout_ms = 90000
 ```
 
-- `auto` prefers a contrasting model on the active provider when that provider
-  advertises `/rubber-duck`. Otherwise it falls back to another configured
-  agent, sorted by id for determinism.
-- `agent:<id>` routes only to another configured ACP agent. The active provider
-  runs no in-process critic.
-- `model:<id>` routes only to a contrasting model on the active provider.
+- `auto` picks the first advertised contrasting model on the active ACP
+  server. Otherwise it falls back to another configured agent, sorted by id
+  for determinism.
+- `agent:<id>` routes only to another configured ACP agent.
+- `model:<id>` routes only to that advertised model on the active ACP server.
 - `enabled = false` removes the command and route entirely.
 
-The host resolves this selection before every invocation. There is never a
+The client resolves this selection before every invocation. There is never a
 simultaneous "built-in critic" and "external critic": whichever route wins is
-the only critic for that request. The host translates first-party provider
-selection into the canonical `EE_CRITIC_ENABLED`, `EE_CRITIC_MODEL`, and
-optional `EE_CRITIC_TIMEOUT_MS` environment contract. Provider-prefixed
-critic variables such as `OPENCODE_CRITIC_MODEL`, `OPENCODE_RUBBER_DUCK_MODE`,
-and `OPENROUTER_RUBBER_DUCK_*` are retired and ignored.
+the only critic for that request. Every route is executed by `ee-cli` through
+`ee-agent-host` over standard ACP. A same-provider review opens an isolated
+read-only session and applies the contrasting model through
+`session/set_config_option`; a cross-provider review starts a second ACP
+server. One warm isolated read-only connection is reused per agent across
+ephemeral sessions, and live progress plus tool activity stream into the
+status bar. Providers run no critic code, advertise no `/rubber-duck` command,
+and receive no `EE_CRITIC_*` environment contract; legacy provider-prefixed
+critic variables such as `OPENCODE_CRITIC_MODEL`,
+`OPENCODE_RUBBER_DUCK_MODE`, and `OPENROUTER_RUBBER_DUCK_*` are retired and
+ignored.
 
 ## Unconstrained read-only review
 
@@ -48,10 +53,10 @@ The remaining boundaries are safety and honesty, not throughput:
 - user cancellation through `cancel`;
 - optional user-configured timeout.
 
-Internal critics receive real review context: changed files, git diff excerpt,
-diagnostic summaries, task graph/plan state, and a recent conversation summary.
-The host-owned external critic receives that context plus redacted staged and
-unstaged diffs and recent user/assistant turns.
+The client sends real review context to the critic: changed files, redacted
+staged and unstaged diffs, diagnostic summaries, active plan state, and recent
+user/assistant turns. Read-only tool calls made during review extend the
+observed-evidence allowlist so findings can cite inspected files and tools.
 
 ## Routing and revision checks
 

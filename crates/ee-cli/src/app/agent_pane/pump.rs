@@ -62,6 +62,7 @@ impl App {
         self.pump_session_list_reply();
         self.pump_session_delete_reply();
         self.pump_auth_reply();
+        self.pump_external_critic_progress();
         self.pump_external_critic_reply();
         self.pump_mcp_events();
         self.pump_mcp_replies();

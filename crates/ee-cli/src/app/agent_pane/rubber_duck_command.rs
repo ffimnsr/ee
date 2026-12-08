@@ -51,17 +51,29 @@ impl App {
                 self.backend.status_message = Some(format!("rubber duck unavailable: {reason}"));
                 true
             }
-            RubberDuckRoute::SameProvider => {
-                // The provider owns the in-process critic. Forward the original
-                // shorthand so its runtime applies the same auto/diff/plan rule.
-                self.agents_require_advertised_provider_command("rubber-duck")
+            RubberDuckRoute::SameProvider { model_id } => {
+                let active =
+                    self.agents.active_thread_index().expect("route requires active session");
+                let agent_id = self.agents.threads[active].agent_id.clone();
+                let explicit = target.map(|target| match target {
+                    RubberDuckReviewTarget::Diff => CritiqueTarget::Implementation,
+                    RubberDuckReviewTarget::Plan => CritiqueTarget::Plan,
+                });
+                self.agents_submit_external_rubber_duck(
+                    &agent_id,
+                    Some(&model_id),
+                    false,
+                    explicit,
+                    question,
+                );
+                true
             }
             RubberDuckRoute::CrossProvider(agent_id) => {
                 let explicit = target.map(|target| match target {
                     RubberDuckReviewTarget::Diff => CritiqueTarget::Implementation,
                     RubberDuckReviewTarget::Plan => CritiqueTarget::Plan,
                 });
-                self.agents_submit_external_rubber_duck(&agent_id, explicit, question);
+                self.agents_submit_external_rubber_duck(&agent_id, None, true, explicit, question);
                 true
             }
         }
@@ -127,12 +139,8 @@ impl App {
             .map_or_else(|| String::from("none"), |timeout| format!("{timeout}ms"));
         let route_label = rubber_duck_status_route_label(&settings.target, &route);
         let reload_note = match target {
-            RubberDuckUseTarget::Model(_) => {
-                " · session-local; run /reload to restart the active provider with the new critic model"
-            }
-            RubberDuckUseTarget::Agent(_) => {
-                " · session-local; cross-provider critique applies now"
-            }
+            RubberDuckUseTarget::Model(_) => " · session-local; applies on the next critique",
+            RubberDuckUseTarget::Agent(_) => " · session-local; applies now",
             RubberDuckUseTarget::Auto | RubberDuckUseTarget::Off => " · session-local; applies now",
         };
         let line = format!(

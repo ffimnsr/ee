@@ -17,9 +17,6 @@ fn test_config() -> Config {
         dotenv: std::collections::BTreeMap::new(),
         model: String::from("test/model"),
         model_family: None,
-        rubber_duck_model: None,
-        rubber_duck_model_family: None,
-        rubber_duck: ee_agent_orchestrator::RubberDuckConfig::default(),
         api_url: String::from(DEFAULT_API_URL),
         api_kind: crate::config::OpenRouterApiKind::Chat,
         responses_url: String::from(crate::config::DEFAULT_RESPONSES_URL),
@@ -86,95 +83,27 @@ fn workspace_isolation_defaults_under_the_session_state_dir() {
 }
 
 #[test]
-fn production_registry_uses_distinct_declared_model_families() {
+fn production_registry_advertises_catalog_models_without_a_critic_role() {
     let mut config = test_config();
-    config.model = "anthropic/root".into();
+    config.model = "anthropic/claude-sonnet-4".into();
     config.model_family = Some("anthropic".into());
-    config.rubber_duck_model = Some("openai/critic".into());
-    config.rubber_duck_model_family = Some("openai".into());
 
-    let (provider, warning) = openrouter_multi_model_provider(
+    let provider = openrouter_multi_model_provider(
         &config,
         PathBuf::from("/tmp/ee-openrouter-model-registry-test"),
     )
     .expect("provider");
-    assert!(warning.is_none());
     let models = provider.registered_models();
-    assert_eq!(models.len(), 2);
-    assert_eq!(models[0].id, DEFAULT_MODEL_ID);
-    assert_eq!(models[0].identity.model_id, "anthropic/root");
-    assert_eq!(models[0].identity.family, ModelFamily::Anthropic);
-    assert_eq!(models[1].id, RUBBER_DUCK_ROLE);
-    assert_eq!(models[1].identity.model_id, "openai/critic");
-    assert_eq!(models[1].identity.family, ModelFamily::OpenAi);
-    assert_ne!(models[0].identity.family, models[1].identity.family);
-}
-
-#[test]
-fn unsafe_critic_configuration_degrades_to_root_only() {
-    let mut config = test_config();
-    config.model_family = Some("anthropic".into());
-    config.rubber_duck_model = Some(config.model.clone());
-    config.rubber_duck_model_family = Some("anthropic".into());
-
-    let (provider, warning) = openrouter_multi_model_provider(
-        &config,
-        PathBuf::from("/tmp/ee-openrouter-root-only-test"),
-    )
-    .expect("root provider remains usable");
-    assert_eq!(provider.registered_models().len(), 1);
-    assert!(warning.expect("warning").contains("model id must differ"));
-
-    config.rubber_duck_model = Some("anthropic/other".into());
-    let (provider, warning) = openrouter_multi_model_provider(
-        &config,
-        PathBuf::from("/tmp/ee-openrouter-same-family-test"),
-    )
-    .expect("root provider remains usable");
-    assert_eq!(provider.registered_models().len(), 1);
-    assert!(warning.expect("warning").contains("family must differ"));
-
-    config.rubber_duck_model = Some("bad model id".into());
-    config.rubber_duck_model_family = Some("openai".into());
-    let (provider, warning) = openrouter_multi_model_provider(
-        &config,
-        PathBuf::from("/tmp/ee-openrouter-malformed-critic-test"),
-    )
-    .expect("malformed critic does not stop root");
-    assert_eq!(provider.registered_models().len(), 1);
-    assert!(warning.expect("warning").contains("invalid critic model metadata"));
-}
-
-#[test]
-fn single_model_configuration_reports_critic_unavailable() {
-    let config = test_config();
-    let (provider, warning) = openrouter_multi_model_provider(
-        &config,
-        PathBuf::from("/tmp/ee-openrouter-single-model-test"),
-    )
-    .expect("single-model provider");
-    assert_eq!(provider.registered_models().len(), 1);
-    assert!(warning.expect("warning").contains("no contrasting model found"));
-}
-
-#[test]
-fn disabled_critic_skips_role_registration() {
-    let mut config = test_config();
-    config.rubber_duck.mode = ee_agent_orchestrator::RubberDuckMode::Off;
-    config.rubber_duck_model = Some("openai/critic".into());
-    config.rubber_duck_model_family = Some("openai".into());
-
-    let (provider, warning) = openrouter_multi_model_provider(
-        &config,
-        PathBuf::from("/tmp/ee-openrouter-disabled-critic-test"),
-    )
-    .expect("root provider builds");
-    assert_eq!(provider.registered_models().len(), 1);
+    assert!(models.len() > 1, "catalog routes fill the model selector: {models:?}");
+    let root = models.iter().find(|model| model.id == DEFAULT_MODEL_ID).expect("root route");
+    assert_eq!(root.identity.model_id, "anthropic/claude-sonnet-4");
+    assert_eq!(root.identity.family, ModelFamily::Anthropic);
     assert!(
-        provider.registered_models().iter().all(|model| model.id != RUBBER_DUCK_ROLE),
-        "EE_CRITIC_ENABLED=0 must skip RUBBER_DUCK_ROLE"
+        models.iter().any(|model| model.identity.family != ModelFamily::Anthropic),
+        "a contrasting family is advertised for client-side critique"
     );
-    assert!(warning.is_none(), "a disabled critic does not warn: {warning:?}");
+    assert!(models.iter().all(|model| model.roles.is_empty()), "no critic role is registered");
+    assert!(models.iter().all(|model| model.id != "rubber_duck"));
 }
 
 #[test]
@@ -553,11 +482,17 @@ async fn new_session(handle: &Harness, id: i64) -> String {
     let RawJsonRpcMessage::Notification(update) = &frame else {
         panic!("expected the available_commands_update, got {frame:?}");
     };
-    assert_eq!(
-        raw_params_to_value(update.params.clone())["update"]["sessionUpdate"],
-        "available_commands_update"
-    );
+    assert_no_rubber_duck_command(&raw_params_to_value(update.params.clone()));
     session_id
+}
+
+fn assert_no_rubber_duck_command(params: &Value) {
+    assert_eq!(params["update"]["sessionUpdate"], "available_commands_update");
+    let commands = params["update"]["availableCommands"].as_array().expect("commands");
+    assert!(
+        commands.iter().all(|command| command["name"] != "rubber-duck"),
+        "provider must not advertise a critic command: {commands:?}"
+    );
 }
 
 async fn new_session_with_mcp(handle: &Harness, id: i64, mcp_servers: Value) -> String {
@@ -577,10 +512,7 @@ async fn new_session_with_mcp(handle: &Harness, id: i64, mcp_servers: Value) -> 
     let RawJsonRpcMessage::Notification(update) = &frame else {
         panic!("expected the available_commands_update, got {frame:?}");
     };
-    assert_eq!(
-        raw_params_to_value(update.params.clone())["update"]["sessionUpdate"],
-        "available_commands_update"
-    );
+    assert_no_rubber_duck_command(&raw_params_to_value(update.params.clone()));
     session_id
 }
 

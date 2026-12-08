@@ -1,9 +1,12 @@
 //! One deterministic host-side `/rubber-duck` route resolver.
 //!
 //! Exactly one Rubber Duck is active at a time: either a contrasting model on
-//! the active provider, or another configured provider/agent. The host decides
-//! which one applies so provider-advertised and host-local commands can never
-//! both run a critic for the same request.
+//! the active ACP server, or another configured ACP server. Every route is
+//! executed by the host over standard ACP; no provider implements a critic.
+
+use ee_agent_host::{
+    current_model_value, model_choices, model_config_option, select_contrasting_model,
+};
 
 use crate::config::RubberDuckTarget;
 
@@ -14,8 +17,9 @@ use super::super::*;
 pub(crate) enum RubberDuckRoute {
     /// Rubber Duck is disabled by configuration.
     Disabled,
-    /// Run the active provider's in-process contrasting-model critic.
-    SameProvider,
+    /// Run an isolated read-only session on the active ACP server with this
+    /// contrasting model applied through `session/set_config_option`.
+    SameProvider { model_id: String },
     /// Run another configured ACP agent as the host-owned critic.
     CrossProvider(String),
     /// Enabled, but no usable route exists. The reason is a one-line hint.
@@ -30,10 +34,17 @@ impl RubberDuckRoute {
         }
     }
 
+    pub(crate) fn same_provider_model(&self) -> Option<&str> {
+        match self {
+            Self::SameProvider { model_id } => Some(model_id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn display_label(&self) -> String {
         match self {
             Self::Disabled => String::from("off"),
-            Self::SameProvider => String::from("same-provider"),
+            Self::SameProvider { model_id } => format!("same-provider {model_id}"),
             Self::CrossProvider(agent_id) => agent_id.clone(),
             Self::Unavailable { .. } => String::from("unavailable"),
         }
@@ -54,8 +65,7 @@ impl App {
         };
         let thread = &self.agents.threads[active];
         let active_agent_id = thread.agent_id.as_str();
-        let advertises =
-            thread.available_commands.iter().any(|command| command.name == "rubber-duck");
+        let options = thread.host.config_options();
         match &settings.target {
             RubberDuckTarget::Agent(agent_id) => {
                 if agent_id == active_agent_id {
@@ -73,19 +83,39 @@ impl App {
                     }
                 }
             }
-            RubberDuckTarget::Model(_) if advertises => RubberDuckRoute::SameProvider,
-            RubberDuckTarget::Model(_) => RubberDuckRoute::Unavailable {
-                reason: format!(
-                    "active provider `{active_agent_id}` does not support same-provider critic models; use `agent:<id>` or `auto`"
-                ),
-            },
-            RubberDuckTarget::Auto if advertises => RubberDuckRoute::SameProvider,
+            RubberDuckTarget::Model(model_id) => {
+                if let Some(option) = model_config_option(&options) {
+                    if model_choices(option).iter().any(|choice| &choice.value == model_id) {
+                        return RubberDuckRoute::SameProvider { model_id: model_id.clone() };
+                    }
+                    return RubberDuckRoute::Unavailable {
+                        reason: format!(
+                            "active provider `{active_agent_id}` does not advertise critic model `{model_id}`"
+                        ),
+                    };
+                }
+                RubberDuckRoute::Unavailable {
+                    reason: format!(
+                        "active provider `{active_agent_id}` does not advertise a model config option; use `agent:<id>`"
+                    ),
+                }
+            }
             RubberDuckTarget::Auto => {
+                let model_option = model_config_option(&options);
+                let active_model = model_option
+                    .and_then(current_model_value)
+                    .or_else(|| thread.current_model.clone());
+                if model_option.is_some()
+                    && let Some(model_id) =
+                        select_contrasting_model(&options, active_model.as_deref())
+                {
+                    return RubberDuckRoute::SameProvider { model_id };
+                }
                 match self.sorted_cross_provider_agents(active_agent_id).first() {
                     Some(agent_id) => RubberDuckRoute::CrossProvider(agent_id.clone()),
                     None => RubberDuckRoute::Unavailable {
                         reason: String::from(
-                            "add another provider/agent or use OpenCode/OpenRouter for automatic cross-model critique",
+                            "add another ACP server or a contrasting model on the active server",
                         ),
                     },
                 }

@@ -7,7 +7,7 @@
 //! cancellation, streamed update ordering, and error mapping that never carries a
 //! credential, a raw request body, or an unbounded provider error body.
 //!
-//! [`crate::critic::opencode_multi_model_provider`] wires one or two of these
+//! [`crate::provider::opencode_provider`] wires one of these
 //! adapters into `ee-agent-orchestrator` with the same tool policy every
 //! production ee agent uses ([`ee_agent_orchestrator::default_agent_policy`]),
 //! so the OpenCode agent inherits the established approval, scope, cancellation,
@@ -576,10 +576,7 @@ fn forward_error(error: ModelError) -> ProviderError {
 /// Builds the orchestrator configuration for one OpenCode session.
 ///
 /// Recovery is durable only when a checkpoint directory is configured; without
-/// one, recovery stays same-process so crash recovery is never implied. The
-/// rubber-duck mode reaches the runtime unchanged, so an unusable or absent
-/// critic is reported by the orchestrator as contrast unavailable rather than
-/// silently ignored.
+/// one, recovery stays same-process so crash recovery is never implied.
 ///
 /// The configuration also advertises the provider-owned `/usage` command;
 /// serve the provider through [`ee_agent_acp_server::CommandProvider`] with the
@@ -599,7 +596,6 @@ pub fn opencode_orchestrator_config(
             context_window_tokens: config.context_window,
             max_loop_iterations: config.max_iterations,
             max_model_calls: config.max_iterations,
-            rubber_duck: config.rubber_duck.clone(),
             recovery: match config.checkpoint_dir.clone() {
                 Some(directory) => RecoveryConfig::durable(directory),
                 None => RecoveryConfig::memory_only(),

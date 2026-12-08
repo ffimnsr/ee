@@ -292,9 +292,9 @@ fn configure_agent_setup(
 /// Post-setup wizard for the one EE rubber duck critic.
 ///
 /// `[agents.rubber_duck]` is the single config source. The zero-config default
-/// is `auto`: the host prefers a contrasting model on the active provider and
-/// falls back to another configured agent. The wizard only chooses one route;
-/// it never configures a second built-in critic inside the active provider.
+/// is `auto`: the client prefers a contrasting model advertised by the active
+/// ACP server and falls back to another configured agent. The wizard only
+/// chooses one route; providers carry no critic configuration.
 fn setup_rubber_duck(
     candidates: &[SetupCandidate],
     scope: config::ConfigScope,
@@ -873,7 +873,7 @@ mod tests {
         }
         assert!(
             manifest.inputs.iter().all(|input| input.key != "critic_model"),
-            "the canonical EE_CRITIC_* contract owns the critic"
+            "the client-owned ACP critic owns review"
         );
     }
 

@@ -98,7 +98,8 @@ pub struct FileConfig {
     pub default_surface: Option<String>,
     /// Model used when no selector is supplied.
     pub default_model: Option<String>,
-    /// Critic model used when no critic is configured.
+    /// Small model declared by OpenCode's native config. EE preserves it for
+    /// compatibility but never uses it for critique.
     pub small_model: Option<String>,
     /// Hide free models from default selection, matching the reference switch.
     pub disable_free_models: bool,

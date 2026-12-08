@@ -74,40 +74,6 @@ async fn malformed_generic_handoff_is_failed_and_quarantined() {
 }
 
 #[tokio::test]
-async fn malformed_rubber_duck_report_is_failed_and_quarantined() {
-    let model = FakeModel::new(vec![ModelResponse::new().text("not JSON").completed()]);
-    let harness = manager_harness(OrchestratorConfig::default(), Arc::new(model));
-    let root = harness.tasks.lock().expect("task graph poisoned").create_root("parent", "p");
-    let request = DelegationRequest {
-        parent_task_id: root.id,
-        role: BuiltinSubagentRole::RubberDuck.role(),
-        scoped_prompt: "review".into(),
-        context_snapshot: Vec::new(),
-        scope: None,
-        model_id: None,
-        resume_child_id: None,
-        fork_context: false,
-        parent_session_id: String::new(),
-        parent_policy: None,
-    };
-    let result = harness
-        .manager
-        .spawn(request, bridge(), watch::channel(false).1, EventRecorder::new())
-        .await
-        .expect("spawn completes with failed report");
-    assert_eq!(result.handoff.status, SubagentStatus::Failed);
-    assert!(
-        result
-            .error_summary
-            .as_deref()
-            .expect("rejection reason")
-            .contains("malformed critique JSON")
-    );
-    assert!(harness.manager.quarantine_snapshot().is_quarantined(&result.subagent_id));
-    assert!(harness._memory.lock().expect("memory store poisoned").is_empty());
-}
-
-#[tokio::test]
 async fn subagent_depth_limit_is_enforced_before_spawn() {
     let model = FakeModel::new(Vec::new());
     let harness = manager_harness(OrchestratorConfig::default(), Arc::new(model.clone()));

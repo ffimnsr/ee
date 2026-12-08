@@ -13,7 +13,7 @@ use crate::compaction::CompactionConfig;
 use crate::error::OrchestratorError;
 use crate::reflection::ReflectionConfig;
 use crate::repair::RepairConfig;
-use crate::rubber_duck_config::RubberDuckConfig;
+
 use crate::session_log::SessionLogConfig;
 use crate::stop_gate::StopGateConfig;
 use crate::stuck::StuckConfig;
@@ -319,9 +319,6 @@ pub struct OrchestratorConfig {
     pub compaction: CompactionConfig,
     /// Resumable-turn recovery knobs (feature-gated; disabled by default).
     pub recovery: RecoveryConfig,
-    /// Resolved frontend-owned rubber-duck mode, route, and resource bounds.
-    #[serde(default)]
-    pub rubber_duck: RubberDuckConfig,
     /// Append-only session log: content-addressed message bodies and ordered
     /// model-request records. Memory-only when `dir` is unset.
     #[serde(default)]
@@ -520,7 +517,6 @@ impl Default for OrchestratorConfig {
             repair: RepairConfig::default(),
             compaction: CompactionConfig::default(),
             recovery: RecoveryConfig::default(),
-            rubber_duck: RubberDuckConfig::default(),
             session_log: SessionLogConfig::default(),
             stop_gate: StopGateConfig::default(),
             workspace_isolation: WorkspaceIsolationConfig::default(),
@@ -586,7 +582,6 @@ mod tests {
         assert_eq!(config.compaction, CompactionConfig::default());
         assert_eq!(config.recovery, RecoveryConfig::default());
         assert!(!config.recovery.enabled);
-        assert_eq!(config.rubber_duck, RubberDuckConfig::default());
         assert_eq!(config.session_log, SessionLogConfig::default());
         assert_eq!(config.stop_gate, StopGateConfig::default());
         assert_eq!(config.workspace_isolation, WorkspaceIsolationConfig::default());
@@ -745,7 +740,6 @@ mod tests {
             repair: RepairConfig { max_attempts: 2 },
             compaction: CompactionConfig { max_input_bytes: 2048, ..CompactionConfig::default() },
             recovery: RecoveryConfig { enabled: true, ..RecoveryConfig::default() },
-            rubber_duck: RubberDuckConfig::default(),
             session_log: SessionLogConfig::default(),
             stop_gate: StopGateConfig::default(),
             workspace_isolation: WorkspaceIsolationConfig::default(),

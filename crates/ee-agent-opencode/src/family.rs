@@ -1,10 +1,9 @@
 //! Declared vendor families for catalog routes.
 //!
-//! Rubber-duck contrast uses declared identity only: the orchestrator registry
-//! refuses to pair a critic with a model that shares its family, so a critic is
-//! meaningful only when both models have a real, different family. EE never
-//! guesses a vendor from a model-name prefix, so the family is explicit data
-//! here, next to — but separate from — the routing table.
+//! Model identity advertises the family through the ACP model registry so
+//! clients and diagnostics can reason about contrast. EE never guesses a vendor
+//! from a model-name prefix, so the family is explicit data here, next to — but
+//! separate from — the routing table.
 //!
 //! Routing never reads this module. A stale or missing family cannot change an
 //! endpoint, a dialect, or where a credential goes; it can only make contrast

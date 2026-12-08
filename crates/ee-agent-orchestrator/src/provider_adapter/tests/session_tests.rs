@@ -3,52 +3,9 @@ use super::conversation::initial_commands_with;
 use super::conversation::record_agent_message;
 use super::conversation::record_model_transcript;
 use super::conversation::record_user_message;
-use super::conversation::rubber_duck_advertised;
 use super::*;
-use crate::model_registry::{
-    DEFAULT_MODEL_ID, ModelCapability, ModelFamily, ModelIdentity, ModelRegistration,
-    ModelRegistry, RUBBER_DUCK_ROLE,
-};
 use crate::test_support::FakeModel;
 use ee_agent_acp_server::server::OutboundEvent;
-
-#[test]
-fn rubber_duck_is_advertised_iff_enabled_and_contrast_is_registered() {
-    fn identity(model_id: &str, family: ModelFamily) -> ModelIdentity {
-        ModelIdentity::new(
-            model_id,
-            "test",
-            family,
-            model_id,
-            [ModelCapability::ChatCompletion, ModelCapability::Tools],
-        )
-        .expect("identity")
-    }
-
-    let mut registry = ModelRegistry::new();
-    registry
-        .register_model(
-            DEFAULT_MODEL_ID,
-            Arc::new(FakeModel::new(Vec::new())),
-            ModelRegistration::new(identity("root", ModelFamily::OpenAi)),
-        )
-        .expect("root");
-    let mut config = OrchestratorConfig::default();
-    assert!(!rubber_duck_advertised(&config, &registry), "no critic model is registered");
-
-    registry
-        .register_model(
-            RUBBER_DUCK_ROLE,
-            Arc::new(FakeModel::new(Vec::new())),
-            ModelRegistration::new(identity("critic", ModelFamily::Anthropic))
-                .for_roles(&[RUBBER_DUCK_ROLE]),
-        )
-        .expect("critic");
-    assert!(rubber_duck_advertised(&config, &registry));
-
-    config.rubber_duck.mode = crate::rubber_duck_config::RubberDuckMode::Off;
-    assert!(!rubber_duck_advertised(&config, &registry), "a disabled critic is never advertised");
-}
 
 #[tokio::test]
 async fn reasoning_effort_config_option_round_trips_through_the_provider() {
@@ -168,7 +125,7 @@ async fn mode_config_option_round_trips_through_the_provider() {
 #[test]
 fn additional_provider_commands_are_advertised_without_duplicates() {
     let usage = ee_agent_protocol::AvailableCommand::new("usage", "provider-owned usage report");
-    let commands = initial_commands_with(false, std::slice::from_ref(&usage), true);
+    let commands = initial_commands_with(false, std::slice::from_ref(&usage));
     assert_eq!(
         commands.iter().filter(|command| command.name == "usage").count(),
         1,
@@ -177,7 +134,7 @@ fn additional_provider_commands_are_advertised_without_duplicates() {
     assert_eq!(commands.last().map(|command| command.name.as_str()), Some("usage"));
 
     let compact = ee_agent_protocol::compact_available_command();
-    let commands = initial_commands_with(false, std::slice::from_ref(&compact), true);
+    let commands = initial_commands_with(false, std::slice::from_ref(&compact));
     assert_eq!(
         commands.iter().filter(|command| command.name == COMPACT_COMMAND_NAME).count(),
         1,
@@ -186,14 +143,13 @@ fn additional_provider_commands_are_advertised_without_duplicates() {
 }
 
 #[test]
-fn orchestrated_sessions_advertise_rubber_duck_without_starting_models() {
-    let commands = initial_commands_with(false, &[], true);
+fn orchestrated_sessions_never_advertise_rubber_duck() {
+    let commands = initial_commands_with(false, &[]);
     assert_eq!(
         commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>(),
         vec![
             COMPACT_COMMAND_NAME,
             PRIMARY_AGENT_COMMAND_NAME,
-            RUBBER_DUCK_COMMAND_NAME,
             REFLECT_COMMAND_NAME,
             ee_agent_protocol::HARNESS_COMMAND_NAME,
             ADOPT_COMMAND_NAME,
@@ -204,13 +160,12 @@ fn orchestrated_sessions_advertise_rubber_duck_without_starting_models() {
             IMPORT_SESSION_COMMAND_NAME,
         ]
     );
-    let recovery_commands = initial_commands_with(true, &[], true);
+    let recovery_commands = initial_commands_with(true, &[]);
     assert_eq!(
         recovery_commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>(),
         vec![
             COMPACT_COMMAND_NAME,
             PRIMARY_AGENT_COMMAND_NAME,
-            RUBBER_DUCK_COMMAND_NAME,
             REFLECT_COMMAND_NAME,
             ee_agent_protocol::HARNESS_COMMAND_NAME,
             ADOPT_COMMAND_NAME,

@@ -57,6 +57,7 @@ mod host;
 mod mention_catalog;
 mod pump;
 mod rubber_duck_command;
+mod rubber_duck_progress;
 mod rubber_duck_route;
 mod secret_values;
 mod state;
@@ -79,6 +80,7 @@ pub(crate) use rubber_duck_route::RubberDuckRoute;
 #[allow(unused_imports)]
 pub(crate) use state::{
     AgentPaneLayout, AgentPaneState, ApprovalModeConfirmation, ModeSelectionPrompt,
+    PendingExternalCritic,
 };
 #[allow(unused_imports)]
 pub(crate) use thread_ui::{

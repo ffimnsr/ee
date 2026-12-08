@@ -66,13 +66,7 @@ pub enum ConfigError {
         /// Model class EE cannot encode or decode yet.
         dialect: routes::UnsupportedDialect,
     },
-    /// `EE_CRITIC_*` carried an invalid value.
-    InvalidCriticOption {
-        /// Environment variable that was rejected.
-        variable: &'static str,
-        /// Parser diagnostic.
-        detail: String,
-    },
+
     /// `OPENCODE_REASONING_EFFORT` was not one of the documented levels.
     UnsupportedReasoningEffort {
         /// The rejected value, after trimming.
@@ -227,9 +221,7 @@ impl std::fmt::Display for ConfigError {
                 surface.as_str(),
                 dialect.label()
             ),
-            Self::InvalidCriticOption { variable, detail } => {
-                write!(formatter, "invalid {variable}: {detail}")
-            }
+
             Self::UnsupportedReasoningEffort { value, detail } => write!(
                 formatter,
                 "unsupported reasoning effort {value:?} from {REASONING_EFFORT_ENV}: {detail}"

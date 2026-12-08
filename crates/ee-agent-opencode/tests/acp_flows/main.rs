@@ -17,11 +17,9 @@ use ee_agent_acp_server::{
 };
 use ee_agent_opencode::adapter::test_support::{ScriptedAnswer, ScriptedCodec, test_config};
 use ee_agent_opencode::config::Config;
-use ee_agent_opencode::critic::opencode_multi_model_provider_with_codecs;
-use ee_agent_opencode::routes::{
-    OpenCodeDialect, OpenCodeRoute, OpenCodeSurface, catalog, resolve_route,
-};
-use ee_agent_orchestrator::{CritiqueReport, CritiqueTarget, ModelRole};
+use ee_agent_opencode::provider::opencode_provider_with_codecs;
+use ee_agent_opencode::routes::{OpenCodeDialect, OpenCodeRoute, OpenCodeSurface, catalog};
+use ee_agent_orchestrator::ModelRole;
 use ee_agent_protocol::{Error as RpcError, RawJsonRpcMessage, RequestId, Response};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -219,14 +217,13 @@ fn spawn_agent_with_config(
 ) -> SpawnedAgent {
     let route = config.route;
     let codec = Arc::new(ScriptedCodec::new(route.dialect, answers).with_label(route.label()));
-    let (provider, warning) = opencode_multi_model_provider_with_codecs(
+    let provider = opencode_provider_with_codecs(
         &config,
         dirs.state(),
         (route, codec.clone() as Arc<dyn ee_agent_opencode::adapter::DialectCodec>),
-        None,
+        Vec::new(),
     )
     .expect("root provider builds");
-    assert!(warning.is_none(), "no critic is configured in this fixture: {warning:?}");
     let (harness, task) = spawn_provider(provider, dirs);
     (codec, harness, task)
 }
@@ -373,8 +370,8 @@ fn directory_entries(directory: &std::path::Path) -> Vec<PathBuf> {
 }
 
 mod capability;
-mod critic;
 mod dialects;
+mod provider_surface;
 mod redaction;
 mod single_dialect;
 mod usage;

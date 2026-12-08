@@ -15,7 +15,7 @@ use super::raw::RubberDuckToml;
 use std::collections::BTreeSet;
 
 #[cfg(any(feature = "agents", test))]
-use ee_agent_host::{
+use ee_agent_protocol::{
     ResolvedRubberDuckConfig, RubberDuckBackend, RubberDuckConfig, RubberDuckMode,
 };
 
@@ -24,10 +24,10 @@ const MAX_TARGET_FIELD_CHARS: usize = 256;
 
 /// Where the one Rubber Duck runs.
 ///
-/// `Auto` lets the host prefer a contrasting model on the active provider and
-/// fall back to another configured provider/agent. `Agent` routes strictly to
-/// another configured ACP agent (the active provider's in-process critic stays
-/// off), while `Model` selects a contrasting model on the active provider.
+/// `Auto` lets the host prefer a contrasting model on the active ACP server and
+/// fall back to another configured server. `Agent` routes strictly to another
+/// configured ACP server, while `Model` selects a contrasting model on the
+/// active ACP server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum RubberDuckTarget {
     #[default]
@@ -113,9 +113,7 @@ impl RubberDuckSettings {
     /// Translates frontend config into validated backend policy.
     ///
     /// A cross-provider `agent:<id>` target becomes the host-owned external
-    /// backend; `auto` and `model:<id>` leave the backend unset so the active
-    /// provider owns the in-process critic. Unknown optional ids degrade the
-    /// critic only so ordinary agent operation remains usable.
+    /// backend; `auto` and `model:<id>` stay on the active ACP server.
     pub(crate) fn resolve_backend_policy(
         &self,
         agent_ids: &BTreeSet<String>,

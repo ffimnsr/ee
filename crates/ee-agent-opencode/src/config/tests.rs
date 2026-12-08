@@ -551,7 +551,7 @@ fn setup_manifest_offers_surface_scoped_model_selections() {
     assert!(!approval_model.remote_choices, "the classifier uses registered model slots");
     assert_eq!(
         approval_model.choices.iter().map(|choice| choice.value.as_str()).collect::<Vec<_>>(),
-        ["default", "rubber_duck"]
+        ["default"]
     );
 
     let approval = manifest
@@ -570,7 +570,7 @@ fn setup_manifest_offers_surface_scoped_model_selections() {
             .inputs
             .iter()
             .all(|input| { input.key != "critic_model" && input.key != "rubber_duck_mode" }),
-        "the canonical EE_CRITIC_* contract owns the critic; no provider critic knobs remain"
+        "the client-owned ACP critic owns review; no provider critic knobs remain"
     );
     let approval_model = manifest
         .inputs
@@ -648,7 +648,7 @@ fn setup_manifest_exposes_no_provider_critic_knobs() {
     for key in ["critic_model", "rubber_duck_mode"] {
         assert!(
             manifest.inputs.iter().all(|input| input.key != key),
-            "the canonical EE_CRITIC_* contract owns the critic; `{key}` must not be a provider input"
+            "the client-owned ACP critic owns review; `{key}` must not be a provider input"
         );
     }
     let approval_model = manifest
@@ -707,7 +707,7 @@ fn reasoning_effort_choices_follow_the_selected_model() {
 }
 
 #[test]
-fn args_parse_the_canonical_critic_and_effort_selectors() {
+fn args_parse_the_effort_selector() {
     let parsed = Args::try_parse_from([
         "ee-agent-opencode",
         "--surface",
@@ -719,45 +719,9 @@ fn args_parse_the_canonical_critic_and_effort_selectors() {
     ])
     .expect("arguments parse");
 
-    let config = Config::from_args_and_dotenv(
-        parsed,
-        &dotenv(&[(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV, "kimi-k3")]),
-    )
-    .expect("config resolves");
+    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
 
-    assert_eq!(config.critic_model.as_deref(), Some("kimi-k3"));
-    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Manual);
     assert_eq!(config.reasoning_effort, Some(ReasoningEffort::High));
-}
-
-#[test]
-fn auto_critic_picks_a_contrasting_family_for_each_root_vendor() {
-    for root in ["gpt-5.5", "claude-opus-4-5", "deepseek-v4-flash"] {
-        let config = Config::from_args_and_dotenv(args(Some("zen"), Some(root)), &BTreeMap::new())
-            .expect("config resolves");
-        let critic = config.critic_model.as_deref().unwrap_or_else(|| panic!("critic for {root}"));
-        let critic_route =
-            routes::resolve_route(OpenCodeSurface::Zen, critic).expect("critic route");
-        let root_family = crate::family::route_family(&config.route).expect("root family");
-        let critic_family = crate::family::route_family(&critic_route).expect("critic family");
-        assert_ne!(critic_family, root_family, "{root} auto critic must contrast");
-    }
-}
-
-#[test]
-fn disabled_critic_skips_small_model_and_manifest_config() {
-    let file = crate::config_file::parse(&serde_json::json!({
-        "small_model": "kimi-k3"
-    }))
-    .expect("file parses");
-    let config = Config::from_args_and_dotenv_with_file(
-        args(Some("zen"), Some("gpt-5.5")),
-        &dotenv(&[(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV, "0")]),
-        file,
-    )
-    .expect("config resolves");
-    assert!(config.critic_model.is_none(), "EE_CRITIC_ENABLED=0 wins over small_model");
-    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Off);
 }
 
 #[test]
@@ -771,17 +735,13 @@ fn unsupported_effort_values_fail_before_any_request() {
 }
 
 #[test]
-fn blank_critic_values_count_as_auto_and_effort_values_count_as_unset() {
+fn blank_effort_values_count_as_unset() {
     let config = Config::from_args_and_dotenv(
         args(Some("zen"), Some("gpt-5.5")),
-        &dotenv(&[
-            (ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV, "   "),
-            (REASONING_EFFORT_ENV, "  "),
-        ]),
+        &dotenv(&[(REASONING_EFFORT_ENV, "  ")]),
     )
     .expect("config resolves");
 
-    assert!(config.critic_model.is_some(), "a blank critic selector means auto");
     assert!(config.reasoning_effort.is_none(), "an empty effort sends nothing");
     assert_eq!(config.reasoning_effort_note(), None);
 }

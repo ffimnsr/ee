@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ee_agent_acp_server::env_or_dotenv;
-use ee_agent_orchestrator::{GenerationOptions, RubberDuckConfig, RubberDuckMode};
+use ee_agent_orchestrator::GenerationOptions;
 use ee_agent_protocol::setup::{
     SETUP_MANIFEST_SCHEMA_VERSION, SetupAgent, SetupEnvVar, SetupInput, SetupInputConfig,
     SetupManifest,
@@ -135,65 +135,6 @@ fn default_model_for(
         return Ok(id.to_string());
     }
     Err(ConfigError::MissingModel)
-}
-
-/// Picks the zero-config critic model: the first non-disabled model on the
-/// active surface whose declared vendor family differs from the root model.
-///
-/// Iteration follows the deterministic catalog order, so two runs never
-/// disagree. A missing root family, a disabled override, or the free-model
-/// filter can make the critic unavailable instead of guessing.
-fn auto_critic_model(
-    surface: OpenCodeSurface,
-    root: &OpenCodeRoute,
-    file: &crate::config_file::FileConfig,
-    disable_free_models: bool,
-) -> Option<String> {
-    let root_family = crate::family::route_family(root)?;
-    for model_id in routes::chat_model_ids(surface) {
-        if model_id == root.model_id || file.resolve(model_id).disabled {
-            continue;
-        }
-        let Ok(route) = routes::resolve_route(surface, model_id) else {
-            continue;
-        };
-        if disable_free_models && is_free_model(route.cost()) {
-            continue;
-        }
-        let Some(family) = crate::family::route_family(&route) else {
-            continue;
-        };
-        if family != root_family {
-            return Some(model_id.to_string());
-        }
-    }
-    None
-}
-
-/// Parses the canonical `EE_CRITIC_ENABLED` flag.
-fn parse_critic_enabled(value: &str) -> Result<bool, ConfigError> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Ok(true),
-        "0" | "false" | "no" | "off" => Ok(false),
-        _ => Err(ConfigError::InvalidCriticOption {
-            variable: ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV,
-            detail: String::from("must be a boolean (true/false, 1/0, yes/no, on/off)"),
-        }),
-    }
-}
-
-fn parse_critic_timeout(value: &str) -> Result<u64, ConfigError> {
-    let value = value.parse::<u64>().map_err(|_| ConfigError::InvalidCriticOption {
-        variable: ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV,
-        detail: String::from("must be a positive integer"),
-    })?;
-    if value == 0 {
-        return Err(ConfigError::InvalidCriticOption {
-            variable: ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV,
-            detail: String::from("must be at least 1"),
-        });
-    }
-    Ok(value)
 }
 
 /// Command-line arguments; every field also reads its `OPENCODE_*` variable.
@@ -360,12 +301,8 @@ pub struct Config {
     pub route: OpenCodeRoute,
     /// OpenCode API key; `None` when unset, never printed.
     pub api_key: Option<String>,
-    /// Critic model id for the rubber-duck second opinion, when configured.
-    pub critic_model: Option<String>,
     /// Provider organization id from typed config or the legacy file.
     pub org_id: Option<String>,
-    /// Rubber-duck mode; `manual` keeps the critic behind the slash command.
-    pub rubber_duck: RubberDuckConfig,
     /// Reasoning effort sent through the routed dialect's documented field.
     pub reasoning_effort: Option<ReasoningEffort>,
     /// System prompt sent with each session transcript.
@@ -416,8 +353,6 @@ impl std::fmt::Debug for Config {
             .debug_struct("Config")
             .field("route", &self.route)
             .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
-            .field("critic_model", &self.critic_model)
-            .field("rubber_duck", &self.rubber_duck)
             .field("reasoning_effort", &self.reasoning_effort)
             .field("timeouts", &self.timeouts)
             .field("generation", &self.generation)
@@ -583,43 +518,10 @@ impl Config {
                 maximum: limits.output,
             });
         }
-        // The canonical host contract is the only critic configuration. The
-        // provider-specific `OPENCODE_CRITIC_MODEL` / `OPENCODE_RUBBER_DUCK_MODE`
-        // knobs and `small_model` no longer select a critic here.
-        let critic_enabled =
-            match env_or_dotenv(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV, dotenv)
-                .filter(|value| !value.trim().is_empty())
-            {
-                Some(value) => parse_critic_enabled(&value)?,
-                None => true,
-            };
-        let critic_timeout =
-            env_or_dotenv(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV, dotenv)
-                .filter(|value| !value.trim().is_empty())
-                .map(|value| parse_critic_timeout(&value))
-                .transpose()?
-                .map(std::time::Duration::from_millis);
-        let critic_selector =
-            env_or_dotenv(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV, dotenv)
-                .filter(|value| !value.trim().is_empty());
-        let critic_model = if !critic_enabled {
-            None
-        } else {
-            match critic_selector.as_deref() {
-                Some(value) if value.trim() != "auto" => Some(value.trim().to_string()),
-                _ => auto_critic_model(route.surface, &route, &file, disable_free_models),
-            }
-        };
         Ok(Self {
             route,
             api_key: env_or_dotenv(API_KEY_ENV, dotenv),
-            critic_model,
             org_id: runtime.org_id.clone().or_else(|| file.org_id.clone()),
-            rubber_duck: RubberDuckConfig {
-                mode: if critic_enabled { RubberDuckMode::Manual } else { RubberDuckMode::Off },
-                backend: None,
-                timeout: critic_timeout,
-            },
             reasoning_effort,
             system_prompt: args.system_prompt,
             timeouts: options::timeouts_from(

@@ -7,12 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::critique::CritiqueTarget;
 use crate::delegation_quality::FindingEvidence;
-use crate::rubber_duck::FindingResolution;
 
-/// Prompt contract version recorded for internal critic attribution.
+/// Prompt contract version recorded for critic attribution.
 pub const RUBBER_DUCK_PROMPT_VERSION: u32 = 1;
 /// Deterministic model-routing contract version.
 pub const RUBBER_DUCK_ROUTING_VERSION: u32 = 1;
+/// Client-owned critique execution policy version carried in lifecycle events.
+pub const RUBBER_DUCK_POLICY_VERSION: u32 = 1;
 
 /// Safe backend identity. Contains no credentials, endpoints, config, or native state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,11 +107,6 @@ pub enum CriticEvent {
         latency_ms: u64,
         policy_version: u32,
     },
-    FindingResolution {
-        target: CritiqueTarget,
-        resolution: SafeFindingResolution,
-        policy_version: u32,
-    },
 }
 
 /// Content-free root resolution telemetry. Reasons and cited paths stay out of events.
@@ -120,16 +116,6 @@ pub enum SafeFindingResolution {
     Accepted,
     Rejected,
     Deferred,
-}
-
-impl From<&FindingResolution> for SafeFindingResolution {
-    fn from(value: &FindingResolution) -> Self {
-        match value {
-            FindingResolution::Accepted { .. } => Self::Accepted,
-            FindingResolution::Rejected { .. } => Self::Rejected,
-            FindingResolution::Deferred { .. } => Self::Deferred,
-        }
-    }
 }
 
 /// Maximum privacy-safe critic lifecycle events retained in memory.
@@ -226,11 +212,6 @@ mod tests {
                 backend: backend.clone(),
                 reason: CriticSafeReason::ProviderFailure,
                 latency_ms: 3,
-                policy_version: 1,
-            },
-            CriticEvent::FindingResolution {
-                target: CritiqueTarget::Implementation,
-                resolution: SafeFindingResolution::Rejected,
                 policy_version: 1,
             },
         ];

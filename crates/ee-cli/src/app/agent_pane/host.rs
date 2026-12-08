@@ -6,8 +6,9 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use ee_agent_host::{
-    AgentError, AgentEvent, AgentManager, AgentThread, CriticAgentBroker, CriticRevisionObserver,
-    EvidenceRevision, ExternalCriticConfig, ExternalCritiqueOutcome, ExternalCritiqueRequest,
+    AgentError, AgentEvent, AgentManager, AgentThread, CriticProgressEvent, CriticRevisionObserver,
+    CriticWarmPool, EvidenceRevision, ExternalCriticConfig, ExternalCritiqueOutcome,
+    ExternalCritiqueRequest,
 };
 use ee_agent_protocol::{
     ContentBlock, McpServer, McpServerStdio, SessionConfigOptionValue, SessionModeId,
@@ -124,6 +125,7 @@ pub(super) enum HostCommand {
         timeout: Option<Duration>,
         request: ExternalCritiqueRequest,
         cancel: watch::Receiver<bool>,
+        progress: std_mpsc::Sender<CriticProgressEvent>,
         reply: std_mpsc::Sender<ExternalCritiqueOutcome>,
     },
     Reconfigure {
@@ -157,6 +159,7 @@ pub(super) fn host_worker(
     runtime.block_on(async move {
         let lifecycle_slots = Arc::new(tokio::sync::Semaphore::new(AGENT_LIFECYCLE_CONCURRENCY));
         let mut lifecycle_tasks = tokio::task::JoinSet::new();
+        let warm_critics = Arc::new(CriticWarmPool::new(manager.clone()));
         while let Some(command) = rx.recv().await {
             match command {
                 HostCommand::NewSession {
@@ -369,26 +372,46 @@ pub(super) fn host_worker(
                     let result = thread.cancel().await;
                     let _ = reply.send(result.map_err(|error| error.to_string()));
                 }
-                HostCommand::ExternalCritique { config, timeout, request, cancel, reply } => {
-                    let manager = manager.clone();
+                HostCommand::ExternalCritique {
+                    config,
+                    timeout,
+                    request,
+                    cancel,
+                    progress,
+                    reply,
+                } => {
+                    let warm_critics = warm_critics.clone();
+                    let agent_id = config.agent_id.clone();
                     lifecycle_tasks.spawn(async move {
                         let observer = Arc::new(FixedCriticRevision(request.revision.clone()));
-                        let outcome = match CriticAgentBroker::with_timeout(
-                            &manager, config, timeout, observer,
-                        ) {
-                            Ok(broker) => broker.critique(request, cancel).await,
+                        let (progress_tx, mut progress_rx) = tokio_mpsc::unbounded_channel();
+                        let forward = tokio::spawn(async move {
+                            while let Some(event) = progress_rx.recv().await {
+                                let _ = progress.send(event);
+                            }
+                        });
+                        let outcome = match warm_critics.broker(config, timeout, observer) {
+                            Ok(broker) => broker.critique(request, cancel, Some(progress_tx)).await,
                             Err(error) => ExternalCritiqueOutcome::Failed {
                                 reason: error.to_string().chars().take(512).collect(),
                             },
                         };
+                        if matches!(outcome, ExternalCritiqueOutcome::Failed { .. }) {
+                            warm_critics.evict(&agent_id).await;
+                        }
+                        let _ = tokio::time::timeout(Duration::from_secs(2), forward).await;
                         let _ = reply.send(outcome);
                     });
                 }
                 HostCommand::Reconfigure { config, reply } => {
+                    warm_critics.clear().await;
                     manager.reconfigure(config).await;
                     let _ = reply.send(());
                 }
-                HostCommand::Shutdown => break,
+                HostCommand::Shutdown => {
+                    warm_critics.clear().await;
+                    break;
+                }
             }
         }
         lifecycle_tasks.shutdown().await;
@@ -618,6 +641,7 @@ impl AgentHostBridge {
         timeout: Option<Duration>,
         request: ExternalCritiqueRequest,
         cancel: watch::Receiver<bool>,
+        progress: std_mpsc::Sender<CriticProgressEvent>,
     ) -> std_mpsc::Receiver<ExternalCritiqueOutcome> {
         let (reply_tx, reply_rx) = std_mpsc::channel();
         let _ = self.commands.send(HostCommand::ExternalCritique {
@@ -625,6 +649,7 @@ impl AgentHostBridge {
             timeout,
             request,
             cancel,
+            progress,
             reply: reply_tx,
         });
         reply_rx

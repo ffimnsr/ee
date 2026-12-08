@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::mpsc as std_mpsc;
 use std::time::Instant;
 
 use ee_agent_host::{
@@ -236,6 +237,8 @@ impl App {
     pub(super) fn agents_submit_external_rubber_duck(
         &mut self,
         agent_id: &str,
+        model_id: Option<&str>,
+        require_independent_agent: bool,
         target: Option<CritiqueTarget>,
         question: Option<String>,
     ) {
@@ -269,12 +272,27 @@ impl App {
             return;
         }
         let root_agent_id = self.agents.threads[active].agent_id.clone();
-        if root_agent_id == agent_id {
+        if require_independent_agent && root_agent_id == agent_id {
             self.backend.status_message =
                 Some(String::from("external rubber duck must use a different configured agent id"));
             return;
         }
         let root_session_id = self.agents.threads[active].session_id.clone();
+        let root_model_id = {
+            let thread = &self.agents.threads[active];
+            thread
+                .host
+                .config_options()
+                .iter()
+                .find(|option| {
+                    matches!(
+                        option.category,
+                        Some(ee_agent_protocol::SessionConfigOptionCategory::Model)
+                    ) || option.id.0.as_ref() == "model"
+                })
+                .and_then(ee_agent_host::current_model_value)
+                .or_else(|| thread.current_model.clone())
+        };
 
         let (context, observed_evidence, revision, dirty) =
             match self.external_critic_context_with_focus(question.as_deref()) {
@@ -310,16 +328,20 @@ impl App {
         let critic_config = ExternalCriticConfig {
             agent_id: agent_id.to_string(),
             trust: ExternalCriticTrust::HostForwardedReadOnly,
-            require_independent_agent: true,
+            require_independent_agent,
+            model_id: model_id.map(str::to_string),
+            root_model_id,
             mcp_servers: self.mcp_forward_entries(agent_id),
         };
         let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (progress_tx, progress_rx) = std_mpsc::channel();
         let reply =
             self.agents.host.as_ref().expect("agent host validated").request_external_critique(
                 critic_config,
                 settings.timeout_ms.map(std::time::Duration::from_millis),
                 request,
                 cancel_rx,
+                progress_tx,
             );
         self.agents.pending_external_critic = Some(PendingExternalCritic {
             root_session_id,
@@ -327,14 +349,24 @@ impl App {
             started_at: Instant::now(),
             cancel: cancel_tx,
             reply,
+            progress: progress_rx,
+            tools_seen: 0,
+            last_activity: String::from("connecting"),
+            route_label: match model_id {
+                Some(model_id) => format!("{agent_id}/{model_id}"),
+                None => agent_id.to_string(),
+            },
         });
         let warning = "host-forwarded read-only only; agent-native filesystem and terminal tools remain outside EE control";
         let timeout = settings
             .timeout_ms
             .map_or_else(|| String::from("none"), |timeout| format!("{timeout}ms"));
-        let notice = format!(
-            "rubber-duck [{agent_id}] · running · timeout {timeout} · read-only; {warning}"
-        );
+        let route = match model_id {
+            Some(model_id) => format!("{agent_id}/{model_id}"),
+            None => agent_id.to_string(),
+        };
+        let notice =
+            format!("rubber-duck [{route}] · running · timeout {timeout} · read-only; {warning}");
         self.agents.threads[active].push_system(notice.clone());
         self.backend.status_message = Some(notice);
     }

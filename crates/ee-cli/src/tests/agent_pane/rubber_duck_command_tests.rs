@@ -9,6 +9,15 @@ use ee_agent_orchestrator::{
 };
 use ee_agent_protocol::{RubberDuckCommand, RubberDuckReviewTarget, parse_rubber_duck_command};
 
+use std::sync::mpsc as std_mpsc;
+use std::time::Instant;
+
+use tokio::sync::watch;
+
+use ee_agent_host::{CriticProgressEvent, ExternalCritiqueOutcome};
+
+use crate::app::agent_pane::PendingExternalCritic;
+
 use super::*;
 use crate::app::agent_pane::RubberDuckRoute;
 
@@ -19,11 +28,37 @@ fn start_alpha(app: &mut App) {
     });
 }
 
-fn advertise_rubber_duck(app: &mut App) {
-    app.agents.threads[0].available_commands.push(ee_agent_protocol::AvailableCommand::new(
-        "rubber-duck",
-        "provider-owned second opinion",
-    ));
+fn alpha_with_models() -> FakeAgentScript {
+    FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+        .wait_for("session/new")
+        .respond(json!({
+            "sessionId": "alpha-session",
+            "configOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "claude-sonnet-4",
+                "options": [
+                    { "value": "claude-sonnet-4", "name": "Sonnet" },
+                    { "value": "openai/gpt-5", "name": "GPT-5" }
+                ]
+            }]
+        }))
+        .wait_for("session/set_mode")
+        .respond(json!({}))
+}
+
+fn beta_script() -> FakeAgentScript {
+    FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "beta-session" }))
+        .wait_for("session/set_mode")
+        .respond(json!({}))
 }
 
 fn submit(app: &mut App, text: &str) {
@@ -128,7 +163,7 @@ fn invalid_use_targets_are_rejected_and_keep_the_previous_route() {
 }
 
 #[test]
-fn model_target_requires_provider_support_then_notes_reload() {
+fn model_target_requires_an_advertised_model_option_and_applies_immediately() {
     let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
     start_alpha(&mut app);
 
@@ -137,20 +172,33 @@ fn model_target_requires_provider_support_then_notes_reload() {
         app.backend
             .status_message
             .as_deref()
-            .is_some_and(|line| line.contains("does not support same-provider critic models")),
+            .is_some_and(|line| line.contains("does not advertise a model config option")),
         "{:?}",
         app.backend.status_message
     );
 
-    advertise_rubber_duck(&mut app);
+    let (mut app, _temp, _alpha, _beta) =
+        two_fake_agents_app_with_scripts(alpha_with_models(), beta_script());
+    start_alpha(&mut app);
     submit(&mut app, "/rubber-duck use model:openai/gpt-5");
     assert_eq!(
         app.config.agents.rubber_duck.target,
         crate::config::RubberDuckTarget::Model(String::from("openai/gpt-5"))
     );
-    assert_eq!(app.resolve_rubber_duck_route(), RubberDuckRoute::SameProvider);
+    assert_eq!(
+        app.resolve_rubber_duck_route(),
+        RubberDuckRoute::SameProvider { model_id: String::from("openai/gpt-5") }
+    );
     assert!(
-        app.backend.status_message.as_deref().is_some_and(|line| line.contains("/reload")),
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|line| line.contains("applies on the next critique")),
+        "{:?}",
+        app.backend.status_message
+    );
+    assert!(
+        !app.backend.status_message.as_deref().is_some_and(|line| line.contains("/reload")),
         "{:?}",
         app.backend.status_message
     );
@@ -182,24 +230,25 @@ fn status_command_appends_the_resolved_critic_route_token() {
 }
 
 #[test]
-fn same_provider_shorthand_is_forwarded_to_the_provider_command() {
-    let script =
-        base_script().wait_for("session/prompt").respond(json!({ "stopReason": "end_turn" }));
-    let (mut app, _temp, fake) = fake_agents_app(script);
-    open_pane_and_wait_ready(&mut app);
-    advertise_rubber_duck(&mut app);
+fn same_provider_route_is_client_owned_without_a_provider_command() {
+    let (mut app, temp, _alpha, _beta) =
+        two_fake_agents_app_with_scripts(alpha_with_models(), beta_script());
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+    commit_git_baseline(temp.path());
+    start_alpha(&mut app);
+    app.config.agents.rubber_duck.target =
+        crate::config::RubberDuckTarget::Model(String::from("openai/gpt-5"));
 
     submit(&mut app, "/rubber-duck plan check ordering");
-    wait_until(&mut app, "provider received /rubber-duck", |_| {
-        fake.agent().requests_by_method("session/prompt").len() == 1
-    });
-    let prompt = fake.agent().requests_by_method("session/prompt")[0].clone();
-    assert_eq!(
-        prompt["params"]["prompt"][0]["text"].as_str(),
-        Some("/rubber-duck plan check ordering")
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|line| line.contains("rubber-duck [alpha/openai/gpt-5] · running")),
+        "{:?}",
+        app.backend.status_message
     );
 }
-
 #[test]
 fn explicit_diff_targets_implementation_even_on_a_clean_tree() {
     let (mut app, temp, _alpha, _beta) = two_fake_agents_app();
@@ -256,6 +305,44 @@ fn explicit_diff_targets_implementation_even_on_a_clean_tree() {
         prompt_text.contains("\"kind\":\"implementation\""),
         "explicit diff must target implementation on a clean tree: {prompt_text}"
     );
+}
+
+#[test]
+fn live_progress_is_visible_and_cleared_on_cancellation() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+    start_alpha(&mut app);
+    let (progress_tx, progress_rx) = std_mpsc::channel();
+    let (cancel, _cancel_rx) = watch::channel(false);
+    let (reply_tx, reply_rx) = std_mpsc::channel();
+    app.agents.pending_external_critic = Some(PendingExternalCritic {
+        root_session_id: app.agents.threads[0].session_id.clone(),
+        requested_revision: String::from("rev-1"),
+        started_at: Instant::now(),
+        cancel,
+        reply: reply_rx,
+        progress: progress_rx,
+        tools_seen: 0,
+        last_activity: String::from("connecting"),
+        route_label: String::from("alpha/openai/gpt-5"),
+    });
+
+    progress_tx
+        .send(CriticProgressEvent::ToolActivity {
+            title: String::from("reading src/lib.rs"),
+            kind: String::from("read"),
+            status: String::from("in_progress"),
+        })
+        .unwrap();
+    app.pump_external_critic_progress();
+    let line = app.backend.status_message.as_deref().expect("live progress line");
+    assert!(line.contains("rubber-duck [alpha/openai/gpt-5]"), "{line}");
+    assert!(line.contains("reading src/lib.rs (1 tools)"), "{line}");
+    assert!(line.contains("read-only"), "{line}");
+
+    reply_tx.send(ExternalCritiqueOutcome::Cancelled).unwrap();
+    app.pump_external_critic_reply();
+    assert_eq!(app.backend.status_message.as_deref(), Some("external rubber duck cancelled"));
+    assert!(app.agents.pending_external_critic.is_none());
 }
 
 #[test]

@@ -1,8 +1,6 @@
 //! `impl AgentProvider for OrchestratorProvider`: ACP session surface.
 mod prompt;
-mod rubber_duck_prompt;
 use self::prompt::prompt_method;
-use self::rubber_duck_prompt::{ParsedManualRubberDuck, parse_manual_rubber_duck};
 use super::conversation::McpTurnCleanup;
 use super::conversation::default_model_labels;
 use super::conversation::emit_mcp_diagnostics;
@@ -17,7 +15,6 @@ use super::conversation::record_model_transcript;
 use super::conversation::record_user_message;
 use super::conversation::replay_conversation;
 use super::conversation::restore_runtime_from_checkpoint;
-use super::conversation::rubber_duck_advertised;
 use super::conversation::session_compaction_history;
 use super::conversation::session_snapshot;
 use super::conversation::validate_mcp_servers;
@@ -62,7 +59,6 @@ impl AgentProvider for OrchestratorProvider {
             let workspace_roots = normalize_workspace_roots(&ctx.cwd, &ctx.additional_directories);
             let (provider_label, model_label) = default_model_labels(&models);
             let advertised_models = models.advertised();
-            let rubber_duck = rubber_duck_advertised(&config, &models);
             let mode = default_session_mode();
             let mcp_servers = validate_mcp_servers(&ctx.mcp_servers)?;
             let runtime = OrchestratorRuntime::with_shared_model_registry(
@@ -101,11 +97,7 @@ impl AgentProvider for OrchestratorProvider {
                 .expect("adapter sessions poisoned")
                 .insert(session_id.to_string(), entry);
             Ok(SessionInit::new(session_id)
-                .commands(initial_commands_with(
-                    recovery_enabled,
-                    &additional_commands,
-                    rubber_duck,
-                ))
+                .commands(initial_commands_with(recovery_enabled, &additional_commands))
                 .modes(session_modes(mode.clone()))
                 .config_options(super::config_options_with_session(
                     config_options,
@@ -135,7 +127,6 @@ impl AgentProvider for OrchestratorProvider {
         Box::pin(async move {
             let workspace_roots = normalize_workspace_roots(&ctx.cwd, &ctx.additional_directories);
             let (mut provider_label, mut model_label) = default_model_labels(&models);
-            let rubber_duck = rubber_duck_advertised(&config, &models);
             let mcp_servers = validate_mcp_servers(&ctx.mcp_servers)?;
             // A live session (same process, e.g. reconnect) is reused
             // as-is, including its recorded conversation.
@@ -156,11 +147,7 @@ impl AgentProvider for OrchestratorProvider {
                     .selected_model()
                     .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
                 return Ok(SessionInit::new(session_id)
-                    .commands(initial_commands_with(
-                        recovery_enabled,
-                        &additional_commands,
-                        rubber_duck,
-                    ))
+                    .commands(initial_commands_with(recovery_enabled, &additional_commands))
                     .modes(session_modes(entry.mode.clone()))
                     .config_options(super::config_options_with_session(
                         live_options,
@@ -323,11 +310,7 @@ impl AgentProvider for OrchestratorProvider {
                 .and_then(|session| session.runtime.selected_model())
                 .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
             Ok(SessionInit::new(session_id)
-                .commands(initial_commands_with(
-                    recovery_enabled,
-                    &additional_commands,
-                    rubber_duck,
-                ))
+                .commands(initial_commands_with(recovery_enabled, &additional_commands))
                 .modes(session_modes(mode.clone()))
                 .config_options(super::config_options_with_session(
                     config_options,
@@ -366,7 +349,6 @@ impl AgentProvider for OrchestratorProvider {
                         .to_string(),
                 ));
             }
-            let rubber_duck = rubber_duck_advertised(&config, &models);
             // `session/resume` restores context with NO replay (ACP v1): the
             // interrupted turn is continued by the next `session/prompt` via
             // the pending-checkpoint detection.  A live session (same
@@ -445,11 +427,7 @@ impl AgentProvider for OrchestratorProvider {
                 .and_then(|session| session.runtime.selected_model())
                 .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
             Ok(SessionInit::new(session_id)
-                .commands(initial_commands_with(
-                    recovery_enabled,
-                    &additional_commands,
-                    rubber_duck,
-                ))
+                .commands(initial_commands_with(recovery_enabled, &additional_commands))
                 .modes(session_modes(mode.clone()))
                 .config_options(super::config_options_with_session(
                     config_options,

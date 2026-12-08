@@ -16,6 +16,9 @@
 
 pub mod connection;
 pub mod critic;
+pub mod critic_model;
+pub mod critic_pool;
+pub mod critic_progress;
 pub mod error;
 pub mod events;
 pub mod inbound;
@@ -45,17 +48,25 @@ pub use connection::{
     DEFAULT_MAX_CONCURRENT_PROMPTS, DEFAULT_REQUEST_TIMEOUT, ProtocolPreference,
 };
 pub use critic::{
-    CriticAgentBroker, CriticBackendSelection, CriticRevisionObserver,
-    DEFAULT_EXTERNAL_CRITIC_TIMEOUT, ExternalCriticAttribution, ExternalCriticConfig,
+    CriticAgentBroker, CriticRevisionObserver, ExternalCriticAttribution, ExternalCriticConfig,
     ExternalCriticPreview, ExternalCriticTrust, ExternalCriticUnavailable,
     ExternalCritiqueCompleted, ExternalCritiqueOutcome, ExternalCritiqueRequest,
     MAX_EXTERNAL_CRITIC_CONTEXT_BYTES, MAX_EXTERNAL_CRITIC_ROOTS,
 };
+pub use critic_model::{
+    ModelChoice, current_model_value, model_choices, model_config_option, model_vendor_family,
+    read_only_mode, select_contrasting_model,
+};
+pub use critic_pool::CriticWarmPool;
+pub use critic_progress::CriticProgressEvent;
 pub use ee_agent_memory::MemoryRetention;
 pub use ee_agent_orchestrator::{
-    CritiqueTarget, ReportEvidence, ResolvedRubberDuckConfig, RubberDuckBackend, RubberDuckConfig,
-    RubberDuckConfigError, RubberDuckConfigUnavailable, RubberDuckMode, VerifiedCritiqueReport,
-    finding_counts, format_critique_findings, format_critique_status,
+    CritiqueTarget, ReportEvidence, VerifiedCritiqueReport, finding_counts,
+    format_critique_findings, format_critique_status,
+};
+pub use ee_agent_protocol::{
+    MAX_RUBBER_DUCK_TIMEOUT, ResolvedRubberDuckConfig, RubberDuckBackend, RubberDuckConfig,
+    RubberDuckConfigError, RubberDuckConfigUnavailable, RubberDuckMode,
 };
 pub use error::AgentError;
 pub use events::{

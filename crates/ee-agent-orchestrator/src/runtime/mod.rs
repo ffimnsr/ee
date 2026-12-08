@@ -10,8 +10,6 @@
 pub(crate) use std::collections::HashMap;
 pub(crate) use std::sync::{Arc, Mutex, RwLock};
 
-pub(crate) use sha2::{Digest, Sha256};
-
 pub(crate) use ee_agent_acp_server::{ClientBridge, PromptContext, PromptResult, UpdateSink};
 pub(crate) use ee_agent_protocol::{
     COMPACT_COMMAND_NAME, ContentBlock, RecoverableFault, SessionUpdate, UsageUpdate,
@@ -62,11 +60,7 @@ pub(crate) use crate::repair::{
 pub(crate) use crate::repair_context::{
     REPAIR_CONTEXT_TOOLS, RepairContextObservation, RepairContextSnapshot, build_repair_context,
 };
-pub(crate) use crate::review_context::{ReviewContextMetadata, build_review_context_with_metadata};
-pub(crate) use crate::rubber_duck::{
-    FindingDecision, RubberDuckFindingLedger, RubberDuckOutcome, RubberDuckRequest,
-    RubberDuckRunner, RubberDuckUnavailable,
-};
+
 pub(crate) use crate::sensitive_data::SensitiveDataGuard;
 pub(crate) use crate::session_log::SessionLogStore;
 pub(crate) use crate::strategy::{
@@ -85,7 +79,6 @@ pub(crate) use crate::validation::{
     ValidationPlanner, ValidationPlanningContext, ValidationResult, ValidationRunner,
     WorkspaceValidationConfig, finalize_validation_tasks,
 };
-pub(crate) use crate::{CritiqueTarget, ReportEvidence};
 
 const MAX_TASK_TITLE_CHARS: usize = 120;
 /// Cap on the root task description derived from the prompt.
@@ -101,44 +94,6 @@ struct PostWriteValidation {
     results: Vec<ValidationResult>,
 }
 
-/// Host-derived metadata used while preparing one turn. Only redacted provenance
-/// fields are retained in checkpoints; normalized live-session history is transient.
-#[derive(Debug, Clone, Default)]
-struct RecoveryTurnMetadata {
-    history: Vec<ModelMessage>,
-    context_plan: Option<ContextPlan>,
-    checkpoint_context: CheckpointContextProvenance,
-    evidence_refs: Vec<crate::observability::RedactedEvidenceRef>,
-}
-
-/// Server-side orchestrator runtime.
-/// Completed recovery turn plus its evidence-gated final response.
-///
-/// ACP still receives the contained [`PromptResult`]. The typed final response
-/// travels through host-safe text/update surfaces instead of new ACP fields.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StrategicRecoveryTurn {
-    pub prompt_result: PromptResult,
-    pub final_response: FinalResponse,
-}
-
-/// Outcome of explicit `/rubber-duck`: verified critic evidence followed by one
-/// bounded root-owned synthesis. Raw critic transport output never appears here.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ManualRubberDuckTurn {
-    pub prompt_result: PromptResult,
-    pub critic_outcome: RubberDuckOutcome,
-    pub synthesis: Option<String>,
-    pub timeline_summary: String,
-}
-
-/// Parsed explicit target and optional question for one manual critique.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManualRubberDuckInput {
-    pub target: Option<CritiqueTarget>,
-    pub question: Option<String>,
-}
-
 /// Inputs shared by a fresh strategic recovery turn and a resumed one.
 /// Grouping this metadata keeps the production API narrow while retaining the
 /// exact provider identity and prompt planes used by checkpoint recovery.
@@ -150,6 +105,23 @@ pub struct StrategicRecoveryContext {
     pub(crate) prompt: PromptBundle,
     /// Provider identity stamped into checkpoints.
     pub provider: String,
+}
+
+/// Host-derived metadata used while preparing one turn. Only redacted provenance
+/// fields are retained in checkpoints; normalized live-session history is transient.
+#[derive(Debug, Clone, Default)]
+struct RecoveryTurnMetadata {
+    history: Vec<ModelMessage>,
+    context_plan: Option<ContextPlan>,
+    checkpoint_context: CheckpointContextProvenance,
+    evidence_refs: Vec<crate::observability::RedactedEvidenceRef>,
+}
+
+/// Server-side orchestrator runtime.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrategicRecoveryTurn {
+    pub prompt_result: PromptResult,
+    pub final_response: FinalResponse,
 }
 
 impl StrategicRecoveryContext {
@@ -206,8 +178,6 @@ pub struct OrchestratorRuntime {
     /// Revision-keyed fresh-context cache. It is invalidated conservatively on every
     /// host-observed mutation, diagnostics, VCS, and validation transition.
     context_cache: Mutex<ContextPlanCache>,
-    /// Internal same-session contrasting-model critic and root-owned findings.
-    rubber_duck: Arc<RubberDuckRunner>,
     /// Typed terminal repair stop from latest production turn. This never upgrades
     /// host completion evidence; it only blocks unsupported completion claims.
     last_repair_stop: Mutex<Option<RepairStopReason>>,
@@ -297,72 +267,15 @@ pub struct OrchestratorRuntime {
 
 mod branch;
 mod compact;
+mod context_ops;
 mod lifecycle;
 mod prompt_views;
 mod resume;
-mod rubber_duck;
 mod strategic;
 mod turn;
 
 #[cfg(test)]
 mod tests;
-fn critique_finding_counts(report: &crate::CritiqueReport) -> (usize, usize, usize) {
-    report.findings.iter().fold((0, 0, 0), |mut counts, finding| {
-        match finding.severity {
-            crate::CritiqueSeverity::Blocking => counts.0 += 1,
-            crate::CritiqueSeverity::NonBlocking => counts.1 += 1,
-            crate::CritiqueSeverity::Suggestion => counts.2 += 1,
-        }
-        counts
-    })
-}
-
-fn contrast_unavailable_summary(reason: &crate::ContrastUnavailable) -> String {
-    match reason {
-        crate::ContrastUnavailable::UnknownActiveIdentity { active_id } => {
-            format!("unknown active model identity {active_id}")
-        }
-        crate::ContrastUnavailable::NoAlternative => "no alternative model is registered".into(),
-        crate::ContrastUnavailable::SameFamilyOnly { family } => {
-            format!("only same-family alternatives are registered ({family:?})")
-        }
-        crate::ContrastUnavailable::MissingCapability { required } => {
-            format!("alternative model lacks required capabilities {required:?}")
-        }
-        crate::ContrastUnavailable::DisabledRoute => "contrasting model route is disabled".into(),
-    }
-}
-
-fn manual_rubber_duck_outcome_summary(outcome: &RubberDuckOutcome) -> String {
-    match outcome {
-        RubberDuckOutcome::Completed(_) => "rubber duck completed".into(),
-        RubberDuckOutcome::Unavailable(reason) => match reason {
-            RubberDuckUnavailable::Disabled => "rubber duck disabled".into(),
-            RubberDuckUnavailable::ExternalBackendConfigured { agent_id } => {
-                format!("rubber duck skipped: external backend `{agent_id}` requires host broker")
-            }
-            RubberDuckUnavailable::Contrast(reason) => {
-                format!("rubber duck skipped: {}", contrast_unavailable_summary(reason))
-            }
-            RubberDuckUnavailable::BudgetDenied { reason }
-            | RubberDuckUnavailable::InvalidRequest { reason } => {
-                format!("rubber duck skipped: {reason}")
-            }
-        },
-        RubberDuckOutcome::Quarantined { reason } => {
-            format!("rubber duck quarantined: {reason}")
-        }
-        RubberDuckOutcome::Cancelled => "rubber duck cancelled".into(),
-        RubberDuckOutcome::Failed { reason } => format!("rubber duck failed: {reason}"),
-    }
-}
-
-async fn runtime_cancelled(mut cancel: watch::Receiver<bool>) {
-    if *cancel.borrow() {
-        return;
-    }
-    let _ = cancel.changed().await;
-}
 
 /// Builds checkpoint-safe metadata from host-provided strategic input. Context
 /// excerpts and paths are deliberately excluded; only revision labels, source

@@ -23,16 +23,14 @@
 //! - [`adapter`] is the production path: [`adapter::OpenCodeModelAdapter`]
 //!   builds only the routed dialect's codec, preserves orchestrator cancellation
 //!   and streamed-update ordering, and reports failures without a credential or
-//!   a raw provider body. [`critic::opencode_multi_model_provider`] wires one or
-//!   two of those adapters into `ee-agent-orchestrator` with the shared ee agent
-//!   tool policy, and the binary runs that provider over
+//!   a raw provider body. [`provider::opencode_provider`] wires one of those
+//!   adapters plus every catalog route into `ee-agent-orchestrator` with the
+//!   shared ee agent tool policy, and the binary runs that provider over
 //!   `ee-agent-acp-server`'s stdio loop, so there is no second ACP loop, tool
 //!   executor, or simple provider mode.
-//! - [`critic`] adds the optional second opinion: `OPENCODE_CRITIC_MODEL` names one
-//!   more catalog id on the same surface, resolved through the same exact routing
-//!   and registered as the rubber-duck critic when its declared vendor family
-//!   differs ([`family`]). An unusable critic degrades to root-only operation with
-//!   one bounded warning instead of failing startup.
+//! - Standard ACP `model` config options advertise every catalog route on the
+//!   active surface, so the client can run a contrasting read-only critique on
+//!   any model without provider-side critic code.
 //! - [`family`] holds the declared vendor families contrast needs, and
 //!   [`reasoning`] maps `OPENCODE_REASONING_EFFORT` onto the field each dialect
 //!   documents.
@@ -60,11 +58,11 @@ pub mod catalog;
 pub mod chat_completions;
 pub mod config;
 pub mod config_file;
-pub mod critic;
 pub mod dialect;
 pub mod discovery;
 pub mod family;
 pub mod messages;
+pub mod provider;
 pub mod reasoning;
 pub mod responses;
 pub mod routes;

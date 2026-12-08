@@ -147,18 +147,6 @@ impl OrchestratorRuntime {
             transaction.constrain_completion(&mut final_response.completion);
             final_response.can_finish = final_response.completion.is_verified();
         }
-        if let Some(revision) =
-            input.completion_evidence.as_ref().map(|evidence| evidence.revision.as_str())
-        {
-            self.rubber_duck.constrain_completion(revision, &mut final_response.completion);
-            final_response.can_finish = final_response.completion.is_verified();
-            if !final_response.can_finish
-                && let Some(blocker) = final_response.completion.blocker.clone()
-                && blocker.starts_with("unresolved current-revision rubber-duck finding")
-            {
-                final_response.unresolved_risks.push(blocker);
-            }
-        }
         if let Some(reason) = *self.last_repair_stop.lock().expect("last repair stop poisoned") {
             final_response.completion.state = crate::completion::CompletionState::Blocked;
             final_response.completion.blocker =
