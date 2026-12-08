@@ -16,7 +16,7 @@
 //! - `session/load` restores a previously persisted (serialized) task graph
 //!   and memory store when the adapter still holds them.
 //! - `session/prompt` registers the session's MCP tools from the one
-//!   long-lived [`McpSessionManager`] (connect once, refresh tools per turn,
+//!   long-lived `McpSessionManager` (connect once, refresh tools per turn,
 //!   keep server state, close on `session/close` — see [`crate::mcp`]), then
 //!   delegates to [`OrchestratorRuntime::run_turn`]; the framework's
 //!   cancellation watch is passed through unchanged, so `session/cancel` and

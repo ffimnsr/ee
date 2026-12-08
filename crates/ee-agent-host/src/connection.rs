@@ -151,7 +151,9 @@ pub struct AgentConnectionOptions {
     pub ee_proxy_tool_profile: EeProxyToolProfile,
     /// Workspace-scoped sandbox applied to host-spawned stdio MCP servers.
     /// `None` means no containment is configured; a configured policy never
-    /// spawns an uncontained server because [`Self::spec_for`] fails closed.
+    /// spawns an uncontained server because
+    /// [`McpProcessSandbox::spec_for`](crate::process::McpProcessSandbox::spec_for)
+    /// fails closed.
     pub mcp_sandbox: Option<Arc<crate::process::McpProcessSandbox>>,
 }
 

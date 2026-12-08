@@ -38,6 +38,8 @@ use ee_mcp::{WorkspaceFact, WorkspaceFactMutationResult, WorkspaceFactsResult};
 #[cfg(feature = "test-utils")]
 use crate::fake::FakeAgentTransport;
 
+mod workspace_memory;
+
 /// Builds one fake agent transport for a connection (test-utils only).
 ///
 /// Implementations call [`crate::fake::FakeAgent::spawn`] and return the
@@ -45,8 +47,6 @@ use crate::fake::FakeAgentTransport;
 /// caller's responsibility (via interior mutability) so tests can assert on
 /// the host's requests.
 #[cfg(feature = "test-utils")]
-mod workspace_memory;
-
 pub trait FakeTransportFactory: Send + Sync + 'static {
     /// Builds the transport for one connection.
     fn build(&self) -> FakeAgentTransport;

@@ -420,10 +420,11 @@ mod tests {
 
         let (sink_tx, sink_rx) = mpsc::unbounded_channel();
         let sink = UpdateSink::new_for_test(SessionId::new("session-1"), sink_tx);
-        let runtime = Arc::new(OrchestratorRuntime::new(
+        let runtime = Arc::new(OrchestratorRuntime::with_policy(
             crate::config::OrchestratorConfig::default(),
             Arc::new(crate::test_support::FakeModel::new(Vec::new()))
                 as Arc<dyn crate::model::ModelAdapter>,
+            crate::policy::default_agent_policy(),
         ));
         AdoptFixture { workspace, log, runtime, sink, sink_rx, client, responder }
     }
@@ -524,10 +525,11 @@ mod tests {
         let client = ClientBridge::new_for_test(Duration::from_secs(5), client_tx);
         let (sink_tx, _sink_rx) = tokio::sync::mpsc::unbounded_channel();
         let sink = UpdateSink::new_for_test(SessionId::new("session-1"), sink_tx);
-        let runtime = Arc::new(OrchestratorRuntime::new(
+        let runtime = Arc::new(OrchestratorRuntime::with_policy(
             crate::config::OrchestratorConfig::default(),
             Arc::new(crate::test_support::FakeModel::new(Vec::new()))
                 as Arc<dyn crate::model::ModelAdapter>,
+            crate::policy::default_agent_policy(),
         ));
         let (_cancel_tx, cancel) = watch::channel(false);
         let telemetry = Arc::new(Mutex::new(TelemetryRecorder::default()));
