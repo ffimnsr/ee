@@ -271,7 +271,7 @@ impl AgentConnection {
     /// Injected transports cannot be re-opened for a fallback, so `Auto`
     /// resolves to the stable v1 surface here.  Tests that need v2 pass
     /// `ProtocolPreference::V2` explicitly; manager fake-transport factories
-    /// use [`Self::connect_with_transport_factory`] to exercise negotiation.
+    /// use `connect_with_transport_factory` to exercise negotiation.
     #[cfg(feature = "test-utils")]
     pub fn connect_with_transport(
         agent_id: String,
