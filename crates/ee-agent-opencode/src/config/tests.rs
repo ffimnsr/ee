@@ -1121,8 +1121,8 @@ fn typed_runtime_settings_supply_model_compaction_timeouts_and_retry() {
     assert_eq!(config.timeouts.headers, std::time::Duration::from_millis(250));
     assert_eq!(config.timeouts.chunk, std::time::Duration::from_millis(350));
     assert_eq!(config.retry.max_attempts, 2);
-    assert_eq!(config.retry.base_delay, std::time::Duration::from_millis(10));
-    assert_eq!(config.retry.max_delay, std::time::Duration::from_millis(20));
+    assert_eq!(config.retry.backoff.base_delay, std::time::Duration::from_millis(10));
+    assert_eq!(config.retry.backoff.max_delay, std::time::Duration::from_millis(20));
 }
 
 #[test]

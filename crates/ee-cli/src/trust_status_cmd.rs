@@ -205,8 +205,8 @@ fn mcp_grant_line(grant: &McpAuthorityGrant) -> String {
     if grant.execute {
         line.push_str(" execute");
     }
-    if grant.unrestricted {
-        line.push_str(" unrestricted");
+    if grant.terminal_unrestricted {
+        line.push_str(" terminal-unrestricted");
     }
     if grant.stale {
         line.push_str(" (stale: no config entry)");

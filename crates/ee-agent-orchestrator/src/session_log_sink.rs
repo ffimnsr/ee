@@ -309,7 +309,12 @@ pub(crate) fn is_content_hash(hash: &str) -> bool {
         && hash.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-pub(crate) fn sanitize_component(value: &str) -> String {
+/// Sanitizes one session id into a safe on-disk directory component.
+///
+/// This is the canonical mapping shared by the provider log sink, workspace
+/// snapshots, and the CLI session resolver.
+#[must_use]
+pub fn sanitize_component(value: &str) -> String {
     let mut name: String = value
         .chars()
         .map(|character| {

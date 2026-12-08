@@ -183,13 +183,20 @@ impl McpTrustManifest {
         self.pins.get(tool).filter(|pin| pin.schema_digest == schema_digest)
     }
 
+    /// The stored pin for one tool name regardless of schema digest.
+    ///
+    /// Unrestricted manifests treat pins as explicit per-tool overrides, so a
+    /// name-only miss still needs to be distinguished from an unpinned tool.
+    pub(crate) fn tool_pin(&self, tool: &str) -> Option<&McpTrustPin> {
+        self.pins.get(tool)
+    }
+
     /// Bounded, secret-free drift diagnostics for pinned tools that are
     /// missing from `tools/list` or whose live schema digest changed.
+    ///
+    /// In `Unrestricted` mode the same check covers explicit override pins:
+    /// they restrict that exact tool, so stale or changed pins are reported.
     pub(crate) fn drift_diagnostics(&self, discovered: &BTreeMap<&str, &str>) -> Vec<String> {
-        if self.is_unrestricted() {
-            // Per-tool pins are optional overrides, not a required manifest.
-            return Vec::new();
-        }
         let mut diagnostics = Vec::new();
         for (name, pin) in &self.pins {
             match discovered.get(name.as_str()) {
@@ -318,6 +325,52 @@ mod tests {
         assert!(joined.contains("query_graph") && joined.contains("schema changed"), "{joined}");
         assert!(joined.contains("save_note") && joined.contains("missing"), "{joined}");
         assert!(!joined.contains("secret"), "{joined}");
+    }
+
+    #[test]
+    fn unrestricted_drift_diagnostics_cover_override_pins() {
+        let digest = schema_digest();
+        let entries = [ee_mcp::trust::ManifestEntry {
+            name: "query_graph",
+            schema_digest: &digest,
+            category: "read",
+        }];
+        let manifest_digest = ee_mcp::trust::manifest_digest(&entries).unwrap();
+        let value = json!({
+            "grant_id": "mcp_server_test",
+            "server": "atlas",
+            "transport_identity": "external-stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "manifest_digest": manifest_digest,
+            "trust_mode": "unrestricted",
+            "tools": [{ "name": "query_graph", "schema_digest": digest, "category": "read" }],
+        });
+        let manifest = McpTrustManifest::parse("atlas", &value).unwrap();
+        assert!(manifest.is_unrestricted());
+
+        let other = ee_mcp::trust::tool_schema_digest(&json!({ "type": "array" }));
+        let drifted = std::collections::BTreeMap::from([("query_graph", other.as_str())]);
+        let diagnostics = manifest.drift_diagnostics(&drifted);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(diagnostics[0].contains("schema changed"), "{diagnostics:?}");
+
+        let missing = std::collections::BTreeMap::new();
+        let diagnostics = manifest.drift_diagnostics(&missing);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(diagnostics[0].contains("missing"), "{diagnostics:?}");
+
+        let empty = McpTrustManifest::parse(
+            "atlas",
+            &json!({
+                "grant_id": "mcp_server_test",
+                "server": "atlas",
+                "transport_identity": "external-stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "manifest_digest": ee_mcp::trust::manifest_digest(&[]).unwrap(),
+                "trust_mode": "unrestricted",
+                "tools": [],
+            }),
+        )
+        .unwrap();
+        assert!(empty.drift_diagnostics(&drifted).is_empty());
     }
 
     #[test]

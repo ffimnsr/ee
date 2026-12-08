@@ -129,7 +129,7 @@ impl App {
 
     /// `:agents` — open the pane and start the default agent lazily.
     /// Returns `true` when the pane opened (keeps keyboard focus).
-    pub(super) fn open_agents_pane(&mut self) -> bool {
+    pub(crate) fn open_agents_pane(&mut self) -> bool {
         if !self.config.agents.enabled {
             self.backend.status_message = Some(self.agents_status_message());
             return false;

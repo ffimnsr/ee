@@ -34,6 +34,10 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
     let transcript_area = rows[0];
     let footer_area = rows[1];
     let composer_area = rows[2];
+    app.agents.trust_banner_visible.set(
+        (app.agents.setup_trust_pending.is_some() || app.agents.pending_workspace_trust.is_some())
+            && transcript_area.height > 0,
+    );
 
     // Transcript scrollback.
     let composer = if let Some(active_index) = app.agents.active_thread {
@@ -72,11 +76,13 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
                 width: transcript_area.width,
                 height: 1,
             };
+            frame.render_widget(Clear, banner);
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     text,
-                    Style::default().fg(theme::FG_WARNING),
-                ))),
+                    Style::default().fg(theme::FG_WARNING).bg(theme::BG_CHROME),
+                )))
+                .style(Style::default().bg(theme::BG_CHROME)),
                 banner,
             );
         }

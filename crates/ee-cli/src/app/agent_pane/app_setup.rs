@@ -320,10 +320,24 @@ impl App {
 
     /// Consumes the inline trust answer before the composer sees the key.
     ///
-    /// A non-empty draft always wins over the y/n/s shortcut, and the active
-    /// thread prompt is rendered by the pane, so an input key can never be
-    /// swallowed by a hidden banner.
+    /// A non-empty draft always wins over the y/n/s shortcut, modified keys
+    /// (Ctrl/Alt/Super) never answer trust, and an overlay or a hidden banner
+    /// keeps the key for its real owner. The active thread prompt is rendered by
+    /// the pane, so an input key can never be swallowed by a hidden banner.
     pub(crate) fn handle_agent_trust_key(&mut self, key: KeyEvent) -> bool {
+        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            return false;
+        }
+        let trust_pending = self.agents.setup_trust_pending.is_some()
+            || self.agents.pending_workspace_trust.is_some();
+        if !trust_pending
+            || self.agents.layout == super::state::AgentPaneLayout::Closed
+            || !self.agents.trust_banner_visible.get()
+            || self.agent_trust_overlay_active()
+        {
+            return false;
+        }
         let draft_empty = match self.agents.active_thread_index() {
             Some(index) => self.agents.threads[index].draft.trim().is_empty(),
             None => self.agents.pending_draft.trim().is_empty(),
@@ -383,6 +397,27 @@ impl App {
             }
             _ => false,
         }
+    }
+
+    /// Whether a modal/overlay currently owns the keyboard.
+    fn agent_trust_overlay_active(&self) -> bool {
+        let thread_overlay = self
+            .agents
+            .active_thread_index()
+            .and_then(|index| self.agents.threads.get(index))
+            .is_some_and(|thread| {
+                thread.prompt_editor_snapshot.is_some()
+                    || (thread.plan_modal_open && !thread.current_plan.is_empty())
+            });
+        thread_overlay
+            || !self.agents.approvals.is_empty()
+            || self.agents.permission().is_some()
+            || self.agents.elicitation().is_some()
+            || self.agents.mode_selection.is_some()
+            || self.agents.approval_mode_confirmation.is_some()
+            || self.agents.session_deletion_confirmation.is_some()
+            || self.agents.additional_directory_confirmation.is_some()
+            || self.agents.terminal_stop_confirmation.is_some()
     }
 
     /// Asks inline before an agent action that needs workspace trust.
@@ -477,6 +512,8 @@ impl App {
         }
         // Apply live: plugins, grammar overrides, repo MCP servers, and the
         // permission decider must see the new decision without a restart.
+        self.agents.session_workspace_trust = None;
+        self.agents.workspace_trust_undecided = false;
         self.apply_workspace_trust_live(trusted);
         self.agents.setup_trust_pending = None;
         let text = if trusted {

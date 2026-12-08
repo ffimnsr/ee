@@ -1,11 +1,9 @@
-//! Declarative permission rules and saved approvals.
+//! Declarative permission rules.
 //!
-//! Mirrors the reference `permission.ts` / `permission/saved.ts` shape: a
-//! ruleset is an ordered list of `action`/`resource` wildcard rules whose
+//! A ruleset is an ordered list of `action`/`resource` wildcard rules whose
 //! effect is `allow`, `ask`, or `deny`. Precedence is deny-first: explicit
 //! deny wins over confirm, confirm wins over allow, regardless of insertion
-//! order. Saved approvals are allow-only rules remembered after the user
-//! chooses an `allow_always` option and are agent-scoped.
+//! order.
 //!
 //! The host broker consults the ruleset before it asks the client, so an
 //! `allow`/`deny` decision never performs an ACP `session/request_permission`
@@ -442,157 +440,6 @@ fn resource_of(fields: &ee_agent_protocol::ToolCallUpdateFields) -> String {
     fields.title.as_deref().filter(|title| !title.trim().is_empty()).unwrap_or("*").to_string()
 }
 
-/// Persistence sink for saved ACP `allow_always` approvals. Implementations
-/// own scope and trust gating; the host never writes a permit itself.
-pub trait SavedPermissionStore: Send + Sync + std::fmt::Debug {
-    /// Loads active saved rules. A malformed store returns an error and the
-    /// caller fails closed with no saved authority.
-    fn load(&self) -> Result<PermissionRuleset, PermissionRuleError>;
-    /// Persists one saved approval. Errors are logged by the caller and never
-    /// grant in-memory authority.
-    fn remember(&self, rule: &PermissionRule) -> Result<(), PermissionRuleError>;
-}
-
-#[derive(Debug, Clone)]
-enum SavedPersistence {
-    Store(std::sync::Arc<dyn SavedPermissionStore>),
-}
-
-/// Configured rules plus allow-only saved approvals.
-#[derive(Debug, Clone, Default)]
-pub struct PermissionRules {
-    configured: PermissionRuleset,
-    saved: PermissionRuleset,
-    persistence: Option<SavedPersistence>,
-}
-
-impl PermissionRules {
-    /// Creates rules with configured rules and no saved approvals.
-    #[must_use]
-    pub fn new(configured: PermissionRuleset) -> Self {
-        Self { configured, saved: PermissionRuleset::empty(), persistence: None }
-    }
-
-    /// Loads saved approvals from an injected store and sends future
-    /// `allow_always` rules back to it. The store owns workspace and trust
-    /// scope; a load error leaves saved authority empty. This is the only
-    /// production persistence path; no permit is ever written to a bare JSON
-    /// file outside the unified workspace trust document.
-    #[must_use]
-    pub fn with_store(mut self, store: std::sync::Arc<dyn SavedPermissionStore>) -> Self {
-        match store.load() {
-            Ok(saved) => self.saved = saved,
-            Err(error) => {
-                tracing::warn!(%error, "ignoring unreadable saved permissions");
-            }
-        }
-        self.persistence = Some(SavedPersistence::Store(store));
-        self
-    }
-
-    /// The configured ruleset.
-    #[must_use]
-    pub fn configured(&self) -> &PermissionRuleset {
-        &self.configured
-    }
-
-    /// The saved allow rules.
-    #[must_use]
-    pub fn saved(&self) -> &PermissionRuleset {
-        &self.saved
-    }
-
-    /// Decides one target for an unspecified agent.
-    #[must_use]
-    pub fn decide(&self, target: &PermissionTarget) -> PermissionEffect {
-        self.decide_for(None, target)
-    }
-
-    /// Decides one target for `agent` with one precedence rule:
-    /// explicit deny wins over any confirm, a confirm wins over every allow,
-    /// then configured allow, then saved allow. No later rule can re-enable a
-    /// denied identity.
-    #[must_use]
-    pub fn decide_for(&self, agent: Option<&str>, target: &PermissionTarget) -> PermissionEffect {
-        self.decide_for_explicit(agent, target).unwrap_or(PermissionEffect::Ask)
-    }
-
-    /// Like [`Self::decide_for`], but `None` means no configured or saved rule
-    /// matched.
-    #[must_use]
-    pub fn decide_for_explicit(
-        &self,
-        agent: Option<&str>,
-        target: &PermissionTarget,
-    ) -> Option<PermissionEffect> {
-        if let Some(effect) = self.configured.evaluate_for_explicit(agent, target) {
-            return Some(effect);
-        }
-        self.saved.evaluate_for_explicit(agent, target)
-    }
-
-    /// Remembers an `allow_always` decision as a saved allow rule for every
-    /// agent.
-    pub fn remember_allow(&mut self, target: &PermissionTarget) {
-        self.remember_allow_for(None, target);
-    }
-
-    /// Remembers an `allow_always` decision as a saved allow rule scoped to
-    /// `agent` (or every agent when `None`).
-    pub fn remember_allow_for(&mut self, agent: Option<&str>, target: &PermissionTarget) {
-        let rule = PermissionRule {
-            action: target.action.clone(),
-            resource: target.resource.clone(),
-            effect: PermissionEffect::Allow,
-            agent: agent.map(str::to_string),
-        };
-        self.saved.rules.retain(|existing| {
-            !(existing.action == rule.action
-                && existing.resource == rule.resource
-                && existing.effect == PermissionEffect::Allow
-                && existing.agent == rule.agent)
-        });
-        self.saved.rules.push(rule.clone());
-        if let Err(error) = self.persist(&rule) {
-            self.saved.rules.pop();
-            tracing::warn!(%error, "saved permission was not persisted and is not active");
-        }
-    }
-
-    /// Remembers a `reject_always` decision as a saved deny rule scoped to
-    /// `agent` (or every agent when `None`). The save is best-effort: a failed
-    /// persistence leaves no deny in memory, so the request prompts again
-    /// instead of silently widening authority.
-    pub fn remember_deny_for(&mut self, agent: Option<&str>, target: &PermissionTarget) {
-        let rule = PermissionRule {
-            action: target.action.clone(),
-            resource: target.resource.clone(),
-            effect: PermissionEffect::Deny,
-            agent: agent.map(str::to_string),
-        };
-        self.saved.rules.retain(|existing| {
-            !(existing.action == rule.action
-                && existing.resource == rule.resource
-                && existing.effect == PermissionEffect::Deny
-                && existing.agent == rule.agent)
-        });
-        self.saved.rules.push(rule.clone());
-        if let Err(error) = self.persist(&rule) {
-            self.saved.rules.pop();
-            tracing::warn!(%error, "saved permission deny was not persisted and is not active");
-        }
-    }
-
-    fn persist(&self, rule: &PermissionRule) -> Result<(), String> {
-        let Some(persistence) = self.persistence.as_ref() else { return Ok(()) };
-        match persistence {
-            SavedPersistence::Store(store) => {
-                store.remember(rule).map_err(|error| error.to_string())
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SavedPermissions {
     #[serde(default)]
@@ -711,27 +558,6 @@ mod tests {
     }
 
     #[test]
-    fn configured_deny_beats_saved_allow() {
-        let mut rules = PermissionRules::new(PermissionRuleset::new(vec![PermissionRule::new(
-            "bash",
-            "rm *",
-            PermissionEffect::Deny,
-        )]));
-        let denied = target("bash", "rm -rf /", PermissionSideEffect::Execute);
-        rules.remember_allow(&denied);
-        assert_eq!(rules.decide(&denied), PermissionEffect::Deny);
-    }
-
-    #[test]
-    fn saved_allow_permits_after_ask() {
-        let mut rules = PermissionRules::new(PermissionRuleset::empty());
-        let ask = target("bash", "cargo test", PermissionSideEffect::Execute);
-        assert_eq!(rules.decide(&ask), PermissionEffect::Ask);
-        rules.remember_allow(&ask);
-        assert_eq!(rules.decide(&ask), PermissionEffect::Allow);
-    }
-
-    #[test]
     fn from_value_parses_all_supported_shapes() {
         let scalar = PermissionRuleset::from_value(&serde_json::json!("deny")).expect("scalar");
         assert_eq!(
@@ -825,61 +651,8 @@ mod tests {
         assert_eq!(loaded.rules()[0].action, "bash");
     }
 
-    #[derive(Debug, Default)]
-    struct RecordingStore {
-        rules: std::sync::Mutex<Vec<PermissionRule>>,
-    }
-
-    impl SavedPermissionStore for RecordingStore {
-        fn load(&self) -> Result<PermissionRuleset, PermissionRuleError> {
-            Ok(PermissionRuleset::new(self.rules.lock().expect("rules poisoned").clone()))
-        }
-
-        fn remember(&self, rule: &PermissionRule) -> Result<(), PermissionRuleError> {
-            self.rules.lock().expect("rules poisoned").push(rule.clone());
-            Ok(())
-        }
-    }
-
     #[test]
-    fn saved_store_is_agent_scoped_and_persists_agent_on_allow_always() {
-        let store = std::sync::Arc::new(RecordingStore::default());
-        store.rules.lock().unwrap().push(
-            PermissionRule::new("bash", "cargo test", PermissionEffect::Allow)
-                .with_agent("agent-a"),
-        );
-        let mut rules = PermissionRules::new(PermissionRuleset::empty())
-            .with_store(store.clone() as std::sync::Arc<dyn SavedPermissionStore>);
-        let target = target("bash", "cargo test", PermissionSideEffect::Execute);
-        assert_eq!(rules.decide_for(Some("agent-a"), &target), PermissionEffect::Allow);
-        assert_eq!(rules.decide_for(Some("agent-b"), &target), PermissionEffect::Ask);
-
-        rules.remember_allow_for(Some("agent-b"), &target);
-        let persisted = store.rules.lock().unwrap();
-        assert!(persisted.iter().any(|rule| rule.agent.as_deref() == Some("agent-b")));
-    }
-
-    #[test]
-    fn rejected_saved_store_never_grants_in_memory_authority() {
-        #[derive(Debug)]
-        struct DenyingStore;
-        impl SavedPermissionStore for DenyingStore {
-            fn load(&self) -> Result<PermissionRuleset, PermissionRuleError> {
-                Ok(PermissionRuleset::empty())
-            }
-            fn remember(&self, _rule: &PermissionRule) -> Result<(), PermissionRuleError> {
-                Err(PermissionRuleError::new("workspace is not trusted"))
-            }
-        }
-        let mut rules = PermissionRules::new(PermissionRuleset::empty())
-            .with_store(std::sync::Arc::new(DenyingStore));
-        let target = target("bash", "cargo test", PermissionSideEffect::Execute);
-        rules.remember_allow(&target);
-        assert_eq!(rules.decide(&target), PermissionEffect::Ask);
-    }
-
-    #[test]
-    fn explicit_deny_and_confirm_outrank_every_allow_source() {
+    fn explicit_deny_and_confirm_outrank_allow() {
         let deny_then_allow = PermissionRuleset::new(vec![
             PermissionRule::new("bash", "rm *", PermissionEffect::Deny),
             PermissionRule::new("bash", "*", PermissionEffect::Allow),
@@ -889,13 +662,14 @@ mod tests {
             PermissionEffect::Deny
         );
 
-        let mut rules = PermissionRules::new(PermissionRuleset::new(vec![PermissionRule::new(
-            "bash",
-            "*",
+        let ask_then_allow = PermissionRuleset::new(vec![
+            PermissionRule::new("bash", "*", PermissionEffect::Ask),
+            PermissionRule::new("bash", "cargo test", PermissionEffect::Allow),
+        ]);
+        assert_eq!(
+            ask_then_allow.evaluate(&target("bash", "cargo test", PermissionSideEffect::Execute)),
             PermissionEffect::Ask,
-        )]));
-        let ask = target("bash", "cargo test", PermissionSideEffect::Execute);
-        rules.remember_allow(&ask);
-        assert_eq!(rules.decide(&ask), PermissionEffect::Ask, "confirm outranks saved allow");
+            "confirm outranks every allow"
+        );
     }
 }

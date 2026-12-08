@@ -113,10 +113,11 @@ fn merge_user_global_web_context(
         config.browser_run_retry.max_attempts = max_attempts;
     }
     if let Some(base_delay_ms) = patch.browser_run_base_delay_ms {
-        config.browser_run_retry.base_delay_ms = base_delay_ms;
+        config.browser_run_retry.backoff.base_delay =
+            std::time::Duration::from_millis(base_delay_ms);
     }
     if let Some(max_delay_ms) = patch.browser_run_max_delay_ms {
-        config.browser_run_retry.max_delay_ms = max_delay_ms;
+        config.browser_run_retry.backoff.max_delay = std::time::Duration::from_millis(max_delay_ms);
     }
     config.limits = limits;
     Ok(())

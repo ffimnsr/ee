@@ -52,6 +52,70 @@ fn proxy_stdio_fallback_from(
     )
 }
 
+/// Resolves `secret://` references for the serve-time web context.
+///
+/// Returns the configured web context plus every resolved secret value so the
+/// remote host can redact it from logs and error output.
+fn resolve_web_context_secrets(
+    config: &ee_agent_host::AgentWebContextConfig,
+    store: Option<&crate::secrets::SecretStore>,
+) -> (Option<ee_agent_host::AgentWebContextConfig>, Vec<String>) {
+    if !config.enabled {
+        return (None, Vec::new());
+    }
+    let mut config = config.clone();
+    let mut secrets = Vec::new();
+    let resolve = |reference: Option<String>, label: &str| {
+        let Some(reference) = reference else { return Ok::<_, String>(None) };
+        let reference = crate::secrets::SecretReference::parse(&reference)
+            .map_err(|_| format!("invalid {label}"))?;
+        let store = store.ok_or_else(|| format!("{label}: secrets store unavailable"))?;
+        let secret = store
+            .get(reference.name())
+            .map_err(|_| format!("{label}: secret could not be resolved"))?;
+        Ok(Some(secret))
+    };
+    match resolve(
+        config.provider_secret_reference.take(),
+        "agents.web_context.provider_secret_reference",
+    ) {
+        Ok(Some(secret)) => {
+            secrets.push(secret.to_string());
+            config = config.with_search_authorization(secret);
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("ee: warning: {error}; web search disabled"),
+    }
+    match resolve(
+        config.browser_run_api_token_reference.take(),
+        "agents.web_context.browser_run_api_token_reference",
+    ) {
+        Ok(Some(secret)) => {
+            secrets.push(secret.to_string());
+            config = config.with_browser_run_api_token(secret);
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("ee: warning: {error}; Browser Run disabled"),
+    }
+    (Some(config), secrets)
+}
+
+/// Merges every redaction source for the remote host, newest source last.
+fn serve_secret_values(
+    launches: Vec<String>,
+    mcp: Vec<String>,
+    web_context: Vec<String>,
+    proxy_token: Option<String>,
+) -> Vec<String> {
+    let mut values = launches;
+    values.extend(mcp);
+    values.extend(web_context);
+    values.extend(proxy_token.filter(|token| !token.trim().is_empty()));
+    values.sort();
+    values.dedup();
+    values
+}
+
 /// Resolved `ee do agent serve` options.
 #[derive(Debug, Clone)]
 pub(crate) struct ServeOptions {
@@ -300,39 +364,8 @@ pub(crate) fn build_host_inputs(
             None
         }
     };
-    let web_context = if settings.agents.web_context.enabled {
-        let mut config = settings.agents.web_context.clone();
-        let resolve = |reference: Option<String>, label: &str| {
-            let Some(reference) = reference else { return Ok::<_, String>(None) };
-            let reference = crate::secrets::SecretReference::parse(&reference)
-                .map_err(|_| format!("invalid {label}"))?;
-            let store =
-                store.as_ref().ok_or_else(|| format!("{label}: secrets store unavailable"))?;
-            let secret = store
-                .get(reference.name())
-                .map_err(|_| format!("{label}: secret could not be resolved"))?;
-            Ok(Some(secret))
-        };
-        match resolve(
-            config.provider_secret_reference.take(),
-            "agents.web_context.provider_secret_reference",
-        ) {
-            Ok(Some(secret)) => config = config.with_search_authorization(secret),
-            Ok(None) => {}
-            Err(error) => eprintln!("ee: warning: {error}; web search disabled"),
-        }
-        match resolve(
-            config.browser_run_api_token_reference.take(),
-            "agents.web_context.browser_run_api_token_reference",
-        ) {
-            Ok(Some(secret)) => config = config.with_browser_run_api_token(secret),
-            Ok(None) => {}
-            Err(error) => eprintln!("ee: warning: {error}; Browser Run disabled"),
-        }
-        Some(config)
-    } else {
-        None
-    };
+    let (web_context, web_context_secret_values) =
+        resolve_web_context_secrets(&settings.agents.web_context, store.as_ref());
     // Forward configured external MCP servers to every remote/harness session.
     // Workspace-layer entries stay inert until the workspace is trusted, and
     // agents that support ACP-native MCP-over-ACP receive opaque host-mediated
@@ -451,12 +484,13 @@ pub(crate) fn build_host_inputs(
         .map(|(id, _)| id.clone())
         .collect();
 
-    let ee_proxy_stdio_fallback = if settings.mcp.proxy.enabled {
+    let (ee_proxy_stdio_fallback, proxy_token_secret) = if settings.mcp.proxy.enabled {
         let socket = std::env::var(SERVE_PROXY_SOCKET_ENV).ok();
         let token = std::env::var(SERVE_PROXY_TOKEN_ENV).ok();
-        proxy_stdio_fallback_from(socket.as_deref(), token.as_deref())
+        let secret = token.as_deref().filter(|token| !token.trim().is_empty()).map(str::to_string);
+        (proxy_stdio_fallback_from(socket.as_deref(), token.as_deref()), secret)
     } else {
-        None
+        (None, None)
     };
 
     let config = RemoteHostConfig {
@@ -485,13 +519,12 @@ pub(crate) fn build_host_inputs(
                     .map(|servers| (id.clone(), servers.iter().cloned().collect()))
             })
             .collect(),
-        secret_values: {
-            let mut values = launches.secret_values;
-            values.extend(mcp_secret_values);
-            values.sort();
-            values.dedup();
-            values
-        },
+        secret_values: serve_secret_values(
+            launches.secret_values,
+            mcp_secret_values,
+            web_context_secret_values,
+            proxy_token_secret,
+        ),
         default_agent: settings.agents.default_agent.clone(),
         external_critic_agent: settings.agents.rubber_duck.external_agent_id.clone(),
         web_context_enabled: settings.agents.web_context.enabled,
@@ -791,6 +824,63 @@ mod tests {
         std::env::set_current_dir(&sub).unwrap();
         let roots = resolve_roots(Vec::new()).expect("default root");
         assert_eq!(roots, vec![root]);
+    }
+
+    #[test]
+    fn web_context_references_and_proxy_token_join_the_redaction_set() {
+        use crate::secrets::SecretName;
+        use crate::secrets::test_support::{StoredKeychain, test_binding};
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = crate::secrets::SecretStore::new(
+            Box::new(StoredKeychain::new()),
+            test_binding(),
+            temp.path().join("vault.json"),
+        );
+        store
+            .set(
+                &SecretName::new("web-provider").unwrap(),
+                &zeroize::Zeroizing::new(String::from("provider-secret")),
+            )
+            .unwrap();
+        store
+            .set(
+                &SecretName::new("browser-token").unwrap(),
+                &zeroize::Zeroizing::new(String::from("browser-secret")),
+            )
+            .unwrap();
+        let mut config = ee_agent_host::AgentWebContextConfig::default();
+        config.enabled = true;
+        config.provider_secret_reference = Some(String::from("secret://web-provider"));
+        config.browser_run_api_token_reference = Some(String::from("secret://browser-token"));
+        let (resolved, secrets) = resolve_web_context_secrets(&config, Some(&store));
+        let resolved = resolved.expect("enabled web context");
+        assert!(resolved.provider_secret_reference.is_none());
+        assert!(resolved.browser_run_api_token_reference.is_none());
+        assert!(secrets.contains(&String::from("provider-secret")), "{secrets:?}");
+        assert!(secrets.contains(&String::from("browser-secret")), "{secrets:?}");
+
+        let merged = serve_secret_values(
+            vec![String::from("agent-env-secret")],
+            vec![String::from("mcp-header-secret")],
+            secrets,
+            Some(String::from("proxy-token")),
+        );
+        for expected in [
+            "agent-env-secret",
+            "mcp-header-secret",
+            "provider-secret",
+            "browser-secret",
+            "proxy-token",
+        ] {
+            assert!(merged.contains(&String::from(expected)), "{merged:?}");
+        }
+        assert_eq!(merged, {
+            let mut copy = merged.clone();
+            copy.sort();
+            copy.dedup();
+            copy
+        });
     }
 
     #[test]

@@ -585,8 +585,13 @@ ee agent sessions prune --older-than-days 30
 
 `--all` removes every inactive entry regardless of age. Live sessions named in
 `agent-sessions.json` are always protected, and symlinks are never followed.
+Session ids resolve through one merged table: archive ids (`acp:123`) map to
+their sanitized provider-log directory (`acp_123`), cross-store prefix
+ambiguity is refused with the candidate list, and a corrupt provider JSONL
+degrades that row instead of aborting the listing. Exports are written with
+`0600` permissions and fall back to the provider log when an archived
+transcript is missing.
 `/transcript export` (alias `/export`) still writes a redacted Markdown snapshot for sharing or handing off a single transcript.
-single transcript.
 
 ### Durable workspace memory
 
@@ -872,9 +877,12 @@ ee agent mcp revoke atlas
 ```
 
 `--read`/`--create`/`--write`/`--delete`/`--execute-tool` always win for the
-tools they name. `--all-tools` is equivalent to bare trust plus optional read
-overrides. `--unrestricted` grants stay bound to the canonical transport
+tools they name. `--all-tools` pins every advertised tool and accepts those
+flags as per-tool overrides; without `--all-tools`, explicit tier flags pin
+only the named tools. `--unrestricted` grants stay bound to the canonical transport
 fingerprint and workspace trust; a config repoint or revoke drops them.
+Unrestricted grants still deny execute and network categories without an
+explicit pin, and adjacent MCP resources/prompts stay gated by the same trust.
 
 Execute tiers are granted with `--execute-tool <name>` on an external server
 grant; revoking the server grant removes every pinned tool including execute

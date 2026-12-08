@@ -15,8 +15,11 @@ use crate::wire::{AssistantTurn, StreamDelta, classify_http_error};
 fn policy(max_attempts: u32) -> RetryPolicy {
     RetryPolicy {
         max_attempts,
-        base_delay: Duration::from_millis(50),
-        max_delay: Duration::from_secs(5),
+        backoff: ee_agent_protocol::RetryBackoff::new(
+            Duration::from_millis(50),
+            Duration::from_secs(5),
+            2,
+        ),
         ..RetryPolicy::new(max_attempts, Duration::from_millis(50), Duration::from_secs(5))
     }
 }

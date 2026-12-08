@@ -347,10 +347,24 @@ impl McpServerGrant {
             return false;
         }
         if self.trust_mode == ee_mcp::trust::ExternalTrustMode::Unrestricted {
+            // Explicit per-tool override pins narrow the grant: when one exists
+            // for this tool it must match exactly and never fall back to
+            // unrestricted category admission.
+            if let Some(pin) = self.tools.iter().find(|pin| pin.tool == *tool) {
+                return pin.tool_schema_version == *tool_schema_version
+                    && pin.matches_category(operation.category);
+            }
             // Unrestricted external trust covers the live tool surface for the
-            // canonical transport; category-level Ask/Plan and permission
-            // rules still gate each operation upstream.
-            return true;
+            // canonical transport, but never execute or network authority:
+            // those still need an explicit pin. Category-level Ask/Plan and
+            // permission rules gate each remaining operation upstream.
+            return matches!(
+                operation.category,
+                TrustCategory::Read
+                    | TrustCategory::WriteCreate
+                    | TrustCategory::WriteModify
+                    | TrustCategory::Delete
+            );
         }
         self.tools.iter().any(|pin| {
             pin.tool == *tool

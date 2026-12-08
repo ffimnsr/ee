@@ -199,6 +199,19 @@ impl App {
         }
     }
 
+    /// Replaces the whole draft with `text`, moving the caret to the end.
+    pub(crate) fn agents_replace_draft(&mut self, text: &str) {
+        if let Some(active) = self.agents.active_thread_index() {
+            let thread = &mut self.agents.threads[active];
+            thread.prompt_history_cursor = None;
+            thread.prompt_history_restore_draft = None;
+            thread.draft = text.to_string();
+            thread.draft_cursor = text.chars().count();
+        } else {
+            self.agents.pending_draft = text.to_string();
+        }
+    }
+
     /// Dispatches explicit `mode = "agent"` keymap actions before built-in
     /// composer keys. Other editor actions never leak into Agents TUI.
     pub(crate) fn handle_agent_keybinding_action(&mut self, action: crate::keymap::Action) -> bool {

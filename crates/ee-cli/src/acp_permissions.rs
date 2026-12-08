@@ -7,21 +7,24 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use ee_agent_host::{
-    PermissionEffect, PermissionRule, PermissionRuleError, PermissionRuleset, SavedPermissionStore,
-};
+use ee_agent_host::PermissionEffect;
+#[cfg(test)]
+use ee_agent_host::PermissionRule;
 use serde::Serialize;
 
 use crate::policy::{
     ACP_PERMISSION_IDENTITY_VERSION, AcpPermissionRule, TrustEffect, TrustRule, TrustRuleScope,
     TrustStore,
 };
+#[cfg(test)]
 use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
 
 /// Host-local saved-ACP store bound to one workspace identity.
 #[derive(Debug)]
 pub(crate) struct WorkspaceAcpPermissionStore {
     trust: TrustStore,
+    /// Test-only saved-rule view used by the unified-document regressions.
+    #[cfg(test)]
     decision: WorkspaceTrustStore,
 }
 
@@ -32,6 +35,7 @@ impl WorkspaceAcpPermissionStore {
     ) -> Result<Self, crate::policy::TrustStoreError> {
         Ok(Self {
             trust: TrustStore::default_for(workspace_root)?,
+            #[cfg(test)]
             decision: WorkspaceTrustStore::default_for(workspace_root)?,
         })
     }
@@ -43,6 +47,7 @@ impl WorkspaceAcpPermissionStore {
     ) -> Result<Self, crate::policy::TrustStoreError> {
         Ok(Self {
             trust: TrustStore::at(state_dir, workspace_root)?,
+            #[cfg(test)]
             decision: WorkspaceTrustStore::at(state_dir, workspace_root)?,
         })
     }
@@ -52,12 +57,14 @@ impl WorkspaceAcpPermissionStore {
         &self.trust
     }
 
+    #[cfg(test)]
     fn workspace_trusted(&self) -> bool {
         matches!(self.decision.decision().ok().flatten(), Some(WorkspaceTrustDecision::Trusted))
     }
 
     /// Active saved rules for this workspace. Inert unless the workspace is
     /// trusted; stale identity versions are ignored.
+    #[cfg(test)]
     pub(crate) fn load_rules(&self) -> Result<Vec<PermissionRule>, crate::policy::TrustStoreError> {
         if !self.workspace_trusted() {
             return Ok(Vec::new());
@@ -88,6 +95,7 @@ impl WorkspaceAcpPermissionStore {
 
     /// Persists one saved ACP decision. Requires a trusted workspace;
     /// re-enables a disabled matching row instead of duplicating it.
+    #[cfg(test)]
     pub(crate) fn remember_rule(&self, rule: &PermissionRule) -> Result<(), String> {
         if !matches!(rule.effect, PermissionEffect::Allow | PermissionEffect::Deny) {
             return Err("saved ACP permissions are allow or deny only".to_string());
@@ -179,18 +187,6 @@ impl WorkspaceAcpPermissionStore {
     }
 }
 
-impl SavedPermissionStore for WorkspaceAcpPermissionStore {
-    fn load(&self) -> Result<PermissionRuleset, PermissionRuleError> {
-        self.load_rules()
-            .map(PermissionRuleset::new)
-            .map_err(|error| PermissionRuleError::new(error.to_string()))
-    }
-
-    fn remember(&self, rule: &PermissionRule) -> Result<(), PermissionRuleError> {
-        self.remember_rule(rule).map_err(PermissionRuleError::new)
-    }
-}
-
 /// Visible outcome of the one-time legacy import.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct LegacyImportOutcome {
@@ -259,6 +255,7 @@ fn generate_rule_id() -> String {
     format!("acp_permission_{:016x}", rand::random::<u64>())
 }
 
+#[cfg(test)]
 fn validate_target(field: &str, value: &str, max_chars: usize) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("{field} must not be empty"));

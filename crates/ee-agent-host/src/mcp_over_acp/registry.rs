@@ -122,7 +122,7 @@ impl McpOverAcpRegistry {
             ExternalMcpConfig {
                 name: name.to_string(),
                 config,
-                trust: external::ExternalTrust::from_meta(trust_meta),
+                trust: external::ExternalTrust::from_meta(name, trust_meta),
             },
         );
         server_id
@@ -427,20 +427,8 @@ impl McpOverAcpRegistry {
             );
             return;
         };
-        if let RegistryConnection::External(external) = connection.as_ref() {
-            let method = notification.method.clone();
-            let params = notification.params.clone().map(serde_json::Value::Object);
-            let external = Arc::clone(external);
-            tokio::spawn(async move {
-                if let Err(reason) = external.notify(&method, params).await {
-                    tracing::warn!(%reason, "external mcp/proxy notification failed");
-                }
-            });
-            return;
-        }
-        let RegistryConnection::Proxy(connection) = connection.as_ref() else {
-            unreachable!("external connections returned above")
-        };
+        // Enforce the frame cap before dispatching to any connection kind:
+        // external forwarding must not become a bypass for oversized frames.
         let frame = serde_json::json!({
             "connectionId": notification.connection_id,
             "method": notification.method,
@@ -455,6 +443,20 @@ impl McpOverAcpRegistry {
             self.close_connection(&notification.connection_id);
             return;
         }
+        if let RegistryConnection::External(external) = connection.as_ref() {
+            let method = notification.method.clone();
+            let params = notification.params.clone().map(serde_json::Value::Object);
+            let external = Arc::clone(external);
+            tokio::spawn(async move {
+                if let Err(reason) = external.notify(&method, params).await {
+                    tracing::warn!(%reason, "external mcp/proxy notification failed");
+                }
+            });
+            return;
+        }
+        let RegistryConnection::Proxy(connection) = connection.as_ref() else {
+            unreachable!("external connections returned above")
+        };
         let inner = serde_json::json!({
             "jsonrpc": "2.0",
             "method": notification.method,

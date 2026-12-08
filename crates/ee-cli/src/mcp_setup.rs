@@ -167,19 +167,26 @@ fn add_server(scope: ConfigScope) -> Result<(), String> {
         );
     }
     if id != "ee" {
-        let choice = prompt_line(
+        // Fail closed: EOF (Ctrl-D), read errors, and unrecognized answers all
+        // leave the server untrusted.
+        match trust_choice(prompt_line(
             "Grant trust for this server now? [Y]es (classify tool annotations) / [u]nrestricted / [n]o: ",
-        )
-        .unwrap_or_default();
-        match choice.trim().to_ascii_lowercase().as_str() {
-            "" | "y" | "yes" => offer_trust(&id, ee_mcp::trust::ExternalTrustMode::Pinned),
-            "u" | "unrestricted" => {
-                offer_trust(&id, ee_mcp::trust::ExternalTrustMode::Unrestricted)
-            }
-            _ => println!("mcp server `{id}` left untrusted"),
+        )) {
+            Some(mode) => offer_trust(&id, mode),
+            None => println!("mcp server `{id}` left untrusted"),
         }
     }
     Ok(())
+}
+
+/// Maps one prompt result to a trust mode; `None` fails closed.
+fn trust_choice(choice: Result<String, String>) -> Option<ee_mcp::trust::ExternalTrustMode> {
+    let line = choice.ok()?;
+    match line.trim().to_ascii_lowercase().as_str() {
+        "" | "y" | "yes" => Some(ee_mcp::trust::ExternalTrustMode::Pinned),
+        "u" | "unrestricted" => Some(ee_mcp::trust::ExternalTrustMode::Unrestricted),
+        _ => None,
+    }
 }
 
 /// Grants whole-server external trust after a successful add. Failure keeps the
@@ -493,6 +500,25 @@ mod tests {
         assert!(validate_env_name("API_KEY"));
         assert!(!validate_header_name("Bearer: abc"), "colon is not a header token");
         assert!(validate_header_name("X-API-Key"));
+    }
+
+    #[test]
+    fn trust_prompt_fails_closed_on_eof_and_errors() {
+        use ee_mcp::trust::ExternalTrustMode;
+        assert_eq!(trust_choice(Ok(String::new())), Some(ExternalTrustMode::Pinned));
+        assert_eq!(trust_choice(Ok(String::from(" y "))), Some(ExternalTrustMode::Pinned));
+        assert_eq!(
+            trust_choice(Ok(String::from("unrestricted"))),
+            Some(ExternalTrustMode::Unrestricted)
+        );
+        assert_eq!(trust_choice(Ok(String::from("n"))), None);
+        assert_eq!(trust_choice(Ok(String::from("no"))), None);
+        assert_eq!(
+            trust_choice(Err(String::from("setup input closed"))),
+            None,
+            "EOF must leave the server untrusted"
+        );
+        assert_eq!(trust_choice(Err(String::from("cannot read setup input"))), None);
     }
 
     #[test]

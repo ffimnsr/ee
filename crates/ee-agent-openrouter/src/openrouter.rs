@@ -500,8 +500,8 @@ mod tests {
         assert_eq!(profile.system_prompt, "system");
         assert_eq!(profile.timeouts.total, Some(Duration::from_secs(1)));
         assert_eq!(profile.retry.max_attempts, 2);
-        assert_eq!(profile.retry.base_delay, Duration::from_millis(500));
-        assert_eq!(profile.retry.max_delay, Duration::from_secs(30));
+        assert_eq!(profile.retry.backoff.base_delay, Duration::from_millis(500));
+        assert_eq!(profile.retry.backoff.max_delay, Duration::from_secs(30));
         let headers: Vec<(&str, &str)> = profile
             .headers
             .iter()

@@ -73,7 +73,9 @@ pub(crate) use constants::{
 #[allow(unused_imports)]
 pub(crate) use format::{format_duration, turn_metrics_label};
 #[allow(unused_imports)]
-pub(crate) use state::{AgentPaneLayout, AgentPaneState};
+pub(crate) use state::{
+    AgentPaneLayout, AgentPaneState, ApprovalModeConfirmation, ModeSelectionPrompt,
+};
 #[allow(unused_imports)]
 pub(crate) use thread_ui::{
     AgentThreadUi, MessageRenderKind, ResponseGroupId, ThreadUiState, TranscriptItem,

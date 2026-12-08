@@ -242,6 +242,80 @@ fn duplicate_grant_ids_are_rejected() {
 }
 
 #[test]
+fn missing_trust_mode_loads_as_pinned_and_unrestricted_replacement_drops_execute_pins() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = workspace_root(temp.path(), "repo");
+    let base = temp.path().join("state");
+    let store = McpTrustStore::at(&base, &root).unwrap();
+    let workspace = *store.workspace();
+
+    // Backward compatibility: a document that predates `trust_mode` loads as
+    // exact pins, never unrestricted.
+    let legacy = external_grant(workspace, external_tools());
+    store.add_grant(legacy).unwrap();
+    let text = fs::read_to_string(store.path())
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("trust_mode =") && !line.starts_with("mode ="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(store.path(), text).unwrap();
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.grants()[0].trust_mode, ee_mcp::trust::ExternalTrustMode::Pinned);
+
+    // An Unrestricted replacement must not resurrect execute pins that the
+    // caller omitted (they were silently carried over before).
+    let identity = loaded.grants()[0].transport_identity.clone();
+    let execute_pin = McpServerToolGrant {
+        tool: "run_command".to_string(),
+        category: TrustCategory::Execute,
+        tool_schema_version: 1,
+        unrestricted: false,
+        schema_digest: Some(ee_mcp::trust::tool_schema_digest(&serde_json::json!({}))),
+    };
+    let entries = [ee_mcp::trust::ManifestEntry {
+        name: execute_pin.tool.as_str(),
+        schema_digest: execute_pin.schema_digest.as_deref().unwrap_or_default(),
+        category: execute_pin.category.as_str(),
+    }];
+    let execute_manifest = ee_mcp::trust::manifest_digest(&entries).unwrap();
+    store
+        .save(&McpServerTrust::new(vec![
+            McpServerGrant::new_external(
+                String::from("mcp_server_external"),
+                workspace,
+                String::from("atlas"),
+                identity.clone(),
+                crate::policy::mcp_server_trust::granted_at_now(),
+                vec![execute_pin],
+                execute_manifest,
+            )
+            .unwrap(),
+        ]))
+        .unwrap();
+    assert!(store.load().unwrap().grants()[0].includes_execution());
+
+    let unrestricted = McpServerGrant::new_external_with_mode(
+        String::from("mcp_server_external"),
+        workspace,
+        String::from("atlas"),
+        identity,
+        crate::policy::mcp_server_trust::granted_at_now(),
+        Vec::new(),
+        ee_mcp::trust::manifest_digest(&[]).unwrap(),
+        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+    )
+    .unwrap();
+    store.add_grant(unrestricted).unwrap();
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.grants()[0].trust_mode, ee_mcp::trust::ExternalTrustMode::Unrestricted);
+    assert!(
+        loaded.grants()[0].tools.is_empty(),
+        "unrestricted replacement must not resurrect execute pins"
+    );
+}
+
+#[test]
 fn external_grants_reject_more_than_the_manifest_tool_cap() {
     let workspace = WorkspaceIdentity::from_canonical_root_bytes(b"/workspace");
     let schema = ee_mcp::trust::tool_schema_digest(&serde_json::json!({}));

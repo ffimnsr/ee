@@ -469,11 +469,16 @@ fn unrestricted_external_grant_covers_live_tools_on_the_canonical_transport() {
         TrustCategory::WriteCreate,
         TrustCategory::WriteModify,
         TrustCategory::Delete,
-        TrustCategory::Execute,
     ] {
         assert!(
             trust.allows(&external_operation(&identity, "any_live_tool", category)).is_some(),
             "unrestricted must cover {category:?}"
+        );
+    }
+    for category in [TrustCategory::Execute, TrustCategory::Network] {
+        assert!(
+            trust.allows(&external_operation(&identity, "any_live_tool", category)).is_none(),
+            "unrestricted must never cover {category:?} without an explicit pin"
         );
     }
     let other = ee_mcp::trust::stdio_transport_identity(
@@ -485,5 +490,57 @@ fn unrestricted_external_grant_covers_live_tools_on_the_canonical_transport() {
     assert!(
         trust.allows(&external_operation(&other, "any_live_tool", TrustCategory::Read)).is_none(),
         "unrestricted never crosses the canonical transport"
+    );
+}
+
+#[test]
+fn unrestricted_external_grant_honors_explicit_override_pins() {
+    let identity = ee_mcp::trust::stdio_transport_identity(
+        std::path::Path::new("/usr/bin/atlas"),
+        &["--serve".to_string()],
+        Some(std::path::Path::new("/work")),
+        &[],
+    );
+    let pin = external_pin("delete_all", TrustCategory::Delete);
+    let entries = [ee_mcp::trust::ManifestEntry {
+        name: pin.tool.as_str(),
+        schema_digest: pin.schema_digest.as_deref().unwrap_or_default(),
+        category: pin.category.as_str(),
+    }];
+    let manifest = ee_mcp::trust::manifest_digest(&entries).unwrap();
+    let grant = McpServerGrant::new_external_with_mode(
+        String::from("mcp_server_external"),
+        workspace(),
+        String::from("atlas"),
+        identity.clone(),
+        String::from("2026-11-26T00:00:00Z"),
+        vec![pin],
+        manifest,
+        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+    )
+    .unwrap();
+    let trust = McpServerTrust::new(vec![grant]);
+
+    assert!(
+        trust.allows(&external_operation(&identity, "delete_all", TrustCategory::Delete)).is_some(),
+        "explicit pin still grants its exact category"
+    );
+    assert!(
+        trust
+            .allows(&external_operation(&identity, "delete_all", TrustCategory::WriteModify))
+            .is_none(),
+        "an explicit pin narrows the tool to its pinned category"
+    );
+    assert!(
+        trust
+            .allows(&external_operation(&identity, "delete_all", TrustCategory::Execute))
+            .is_none(),
+        "override pins never expand execute authority"
+    );
+    assert!(
+        trust
+            .allows(&external_operation(&identity, "other_tool", TrustCategory::Execute))
+            .is_none(),
+        "unpinned tools never gain execute authority"
     );
 }

@@ -25,9 +25,7 @@ fn run_workspace(command: WorkspaceTrustCommands, json: bool) -> io::Result<()> 
 
 fn run_mcp(command: McpTrustCommands, json: bool) -> io::Result<()> {
     match command {
-        McpTrustCommands::Tools { server, json } => {
-            crate::mcp_trust::cmd_mcp_trust_tools(&server, json)
-        }
+        McpTrustCommands::Tools { server } => crate::mcp_trust::cmd_mcp_trust_tools(&server, json),
         McpTrustCommands::Grant {
             server,
             transport,

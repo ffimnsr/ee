@@ -145,8 +145,12 @@ impl McpTrustStore {
             }) {
                 // Legacy builtin execute pins are not carried forward: terminal
                 // execution authority now comes only from the workspace terminal
-                // grant. External grants still preserve their own execute pins.
-                if grant.origin == McpGrantOrigin::External {
+                // grant. Pinned external grants still preserve their own execute
+                // pins; an Unrestricted replacement must not resurrect authority
+                // the caller deliberately dropped.
+                if grant.origin == McpGrantOrigin::External
+                    && grant.trust_mode == ee_mcp::trust::ExternalTrustMode::Pinned
+                {
                     grant.preserve_execute_pins(existing);
                 }
                 grant.refresh_manifest_digest().map_err(TrustStoreError::ValidationFailure)?;

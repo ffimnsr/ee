@@ -45,10 +45,12 @@ fn external_trust_report_lines_name_drift_and_retrust_command() {
         added: vec!["new".to_string()],
         removed: vec!["gone".to_string()],
         changed: vec!["drift".to_string()],
+        categories: String::from("read=1 write=0 delete=0 any=1"),
     };
     let lines = report.lines();
     assert!(lines[0].contains("mcp atlas:"), "{lines:?}");
     assert!(lines[0].contains("pins=2"), "{lines:?}");
+    assert!(lines[0].contains("categories=read=1 write=0 delete=0 any=1"), "{lines:?}");
     assert!(lines[0].contains("manifest=sha256:manifest"), "{lines:?}");
     assert!(
         lines.iter().any(|line| line.contains("new tools") && line.contains("new")),
@@ -63,6 +65,31 @@ fn external_trust_report_lines_name_drift_and_retrust_command() {
         "{lines:?}"
     );
     assert!(lines.iter().any(|line| line.contains("re-trust")), "{lines:?}");
+}
+
+#[test]
+fn category_summary_counts_read_write_delete_any_and_execute() {
+    let read = external_pin(
+        &DiscoveredTool {
+            name: String::from("read"),
+            description: None,
+            schema_digest: ee_mcp::trust::tool_schema_digest(&serde_json::json!({})),
+            annotations: discovery::ToolAnnotationsInfo::default(),
+            suggested_category: "read",
+        },
+        TrustCategory::Read,
+    );
+    let mut write = read.clone();
+    write.category = TrustCategory::WriteCreate;
+    let mut delete = read.clone();
+    delete.category = TrustCategory::Delete;
+    let mut any = read.clone();
+    any.category = TrustCategory::Any;
+    let mut execute = read.clone();
+    execute.category = TrustCategory::Execute;
+    let summary = category_summary(&[read, write, delete, any, execute]);
+    assert_eq!(summary, "read=1 write=1 delete=1 any=1 execute=1");
+    assert_eq!(category_summary(&[]), "read=0 write=0 delete=0 any=0");
 }
 
 #[test]
@@ -129,19 +156,30 @@ fn tier_lists_pin_exact_categories_and_reject_duplicates() {
 }
 
 #[test]
-fn empty_selection_auto_classifies_and_all_tools_conflicts_fail_closed() {
+fn all_tools_pins_every_advertised_tool_with_tier_overrides() {
     let empty = empty();
+    let write = names(&["save_note"]);
+    let delete = names(&["run_command"]);
     let tiers = TierSelections {
         read: &empty,
         create: &empty,
-        write: &empty,
-        delete: &empty,
+        write: &write,
+        delete: &delete,
         execute: &empty,
     };
-    let pins = build_external_pins(&tools(), false, &tiers).expect("bare trust auto-classifies");
-    assert_eq!(pins.len(), 3);
-    assert!(pins.iter().all(|pin| pin.category == TrustCategory::Any));
+    let pins =
+        build_external_pins(&tools(), true, &tiers).expect("all-tools overrides are allowed");
+    let by_name =
+        pins.iter().map(|pin| (pin.tool.as_str(), pin.category)).collect::<BTreeMap<_, _>>();
+    assert_eq!(pins.len(), 3, "all advertised tools stay pinned");
+    assert_eq!(by_name["query_graph"], TrustCategory::Any);
+    assert_eq!(by_name["save_note"], TrustCategory::WriteModify);
+    assert_eq!(by_name["run_command"], TrustCategory::Delete);
+}
 
+#[test]
+fn explicit_overrides_never_grant_execute_implicitly() {
+    let empty = empty();
     let write = names(&["save_note"]);
     let tiers = TierSelections {
         read: &empty,
@@ -150,7 +188,8 @@ fn empty_selection_auto_classifies_and_all_tools_conflicts_fail_closed() {
         delete: &empty,
         execute: &empty,
     };
-    assert!(build_external_pins(&tools(), true, &tiers).is_err());
+    let pins = build_external_pins(&tools(), true, &tiers).unwrap();
+    assert!(pins.iter().all(|pin| pin.category != TrustCategory::Execute));
 }
 
 #[test]
@@ -341,6 +380,86 @@ fn untrusted_or_undecided_workspace_blocks_grants() {
     assert!(check_trusted_decision(Some(WorkspaceTrustDecision::Trusted)).is_ok());
     assert!(check_trusted_decision(Some(WorkspaceTrustDecision::Untrusted)).is_err());
     assert!(check_trusted_decision(None).is_err());
+}
+
+#[test]
+fn grant_external_discovers_once_and_writes_override_pins() {
+    use crate::tests::helpers::EnvVarGuard;
+    use std::cell::Cell;
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let _lock = crate::config::test_cwd_lock().lock().unwrap();
+    let _home = EnvVarGuard::set("HOME", temp.path());
+    let _state = EnvVarGuard::set("XDG_STATE_HOME", temp.path().join("state"));
+
+    let discovered = DiscoveredServer {
+        id: String::from("atlas"),
+        transport: discovery::ExternalTransportKind::Stdio,
+        transport_identity: String::from(
+            "external-stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        tools: tools(),
+    };
+    let calls = Cell::new(0);
+    let empty = empty();
+    let write = names(&["save_note"]);
+    let options = GrantOptions {
+        server: "atlas",
+        transport: McpTrustTransport::All,
+        all_tools: true,
+        unrestricted: false,
+        read: &empty,
+        create: &empty,
+        write: &write,
+        delete: &empty,
+        execute_tool: &empty,
+    };
+    grant_external_with_discovery(&options, &workspace, |_, _| {
+        calls.set(calls.get() + 1);
+        Ok(discovered.clone())
+    })
+    .expect("grant succeeds");
+    assert_eq!(calls.get(), 1, "grant must connect to the server exactly once");
+
+    let store = McpTrustStore::default_for(&workspace).expect("store");
+    let trust = store.load().expect("trust document");
+    let grant = trust.grants().first().expect("grant written");
+    assert_eq!(grant.tools.len(), 3, "all-tools keeps every advertised tool");
+    let save_note = grant.tools.iter().find(|pin| pin.tool == "save_note").expect("pin");
+    assert_eq!(save_note.category, TrustCategory::WriteModify);
+    assert_eq!(category_summary(&grant.tools), "read=0 write=1 delete=0 any=2");
+}
+
+#[test]
+fn unrestricted_status_lines_never_contradict_the_mode() {
+    let identity = String::from(
+        "external-stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    let grant = McpServerGrant::new_external_with_mode(
+        String::from("mcp_server_atlas"),
+        crate::policy::WorkspaceIdentity::from_canonical_root_bytes(b"/workspace"),
+        String::from("atlas"),
+        identity.clone(),
+        String::from("2026-11-26T00:00:00Z"),
+        Vec::new(),
+        ee_mcp::trust::manifest_digest(&[]).unwrap(),
+        ExternalTrustMode::Unrestricted,
+    )
+    .unwrap();
+    let discovered = DiscoveredServer {
+        id: String::from("atlas"),
+        transport: discovery::ExternalTransportKind::Stdio,
+        transport_identity: identity,
+        tools: tools(),
+    };
+    let report = build_external_report(&discovered, Some(&grant));
+    let lines = report.lines();
+    assert!(lines[0].contains("mode=unrestricted"), "{lines:?}");
+    assert!(lines[0].contains("pins=0"), "{lines:?}");
+    assert!(!lines[0].contains("unrestricted=false"), "{lines:?}");
+    assert!(!lines[0].contains("terminal-unrestricted=true"), "{lines:?}");
 }
 
 fn empty() -> Vec<String> {

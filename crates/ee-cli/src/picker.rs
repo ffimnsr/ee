@@ -172,6 +172,10 @@ impl PickerState {
             })
             .collect();
         let filtered = (0..items.len()).collect();
+        let selected = items
+            .iter()
+            .position(|item| Self::first_help_command(&item.label).is_some())
+            .unwrap_or(0);
         Self {
             kind: PickerKind::Help,
             title: title.into(),
@@ -179,8 +183,20 @@ impl PickerState {
             cwd: PathBuf::from("."),
             items,
             filtered,
-            selected: 0,
+            selected,
         }
+    }
+
+    /// Extracts the first editor (`:`) or agent (`/`) command from a help row.
+    pub(crate) fn first_help_command(label: &str) -> Option<(char, &str)> {
+        label.split_whitespace().find_map(|token| {
+            let prefix = token.chars().next()?;
+            if prefix != ':' && prefix != '/' {
+                return None;
+            }
+            let alias = token[1..].trim_end_matches(['/', ',', '|']);
+            (!alias.is_empty()).then_some((prefix, alias))
+        })
     }
 
     /// Open the undo-history picker from the given entries, oldest first.

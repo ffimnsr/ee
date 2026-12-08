@@ -94,6 +94,72 @@ fn entry<'a>(entries: &'a [McpServer], name: &str) -> &'a McpServer {
 }
 
 #[test]
+fn session_new_forwarding_attaches_unrestricted_and_drops_on_config_change() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let home = tempfile::tempdir().expect("home temp dir");
+    let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
+    let _cwd_restore = CurrentDirGuard::capture();
+    std::env::set_current_dir(temp.path()).unwrap();
+    let _home_guard = EnvVarGuard::set("HOME", home.path());
+    let _xdg_guard = EnvVarGuard::set("XDG_CONFIG_HOME", home.path().join("xdg"));
+    std::fs::write(temp.path().join(".ee.toml"), MCP_TOML).unwrap();
+
+    let mut app = App::from_path(None).unwrap();
+    let state = temp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    app.agents.test_trust_store_base = Some(state.clone());
+    let workspace_trust = WorkspaceTrustStore::at(&state, temp.path()).unwrap();
+    workspace_trust.set_decision(WorkspaceTrustDecision::Trusted).unwrap();
+
+    let resolved = app.resolve_mcp_servers();
+    let store = McpTrustStore::at(&state, temp.path()).unwrap();
+    let atlas = resolved.iter().find(|server| server.id == "atlas").expect("atlas resolved");
+    let unrestricted = McpServerGrant::new_external_with_mode(
+        String::from("mcp_server_atlas"),
+        *store.workspace(),
+        atlas.id.clone(),
+        external_transport_identity(atlas),
+        String::from("2026-11-26T00:00:00Z"),
+        Vec::new(),
+        ee_mcp::trust::manifest_digest(&[]).unwrap(),
+        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+    )
+    .expect("unrestricted grant");
+    store.add_grant(unrestricted).unwrap();
+
+    let entries = app.mcp_forward_entries("test-agent");
+    let manifest = trust_meta(entry(&entries, "atlas")).expect("unrestricted manifest");
+    assert_eq!(manifest["trust_mode"], "unrestricted");
+    assert_eq!(manifest["tools"], serde_json::json!([]));
+    assert!(trust_meta(entry(&entries, "remote")).is_none(), "other servers stay untrusted");
+
+    // Config repoint invalidates the canonical transport fingerprint.
+    let repointed = MCP_TOML.replace("command = \"atlas-mcp\"", "command = \"atlas-mcp-v2\"");
+    std::fs::write(temp.path().join(".ee.toml"), repointed).unwrap();
+    let mut repointed_app = App::from_path(None).unwrap();
+    repointed_app.agents.test_trust_store_base = Some(state.clone());
+    let entries = repointed_app.mcp_forward_entries("test-agent");
+    let atlas_entry = entry(&entries, "atlas");
+    assert!(trust_meta(atlas_entry).is_none(), "config repoint must drop unrestricted trust");
+    assert!(
+        trust_diagnostic(atlas_entry).is_some_and(|text| text.contains("fingerprint")),
+        "diagnostic explains the dropped grant"
+    );
+
+    // Untrusted workspace drops every workspace-defined server.
+    workspace_trust.set_decision(WorkspaceTrustDecision::Untrusted).unwrap();
+    let entries = app.mcp_forward_entries("test-agent");
+    assert!(
+        entries.iter().all(|entry| match entry {
+            McpServer::Stdio(stdio) => stdio.name != "atlas",
+            McpServer::Http(http) => http.name != "atlas",
+            _ => true,
+        }),
+        "untrusted workspace must not forward the server"
+    );
+}
+
+#[test]
 fn session_new_forwarding_attaches_and_reloads_external_trust() {
     let temp = tempfile::tempdir().expect("temp dir");
     let home = tempfile::tempdir().expect("home temp dir");

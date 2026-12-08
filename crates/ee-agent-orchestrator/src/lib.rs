@@ -565,6 +565,7 @@ pub use session_log::{
     SESSION_LOG_SCHEMA_VERSION, SessionLog, SessionLogConfig, SessionLogRecord, SessionLogSink,
     SessionLogStore, SessionMessageRecord, TruncationRecord, projection_hash, tool_schema_hash,
 };
+pub use session_log_sink::sanitize_component;
 pub use stop_gate::{
     DEFAULT_MAX_STOP_GATE_REPAIRS, LOOP_EVIDENCE_REVISION, MAX_STOP_GATE_REPAIRS, StopGate,
     StopGateConfig, StopGateDecision, StopGateOutcome, StopVeto,

@@ -115,6 +115,117 @@ fn selecting_a_detected_agent_starts_a_session_and_offers_inline_trust() {
     );
 }
 
+fn app_with_pending_setup_trust(temp: &tempfile::TempDir) -> (App, PathBuf) {
+    let mut app = zero_config_app(temp);
+    pin_workspace_root(&mut app, temp);
+    let state_base = temp.path().join(".ee-test-state");
+    fs::create_dir_all(&state_base).unwrap();
+    app.agents.test_trust_store_base = Some(state_base.clone());
+    app.agents.test_discovered_agents = Some(vec![known_cli("detected-one", "Detected One")]);
+    app.agents.test_setup_config_write = Some(Ok(temp.path().join("config.toml")));
+    app.agents.test_setup_server = Some(crate::config::AgentServerSettings {
+        label: None,
+        command: String::from("unused"),
+        args: vec![String::from("acp")],
+        env: Default::default(),
+        cwd: None,
+        protocol: crate::config::AgentProtocol::V1,
+        mcp_servers: None,
+        runtime: Default::default(),
+    });
+    let fake = ScriptedFake::new(base_script());
+    app.agents.test_fake_transports.insert(String::from("detected-one"), Arc::new(fake));
+
+    run_ex(&mut app, "agents");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "detected agent session", |app| {
+        app.agents.threads.len() == 1 && session_thread_established(app.agents.threads[0].state)
+    });
+    assert!(app.agents.setup_trust_pending.is_some());
+    (app, state_base)
+}
+
+#[test]
+fn modified_trust_keys_are_composer_input_not_trust_answers() {
+    for modifier in [KeyModifiers::CONTROL, KeyModifiers::ALT, KeyModifiers::SUPER] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, state_base) = app_with_pending_setup_trust(&temp);
+        press(&mut app, KeyCode::Char('y'), modifier);
+        assert!(
+            app.agents.setup_trust_pending.is_some(),
+            "{modifier:?}+y must not answer workspace trust"
+        );
+        assert_eq!(
+            WorkspaceTrustStore::at(&state_base, temp.path()).unwrap().decision().unwrap(),
+            None,
+            "{modifier:?}+y must not persist a decision"
+        );
+    }
+}
+
+#[test]
+fn active_overlays_own_the_trust_shortcut() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, state_base) = app_with_pending_setup_trust(&temp);
+
+    app.agents.mode_selection = Some(crate::app::agent_pane::ModeSelectionPrompt {
+        thread_index: 0,
+        options: Vec::new(),
+        selected: 0,
+    });
+    press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(app.agents.setup_trust_pending.is_some(), "mode picker owns y");
+    app.agents.mode_selection = None;
+
+    app.agents.approval_mode_confirmation =
+        Some(crate::app::agent_pane::ApprovalModeConfirmation {
+            thread_index: 0,
+            session_id: String::from("s1"),
+        });
+    press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+    assert!(app.agents.setup_trust_pending.is_some(), "confirmation owns n");
+    app.agents.approval_mode_confirmation = None;
+
+    if let Some(thread) = app.agents.threads.first_mut() {
+        thread.prompt_editor_snapshot = Some(String::new());
+    }
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.agents.setup_trust_pending.is_some(), "prompt editor owns s");
+    assert!(app.agents.session_workspace_trust.is_none());
+    assert_eq!(
+        WorkspaceTrustStore::at(&state_base, temp.path()).unwrap().decision().unwrap(),
+        None
+    );
+}
+
+#[test]
+fn hidden_trust_banner_never_consumes_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, _state_base) = app_with_pending_setup_trust(&temp);
+    app.agents.trust_banner_visible.set(false);
+    press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(
+        app.agents.setup_trust_pending.is_some(),
+        "a hidden banner must never capture trust keys"
+    );
+}
+
+#[test]
+fn setup_trust_persist_clears_session_grant_and_undecided_flag() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, state_base) = app_with_pending_setup_trust(&temp);
+    app.agents.session_workspace_trust = Some(app.primary_workspace_identity());
+    app.agents.workspace_trust_undecided = true;
+
+    press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+    assert!(app.agents.session_workspace_trust.is_none());
+    assert!(!app.agents.workspace_trust_undecided);
+    assert_eq!(
+        WorkspaceTrustStore::at(&state_base, temp.path()).unwrap().decision().unwrap(),
+        Some(WorkspaceTrustDecision::Untrusted)
+    );
+}
+
 #[test]
 fn trust_shortcut_never_swallows_a_non_empty_draft() {
     let temp = tempfile::tempdir().unwrap();

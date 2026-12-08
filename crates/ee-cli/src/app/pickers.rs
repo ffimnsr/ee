@@ -196,12 +196,22 @@ impl App {
                 // commands. Enter pre-fills the command instead of doing
                 // nothing: `:` aliases open the editor command line and `/`
                 // aliases pre-fill the agent composer.
-                if let Some((prefix, alias)) = first_help_command(&item.label) {
+                if let Some((prefix, alias)) =
+                    crate::picker::PickerState::first_help_command(&item.label)
+                {
                     if prefix == '/' {
                         #[cfg(feature = "agents")]
                         {
-                            self.agents_append_draft(&format!("/{alias} "));
-                            self.mode = Mode::Agent;
+                            let opened = self.agents.layout != AgentPaneLayout::Closed
+                                || self.open_agents_pane();
+                            if opened {
+                                self.agents_replace_draft(&format!("/{alias} "));
+                                self.mode = Mode::Agent;
+                            } else {
+                                self.command_buffer = format!("/{alias} ");
+                                self.history_idx = None;
+                                self.mode = Mode::CommandLine;
+                            }
                         }
                         #[cfg(not(feature = "agents"))]
                         {
@@ -376,15 +386,9 @@ impl App {
 /// First `:command` or `/command` token in one help row, ignoring trailing
 /// separators and `[placeholder]` text. Returns the prefix so callers route
 /// editor commands to the command line and agent commands to the composer.
+#[cfg(test)]
 fn first_help_command(label: &str) -> Option<(char, &str)> {
-    label.split_whitespace().find_map(|token| {
-        let prefix = token.chars().next()?;
-        if prefix != ':' && prefix != '/' {
-            return None;
-        }
-        let alias = token[1..].trim_end_matches(['/', ',', '|']);
-        (!alias.is_empty()).then_some((prefix, alias))
-    })
+    crate::picker::PickerState::first_help_command(label)
 }
 
 #[cfg(test)]

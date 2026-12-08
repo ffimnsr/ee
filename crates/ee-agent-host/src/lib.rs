@@ -75,9 +75,9 @@ pub use permission::{
     AcpPermissionContext, AcpPermissionDecider, AcpPermissionDecision, PermissionBroker,
 };
 pub use permission_rules::{
-    PermissionEffect, PermissionRule, PermissionRuleError, PermissionRules, PermissionRuleset,
-    PermissionSideEffect, PermissionTarget, SAVED_PERMISSIONS_FILE, SavedPermissionStore,
-    load_saved_permissions, saved_permissions_path, wildcard_match,
+    PermissionEffect, PermissionRule, PermissionRuleError, PermissionRuleset, PermissionSideEffect,
+    PermissionTarget, SAVED_PERMISSIONS_FILE, load_saved_permissions, saved_permissions_path,
+    wildcard_match,
 };
 pub use process::{
     AgentProcessConfig, McpProcessSandbox, STDERR_MAX_LINE_BYTES, STDERR_MAX_LINES, StderrCapture,

@@ -297,9 +297,10 @@ pub fn unreachable_delay(policy: &RetryPolicy, attempt: u32) -> Duration {
 }
 
 fn backoff_millis(policy: &RetryPolicy, attempt: u32) -> u64 {
-    let backoff = ee_agent_protocol::RetryBackoff::new(policy.base_delay, policy.max_delay, 2);
-    u64::try_from(backoff.delay_for(usize::try_from(attempt).unwrap_or(usize::MAX)).as_millis())
-        .unwrap_or(u64::MAX)
+    u64::try_from(
+        policy.backoff.delay_for(usize::try_from(attempt).unwrap_or(usize::MAX)).as_millis(),
+    )
+    .unwrap_or(u64::MAX)
 }
 
 /// Bounded jitter (±20%) so bursts do not retry in lockstep.

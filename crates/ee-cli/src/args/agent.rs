@@ -208,10 +208,7 @@ pub(crate) struct AgentMcpTrustArgs {
     pub(crate) transport: McpTrustTransport,
     /// Pin every advertised tool with annotation-derived classes; explicit
     /// --read/... flags override individual tools
-    #[arg(
-        long = "all-tools",
-        conflicts_with_all = ["create", "write", "delete", "execute_tool"]
-    )]
+    #[arg(long = "all-tools")]
     pub(crate) all_tools: bool,
     /// Trust the canonical transport without per-tool schema pins; live tools
     /// are classified from their annotations (external servers only)
@@ -792,9 +789,6 @@ pub(crate) enum McpTrustCommands {
         /// MCP server id to inspect; required, no implicit default
         #[arg(long, value_name = "SERVER")]
         server: String,
-        /// Print machine-readable JSON (names, digests, annotations)
-        #[arg(long)]
-        json: bool,
     },
     /// Grant trust for one MCP server's pinned tools
     Grant {
@@ -807,10 +801,7 @@ pub(crate) enum McpTrustCommands {
         transport: McpTrustTransport,
         /// External server only: pin every advertised tool with
         /// annotation-derived classes; --read refines exact tools for Ask/Plan
-        #[arg(
-            long = "all-tools",
-            conflicts_with_all = ["create", "write", "delete", "execute_tool"]
-        )]
+        #[arg(long = "all-tools")]
         all_tools: bool,
         /// External server only: trust the canonical transport without
         /// per-tool schema pins; live tools are classified from annotations

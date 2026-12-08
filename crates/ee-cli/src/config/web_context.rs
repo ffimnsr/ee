@@ -367,8 +367,14 @@ pub(super) fn agent_web_context_settings_to_toml(
         browser_run_account_id: web_context.browser_run_account_id.clone(),
         browser_run_api_token_reference: web_context.browser_run_api_token_reference.clone(),
         browser_run_max_attempts: Some(web_context.browser_run_retry.max_attempts),
-        browser_run_base_delay_ms: Some(web_context.browser_run_retry.base_delay_ms),
-        browser_run_max_delay_ms: Some(web_context.browser_run_retry.max_delay_ms),
+        browser_run_base_delay_ms: Some(
+            u64::try_from(web_context.browser_run_retry.backoff.base_delay.as_millis())
+                .unwrap_or(u64::MAX),
+        ),
+        browser_run_max_delay_ms: Some(
+            u64::try_from(web_context.browser_run_retry.backoff.max_delay.as_millis())
+                .unwrap_or(u64::MAX),
+        ),
         exa,
         brave_llm_context,
         tavily,

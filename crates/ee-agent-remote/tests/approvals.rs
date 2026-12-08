@@ -11,8 +11,8 @@ use std::time::Duration;
 use ee_agent_host::fake::{FakeAgent, FakeAgentScript, FakeAgentTransport, wire};
 use ee_agent_host::{
     AcpPermissionContext, AcpPermissionDecider, AcpPermissionDecision, AgentConnectionOptions,
-    AgentProcessConfig, FakeTransportFactory, PermissionEffect, PermissionRule, PermissionRules,
-    PermissionRuleset, PermissionTarget,
+    AgentProcessConfig, FakeTransportFactory, PermissionEffect, PermissionRule, PermissionRuleset,
+    PermissionTarget,
 };
 use ee_agent_remote::dispatch::CallerIdentity;
 use ee_agent_remote::events::Subscription;
@@ -54,12 +54,12 @@ impl FakeTransportFactory for ScriptedFake {
 /// Test-only unified decider: applies the configured permission ruleset to the
 /// normalized tool call, matching what the editor policy injects in production.
 #[derive(Debug)]
-struct RulesDecider(Arc<PermissionRules>);
+struct RulesDecider(Arc<PermissionRuleset>);
 
 impl AcpPermissionDecider for RulesDecider {
     fn decide(&self, context: &AcpPermissionContext<'_>) -> AcpPermissionDecision {
         let target = PermissionTarget::from_tool_call(context.tool_call);
-        match self.0.configured().evaluate_for(context.agent, &target) {
+        match self.0.evaluate_for(context.agent, &target) {
             PermissionEffect::Allow => AcpPermissionDecision::Allow,
             PermissionEffect::Deny => AcpPermissionDecision::Deny,
             PermissionEffect::Ask => AcpPermissionDecision::Ask,
@@ -78,7 +78,7 @@ async fn harness(
     script: FakeAgentScript,
     root: &Path,
     approval_timeout: Duration,
-    rules: PermissionRules,
+    rules: PermissionRuleset,
 ) -> Harness {
     let fake = ScriptedFake::new(script);
     let audit_path = root.join("audit/decisions.jsonl");
@@ -189,13 +189,9 @@ fn acp_permission(value: Value) -> Value {
 async fn headless_write_surfaces_one_approval_and_allow_lets_it_proceed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let target = dir.path().join("written.txt");
-    let mut harness = harness(
-        script_with_write(&target),
-        dir.path(),
-        TEST_TIMEOUT,
-        PermissionRules::new(PermissionRuleset::empty()),
-    )
-    .await;
+    let mut harness =
+        harness(script_with_write(&target), dir.path(), TEST_TIMEOUT, PermissionRuleset::empty())
+            .await;
     let session_id = initialize(&harness.host).await;
     harness
         .host
@@ -251,13 +247,9 @@ async fn headless_write_surfaces_one_approval_and_allow_lets_it_proceed() {
 async fn deny_fails_the_write_closed_and_is_audited() {
     let dir = tempfile::tempdir().expect("tempdir");
     let target = dir.path().join("denied.txt");
-    let mut harness = harness(
-        script_with_write(&target),
-        dir.path(),
-        TEST_TIMEOUT,
-        PermissionRules::new(PermissionRuleset::empty()),
-    )
-    .await;
+    let mut harness =
+        harness(script_with_write(&target), dir.path(), TEST_TIMEOUT, PermissionRuleset::empty())
+            .await;
     let session_id = initialize(&harness.host).await;
     harness
         .host
@@ -296,7 +288,7 @@ async fn an_unanswered_approval_expires_to_deny() {
         script_with_write(&target),
         dir.path(),
         Duration::from_millis(80),
-        PermissionRules::new(PermissionRuleset::empty()),
+        PermissionRuleset::empty(),
     )
     .await;
     let session_id = initialize(&harness.host).await;
@@ -344,9 +336,7 @@ async fn acp_request_id_answers_the_pending_entry() {
         .emit(acp_permission(json!({ "case": "harness" })))
         .wait_for_response(100)
         .respond(json!({ "stopReason": "end_turn" }));
-    let mut harness =
-        harness(script, dir.path(), TEST_TIMEOUT, PermissionRules::new(PermissionRuleset::empty()))
-            .await;
+    let mut harness = harness(script, dir.path(), TEST_TIMEOUT, PermissionRuleset::empty()).await;
     let session_id = initialize(&harness.host).await;
     harness
         .host
@@ -387,11 +377,8 @@ async fn acp_request_id_answers_the_pending_entry() {
 #[tokio::test]
 async fn declarative_rules_answer_without_a_remote_request_and_are_audited() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let rules = PermissionRules::new(PermissionRuleset::new(vec![PermissionRule::new(
-        "bash",
-        "*",
-        PermissionEffect::Allow,
-    )]));
+    let rules =
+        PermissionRuleset::new(vec![PermissionRule::new("bash", "*", PermissionEffect::Allow)]);
     let script = FakeAgentScript::new()
         .wait_for("initialize")
         .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))

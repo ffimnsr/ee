@@ -69,7 +69,8 @@ pub(crate) struct McpAuthorityGrant {
     pub(crate) mode: &'static str,
     pub(crate) tools: usize,
     pub(crate) execute: bool,
-    pub(crate) unrestricted: bool,
+    /// Builtin terminal-execution yolo flag; independent of external `mode`.
+    pub(crate) terminal_unrestricted: bool,
     pub(crate) stale: bool,
     pub(crate) effective: bool,
 }
@@ -241,7 +242,7 @@ pub(crate) fn collect(inputs: AuthorityInputs<'_>) -> EffectiveAuthority {
             mode: grant.trust_mode.as_str(),
             tools: grant.tool_count(),
             execute: grant.includes_execution(),
-            unrestricted: grant.includes_unrestricted_execution(),
+            terminal_unrestricted: grant.includes_unrestricted_execution(),
             stale: grant.origin.as_str() == "external"
                 && !inputs.mcp_servers.contains_key(&grant.server),
             effective: trusted,

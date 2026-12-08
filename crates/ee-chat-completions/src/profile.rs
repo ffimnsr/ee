@@ -156,17 +156,15 @@ impl RequestEncoding {
 /// Bounded retry policy for transient and rate-limited failures.
 ///
 /// `max_attempts` counts *retries* after the first attempt, so `0` disables
-/// retrying. Delays are capped by `max_delay` regardless of what the server
-/// asks for in `Retry-After`, and `retry_after_max` bounds a server hint
-/// separately so a hint never shortens a retry below the backoff.
+/// retrying. The canonical [`ee_agent_protocol::RetryBackoff`] caps every
+/// delay, and `retry_after_max` bounds a server hint separately so a hint
+/// never shortens a retry below the backoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     /// Retries after the first attempt.
     pub max_attempts: u32,
-    /// Initial backoff delay.
-    pub base_delay: Duration,
-    /// Upper bound for any single backoff delay.
-    pub max_delay: Duration,
+    /// Canonical exponential backoff (base delay, hard cap, multiplier).
+    pub backoff: ee_agent_protocol::RetryBackoff,
     /// Upper bound for a server-provided `Retry-After` hint (reference: 15 min).
     pub retry_after_max: Duration,
     /// Budget for retries that never reached the provider (reference: 1 hour).
@@ -181,8 +179,7 @@ impl RetryPolicy {
     pub const fn none() -> Self {
         Self {
             max_attempts: 0,
-            base_delay: Duration::ZERO,
-            max_delay: Duration::ZERO,
+            backoff: ee_agent_protocol::RetryBackoff::new(Duration::ZERO, Duration::ZERO, 2),
             retry_after_max: Duration::ZERO,
             unreachable_window: Duration::ZERO,
             max_timeout_retries: 0,
@@ -195,8 +192,7 @@ impl RetryPolicy {
     pub const fn new(max_attempts: u32, base_delay: Duration, max_delay: Duration) -> Self {
         Self {
             max_attempts,
-            base_delay,
-            max_delay,
+            backoff: ee_agent_protocol::RetryBackoff::new(base_delay, max_delay, 2),
             retry_after_max: Duration::from_secs(15 * 60),
             unreachable_window: Duration::from_secs(60 * 60),
             max_timeout_retries: 3,
@@ -793,8 +789,11 @@ mod tests {
         .with_timeout(Duration::from_secs(5))
         .with_retry(RetryPolicy {
             max_attempts: 2,
-            base_delay: Duration::from_millis(10),
-            max_delay: Duration::from_secs(1),
+            backoff: ee_agent_protocol::RetryBackoff::new(
+                Duration::from_millis(10),
+                Duration::from_secs(1),
+                2,
+            ),
             ..RetryPolicy::none()
         })
         .with_extensions(serde_json::json!({ "reasoning": { "effort": "low" } }));

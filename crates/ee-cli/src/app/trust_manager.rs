@@ -99,6 +99,15 @@ impl App {
             authority.mcp_grants.iter().filter(|grant| grant.stale).count(),
         );
         effective_authority::render_acp_authority(&mut text, &authority);
+        if !authority.mcp_grants.is_empty() {
+            let modes = authority
+                .mcp_grants
+                .iter()
+                .map(|grant| format!("{}:{}", grant.server, grant.mode))
+                .collect::<Vec<_>>()
+                .join(",");
+            text.push_str(&format!("mcp modes: {modes}\n"));
+        }
         effective_authority::render_workspace_layers(&mut text, &authority);
         effective_authority::render_mode_authority(&mut text, &authority);
         let approvals = if authority.session_approvals.is_empty() {

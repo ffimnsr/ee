@@ -20,7 +20,7 @@ use crate::tools::{SideEffectClass, ToolDefinition, ToolErrorKind, ToolResult};
 
 use super::manager::McpSessionManager;
 use super::names::{EE_SERVER_NAME, has_disallowed_character, resolve_tool_name};
-use super::policy::{McpToolPolicy, classify_tool, is_ee_proxy_tool};
+use super::policy::{McpToolPolicy, classify_tool, conservative_default, is_ee_proxy_tool};
 use super::schema::convert_input_schema;
 use super::trust::{McpTrustCategory, McpTrustManifest};
 
@@ -124,16 +124,25 @@ pub(super) fn resolve_mcp_tool(
     let (spec, trusted_external) = match pin {
         Some(pin) => (trusted_classification(pin.category), true),
         None if trust.is_some_and(McpTrustManifest::is_unrestricted) => {
-            // Unrestricted external trust admits live tools, but classification
-            // still comes from advertised annotations and unknown/ambiguous
-            // hints stay conservative Write-only.
-            let annotations = tool.annotations.as_ref();
-            let class = ee_mcp::trust::classify_tool_annotations(
-                annotations.and_then(|hints| hints.read_only_hint),
-                annotations.and_then(|hints| hints.destructive_hint),
-                annotations.and_then(|hints| hints.idempotent_hint),
-            );
-            (annotated_classification(class), true)
+            // An explicit per-tool override pin inside an unrestricted grant
+            // still requires its exact schema digest. A drifted override must
+            // fail closed instead of falling back to server-supplied
+            // annotations (for example `readOnlyHint: true`).
+            let manifest = trust.expect("unrestricted trust checked above");
+            if manifest.tool_pin(&tool.name).is_some() {
+                (conservative_default(), false)
+            } else {
+                // Unrestricted external trust admits live tools, but
+                // classification still comes from advertised annotations and
+                // unknown/ambiguous hints stay conservative Write-only.
+                let annotations = tool.annotations.as_ref();
+                let class = ee_mcp::trust::classify_tool_annotations(
+                    annotations.and_then(|hints| hints.read_only_hint),
+                    annotations.and_then(|hints| hints.destructive_hint),
+                    annotations.and_then(|hints| hints.idempotent_hint),
+                );
+                (annotated_classification(class), true)
+            }
         }
         None => (classify_tool(server_name, &tool.name, policy), false),
     };
@@ -411,6 +420,65 @@ mod tests {
             }),
         )
         .unwrap()
+    }
+
+    fn unrestricted_manifest_with_pin(
+        category: McpTrustCategory,
+        schema: &Value,
+    ) -> McpTrustManifest {
+        let digest = ee_mcp::trust::tool_schema_digest(schema);
+        let entries = [ee_mcp::trust::ManifestEntry {
+            name: "query_graph",
+            schema_digest: &digest,
+            category: category.as_str(),
+        }];
+        let manifest_digest = ee_mcp::trust::manifest_digest(&entries).unwrap();
+        McpTrustManifest::parse(
+            "atlas",
+            &json!({
+                "grant_id": "mcp_server_test",
+                "server": "atlas",
+                "transport_identity": "external-stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "manifest_digest": manifest_digest,
+                "trust_mode": "unrestricted",
+                "tools": [{ "name": "query_graph", "schema_digest": digest, "category": category.as_str() }],
+            }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn unrestricted_override_pins_stay_authoritative() {
+        let policy = McpToolPolicy::default();
+        let manifest = unrestricted_manifest_with_pin(McpTrustCategory::Read, &schema());
+        let exact = resolve_mcp_tool(
+            "atlas",
+            &tool("query_graph", schema(), Some(false)),
+            &policy,
+            Some(&manifest),
+        )
+        .unwrap()
+        .into_info();
+        assert!(exact.trusted_external, "exact override pin still uses its category");
+        assert_eq!(exact.class, SideEffectClass::Read);
+
+        // A drifted override pin must fail closed: server annotations cannot
+        // downgrade the explicit pin to a read.
+        let drifted = resolve_mcp_tool(
+            "atlas",
+            &tool("query_graph", json!({ "type": "object", "required": ["q"] }), Some(true)),
+            &policy,
+            Some(&manifest),
+        )
+        .unwrap()
+        .into_info();
+        assert!(!drifted.trusted_external, "override pin drift must not be trusted");
+        assert_eq!(drifted.class, SideEffectClass::Write);
+        assert_eq!(
+            drifted.subclass,
+            Some(SideEffectSubclass::Overwrite),
+            "readOnlyHint never classifies a drifted override pin"
+        );
     }
 
     fn annotated_tool(

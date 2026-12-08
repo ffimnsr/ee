@@ -38,7 +38,6 @@ pub const DEFAULT_EXTERNAL_CRITIC_TIMEOUT: Duration = Duration::from_secs(90);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CriticBackendSelection {
-    InternalModel { model_id: String },
     ExternalAgent(ExternalCriticConfig),
 }
 

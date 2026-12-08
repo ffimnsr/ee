@@ -1194,11 +1194,62 @@ fn help_enter_prefills_the_agent_composer() {
 
     type_text(&mut app, "/help");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    assert!(app.picker.is_some());
-    // Row 0 is the Local commands header; row 1 is `/help — ...`.
-    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    let picker = app.picker.as_ref().expect("help picker");
+    let label = picker.selected_item().expect("selected help row").label.clone();
+    assert!(
+        !label.trim_start().starts_with("──"),
+        "initial selection must land on a command row, got {label:?}"
+    );
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
     assert!(app.picker.is_none(), "Enter on a `/` command closes the picker");
     assert_eq!(app.agents.threads[0].draft, "/help ", "composer pre-filled with the command");
+}
+
+#[test]
+fn help_enter_replaces_the_draft_and_reopens_a_closed_pane() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "/help");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.picker.is_some());
+
+    app.agents.layout = AgentPaneLayout::Closed;
+    app.agents.threads[0].draft = String::from("existing draft");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+
+    assert!(app.picker.is_none());
+    assert_ne!(app.agents.layout, AgentPaneLayout::Closed, "closed pane opens on selection");
+    assert_eq!(
+        app.agents.threads[0].draft, "/help ",
+        "selection replaces the draft instead of appending"
+    );
+}
+
+#[test]
+fn mcp_trust_rejects_trailing_arguments() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    app.config.mcp.servers.insert(
+        String::from("atlas"),
+        crate::config::McpServerSettings::Stdio {
+            command: String::from("unused-mcp"),
+            args: Vec::new(),
+            env: Default::default(),
+            cwd: None,
+        },
+    );
+
+    type_text(&mut app, "/mcp trust atlas unrestricted extra");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|message| message.contains("usage: /mcp trust")),
+        "{:?}",
+        app.backend.status_message
+    );
+    assert!(app.agents.mcp.pending_trust.is_none(), "trailing args never start a grant");
 }

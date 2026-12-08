@@ -84,12 +84,20 @@ impl McpServerDescriptor {
                 if acp.name.is_empty() {
                     return Err("MCP server entry has an empty name".into());
                 }
+                // The builtin `ee` proxy carries no external trust; mediated
+                // external servers keep the host-pinned manifest forwarded by
+                // the connection layer.
+                let (trust, trust_diagnostic) = if acp.name == "ee" {
+                    (None, None)
+                } else {
+                    trust_from_meta(&acp.name, acp.meta.as_ref())
+                };
                 Ok(Self {
                     name: acp.name.clone(),
                     kind: McpTransportKind::Acp { server_id: acp.server_id },
                     redacted: format!("acp server {:?}", acp.name),
-                    trust: None,
-                    trust_diagnostic: None,
+                    trust,
+                    trust_diagnostic,
                 })
             }
             McpServer::Stdio(stdio) => {
@@ -329,6 +337,44 @@ mod tests {
             descriptor.trust_diagnostic.as_deref().is_some_and(|text| text.contains("fingerprint")),
             "{descriptor:?}"
         );
+    }
+
+    #[test]
+    fn acp_descriptor_parses_forwarded_external_trust() {
+        let schema = ee_mcp::trust::tool_schema_digest(&serde_json::json!({ "type": "object" }));
+        let manifest_digest = ee_mcp::trust::manifest_digest(&[ee_mcp::trust::ManifestEntry {
+            name: "query_graph",
+            schema_digest: &schema,
+            category: "read",
+        }])
+        .unwrap();
+        let meta: serde_json::Map<String, serde_json::Value> = serde_json::from_value(
+            serde_json::json!({
+                "ee": { "mcp_trust": {
+                    "grant_id": "mcp_server_test",
+                    "server": "atlas",
+                    "transport_identity": "external-stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "manifest_digest": manifest_digest,
+                    "tools": [{ "name": "query_graph", "schema_digest": schema, "category": "read" }],
+                }}
+            }),
+        )
+        .expect("meta");
+        let acp = ee_agent_protocol::McpServerAcp::new(
+            "atlas",
+            ee_agent_protocol::McpServerAcpId::new("ee-external:test:atlas"),
+        )
+        .meta(meta);
+        let descriptor = McpServerDescriptor::from_wire(McpServer::Acp(acp)).expect("descriptor");
+        assert!(descriptor.trust.is_some(), "mediated external trust survives");
+        assert!(descriptor.trust_diagnostic.is_none());
+
+        // The builtin ee proxy never carries external trust.
+        let ee = ee_agent_protocol::ee_proxy_acp_entry(ee_agent_protocol::McpServerAcpId::new(
+            "ee-mcp-proxy:test",
+        ));
+        let descriptor = McpServerDescriptor::from_wire(ee).expect("ee descriptor");
+        assert!(descriptor.trust.is_none());
     }
 
     #[test]

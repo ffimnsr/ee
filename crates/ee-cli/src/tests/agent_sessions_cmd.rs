@@ -176,7 +176,7 @@ fn provider_only_sessions_are_visible_to_inspect_export_and_delete() {
     .expect("provider-only delete");
     assert!(!data.join("session-log").join("provider-only").exists());
     assert!(
-        crate::agent_sessions_cmd::resolve_provider(&data, "provider-only").unwrap().is_none(),
+        crate::agent_sessions_cmd::resolve_session(&data, "provider-only").unwrap().is_none(),
         "deleted provider sessions disappear from the unified lookup"
     );
 }
@@ -192,23 +192,194 @@ fn archived_and_provider_logs_merge_without_duplicate_list_entries() {
     provider_log(&data, "shared");
     provider_log(&data, "provider-only");
 
-    let listing = crate::agent_sessions_cmd::list_at(
-        &data,
-        &crate::args::AgentSessionsListArgs { filter: None, json: true },
-    );
-    assert!(listing.is_ok());
-    let archived = crate::agent_sessions_cmd::resolve_archived(&data, "shared")
+    let listing = crate::agent_sessions_cmd::session_listing(&data, None).unwrap();
+    let sessions = listing["sessions"].as_array().expect("sessions array");
+    let provider_logs = listing["provider_logs"].as_array().expect("provider_logs array");
+    assert_eq!(sessions.len(), 1, "one archived row: {listing}");
+    assert_eq!(sessions[0]["session_id"], "shared");
+    assert_eq!(provider_logs.len(), 1, "paired provider log is deduplicated: {listing}");
+    assert_eq!(provider_logs[0]["session_id"], "provider-only");
+
+    let archived = crate::agent_sessions_cmd::resolve_session(&data, "shared")
         .unwrap()
-        .expect("archived session");
+        .expect("archived session")
+        .archives
+        .into_iter()
+        .next()
+        .expect("archive row");
     assert_eq!(archived.session_id, "shared");
-    let provider = crate::agent_sessions_cmd::resolve_provider(&data, "provider-only")
+    let provider = crate::agent_sessions_cmd::resolve_session(&data, "provider-only")
         .unwrap()
-        .expect("provider session");
+        .expect("provider session")
+        .provider_id
+        .expect("provider id");
     assert_eq!(provider, "provider-only");
+}
+
+#[test]
+fn sanitized_provider_ids_dedupe_and_resolve_one_logical_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let archive = archive(&data, &workspace);
+    archive.save(&record("acp:123"), &[message("hi")]).unwrap();
+    provider_log(&data, "acp:123");
+    let provider_dir = data.join("session-log").join("acp_123");
+    assert!(provider_dir.is_dir(), "provider dir uses the sanitized id");
+
+    let listing = crate::agent_sessions_cmd::session_listing(&data, None).unwrap();
+    assert_eq!(listing["sessions"].as_array().unwrap().len(), 1);
     assert!(
-        crate::agent_sessions_cmd::provider_session_ids(&data)
-            .unwrap()
-            .contains(&String::from("shared")),
-        "provider lookup remains available even when an archive exists"
+        listing["provider_logs"].as_array().unwrap().is_empty(),
+        "the raw archive id and its sanitized provider dir are one row: {listing}"
+    );
+
+    // Either spelling resolves the same logical session for inspect/delete.
+    crate::agent_sessions_cmd::inspect_at(
+        &data,
+        &crate::args::AgentSessionsTargetArgs { session: String::from("acp_123"), json: false },
+    )
+    .expect("sanitized id inspects the archived session");
+    crate::agent_sessions_cmd::delete_at(
+        &data,
+        &crate::args::AgentSessionsDeleteArgs { session: String::from("acp_123"), yes: true },
+    )
+    .expect("sanitized id deletes one logical session");
+    assert!(!provider_dir.exists(), "exact on-disk provider dir is removed");
+    assert!(archive.load_transcript("acp:123").unwrap().is_none(), "archive is removed");
+}
+
+#[test]
+fn cross_store_prefix_ambiguity_refuses_to_delete_either_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let archive = archive(&data, &workspace);
+    archive.save(&record("abc-1"), &[message("one")]).unwrap();
+    provider_log(&data, "abc-2");
+    let provider_dir = data.join("session-log").join("abc-2");
+
+    let error = crate::agent_sessions_cmd::delete_at(
+        &data,
+        &crate::args::AgentSessionsDeleteArgs { session: String::from("abc"), yes: true },
+    )
+    .expect_err("cross-store prefix must be ambiguous");
+    let message = error.to_string();
+    assert!(message.contains("ambiguous"), "{message}");
+    assert!(message.contains("abc-1") && message.contains("abc-2"), "{message}");
+    assert!(
+        archive.load_transcript("abc-1").unwrap().is_some(),
+        "ambiguous delete must not touch the archive"
+    );
+    assert!(provider_dir.exists(), "ambiguous delete must not touch the provider log");
+}
+
+#[test]
+fn corrupt_provider_jsonl_degrades_the_list_row_instead_of_aborting() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let dir = data.join("session-log").join("corrupt-session");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("records.jsonl"), b"not a record\n").unwrap();
+    provider_log(&data, "healthy-session");
+
+    let listing = crate::agent_sessions_cmd::session_listing(&data, None).unwrap();
+    let provider_logs = listing["provider_logs"].as_array().expect("provider rows");
+    assert_eq!(provider_logs.len(), 2, "{listing}");
+    let corrupt = provider_logs
+        .iter()
+        .find(|row| row["session_id"] == "corrupt-session")
+        .expect("corrupt row present");
+    assert!(
+        corrupt["error"].as_str().is_some_and(|error| error.contains("failed to deserialize")),
+        "{corrupt}"
+    );
+    let healthy = provider_logs
+        .iter()
+        .find(|row| row["session_id"] == "healthy-session")
+        .expect("healthy row present");
+    assert!(!healthy["records"].is_null(), "{healthy}");
+
+    crate::agent_sessions_cmd::list_at(
+        &data,
+        &crate::args::AgentSessionsListArgs { filter: None, json: false },
+    )
+    .expect("text list must not abort on one corrupt provider log");
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_refuses_a_symlinked_provider_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    provider_log(&data, "linked");
+    let directory = data.join("session-log").join("linked");
+    let outside = temp.path().join("outside");
+    fs::rename(&directory, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &directory).unwrap();
+
+    let error = crate::agent_sessions_cmd::delete_provider_log(&data, "linked")
+        .expect_err("symlinked provider dir must be refused");
+    assert!(error.to_string().contains("refusing"), "{error}");
+    assert!(outside.join("records.jsonl").is_file(), "symlink target survives");
+}
+
+#[cfg(unix)]
+#[test]
+fn exports_are_owner_only_even_over_an_existing_world_readable_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    provider_log(&data, "export-me");
+    let output = temp.path().join("export.json");
+    fs::write(&output, b"old").unwrap();
+    fs::set_permissions(&output, fs::Permissions::from_mode(0o644)).unwrap();
+
+    crate::agent_sessions_cmd::export_at(
+        &data,
+        &crate::args::AgentSessionsExportArgs {
+            session: String::from("export-me"),
+            output: Some(output.clone()),
+        },
+    )
+    .expect("export succeeds");
+    let mode = fs::metadata(&output).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "exports are owner-only");
+}
+
+#[test]
+fn missing_archive_transcript_exports_from_the_provider_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let archive = archive(&data, &workspace);
+    archive.save(&record("both-stores"), &[message("hi")]).unwrap();
+    let session_dir = archive.session_dir("both-stores").unwrap();
+    for entry in fs::read_dir(&session_dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().ends_with(".jsonl") {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    provider_log(&data, "both-stores");
+
+    let output = temp.path().join("both.json");
+    crate::agent_sessions_cmd::export_at(
+        &data,
+        &crate::args::AgentSessionsExportArgs {
+            session: String::from("both-stores"),
+            output: Some(output.clone()),
+        },
+    )
+    .expect("provider log covers a missing archived transcript");
+    let exported: serde_json::Value = serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
+    assert!(exported["transcript"].is_null(), "{exported}");
+    assert!(
+        exported["provider_log"].as_str().is_some_and(|log| log.contains("task-1")),
+        "{exported}"
     );
 }

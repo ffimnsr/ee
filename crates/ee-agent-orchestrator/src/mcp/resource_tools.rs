@@ -49,7 +49,7 @@ fn primitives_allowed(connection: &McpConnection) -> bool {
 
 fn untrusted_message(server: &str) -> String {
     format!(
-        "MCP server {server:?} is not trusted for resource/prompt access; grant it with `ee do trust mcp grant --server {server}`"
+        "MCP server {server:?} is not trusted for resource/prompt access; grant it with `ee agent mcp trust {server}`"
     )
 }
 
@@ -587,6 +587,7 @@ mod tests {
     use ee_agent_protocol::{McpServerAcpId, McpServerStdio};
 
     use super::*;
+    use crate::mcp::resolve::resolve_mcp_tool;
     use crate::mcp::{McpServerDescriptor, McpToolPolicy};
 
     const ALL_KINDS: [ResourceToolKind; 5] = [
@@ -653,6 +654,74 @@ mod tests {
         }
         McpServerDescriptor::from_wire(ee_agent_protocol::McpServer::Stdio(stdio))
             .expect("descriptor")
+    }
+
+    fn acp_trusted_descriptor(name: &str, unrestricted: bool) -> McpServerDescriptor {
+        let schema_digest =
+            ee_mcp::trust::tool_schema_digest(&json!({ "type": "object", "properties": {} }));
+        let tools = if unrestricted {
+            Vec::new()
+        } else {
+            vec![json!({ "name": "read.file", "schema_digest": schema_digest, "category": "read" })]
+        };
+        let entries = tools
+            .iter()
+            .map(|tool| ee_mcp::trust::ManifestEntry {
+                name: tool["name"].as_str().unwrap(),
+                schema_digest: tool["schema_digest"].as_str().unwrap(),
+                category: tool["category"].as_str().unwrap(),
+            })
+            .collect::<Vec<_>>();
+        let manifest_digest = ee_mcp::trust::manifest_digest(&entries).expect("manifest");
+        let mut manifest = json!({
+            "grant_id": "mcp_server_test",
+            "server": name,
+            "transport_identity": "external-stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "manifest_digest": manifest_digest,
+            "tools": tools,
+        });
+        if unrestricted {
+            manifest["trust_mode"] = json!("unrestricted");
+        }
+        let meta: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(json!({ "ee": { "mcp_trust": manifest } })).expect("meta");
+        let acp = ee_agent_protocol::McpServerAcp::new(
+            name,
+            McpServerAcpId::new(format!("ee-external:test:{name}")),
+        )
+        .meta(meta);
+        McpServerDescriptor::from_wire(ee_agent_protocol::McpServer::Acp(acp))
+            .expect("acp descriptor")
+    }
+
+    #[tokio::test]
+    async fn acp_mediated_external_trust_reaches_tool_and_resource_gates() {
+        for (name, unrestricted) in [("atlas", false), ("atlas-live", true)] {
+            let descriptor = acp_trusted_descriptor(name, unrestricted);
+            let trust = descriptor.trust.as_ref().expect("forwarded trust parsed");
+            let tool_name = if unrestricted { "live.tool" } else { "read.file" };
+            let tool: rmcp::model::Tool = serde_json::from_value(json!({
+                "name": tool_name,
+                "description": "tool",
+                "inputSchema": { "type": "object", "properties": {} },
+            }))
+            .expect("tool");
+            let info = resolve_mcp_tool(name, &tool, &McpToolPolicy::default(), Some(trust))
+                .expect("resolves")
+                .into_info();
+            assert!(info.trusted_external, "{name} trust must survive ACP mediation");
+
+            let manager = manager_with(vec![descriptor]);
+            assert!(
+                primitives_allowed(&manager.connections[0]),
+                "{name} resource/prompt primitives must be enabled"
+            );
+            let listed = manager.list_mcp_resources(None).await.expect("resources list");
+            assert!(
+                listed["errors"].as_array().is_some_and(Vec::is_empty),
+                "{name} must pass the resource gate: {listed}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -371,8 +371,14 @@ async fn browser_run_retries_transient_cloudflare_rate_limit_with_capped_retry_a
     let mut browser_config = config();
     browser_config.browser_run_account_id = Some(String::from("0123456789abcdef0123456789abcdef"));
     browser_config.browser_run_api_token_reference = Some(String::from("secret://browser-run"));
-    browser_config.browser_run_retry =
-        BrowserRunRetryPolicy { max_attempts: 2, base_delay_ms: 1, max_delay_ms: 1 };
+    browser_config.browser_run_retry = BrowserRunRetryPolicy {
+        max_attempts: 2,
+        backoff: ee_agent_protocol::RetryBackoff::new(
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            2,
+        ),
+    };
     browser_config =
         browser_config.with_browser_run_api_token(Zeroizing::new(String::from("token-value")));
     let service = WebContextService::new(

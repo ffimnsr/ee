@@ -250,9 +250,10 @@ impl App {
                         self.reload_mcp_host();
                     }
                     self.backend.status_message = Some(format!(
-                        "mcp {server} {}: trusted={} pins={}",
+                        "mcp {server} {}: trusted={} mode={} pins={}",
                         if grant { "re-trusted" } else { "inspected" },
                         report.trusted,
+                        report.mode.as_str(),
                         report.pinned_tools
                     ));
                 }
@@ -421,6 +422,11 @@ impl App {
                     return;
                 };
                 let mode = parts.next().unwrap_or_default();
+                if parts.next().is_some() {
+                    self.backend.status_message =
+                        Some(String::from("usage: /mcp trust <server> [pinned|unrestricted]"));
+                    return;
+                }
                 if !mode.is_empty()
                     && !mode.eq_ignore_ascii_case("pinned")
                     && !mode.eq_ignore_ascii_case("unrestricted")
@@ -501,8 +507,13 @@ impl App {
             if let Some(error) = &server.error {
                 line.push_str(&format!(" · {error}"));
             }
-            if id != "ee" && !self.mcp_server_trusted(id) {
-                line.push_str(&format!(" · UNTRUSTED (run `/mcp trust {id}` to pin tools)"));
+            if id != "ee" {
+                match self.mcp_server_grant_mode(id) {
+                    Some(mode) => line.push_str(&format!(" · mode={}", mode.as_str())),
+                    None => {
+                        line.push_str(&format!(" · UNTRUSTED (run `/mcp trust {id}` to pin tools)"))
+                    }
+                }
             }
             lines.push(line);
         }
@@ -529,10 +540,14 @@ impl App {
         }
     }
 
-    fn mcp_server_trusted(&self, server_id: &str) -> bool {
-        self.mcp_trust_store()
-            .and_then(|store| store.load().ok())
-            .is_some_and(|trust| trust.grants().iter().any(|grant| grant.server == server_id))
+    fn mcp_server_grant_mode(&self, server_id: &str) -> Option<ee_mcp::trust::ExternalTrustMode> {
+        self.mcp_trust_store().and_then(|store| store.load().ok()).and_then(|trust| {
+            trust
+                .grants()
+                .iter()
+                .find(|grant| grant.server == server_id)
+                .map(|grant| grant.trust_mode)
+        })
     }
 
     /// Rebuilds the MCP host from the current config and trust state. Used by

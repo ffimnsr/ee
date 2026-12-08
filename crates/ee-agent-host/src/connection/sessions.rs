@@ -85,9 +85,7 @@ impl AgentConnection {
                                 config,
                                 trust_meta.as_ref(),
                             );
-                            Some(McpServer::Acp(ee_agent_protocol::McpServerAcp::new(
-                                stdio.name, server_id,
-                            )))
+                            Some(mediated_acp_entry(stdio.name, server_id, trust_meta))
                         }
                         Ok(None) => None,
                         Err(error) => {
@@ -112,9 +110,7 @@ impl AgentConnection {
                                 config,
                                 trust_meta.as_ref(),
                             );
-                            Some(McpServer::Acp(ee_agent_protocol::McpServerAcp::new(
-                                http.name, server_id,
-                            )))
+                            Some(mediated_acp_entry(http.name, server_id, trust_meta))
                         }
                         None => {
                             mediated.push(McpServer::Http(http));
@@ -586,4 +582,43 @@ fn http_proxy_config(http: &ee_agent_protocol::McpServerHttp) -> Option<ee_mcp::
 fn ee_meta_cwd(meta: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<PathBuf> {
     let cwd = meta?.get("ee")?.get("cwd")?.as_str()?;
     Some(PathBuf::from(cwd))
+}
+
+/// Builds the host-mediated `McpServer::Acp` entry for one external server,
+/// forwarding only the host-pinned trust extension.
+///
+/// The trust manifest must survive the transport rewrite: the orchestrator
+/// verifies it when the agent connects, so dropping it would silently downgrade
+/// every mediated external server to untrusted. Env/header values and every
+/// other `_meta` key stay host-side.
+fn mediated_acp_entry(
+    name: String,
+    server_id: McpServerAcpId,
+    meta: Option<serde_json::Map<String, serde_json::Value>>,
+) -> McpServer {
+    let mut entry = ee_agent_protocol::McpServerAcp::new(name, server_id);
+    if let Some(trust_meta) = forwarded_trust_meta(meta.as_ref()) {
+        entry = entry.meta(trust_meta);
+    }
+    McpServer::Acp(entry)
+}
+
+/// Copies only `_meta.ee.mcp_trust` / `_meta.ee.mcp_trust_diagnostic` from a
+/// stdio/HTTP entry onto the mediated ACP entry.
+fn forwarded_trust_meta(
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let ee = meta?.get("ee")?.as_object()?;
+    let mut forwarded = serde_json::Map::new();
+    for key in ["mcp_trust", "mcp_trust_diagnostic"] {
+        if let Some(value) = ee.get(key) {
+            forwarded.insert(key.to_string(), value.clone());
+        }
+    }
+    if forwarded.is_empty() {
+        return None;
+    }
+    let mut hosted = serde_json::Map::new();
+    hosted.insert(String::from("ee"), serde_json::Value::Object(forwarded));
+    Some(hosted)
 }

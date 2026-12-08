@@ -153,18 +153,19 @@ impl AgentWebContextConfig {
 pub struct BrowserRunRetryPolicy {
     /// Total attempts, including the first request.
     pub max_attempts: u8,
-    /// Exponential delay before the first retry when Cloudflare sends no hint.
-    pub base_delay_ms: u64,
-    /// Upper bound for a server hint or exponential retry delay.
-    pub max_delay_ms: u64,
+    /// Canonical exponential backoff (base delay, hard cap, multiplier).
+    pub backoff: ee_agent_protocol::RetryBackoff,
 }
 
 impl Default for BrowserRunRetryPolicy {
     fn default() -> Self {
         Self {
             max_attempts: DEFAULT_BROWSER_RUN_MAX_ATTEMPTS,
-            base_delay_ms: DEFAULT_BROWSER_RUN_BASE_DELAY_MS,
-            max_delay_ms: DEFAULT_BROWSER_RUN_MAX_DELAY_MS,
+            backoff: ee_agent_protocol::RetryBackoff::new(
+                Duration::from_millis(DEFAULT_BROWSER_RUN_BASE_DELAY_MS),
+                Duration::from_millis(DEFAULT_BROWSER_RUN_MAX_DELAY_MS),
+                2,
+            ),
         }
     }
 }
@@ -174,12 +175,10 @@ impl BrowserRunRetryPolicy {
         if self.max_attempts == 0 || self.max_attempts > MAX_BROWSER_RUN_ATTEMPTS {
             return Err(WebContextConfigError::BrowserRunRetryAttempts);
         }
-        if self.base_delay_ms == 0
-            || self.base_delay_ms > MAX_BROWSER_RUN_DELAY_MS
-            || self.max_delay_ms == 0
-            || self.max_delay_ms > MAX_BROWSER_RUN_DELAY_MS
-            || self.base_delay_ms > self.max_delay_ms
-        {
+        let base = self.backoff.base_delay.as_millis();
+        let max = self.backoff.max_delay.as_millis();
+        let limit = u128::from(MAX_BROWSER_RUN_DELAY_MS);
+        if base == 0 || base > limit || max == 0 || max > limit || base > max {
             return Err(WebContextConfigError::BrowserRunRetryDelay);
         }
         Ok(())

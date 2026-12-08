@@ -265,7 +265,7 @@ fn reset_defaults_corrupt_inner_sections_to_zero_counts() {
     fs::write(
         store.path(),
         format!(
-            "schema_version = 3\n\n[workspace]\nidentity = \"{identity}\"\n\n[trust]\ndecision = \"trusted\"\ndecided_at = \"2026-01-01T00:00:00Z\"\nterminal_execution = \"none\"\n\nrules = \"corrupt\"\nmcp = \"corrupt\"\n"
+            "schema_version = 1\n\n[workspace]\nidentity = \"{identity}\"\n\nrules = \"corrupt\"\nmcp = \"corrupt\"\n\n[decision]\ndecision = \"trusted\"\ndecided_at = \"2026-01-01T00:00:00Z\"\nterminal_execution = \"none\"\n"
         ),
     )
     .unwrap();

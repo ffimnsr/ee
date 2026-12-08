@@ -42,6 +42,7 @@ ee-agent-host = { path = ".", features = ["test-utils"] }
 ee-agent-orchestrator = { path = "../ee-agent-orchestrator", features = ["test-utils"] }
 ee-agent-openrouter = { path = "../ee-agent-openrouter", features = ["test-utils"] }
 ee-chat-completions = { path = "../ee-chat-completions" }
+ee-mcp = { workspace = true, features = ["test-utils"] }
 rusqlite.workspace = true
 tempfile.workspace = true
 

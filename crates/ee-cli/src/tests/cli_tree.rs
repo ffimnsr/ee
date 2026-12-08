@@ -477,13 +477,13 @@ fn cli_utility_commands_live_under_do() {
         cli.command,
         Some(crate::Commands::Do {
             command: crate::DoCommands::Trust {
-                json: _,
+                json: true,
                 command: Some(crate::args::TrustCommands::Mcp {
-                        command: crate::McpTrustCommands::Tools { server, json }
+                        command: crate::McpTrustCommands::Tools { server }
                     }
                 )
             }
-        }) if server == "atlas" && json
+        }) if server == "atlas"
     ));
 
     let cli = crate::Cli::try_parse_from([
@@ -558,22 +558,30 @@ fn cli_utility_commands_live_under_do() {
         }) if all_tools && read == vec!["query_graph"]
     ));
 
-    assert!(
-        crate::Cli::try_parse_from([
-            "ee",
-            "do",
-            "trust",
-            "mcp",
-            "grant",
-            "--server",
-            "atlas",
-            "--all-tools",
-            "--write",
-            "save_note",
-        ])
-        .is_err(),
-        "--all-tools cannot be combined with tier flags"
-    );
+    let cli = crate::Cli::try_parse_from([
+        "ee",
+        "do",
+        "trust",
+        "mcp",
+        "grant",
+        "--server",
+        "atlas",
+        "--all-tools",
+        "--write",
+        "save_note",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Do {
+            command: crate::DoCommands::Trust {
+                json: _,
+                command: Some(crate::args::TrustCommands::Mcp {
+                    command: crate::McpTrustCommands::Grant { all_tools, write, .. }
+                })
+            }
+        }) if all_tools && write == vec!["save_note"]
+    ));
 
     let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "workspace", "grant"]).unwrap();
     assert!(matches!(
@@ -1139,6 +1147,85 @@ fn clap_tree_places_trust_at_top_level_and_completions_include_it() {
     clap_complete::generate(clap_complete::Shell::Bash, &mut cmd, "ee", &mut completions);
     let completions = String::from_utf8(completions).expect("utf-8 completions");
     assert!(completions.contains("trust"), "completions regenerate from the clap tree");
+}
+
+#[test]
+fn trust_json_positions_and_tool_override_combinations_parse() {
+    for source in [
+        vec!["ee", "trust", "--json", "mcp", "tools", "--server", "atlas"],
+        vec!["ee", "trust", "mcp", "tools", "--server", "atlas", "--json"],
+    ] {
+        let cli = crate::Cli::try_parse_from(source).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(crate::Commands::Trust {
+                json: true,
+                command: Some(crate::args::TrustCommands::Mcp {
+                    command: crate::McpTrustCommands::Tools { server }
+                })
+            }) if server == "atlas"
+        ));
+    }
+
+    let cli = crate::Cli::try_parse_from(["ee", "trust", "terminal", "status", "--json"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Trust {
+            json: true,
+            command: Some(crate::args::TrustCommands::Terminal {
+                command: crate::args::TerminalTrustCommands::Status
+            })
+        })
+    ));
+    let cli = crate::Cli::try_parse_from(["ee", "trust", "status", "--json"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Trust {
+            json: true,
+            command: Some(crate::args::TrustCommands::Status)
+        })
+    ));
+
+    for source in [
+        vec!["ee", "do", "trust", "workspace", "status", "--json"],
+        vec!["ee", "do", "trust", "terminal", "status", "--json"],
+        vec!["ee", "do", "trust", "mcp", "status", "--json"],
+    ] {
+        let cli = crate::Cli::try_parse_from(source).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(crate::Commands::Do { command: crate::DoCommands::Trust { json: true, .. } })
+        ));
+    }
+
+    let cli = crate::Cli::try_parse_from([
+        "ee",
+        "agent",
+        "mcp",
+        "trust",
+        "atlas",
+        "--all-tools",
+        "--write",
+        "foo",
+        "--delete",
+        "bar",
+        "--execute-tool",
+        "baz",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Mcp {
+                command: crate::AgentMcpCommands::Trust(args)
+            }),
+            ..
+        })) if args.id == "atlas"
+            && args.all_tools
+            && args.write == ["foo"]
+            && args.delete == ["bar"]
+            && args.execute_tool == ["baz"]
+    ));
 }
 
 #[test]

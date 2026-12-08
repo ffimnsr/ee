@@ -355,6 +355,9 @@ pub(crate) struct AgentPaneState {
         Option<std_mpsc::Receiver<Result<crate::agent_setup::PreparedTuiAgent, String>>>,
     /// Server id waiting for an inline workspace-trust answer (y/n).
     pub(crate) setup_trust_pending: Option<String>,
+    /// Whether the last rendered pane actually showed the inline trust banner.
+    /// Keys must never answer a prompt that is not on screen.
+    pub(crate) trust_banner_visible: std::cell::Cell<bool>,
     /// Workspace trust was undecided when agents were first used. The pane
     /// asks inline instead of blocking the startup stdin prompt.
     pub(crate) workspace_trust_undecided: bool,
@@ -506,6 +509,7 @@ impl Default for AgentPaneState {
             setup_registry_pending: None,
             setup_install_pending: None,
             setup_trust_pending: None,
+            trust_banner_visible: std::cell::Cell::new(true),
             workspace_trust_undecided: false,
             pending_workspace_trust: None,
             session_workspace_trust: None,
