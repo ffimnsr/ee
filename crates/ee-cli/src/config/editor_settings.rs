@@ -609,13 +609,10 @@ impl EditorSettings {
         self.mcp.prune_disabled();
         // Server ids that must resolve to a runnable entry; dropping one of
         // these is a real misconfiguration worth warning about.
-        let referenced = self
-            .agents
-            .default_agent
-            .iter()
-            .chain(self.agents.rubber_duck.external_agent_id.iter())
-            .cloned()
-            .collect::<BTreeSet<_>>();
+        let mut referenced = self.agents.default_agent.iter().cloned().collect::<BTreeSet<_>>();
+        if let Some(agent_id) = self.agents.rubber_duck.target.agent_id() {
+            referenced.insert(agent_id.to_string());
+        }
         for id in agents::remove_incomplete_servers(
             self.agents.enabled,
             &referenced,

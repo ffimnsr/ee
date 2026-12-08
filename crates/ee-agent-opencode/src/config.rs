@@ -42,10 +42,6 @@ pub const API_KEY_ENV: &str = "OPENCODE_API_KEY";
 pub const SURFACE_ENV: &str = "OPENCODE_SURFACE";
 /// Explicit model selector; must be an exact documented model id.
 pub const MODEL_ENV: &str = "OPENCODE_MODEL";
-/// Optional critic model id for the rubber-duck second opinion.
-pub const CRITIC_MODEL_ENV: &str = "OPENCODE_CRITIC_MODEL";
-/// Rubber-duck mode selector: `off`, `manual`, or `automatic`.
-pub const RUBBER_DUCK_MODE_ENV: &str = "OPENCODE_RUBBER_DUCK_MODE";
 /// Approval classifier mode selector: `off` or `auto`.
 pub const APPROVAL_CLASSIFIER_ENV: &str = "EE_APPROVAL_CLASSIFIER";
 /// Optional approval classifier model id; the root model is used when unset.
@@ -76,8 +72,6 @@ pub const API_KEY_DESCRIPTION: &str = "OpenCode API key for the selected surface
 pub const SURFACE_LABEL: &str = "OpenCode surface";
 /// Model input label shown during setup.
 pub const MODEL_LABEL: &str = "Model for the selected surface (bare documented id; not an OpenCode TUI alias such as opencode/gpt-5.5)";
-/// Critic input label shown during setup.
-pub const CRITIC_LABEL: &str = "Optional built-in critic model on the same surface (a different vendor is recommended; leave empty to run without a built-in critic)";
 /// Default request timeout: 120 seconds.
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 /// Default model context-window size in tokens, used when the catalog carries
@@ -143,14 +137,63 @@ fn default_model_for(
     Err(ConfigError::MissingModel)
 }
 
-/// Parses the rubber-duck mode selector.
-fn parse_rubber_duck_mode(value: &str) -> Result<RubberDuckMode, ConfigError> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "off" => Ok(RubberDuckMode::Off),
-        "manual" => Ok(RubberDuckMode::Manual),
-        "automatic" => Ok(RubberDuckMode::Automatic),
-        _ => Err(ConfigError::UnsupportedRubberDuckMode { value: value.trim().to_string() }),
+/// Picks the zero-config critic model: the first non-disabled model on the
+/// active surface whose declared vendor family differs from the root model.
+///
+/// Iteration follows the deterministic catalog order, so two runs never
+/// disagree. A missing root family, a disabled override, or the free-model
+/// filter can make the critic unavailable instead of guessing.
+fn auto_critic_model(
+    surface: OpenCodeSurface,
+    root: &OpenCodeRoute,
+    file: &crate::config_file::FileConfig,
+    disable_free_models: bool,
+) -> Option<String> {
+    let root_family = crate::family::route_family(root)?;
+    for model_id in routes::chat_model_ids(surface) {
+        if model_id == root.model_id || file.resolve(model_id).disabled {
+            continue;
+        }
+        let Ok(route) = routes::resolve_route(surface, model_id) else {
+            continue;
+        };
+        if disable_free_models && is_free_model(route.cost()) {
+            continue;
+        }
+        let Some(family) = crate::family::route_family(&route) else {
+            continue;
+        };
+        if family != root_family {
+            return Some(model_id.to_string());
+        }
     }
+    None
+}
+
+/// Parses the canonical `EE_CRITIC_ENABLED` flag.
+fn parse_critic_enabled(value: &str) -> Result<bool, ConfigError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(ConfigError::InvalidCriticOption {
+            variable: ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV,
+            detail: String::from("must be a boolean (true/false, 1/0, yes/no, on/off)"),
+        }),
+    }
+}
+
+fn parse_critic_timeout(value: &str) -> Result<u64, ConfigError> {
+    let value = value.parse::<u64>().map_err(|_| ConfigError::InvalidCriticOption {
+        variable: ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV,
+        detail: String::from("must be a positive integer"),
+    })?;
+    if value == 0 {
+        return Err(ConfigError::InvalidCriticOption {
+            variable: ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV,
+            detail: String::from("must be at least 1"),
+        });
+    }
+    Ok(value)
 }
 
 /// Command-line arguments; every field also reads its `OPENCODE_*` variable.
@@ -194,13 +237,6 @@ pub struct Args {
     /// Exact documented model id for the selected surface.
     #[arg(long)]
     model: Option<String>,
-    /// Optional critic model id for the rubber-duck second opinion; must be another
-    /// documented model on the same surface, from a different vendor.
-    #[arg(long, env = CRITIC_MODEL_ENV)]
-    critic_model: Option<String>,
-    /// Rubber-duck mode: `off`, `manual` (default), or `automatic`.
-    #[arg(long, env = RUBBER_DUCK_MODE_ENV)]
-    rubber_duck_mode: Option<String>,
     /// Reasoning effort sent through the routed dialect's documented field: `low`,
     /// `medium`, or `high`; empty leaves the dialect default in place.
     #[arg(long, env = REASONING_EFFORT_ENV)]
@@ -293,8 +329,6 @@ impl Args {
             usage: false,
             surface: surface.map(String::from),
             model: model.map(String::from),
-            critic_model: None,
-            rubber_duck_mode: None,
             reasoning_effort: None,
             system_prompt: String::from(DEFAULT_SYSTEM_PROMPT),
             timeout_ms: None,
@@ -549,33 +583,42 @@ impl Config {
                 maximum: limits.output,
             });
         }
-        // A disabled small model never becomes the critic; the critic builder
-        // then reports "no critic model configured" instead of routing to it.
-        let critic_model = args
-            .critic_model
-            .or(runtime.small_model.clone())
-            .or_else(|| env_or_dotenv(CRITIC_MODEL_ENV, dotenv))
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| file.small_model.clone())
-            .filter(|id| {
-                let base = id.rsplit_once('#').map_or(id.trim(), |(base, _)| base.trim());
-                !file.resolve(base).disabled
-            });
+        // The canonical host contract is the only critic configuration. The
+        // provider-specific `OPENCODE_CRITIC_MODEL` / `OPENCODE_RUBBER_DUCK_MODE`
+        // knobs and `small_model` no longer select a critic here.
+        let critic_enabled =
+            match env_or_dotenv(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV, dotenv)
+                .filter(|value| !value.trim().is_empty())
+            {
+                Some(value) => parse_critic_enabled(&value)?,
+                None => true,
+            };
+        let critic_timeout =
+            env_or_dotenv(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV, dotenv)
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| parse_critic_timeout(&value))
+                .transpose()?
+                .map(std::time::Duration::from_millis);
+        let critic_selector =
+            env_or_dotenv(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV, dotenv)
+                .filter(|value| !value.trim().is_empty());
+        let critic_model = if !critic_enabled {
+            None
+        } else {
+            match critic_selector.as_deref() {
+                Some(value) if value.trim() != "auto" => Some(value.trim().to_string()),
+                _ => auto_critic_model(route.surface, &route, &file, disable_free_models),
+            }
+        };
         Ok(Self {
             route,
             api_key: env_or_dotenv(API_KEY_ENV, dotenv),
             critic_model,
             org_id: runtime.org_id.clone().or_else(|| file.org_id.clone()),
             rubber_duck: RubberDuckConfig {
-                mode: match args
-                    .rubber_duck_mode
-                    .or_else(|| env_or_dotenv(RUBBER_DUCK_MODE_ENV, dotenv))
-                    .filter(|value| !value.trim().is_empty())
-                {
-                    Some(value) => parse_rubber_duck_mode(&value)?,
-                    None => RubberDuckMode::Manual,
-                },
-                ..RubberDuckConfig::default()
+                mode: if critic_enabled { RubberDuckMode::Manual } else { RubberDuckMode::Off },
+                backend: None,
+                timeout: critic_timeout,
             },
             reasoning_effort,
             system_prompt: args.system_prompt,

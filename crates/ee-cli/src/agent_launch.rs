@@ -378,51 +378,63 @@ fn bool_env(value: bool) -> String {
     if value { String::from("1") } else { String::from("0") }
 }
 
-/// Forwards the host-global `[agents.rubber_duck]` mode and limits to the
-/// built-in providers that own a native critic. The EE-level external-agent
-/// backend remains host-owned; providers only receive limits they understand.
+/// Forwards the single host-owned `[agents.rubber_duck]` policy to every
+/// launched provider through the canonical `EE_CRITIC_*` contract.
+///
+/// Exactly one critic route is active at a time: a cross-provider `agent:<id>`
+/// target (or a disabled critic) sets `EE_CRITIC_ENABLED=0` and strips any
+/// selected model, so the active provider never registers a second in-process
+/// critic. `auto` and `model:<id>` enable the active provider's critic and let
+/// it choose the model (`auto`) or honor the exact id.
 pub(crate) fn apply_rubber_duck_settings(
     resolved: &mut ResolvedAgentLaunches,
-    servers: &BTreeMap<String, AgentServerSettings>,
     settings: &crate::config::RubberDuckSettings,
 ) {
-    let mode = match settings.mode {
-        crate::config::RubberDuckModeSetting::Off => "off",
-        crate::config::RubberDuckModeSetting::Manual => "manual",
-        crate::config::RubberDuckModeSetting::Automatic => "automatic",
+    let (enabled, model) = match (&settings.target, settings.enabled) {
+        (crate::config::RubberDuckTarget::Agent(_), _) => (false, None),
+        (_, false) => (false, None),
+        (crate::config::RubberDuckTarget::Auto, true) => (true, Some(String::from("auto"))),
+        (crate::config::RubberDuckTarget::Model(id), true) => (true, Some(id.clone())),
     };
-    for (id, process) in &mut resolved.agents {
-        let Some(server) = servers.get(id) else { continue };
-        let stem = std::path::Path::new(&server.command)
-            .file_stem()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or_default();
-        match stem {
-            "ee-agent-opencode" => {
-                process.env.insert(String::from("OPENCODE_RUBBER_DUCK_MODE"), mode.to_string());
+    for process in resolved.agents.values_mut() {
+        for legacy in [
+            "OPENCODE_CRITIC_MODEL",
+            "OPENCODE_RUBBER_DUCK_MODE",
+            "OPENROUTER_RUBBER_DUCK_MODEL",
+            "OPENROUTER_RUBBER_DUCK_MODEL_FAMILY",
+            "OPENROUTER_RUBBER_DUCK_MODE",
+            "OPENROUTER_RUBBER_DUCK_MAX_CALLS",
+            "OPENROUTER_RUBBER_DUCK_CONTEXT_BYTES",
+            "OPENROUTER_RUBBER_DUCK_OUTPUT_BYTES",
+            "OPENROUTER_RUBBER_DUCK_TIMEOUT_MS",
+        ] {
+            process.env.remove(legacy);
+        }
+        process.env.insert(
+            String::from(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV),
+            bool_env(enabled),
+        );
+        match &model {
+            Some(model) if enabled => {
+                process.env.insert(
+                    String::from(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV),
+                    model.clone(),
+                );
             }
-            "ee-agent-openrouter" => {
-                process.env.insert(String::from("OPENROUTER_RUBBER_DUCK_MODE"), mode.to_string());
-                process.env.insert(
-                    String::from("OPENROUTER_RUBBER_DUCK_MAX_CALLS"),
-                    settings.max_calls.to_string(),
-                );
-                process.env.insert(
-                    String::from("OPENROUTER_RUBBER_DUCK_CONTEXT_BYTES"),
-                    settings.max_context_bytes.to_string(),
-                );
-                process.env.insert(
-                    String::from("OPENROUTER_RUBBER_DUCK_OUTPUT_BYTES"),
-                    settings.max_output_bytes.to_string(),
-                );
-                if let Some(timeout_ms) = settings.timeout_ms {
-                    process.env.insert(
-                        String::from("OPENROUTER_RUBBER_DUCK_TIMEOUT_MS"),
-                        timeout_ms.to_string(),
-                    );
-                }
+            _ => {
+                process.env.remove(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV);
             }
-            _ => {}
+        }
+        match settings.timeout_ms.filter(|_| enabled) {
+            Some(timeout_ms) => {
+                process.env.insert(
+                    String::from(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV),
+                    timeout_ms.to_string(),
+                );
+            }
+            None => {
+                process.env.remove(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV);
+            }
         }
     }
 }
@@ -824,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn rubber_duck_settings_reach_builtin_provider_envs_only() {
+    fn rubber_duck_settings_use_canonical_critic_env_and_mutual_exclusion() {
         let mut opencode = server(BTreeMap::new());
         opencode.command = String::from("/usr/bin/ee-agent-opencode");
         let mut openrouter = server(BTreeMap::new());
@@ -844,23 +856,68 @@ mod tests {
             WorkspaceRefPolicy::Deny,
             &AgentSandboxResolution::Disabled,
         );
-        let settings = crate::config::RubberDuckSettings {
-            mode: crate::config::RubberDuckModeSetting::Automatic,
-            external_agent_id: Some(String::from("critic-agent")),
-            max_calls: 7,
-            max_context_bytes: 1024,
-            max_output_bytes: 512,
+        let model_target = crate::config::RubberDuckSettings {
+            enabled: true,
+            target: crate::config::RubberDuckTarget::Model(String::from("kimi-k3")),
             timeout_ms: Some(5_000),
         };
-        apply_rubber_duck_settings(&mut resolved, &servers, &settings);
+        apply_rubber_duck_settings(&mut resolved, &model_target);
+        for id in ["oc", "or", "third"] {
+            let env = &resolved.agents[id].env;
+            assert_eq!(
+                env.get(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV)
+                    .map(String::as_str),
+                Some("1"),
+                "{id} critic is enabled"
+            );
+            assert_eq!(
+                env.get(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV).map(String::as_str),
+                Some("kimi-k3"),
+                "{id} receives the selected model"
+            );
+            assert_eq!(
+                env.get(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV)
+                    .map(String::as_str),
+                Some("5000")
+            );
+            assert!(!env.contains_key("OPENCODE_RUBBER_DUCK_MODE"));
+            assert!(!env.contains_key("OPENROUTER_RUBBER_DUCK_MODE"));
+        }
 
-        let oc = &resolved.agents["oc"].env;
-        assert_eq!(oc.get("OPENCODE_RUBBER_DUCK_MODE").map(String::as_str), Some("automatic"));
-        let or = &resolved.agents["or"].env;
-        assert_eq!(or.get("OPENROUTER_RUBBER_DUCK_MODE").map(String::as_str), Some("automatic"));
-        assert_eq!(or.get("OPENROUTER_RUBBER_DUCK_MAX_CALLS").map(String::as_str), Some("7"));
-        assert_eq!(or.get("OPENROUTER_RUBBER_DUCK_TIMEOUT_MS").map(String::as_str), Some("5000"));
-        assert!(!resolved.agents["third"].env.contains_key("OPENCODE_RUBBER_DUCK_MODE"));
-        assert!(!resolved.agents["third"].env.contains_key("OPENROUTER_RUBBER_DUCK_MODE"));
+        let auto = crate::config::RubberDuckSettings {
+            enabled: true,
+            target: crate::config::RubberDuckTarget::Auto,
+            timeout_ms: None,
+        };
+        apply_rubber_duck_settings(&mut resolved, &auto);
+        let env = &resolved.agents["oc"].env;
+        assert_eq!(
+            env.get(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV).map(String::as_str),
+            Some("auto")
+        );
+        assert!(!env.contains_key(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV));
+
+        for settings in [
+            crate::config::RubberDuckSettings {
+                enabled: true,
+                target: crate::config::RubberDuckTarget::Agent(String::from("critic-agent")),
+                timeout_ms: Some(5_000),
+            },
+            crate::config::RubberDuckSettings {
+                enabled: false,
+                target: crate::config::RubberDuckTarget::Auto,
+                timeout_ms: Some(5_000),
+            },
+        ] {
+            apply_rubber_duck_settings(&mut resolved, &settings);
+            let env = &resolved.agents["or"].env;
+            assert_eq!(
+                env.get(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV)
+                    .map(String::as_str),
+                Some("0")
+            );
+            assert!(!env.contains_key(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV));
+            assert!(!env.contains_key(ee_agent_protocol::provider_runtime::CRITIC_TIMEOUT_MS_ENV));
+        }
     }
 }

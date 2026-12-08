@@ -1,4 +1,6 @@
 //! Session conversation, MCP helpers, snapshots, and workspace context.
+use std::collections::BTreeSet;
+
 use super::*;
 
 /// Validates `session/new` MCP server entries into redacted descriptors,
@@ -284,20 +286,40 @@ pub(super) fn restore_runtime_from_checkpoint(
     Ok(runtime.into_shared())
 }
 
+/// Whether the active provider should advertise `/rubber-duck`.
+///
+/// Advertising requires both an enabled critic and a contrasting model that is
+/// actually registered, so a disabled or externally-routed provider never
+/// offers a second or dead critic command.
+pub(super) fn rubber_duck_advertised(
+    config: &crate::config::OrchestratorConfig,
+    models: &crate::model_registry::ModelRegistry,
+) -> bool {
+    if config.rubber_duck.mode == crate::rubber_duck_config::RubberDuckMode::Off {
+        return false;
+    }
+    let required = BTreeSet::from([
+        crate::model_registry::ModelCapability::ChatCompletion,
+        crate::model_registry::ModelCapability::Tools,
+    ]);
+    models.select_contrasting(crate::model_registry::DEFAULT_MODEL_ID, &required).is_ok()
+}
+
 /// Initial slash commands for orchestrated sessions plus provider-supplied
 /// commands, deduplicated by name. The provider crate owns execution for its
 /// additional commands; the orchestrator only keeps their advertisement stable
-/// when it replaces the session command list. `/rubber-duck` is advertised
-/// because this provider owns the verified critic flow; a registry without
-/// contrast still returns a typed unavailable reason.
+/// when it replaces the session command list. `/rubber-duck` is advertised only
+/// when [`rubber_duck_advertised`] proves a usable same-provider critic.
 pub(super) fn initial_commands_with(
     recovery_enabled: bool,
     additional: &[ee_agent_protocol::AvailableCommand],
+    rubber_duck: bool,
 ) -> Vec<ee_agent_protocol::AvailableCommand> {
-    let mut commands = vec![
-        compact_available_command(),
-        primary_agent_available_command(),
-        rubber_duck_available_command(),
+    let mut commands = vec![compact_available_command(), primary_agent_available_command()];
+    if rubber_duck {
+        commands.push(rubber_duck_available_command());
+    }
+    commands.extend([
         reflect_available_command(),
         harness_available_command(),
         adopt_available_command(),
@@ -306,7 +328,7 @@ pub(super) fn initial_commands_with(
         diff_available_command(),
         export_session_available_command(),
         import_session_available_command(),
-    ];
+    ]);
     if recovery_enabled {
         commands.push(discard_available_command());
         commands.push(resume_available_command());

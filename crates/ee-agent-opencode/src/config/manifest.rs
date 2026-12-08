@@ -4,7 +4,7 @@
 //! repository's 1,000-line threshold. Every default here is deliberate: a value
 //! with no default must be supplied explicitly by the host.
 //!
-//! Setup clients render `choices` as numbered selections. Model, critic, and
+//! Setup clients render `choices` as numbered selections. Model and
 //! approval-classifier choices carry a `when` condition on the `surface` input
 //! so the host can show only the ids valid for the surface the user just picked,
 //! and they stay curated: the complete catalog is fetched on demand through
@@ -16,10 +16,10 @@ use ee_agent_protocol::setup::{SetupChoice, SetupChoiceWhen};
 
 use super::{
     API_KEY_DESCRIPTION, API_KEY_ENV, APPROVAL_CLASSIFIER_ENV, APPROVAL_CLASSIFIER_MODEL_ENV,
-    CRITIC_LABEL, CRITIC_MODEL_ENV, DEFAULT_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_MAX_ATTEMPTS,
-    DEFAULT_RETRY_MAX_DELAY_MS, DEFAULT_SYSTEM_PROMPT, MODEL_ENV, MODEL_LABEL,
-    REASONING_EFFORT_ENV, RUBBER_DUCK_MODE_ENV, SETUP_MANIFEST_SCHEMA_VERSION, SURFACE_ENV,
-    SURFACE_LABEL, SetupAgent, SetupEnvVar, SetupInput, SetupInputConfig, SetupManifest,
+    DEFAULT_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_MAX_DELAY_MS,
+    DEFAULT_SYSTEM_PROMPT, MODEL_ENV, MODEL_LABEL, REASONING_EFFORT_ENV,
+    SETUP_MANIFEST_SCHEMA_VERSION, SURFACE_ENV, SURFACE_LABEL, SetupAgent, SetupEnvVar, SetupInput,
+    SetupInputConfig, SetupManifest,
 };
 use crate::routes::{self, OpenCodeSurface};
 
@@ -67,7 +67,7 @@ const GO_CURATED_MODELS: [&str; 12] = [
 ];
 
 /// Keys that accept a full remotely fetched catalog.
-const REMOTE_CHOICE_KEYS: [&str; 3] = ["model", "critic_model", "reasoning_effort"];
+const REMOTE_CHOICE_KEYS: [&str; 2] = ["model", "reasoning_effort"];
 
 /// Builds the setup manifest emitted by `ee-agent-opencode --ee-config`.
 ///
@@ -81,11 +81,6 @@ pub fn setup_manifest() -> SetupManifest {
     let mut model = input("model", MODEL_LABEL, None, true, MODEL_SECTION, MODEL_ENV);
     model.choices = model_choices();
     model.remote_choices = true;
-
-    let mut critic =
-        input("critic_model", CRITIC_LABEL, None, false, MODEL_SECTION, CRITIC_MODEL_ENV);
-    critic.choices = model_choices();
-    critic.remote_choices = true;
 
     let mut approval_classifier = input(
         "approval_classifier",
@@ -102,7 +97,7 @@ pub fn setup_manifest() -> SetupManifest {
 
     let mut approval_classifier_model = input(
         "approval_classifier_model",
-        "Approval classifier model slot (default: root model; rubber_duck: built-in critic model)",
+        "Approval classifier model slot (default: root model; rubber_duck: registered critic model when available, otherwise default)",
         None,
         false,
         BEHAVIOR_SECTION,
@@ -110,25 +105,7 @@ pub fn setup_manifest() -> SetupManifest {
     );
     approval_classifier_model.choices = vec![
         choice("default", "default: root model"),
-        choice("rubber_duck", "rubber_duck: configured built-in critic model"),
-    ];
-
-    // The built-in critic is independent of EE's rubber-duck critic. Keep its
-    // mode behind the advanced gate so normal setup asks about EE's critic
-    // first; manual remains the safe default.
-    let mut rubber_duck_mode = input(
-        "rubber_duck_mode",
-        "Built-in critic mode (off, manual, automatic; separate from EE's rubber-duck critic)",
-        Some("manual"),
-        false,
-        ADVANCED_SECTION,
-        RUBBER_DUCK_MODE_ENV,
-    );
-    rubber_duck_mode.advanced = true;
-    rubber_duck_mode.choices = vec![
-        choice("off", "off: no built-in critic"),
-        choice("manual", "manual: run only when asked"),
-        choice("automatic", "automatic: run on risky turns"),
+        choice("rubber_duck", "rubber_duck: registered critic model when available"),
     ];
 
     // Effort levels are per model: the host fetches the selected model's
@@ -166,10 +143,8 @@ pub fn setup_manifest() -> SetupManifest {
         inputs: vec![
             surface,
             model,
-            critic,
             approval_classifier,
             approval_classifier_model,
-            rubber_duck_mode,
             reasoning_effort,
             advanced_input(
                 "system_prompt",

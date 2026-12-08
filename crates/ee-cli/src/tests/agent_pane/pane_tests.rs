@@ -91,9 +91,8 @@ root = true
 enabled = true
 
 [agents.rubber_duck]
-mode = "manual"
-external_agent_id = "beta"
-max_calls = 1
+enabled = true
+target = "agent:beta"
 timeout_ms = 5000
 
 [agents.servers.alpha]
@@ -242,7 +241,7 @@ enabled = false
     app.config.mcp.workspace_servers.clear();
 
     let (context, evidence, _revision, dirty) =
-        app.external_critic_context(64 * 1024).expect("critic context");
+        app.external_critic_context().expect("critic context");
     assert!(dirty, "staged/unstaged changes are dirty");
     assert!(context.contains("unstaged_diff"), "unstaged diff section present");
     assert!(context.contains("staged_diff"), "staged diff section present");
@@ -329,7 +328,7 @@ enabled = false
     thread.current_plan = vec![(String::from("validate amounts"), '>')];
 
     let (context, evidence, _revision, dirty) =
-        app.external_critic_context(64 * 1024).expect("critic context");
+        app.external_critic_context().expect("critic context");
     assert!(dirty);
     assert!(context.contains("Please review the payment flow"));
     assert!(context.contains("> validate amounts"));
@@ -349,8 +348,8 @@ root = true
 enabled = true
 
 [agents.rubber_duck]
-mode = "manual"
-external_agent_id = "beta"
+enabled = true
+target = "agent:beta"
 timeout_ms = 5000
 
 [agents.servers.alpha]
@@ -445,8 +444,8 @@ root = true
 enabled = true
 
 [agents.rubber_duck]
-mode = "manual"
-external_agent_id = "beta"
+enabled = true
+target = "agent:beta"
 timeout_ms = 5000
 
 [agents.servers.alpha]

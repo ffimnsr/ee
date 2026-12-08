@@ -26,26 +26,12 @@ pub(crate) fn collect_setup_values(
     fetch_remote: impl Fn(&str, &BTreeMap<String, String>) -> Result<Vec<SetupChoice>, String>,
     advanced: bool,
 ) -> Result<BTreeMap<String, String>, String> {
-    collect_setup_values_with(manifest, fetch_remote, false, advanced)
-}
-
-/// Collects values for an agent that will serve as the EE-level critic.
-///
-/// A critic agent does not need its own critic configured, so built-in critic
-/// inputs are skipped instead of asking the same class of question twice in one
-/// setup run.
-pub(crate) fn collect_setup_values_for_critic(
-    manifest: &SetupManifest,
-    fetch_remote: impl Fn(&str, &BTreeMap<String, String>) -> Result<Vec<SetupChoice>, String>,
-    advanced: bool,
-) -> Result<BTreeMap<String, String>, String> {
-    collect_setup_values_with(manifest, fetch_remote, true, advanced)
+    collect_setup_values_with(manifest, fetch_remote, advanced)
 }
 
 fn collect_setup_values_with(
     manifest: &SetupManifest,
     fetch_remote: impl Fn(&str, &BTreeMap<String, String>) -> Result<Vec<SetupChoice>, String>,
-    for_critic: bool,
     advanced: bool,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut env_values = BTreeMap::new();
@@ -58,19 +44,10 @@ fn collect_setup_values_with(
         &mut env_values,
         &mut selected_inputs,
         &fetch_remote,
-        for_critic,
         advanced,
     )?;
 
     Ok(env_values)
-}
-
-/// Whether a manifest input configures the agent's own built-in critic.
-fn is_critic_input(input: &SetupInput) -> bool {
-    let env = input.config.env.as_str();
-    env.starts_with("OPENCODE_CRITIC_")
-        || env.starts_with("OPENCODE_RUBBER_DUCK_")
-        || env.starts_with("OPENROUTER_RUBBER_DUCK_")
 }
 
 fn collect_env_values(
@@ -127,16 +104,12 @@ fn collect_manifest_inputs(
     env_values: &mut BTreeMap<String, String>,
     selected_inputs: &mut BTreeMap<String, String>,
     fetch_remote: &impl Fn(&str, &BTreeMap<String, String>) -> Result<Vec<SetupChoice>, String>,
-    for_critic: bool,
     advanced: bool,
 ) -> Result<(), String> {
-    let include_advanced = should_collect_advanced(manifest, for_critic, advanced)?;
+    let include_advanced = should_collect_advanced(manifest, advanced)?;
     let mut last_section: Option<&str> = None;
 
     for input in &manifest.inputs {
-        if for_critic && is_critic_input(input) {
-            continue;
-        }
         if input.advanced && !include_advanced {
             continue;
         }
@@ -160,17 +133,8 @@ fn collect_manifest_inputs(
 /// Advanced knobs stay behind `--advanced` unless the agent marks one
 /// required. Required advanced inputs cannot be hidden, so they force the gate
 /// open instead of producing an incomplete configuration.
-fn should_collect_advanced(
-    manifest: &SetupManifest,
-    for_critic: bool,
-    advanced: bool,
-) -> Result<bool, String> {
-    let inputs = manifest
-        .inputs
-        .iter()
-        .filter(|input| !(for_critic && is_critic_input(input)))
-        .filter(|input| input.advanced)
-        .collect::<Vec<_>>();
+fn should_collect_advanced(manifest: &SetupManifest, advanced: bool) -> Result<bool, String> {
+    let inputs = manifest.inputs.iter().filter(|input| input.advanced).collect::<Vec<_>>();
     if inputs.is_empty() {
         return Ok(false);
     }
@@ -324,34 +288,15 @@ mod tests {
             env_vars: Vec::new(),
             inputs: vec![input_with_choices()],
         };
-        assert!(!should_collect_advanced(&manifest, false, false).unwrap());
+        assert!(!should_collect_advanced(&manifest, false).unwrap());
 
         manifest.inputs[0].advanced = true;
         manifest.inputs[0].required = false;
-        assert!(!should_collect_advanced(&manifest, false, false).unwrap());
-        assert!(should_collect_advanced(&manifest, false, true).unwrap());
+        assert!(!should_collect_advanced(&manifest, false).unwrap());
+        assert!(should_collect_advanced(&manifest, true).unwrap());
 
         manifest.inputs[0].required = true;
-        assert!(should_collect_advanced(&manifest, false, false).unwrap());
-    }
-
-    #[test]
-    fn critic_inputs_are_detected_by_provider_env() {
-        for env in [
-            "OPENCODE_CRITIC_MODEL",
-            "OPENROUTER_RUBBER_DUCK_MODEL",
-            "OPENROUTER_RUBBER_DUCK_MODE",
-            "OPENROUTER_RUBBER_DUCK_MAX_CALLS",
-        ] {
-            let mut input = input_with_choices();
-            input.config.env = String::from(env);
-            assert!(is_critic_input(&input), "{env}");
-        }
-        for env in ["OPENCODE_MODEL", "OPENROUTER_MODEL", "OPENROUTER_MODEL_FAMILY"] {
-            let mut input = input_with_choices();
-            input.config.env = String::from(env);
-            assert!(!is_critic_input(&input), "{env}");
-        }
+        assert!(should_collect_advanced(&manifest, false).unwrap());
     }
 
     #[test]

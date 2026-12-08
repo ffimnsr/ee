@@ -7,7 +7,7 @@
 
 use crate::routes::{self, OpenCodeSurface};
 
-use super::{MODEL_ENV, REASONING_EFFORT_ENV, RUBBER_DUCK_MODE_ENV, SURFACE_ENV};
+use super::{MODEL_ENV, REASONING_EFFORT_ENV, SURFACE_ENV};
 
 /// Why an OpenCode surface/model selection could not be routed.
 ///
@@ -66,10 +66,12 @@ pub enum ConfigError {
         /// Model class EE cannot encode or decode yet.
         dialect: routes::UnsupportedDialect,
     },
-    /// `OPENCODE_RUBBER_DUCK_MODE` was not one of the documented modes.
-    UnsupportedRubberDuckMode {
-        /// The rejected value, after trimming.
-        value: String,
+    /// `EE_CRITIC_*` carried an invalid value.
+    InvalidCriticOption {
+        /// Environment variable that was rejected.
+        variable: &'static str,
+        /// Parser diagnostic.
+        detail: String,
     },
     /// `OPENCODE_REASONING_EFFORT` was not one of the documented levels.
     UnsupportedReasoningEffort {
@@ -225,11 +227,9 @@ impl std::fmt::Display for ConfigError {
                 surface.as_str(),
                 dialect.label()
             ),
-            Self::UnsupportedRubberDuckMode { value } => write!(
-                formatter,
-                "unsupported rubber duck mode {value:?}: {RUBBER_DUCK_MODE_ENV} accepts \"off\", \
-                 \"manual\", or \"automatic\""
-            ),
+            Self::InvalidCriticOption { variable, detail } => {
+                write!(formatter, "invalid {variable}: {detail}")
+            }
             Self::UnsupportedReasoningEffort { value, detail } => write!(
                 formatter,
                 "unsupported reasoning effort {value:?} from {REASONING_EFFORT_ENV}: {detail}"

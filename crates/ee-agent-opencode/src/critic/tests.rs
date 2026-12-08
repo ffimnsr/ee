@@ -211,3 +211,114 @@ fn critic_routes_and_codecs_are_independent_of_the_root_dialect() {
         .expect("cross-dialect critic");
     assert_eq!(contrast.selected.identity.family, family::route_family(&critic_route).unwrap());
 }
+
+#[test]
+fn zero_config_auto_critic_contrasts_for_every_root_vendor() {
+    for root in ["gpt-5.5", "claude-opus-4-5", "deepseek-v4-flash"] {
+        let config = Config::from_args_and_dotenv(
+            crate::config::Args::for_tests(Some("zen"), Some(root)),
+            &BTreeMap::new(),
+        )
+        .expect("config resolves");
+        let critic = resolve_critic(&config).unwrap_or_else(|error| panic!("{root}: {error}"));
+        let root_family = family::route_family(&config.route).expect("root family");
+        let critic_family = family::route_family(&critic).expect("critic family");
+        assert_ne!(critic_family, root_family, "{root} needs a contrasting auto critic");
+    }
+}
+
+#[test]
+fn disabled_canonical_critic_skips_small_model_and_role_registration() {
+    let file = crate::config_file::parse(&serde_json::json!({
+        "small_model": "kimi-k3"
+    }))
+    .expect("file parses");
+    let dotenv = BTreeMap::from([(
+        String::from(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV),
+        String::from("0"),
+    )]);
+    let config = Config::from_args_and_dotenv_with_file(
+        crate::config::Args::for_tests(Some("zen"), Some("gpt-5.5")),
+        &dotenv,
+        file,
+    )
+    .expect("config resolves");
+    assert_eq!(config.rubber_duck.mode, ee_agent_orchestrator::RubberDuckMode::Off);
+    assert!(config.critic_model.is_none(), "EE_CRITIC_ENABLED=0 wins over small_model");
+
+    let (provider, warning) = opencode_multi_model_provider(
+        &config,
+        PathBuf::from("/tmp/ee-opencode-critic-disabled"),
+        &BTreeMap::new(),
+    )
+    .expect("root provider still builds");
+    assert_eq!(
+        model_ids(&provider.inner().registered_models()),
+        vec![String::from(DEFAULT_MODEL_ID)]
+    );
+    assert!(warning.is_some_and(|warning| warning.contains("no critic model configured")));
+}
+
+#[test]
+fn explicit_canonical_critic_model_is_honored() {
+    let dotenv = BTreeMap::from([(
+        String::from(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV),
+        String::from("kimi-k3"),
+    )]);
+    let config = Config::from_args_and_dotenv(
+        crate::config::Args::for_tests(Some("zen"), Some("gpt-5.5")),
+        &dotenv,
+    )
+    .expect("config resolves");
+    assert_eq!(config.critic_model.as_deref(), Some("kimi-k3"));
+    assert_eq!(resolve_critic(&config).expect("explicit critic").model_id, "kimi-k3");
+}
+
+#[test]
+fn auto_critic_respects_disabled_and_free_model_filters() {
+    let surface = OpenCodeSurface::Zen;
+    let root = "gpt-5.5";
+    let root_family = family::route_family(&route_of(surface, root)).expect("root family");
+    let first_contrast = routes::chat_model_ids(surface)
+        .into_iter()
+        .find(|model_id| {
+            *model_id != root
+                && routes::resolve_route(surface, model_id).is_ok_and(|route| {
+                    family::route_family(&route).is_some_and(|family| family != root_family)
+                })
+        })
+        .expect("a contrasting catalog model exists");
+
+    let mut models = serde_json::Map::new();
+    models.insert(first_contrast.to_string(), serde_json::json!({ "disabled": true }));
+    let file =
+        crate::config_file::parse(&serde_json::json!({ "models": models })).expect("file parses");
+    let config = Config::from_args_and_dotenv_with_file(
+        crate::config::Args::for_tests(Some("zen"), Some(root)),
+        &BTreeMap::new(),
+        file,
+    )
+    .expect("config resolves");
+    assert!(config.critic_model.is_some());
+    assert_ne!(
+        config.critic_model.as_deref(),
+        Some(first_contrast),
+        "a disabled model cannot be auto-selected"
+    );
+
+    let dotenv = BTreeMap::from([(
+        String::from(ee_agent_protocol::provider_runtime::DISABLE_FREE_MODELS_ENV),
+        String::from("1"),
+    )]);
+    let config = Config::from_args_and_dotenv(
+        crate::config::Args::for_tests(Some("zen"), Some(root)),
+        &dotenv,
+    )
+    .expect("config resolves");
+    let critic = config.critic_model.as_deref().expect("auto critic");
+    let route = routes::resolve_route(surface, critic).expect("critic route");
+    assert!(
+        !route.cost().is_some_and(|cost| cost.input_micros == 0 && cost.output_micros == 0),
+        "disable_free_models must filter free catalog entries"
+    );
+}

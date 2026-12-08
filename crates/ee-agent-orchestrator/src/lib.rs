@@ -498,11 +498,8 @@ pub use rubber_duck::{
     RubberDuckRunner, RubberDuckUnavailable,
 };
 pub use rubber_duck_config::{
-    DEFAULT_RUBBER_DUCK_CONTEXT_BYTES, DEFAULT_RUBBER_DUCK_MAX_CALLS,
-    DEFAULT_RUBBER_DUCK_OUTPUT_BYTES, DEFAULT_RUBBER_DUCK_TIMEOUT, MAX_RUBBER_DUCK_CONTEXT_BYTES,
-    MAX_RUBBER_DUCK_MAX_CALLS, MAX_RUBBER_DUCK_OUTPUT_BYTES, MAX_RUBBER_DUCK_TIMEOUT,
-    ResolvedRubberDuckConfig, RubberDuckBackend, RubberDuckConfig, RubberDuckConfigError,
-    RubberDuckConfigUnavailable, RubberDuckMode,
+    MAX_RUBBER_DUCK_TIMEOUT, ResolvedRubberDuckConfig, RubberDuckBackend, RubberDuckConfig,
+    RubberDuckConfigError, RubberDuckConfigUnavailable, RubberDuckMode,
 };
 #[cfg(feature = "test-utils")]
 pub use rubber_duck_evaluation::{
@@ -554,8 +551,8 @@ pub use rubber_duck_trigger::{
     RubberDuckTriggerSkipReason, WorkImpact,
 };
 pub use runtime::{
-    AutomaticRubberDuckTurn, ManualRubberDuckTurn, OrchestratorRuntime, StrategicRecoveryContext,
-    StrategicRecoveryTurn, StrategicTurnOutcome,
+    ManualRubberDuckTurn, OrchestratorRuntime, StrategicRecoveryContext, StrategicRecoveryTurn,
+    StrategicTurnOutcome,
 };
 pub use sensitive_data::{SensitiveDataGuard, is_secret_like, redact_values};
 pub use session_log::{

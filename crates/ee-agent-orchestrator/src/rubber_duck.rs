@@ -3,7 +3,7 @@
 //! Critic output is untrusted until schema and citation verification succeeds.
 //! Only root-owned APIs may resolve findings or create follow-up task nodes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,6 @@ pub const RUBBER_DUCK_POLICY_VERSION: u32 = 1;
 pub const MAX_RUBBER_DUCK_CACHE_ENTRIES: usize = 32;
 /// Maximum root-owned finding resolution records.
 pub const MAX_RUBBER_DUCK_FINDINGS: usize = 256;
-/// Maximum per-session call counters retained by one runtime.
-pub const MAX_RUBBER_DUCK_SESSION_COUNTERS: usize = 256;
 /// Operator-facing error text bound; review output itself is uncapped.
 const MAX_CRITIC_ERROR_CHARS: usize = 512;
 /// Critic task titles reuse the bounded task-graph title budget.
@@ -72,8 +70,6 @@ pub struct RubberDuckRequest {
     pub revision: String,
     pub observed_context: ReviewContext,
     pub observed_evidence: ReportEvidence,
-    /// Distinguishes deterministic automatic triggers from explicit manual requests.
-    pub automatic: bool,
 }
 
 /// Successful verified critique plus root-transcript evidence.
@@ -92,10 +88,7 @@ pub struct RubberDuckCompleted {
 #[non_exhaustive]
 pub enum RubberDuckUnavailable {
     Disabled,
-    AutomaticDisabled,
     ExternalBackendConfigured { agent_id: String },
-    CallLimitReached { max_calls: usize },
-    CallAccountingCapacityReached { max_sessions: usize },
     Contrast(ContrastUnavailable),
     BudgetDenied { reason: String },
     InvalidRequest { reason: String },
@@ -166,7 +159,6 @@ pub struct RubberDuckRunner {
     pub(crate) config: RubberDuckConfig,
     pub(crate) runtime_config: OrchestratorConfig,
     pub(crate) parent_policy: Arc<RwLock<PolicyEngine>>,
-    pub(crate) calls_by_session: Mutex<BTreeMap<String, usize>>,
     pub(crate) critic_events: CriticEventRecorder,
 }
 
@@ -215,7 +207,6 @@ impl RubberDuckRunner {
             config,
             runtime_config: execution.runtime_config,
             parent_policy: execution.policy,
-            calls_by_session: Mutex::new(BTreeMap::new()),
             critic_events: CriticEventRecorder::default(),
         })
     }
@@ -240,21 +231,12 @@ impl RubberDuckRunner {
             });
             return RubberDuckOutcome::Unavailable(RubberDuckUnavailable::Disabled);
         }
-        if request.automatic && self.config.mode != RubberDuckMode::Automatic {
-            self.emit_critic(CriticEvent::Skipped {
-                target: request.target.clone(),
-                backend: None,
-                reason: CriticSafeReason::Disabled,
-                policy_version: RUBBER_DUCK_POLICY_VERSION,
-            });
-            return RubberDuckOutcome::Unavailable(RubberDuckUnavailable::AutomaticDisabled);
-        }
         if let Some(RubberDuckBackend::ExternalAgent { agent_id }) = &self.config.backend {
             return RubberDuckOutcome::Unavailable(
                 RubberDuckUnavailable::ExternalBackendConfigured { agent_id: agent_id.clone() },
             );
         }
-        if let Err(reason) = validate_request(&request, self.config.max_context_bytes) {
+        if let Err(reason) = validate_request(&request) {
             self.emit_critic(CriticEvent::Skipped {
                 target: request.target.clone(),
                 backend: None,
@@ -313,15 +295,6 @@ impl RubberDuckRunner {
                 transcript_evidence: cached.transcript_evidence,
                 cached: true,
             }));
-        }
-
-        {
-            let mut calls = self.calls_by_session.lock().expect("rubber-duck calls poisoned");
-            if let Err(reason) =
-                reserve_session_call(&mut calls, &request.session_id, self.config.max_calls)
-            {
-                return RubberDuckOutcome::Unavailable(reason);
-            }
         }
 
         {
@@ -796,25 +769,7 @@ fn guarded_request_messages(request: &RubberDuckRequest) -> Vec<ModelMessage> {
     crate::prompt_injection::prepare_request(&[user_goal, active]).messages
 }
 
-fn reserve_session_call(
-    calls: &mut BTreeMap<String, usize>,
-    session_id: &str,
-    max_calls: usize,
-) -> Result<(), RubberDuckUnavailable> {
-    if !calls.contains_key(session_id) && calls.len() == MAX_RUBBER_DUCK_SESSION_COUNTERS {
-        return Err(RubberDuckUnavailable::CallAccountingCapacityReached {
-            max_sessions: MAX_RUBBER_DUCK_SESSION_COUNTERS,
-        });
-    }
-    let used = calls.entry(session_id.to_string()).or_default();
-    if *used >= max_calls {
-        return Err(RubberDuckUnavailable::CallLimitReached { max_calls });
-    }
-    *used += 1;
-    Ok(())
-}
-
-fn validate_request(request: &RubberDuckRequest, max_context_bytes: usize) -> Result<(), String> {
+fn validate_request(request: &RubberDuckRequest) -> Result<(), String> {
     for (label, value) in [
         ("session id", request.session_id.as_str()),
         ("user goal", request.user_goal.as_str()),
@@ -839,7 +794,7 @@ fn validate_request(request: &RubberDuckRequest, max_context_bytes: usize) -> Re
         return Err("observed context revision is missing or stale".into());
     }
     if serde_json::to_vec(&request.observed_context)
-        .map_or(true, |value| value.len() > max_context_bytes.min(MAX_REVIEW_CONTEXT_BYTES))
+        .map_or(true, |value| value.len() > MAX_REVIEW_CONTEXT_BYTES)
     {
         return Err(format!("observed context exceeds {MAX_REVIEW_CONTEXT_BYTES} bytes"));
     }

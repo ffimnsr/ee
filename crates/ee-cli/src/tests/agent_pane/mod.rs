@@ -702,6 +702,7 @@ mod permissions_tests;
 mod phase_six_tests;
 mod reconnect_tests;
 mod render_tests;
+mod rubber_duck_route_tests;
 mod slash_tests;
 mod thread_tests;
 mod transcript_tests;

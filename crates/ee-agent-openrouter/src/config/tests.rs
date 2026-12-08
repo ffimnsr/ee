@@ -47,13 +47,6 @@ fn args() -> Args {
         usage: false,
         model: Some(String::from("test/model")),
         model_family: None,
-        rubber_duck_model: None,
-        rubber_duck_model_family: None,
-        rubber_duck_mode: Some(RubberDuckMode::Manual),
-        rubber_duck_max_calls: Some(DEFAULT_RUBBER_DUCK_MAX_CALLS),
-        rubber_duck_context_bytes: Some(DEFAULT_RUBBER_DUCK_CONTEXT_BYTES),
-        rubber_duck_output_bytes: Some(DEFAULT_RUBBER_DUCK_OUTPUT_BYTES),
-        rubber_duck_timeout_ms: None,
         api_url: Some(String::from(DEFAULT_API_URL)),
         api_kind: Some(OpenRouterApiKind::Chat),
         responses_url: Some(String::from(DEFAULT_RESPONSES_URL)),
@@ -101,7 +94,8 @@ fn dotenv_supplies_every_runtime_option() {
         (String::from("OPENROUTER_RETRY_MAX_DELAY_MS"), String::from("20")),
         (String::from("OPENROUTER_COMPACTION_MODE"), String::from("auto")),
         (String::from("OPENROUTER_SESSION_HEADERS"), String::from("false")),
-        (String::from("OPENROUTER_RUBBER_DUCK_MODE"), String::from("automatic")),
+        (String::from("EE_CRITIC_MODEL"), String::from("openai/gpt-5")),
+        (String::from("EE_CRITIC_TIMEOUT_MS"), String::from("5000")),
         (String::from("OPENROUTER_MAX_ITERATIONS"), String::from("7")),
         (String::from("OPENROUTER_CONTEXT_WINDOW"), String::from("4096")),
         (String::from("OPENROUTER_AUTO_COMPACT_THRESHOLD_PERCENT"), String::from("50")),
@@ -125,7 +119,10 @@ fn dotenv_supplies_every_runtime_option() {
     assert_eq!(config.retry_max_delay, Duration::from_millis(20));
     assert_eq!(config.compaction_mode, ee_agent_orchestrator::CompactionMode::Auto);
     assert!(!config.session_headers);
-    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Automatic);
+    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Manual);
+    assert_eq!(config.rubber_duck.timeout, Some(Duration::from_secs(5)));
+    assert_eq!(config.rubber_duck_model.as_deref(), Some("openai/gpt-5"));
+    assert_eq!(config.rubber_duck_model_family.as_deref(), Some("openai"));
     assert_eq!(config.max_iterations, Some(7));
     assert_eq!(config.context_window, 4096);
     assert_eq!(config.auto_compact_threshold_percent, 50);
@@ -167,13 +164,6 @@ fn bare_args() -> Args {
     let mut parsed = args();
     parsed.model = None;
     parsed.model_family = None;
-    parsed.rubber_duck_model = None;
-    parsed.rubber_duck_model_family = None;
-    parsed.rubber_duck_mode = None;
-    parsed.rubber_duck_max_calls = None;
-    parsed.rubber_duck_context_bytes = None;
-    parsed.rubber_duck_output_bytes = None;
-    parsed.rubber_duck_timeout_ms = None;
     parsed.api_url = None;
     parsed.api_kind = None;
     parsed.responses_url = None;
@@ -206,7 +196,7 @@ fn model_family_auto_derives_from_the_catalog_and_an_explicit_value_wins() {
     let mut parsed = args();
     parsed.model = Some(String::from("deepseek/deepseek-v4-flash"));
     let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
-    let expected = crate::catalog::find("deepseek/deepseek-v4-flash").expect("catalog row").family;
+    let expected = "deepseek";
     assert_eq!(config.model_family.as_deref(), Some(expected));
 
     let mut parsed = args();
@@ -272,25 +262,6 @@ fn an_unconfigured_model_resolves_to_the_first_catalog_chat_model() {
 }
 
 #[test]
-fn a_disabled_small_model_never_becomes_the_critic() {
-    let mut file = crate::config_file::FileConfig {
-        small_model: Some(String::from("anthropic/claude-haiku-4.5")),
-        ..crate::config_file::FileConfig::default()
-    };
-    file.models.insert(
-        String::from("anthropic/claude-haiku-4.5"),
-        crate::config_file::ModelEntry {
-            disabled: true,
-            ..crate::config_file::ModelEntry::default()
-        },
-    );
-    let config = Config::from_args_and_dotenv_with_file(args(), &BTreeMap::new(), file)
-        .expect("config resolves");
-    assert!(config.rubber_duck_model.is_none(), "a disabled small model is skipped");
-    assert!(config.rubber_duck.backend.is_none());
-}
-
-#[test]
 fn api_kind_parses_the_documented_routes() {
     assert_eq!(OpenRouterApiKind::parse("chat"), Ok(OpenRouterApiKind::Chat));
     assert_eq!(OpenRouterApiKind::parse("RESPONSES"), Ok(OpenRouterApiKind::Responses));
@@ -338,54 +309,52 @@ fn setup_manifest_advertises_required_values_and_defaults() {
     assert_eq!(manifest.inputs[0].key, "model");
     assert_eq!(manifest.inputs[0].default.as_deref(), Some(DEFAULT_MODEL));
     assert_eq!(manifest.inputs[0].config.env, "OPENROUTER_MODEL");
-    assert_eq!(manifest.inputs.len(), 14);
+    assert_eq!(manifest.inputs.len(), 7);
     assert_eq!(manifest.inputs[1].key, "model_family");
     assert_eq!(manifest.inputs[1].config.env, "OPENROUTER_MODEL_FAMILY");
-    assert_eq!(manifest.inputs[2].key, "rubber_duck_model");
-    assert_eq!(manifest.inputs[2].config.env, "OPENROUTER_RUBBER_DUCK_MODEL");
-    assert_eq!(manifest.inputs[3].key, "rubber_duck_model_family");
-    assert_eq!(manifest.inputs[3].config.env, "OPENROUTER_RUBBER_DUCK_MODEL_FAMILY");
-    assert_eq!(manifest.inputs[4].key, "approval_classifier");
-    assert_eq!(manifest.inputs[4].config.env, "EE_APPROVAL_CLASSIFIER");
-    assert_eq!(manifest.inputs[4].default.as_deref(), Some("off"));
+    assert_eq!(manifest.inputs[2].key, "approval_classifier");
+    assert_eq!(manifest.inputs[2].config.env, "EE_APPROVAL_CLASSIFIER");
+    assert_eq!(manifest.inputs[2].default.as_deref(), Some("off"));
     assert_eq!(
-        manifest.inputs[4].choices.iter().map(|choice| choice.value.as_str()).collect::<Vec<_>>(),
+        manifest.inputs[2].choices.iter().map(|choice| choice.value.as_str()).collect::<Vec<_>>(),
         ["off", "auto"]
     );
-    assert_eq!(manifest.inputs[5].key, "approval_classifier_model");
-    assert_eq!(manifest.inputs[5].config.env, "EE_APPROVAL_CLASSIFIER_MODEL");
-    assert!(!manifest.inputs[5].remote_choices);
+    assert_eq!(manifest.inputs[3].key, "approval_classifier_model");
+    assert_eq!(manifest.inputs[3].config.env, "EE_APPROVAL_CLASSIFIER_MODEL");
+    assert!(!manifest.inputs[3].remote_choices);
     assert_eq!(
-        manifest.inputs[5].choices.iter().map(|choice| choice.value.as_str()).collect::<Vec<_>>(),
+        manifest.inputs[3].choices.iter().map(|choice| choice.value.as_str()).collect::<Vec<_>>(),
         ["default", "rubber_duck"]
     );
-    assert_eq!(manifest.inputs[6].key, "rubber_duck_mode");
-    assert_eq!(manifest.inputs[6].config.env, "OPENROUTER_RUBBER_DUCK_MODE");
     assert!(
-        manifest.inputs[6].advanced && !manifest.inputs[6].required,
-        "the built-in critic mode hides behind advanced setup so EE's critic is prompted first"
+        !manifest.inputs[3].label.contains("built-in critic"),
+        "the classifier label must not claim a separate built-in critic: {}",
+        manifest.inputs[3].label
     );
+    assert_eq!(manifest.inputs[4].key, "reasoning_effort");
+    assert_eq!(manifest.inputs[4].config.env, "OPENROUTER_REASONING_EFFORT");
+    assert!(manifest.inputs[4].remote_choices, "effort choices follow the selected model");
+    assert!(manifest.inputs[4].choices.is_empty(), "no static effort list is offered");
+    assert_eq!(manifest.inputs[5].key, "max_iterations");
+    assert_eq!(manifest.inputs[5].default, None);
+    assert_eq!(manifest.inputs[5].config.env, "OPENROUTER_MAX_ITERATIONS");
+    assert_eq!(manifest.inputs[6].key, "session_log_dir");
+    assert_eq!(manifest.inputs[6].config.env, "EE_SESSION_LOG_DIR");
     assert!(
-        manifest.inputs[6].label.contains("Built-in"),
-        "the built-in critic is named separately from EE's rubber-duck critic: {}",
-        manifest.inputs[6].label
+        manifest.inputs.iter().all(|input| {
+            !input.config.env.starts_with("OPENROUTER_RUBBER_DUCK_")
+                && input.config.env != "OPENROUTER_CRITIC_MODEL"
+        }),
+        "no provider critic knobs remain in the setup manifest"
     );
-    assert_eq!(manifest.inputs[7].key, "reasoning_effort");
-    assert_eq!(manifest.inputs[7].config.env, "OPENROUTER_REASONING_EFFORT");
-    assert!(manifest.inputs[7].remote_choices, "effort choices follow the selected model");
-    assert!(manifest.inputs[7].choices.is_empty(), "no static effort list is offered");
-    assert_eq!(manifest.inputs[12].key, "max_iterations");
-    assert_eq!(manifest.inputs[12].default, None);
-    assert_eq!(manifest.inputs[12].config.env, "OPENROUTER_MAX_ITERATIONS");
-    assert_eq!(manifest.inputs[13].key, "session_log_dir");
-    assert_eq!(manifest.inputs[13].config.env, "EE_SESSION_LOG_DIR");
 }
 
 #[test]
 fn setup_manifest_offers_searchable_model_selections() {
     let manifest = setup_manifest();
 
-    for key in ["model", "rubber_duck_model"] {
+    {
+        let key = "model";
         let input = manifest.inputs.iter().find(|input| input.key == key).expect(key);
         assert!(input.remote_choices, "{key} may fetch the full catalog");
         assert!(
@@ -414,7 +383,8 @@ fn remote_choices_return_the_active_chat_catalog_for_model_inputs() {
         .map(|choice| choice.value.as_str())
         .collect::<Vec<_>>();
 
-    for key in ["model", "rubber_duck_model"] {
+    {
+        let key = "model";
         let choices = remote_choices(key, None).expect("model inputs accept remote choices");
         assert_eq!(choices.len(), catalog.len(), "{key} returns every active chat id exactly once");
         assert_eq!(
@@ -524,40 +494,76 @@ fn setup_manifest_stays_under_the_host_byte_cap() {
 }
 
 #[test]
-fn model_family_and_rubber_duck_cli_options_parse() {
-    let parsed = Args::try_parse_from([
-        "ee-agent-openrouter",
-        "--model-family",
-        "anthropic",
-        "--rubber-duck-model",
-        "openai/gpt-5",
-        "--rubber-duck-model-family",
-        "openai",
-        "--rubber-duck-mode",
-        "automatic",
-        "--rubber-duck-max-calls",
-        "3",
-        "--rubber-duck-context-bytes",
-        "4096",
-        "--rubber-duck-output-bytes",
-        "2048",
-        "--rubber-duck-timeout-ms",
-        "5000",
-    ])
-    .expect("model metadata parses");
+fn canonical_critic_settings_parse_without_provider_knobs() {
+    let parsed = Args::try_parse_from(["ee-agent-openrouter", "--model-family", "anthropic"])
+        .expect("model online metadata parses");
     assert_eq!(parsed.model_family.as_deref(), Some("anthropic"));
-    assert_eq!(parsed.rubber_duck_model.as_deref(), Some("openai/gpt-5"));
-    assert_eq!(parsed.rubber_duck_model_family.as_deref(), Some("openai"));
-    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
-    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Automatic);
-    assert_eq!(config.rubber_duck.max_calls, 3);
-    assert_eq!(config.rubber_duck.max_context_bytes, 4096);
-    assert_eq!(config.rubber_duck.max_output_bytes, 2048);
+    let config = Config::from_args_and_dotenv(
+        parsed,
+        &BTreeMap::from([
+            (String::from("EE_CRITIC_MODEL"), String::from("openai/gpt-5")),
+            (String::from("EE_CRITIC_TIMEOUT_MS"), String::from("5000")),
+        ]),
+    )
+    .expect("config resolves");
+    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Manual);
     assert_eq!(config.rubber_duck.timeout, Some(Duration::from_secs(5)));
+    assert_eq!(config.rubber_duck_model.as_deref(), Some("openai/gpt-5"));
+    assert_eq!(config.rubber_duck_model_family.as_deref(), Some("openai"));
     assert!(
         config.rubber_duck.backend.is_none(),
         "the provider-owned critic is selected by its registered role, not a config backend id"
     );
+}
+
+#[test]
+fn auto_critic_picks_a_contrasting_family_with_zero_manual_setup() {
+    for root in ["deepseek/deepseek-v4-flash", "anthropic/claude-sonnet-5", "openai/gpt-5.5"] {
+        let mut parsed = args();
+        parsed.model = Some(String::from(root));
+        let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config");
+        let critic =
+            config.rubber_duck_model.as_deref().unwrap_or_else(|| panic!("auto critic for {root}"));
+        assert_ne!(critic, root, "critic must differ from the root model");
+        let root_family = config.model_family.clone().unwrap_or_default();
+        let critic_family = config.rubber_duck_model_family.clone().unwrap_or_default();
+        assert_ne!(critic_family, root_family, "{root} critic must contrast");
+    }
+}
+
+#[test]
+fn disabled_critic_and_small_model_never_register_a_critic() {
+    let file = crate::config_file::parse(&serde_json::json!({
+        "small_model": "openai/gpt-5"
+    }))
+    .expect("file parses");
+    let mut parsed = args();
+    parsed.model = Some(String::from("deepseek/deepseek-v4-flash"));
+    let config = Config::from_args_and_dotenv_with_file(
+        parsed,
+        &BTreeMap::from([(String::from("EE_CRITIC_ENABLED"), String::from("0"))]),
+        file,
+    )
+    .expect("config resolves");
+    assert!(config.rubber_duck_model.is_none(), "EE_CRITIC_ENABLED=0 wins over small_model");
+    assert!(config.rubber_duck_model_family.is_none());
+    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Off);
+}
+
+#[test]
+fn explicit_critic_id_derives_family_from_vendor_prefix() {
+    let mut parsed = args();
+    parsed.model = Some(String::from("deepseek/deepseek-v4-flash"));
+    let config = Config::from_args_and_dotenv(
+        parsed,
+        &BTreeMap::from([(
+            String::from("EE_CRITIC_MODEL"),
+            String::from("openai/custom-private-model"),
+        )]),
+    )
+    .expect("config resolves");
+    assert_eq!(config.rubber_duck_model.as_deref(), Some("openai/custom-private-model"));
+    assert_eq!(config.rubber_duck_model_family.as_deref(), Some("openai"));
 }
 
 #[test]
@@ -617,7 +623,7 @@ fn dotenv_fallback_ignores_empty_values() {
 }
 
 #[test]
-fn config_file_default_model_and_small_model_apply_when_unset() {
+fn config_file_default_model_applies_when_unset_and_small_model_is_not_a_critic() {
     let file = crate::config_file::parse(&serde_json::json!({
         "default_model": "deepseek/deepseek-v4-flash",
         "small_model": "deepseek/deepseek-v4-flash"
@@ -628,7 +634,11 @@ fn config_file_default_model_and_small_model_apply_when_unset() {
     let config = Config::from_args_and_dotenv_with_file(plain, &BTreeMap::new(), file)
         .expect("default model resolves");
     assert_eq!(config.model, "deepseek/deepseek-v4-flash");
-    assert_eq!(config.rubber_duck_model.as_deref(), Some("deepseek/deepseek-v4-flash"));
+    assert_ne!(
+        config.rubber_duck_model.as_deref(),
+        Some("deepseek/deepseek-v4-flash"),
+        "the retired small_model path never selects the critic"
+    );
 }
 
 #[test]

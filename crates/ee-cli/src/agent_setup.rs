@@ -17,7 +17,7 @@ use ee_agent_protocol::setup::{SETUP_MANIFEST_SCHEMA_VERSION, SetupChoice, Setup
 
 use crate::agent_discovery::{DiscoveredAgent, DiscoveredKind, discover_local_agents};
 use crate::agent_registry::{self, RegistryAgent};
-use crate::agent_setup_prompt::{collect_setup_values, collect_setup_values_for_critic};
+use crate::agent_setup_prompt::collect_setup_values;
 use crate::setup_prompt::{
     confirm, prompt_selection, prompt_value, validate_env_name, validate_server_name,
 };
@@ -57,9 +57,7 @@ pub(crate) fn run(user: bool, advanced: bool) -> Result<(), String> {
     }
     let candidate = select_agent(&candidates)?;
     match candidate {
-        SetupCandidate::Local(candidate) => {
-            setup_local_agent(candidate, scope, true, false, advanced)?
-        }
+        SetupCandidate::Local(candidate) => setup_local_agent(candidate, scope, true, advanced)?,
         SetupCandidate::Registry(agent) => setup_registry_agent(agent, scope, true)?,
     };
     if advanced {
@@ -144,7 +142,6 @@ fn setup_local_agent(
     candidate: &DiscoveredAgent,
     scope: config::ConfigScope,
     make_default: bool,
-    for_critic: bool,
     advanced: bool,
 ) -> Result<String, String> {
     let (display_name, provider_id, env) = match candidate.kind {
@@ -154,13 +151,7 @@ fn setup_local_agent(
             let fetch = |key: &str, collected: &BTreeMap<String, String>| {
                 read_choices(&candidate.command, key, collected)
             };
-            // A critic agent does not need its own critic configured: that
-            // would ask the same class of question twice in one setup run.
-            let env = if for_critic {
-                collect_setup_values_for_critic(&manifest, fetch, advanced)?
-            } else {
-                collect_setup_values(&manifest, fetch, advanced)?
-            };
+            let env = collect_setup_values(&manifest, fetch, advanced)?;
             (manifest.agent.display_name, manifest.agent.id, env)
         }
         DiscoveredKind::KnownAcpCli => {
@@ -298,47 +289,75 @@ fn configure_agent_setup(
     Ok(())
 }
 
-/// Post-setup wizard: optionally enable the EE-level rubber duck critic and
-/// point it at a fully configured external ACP agent server. The EE critic is
-/// an external agent by design; `[agents.rubber_duck]` is its single config
-/// source. A built-in provider's own critic is configured by that provider's
-/// manifest and is a separate feature.
+/// Post-setup wizard for the one EE rubber duck critic.
+///
+/// `[agents.rubber_duck]` is the single config source. The zero-config default
+/// is `auto`: the host prefers a contrasting model on the active provider and
+/// falls back to another configured agent. The wizard only chooses one route;
+/// it never configures a second built-in critic inside the active provider.
 fn setup_rubber_duck(
     candidates: &[SetupCandidate],
     scope: config::ConfigScope,
 ) -> Result<(), String> {
     println!(
-        "\nEE rubber duck critic (second opinion requested by ee; separate from any built-in critic inside the agent)"
+        "\nEE rubber duck critic (one read-only second opinion; enabled by default with target `auto`)"
     );
-    if !confirm("Enable the EE rubber duck critic? [y/N]: ")? {
-        return Ok(());
+    let existing_agents =
+        crate::config::load_config(None).agents.servers.keys().cloned().collect::<Vec<_>>();
+    let mut routes = vec![(
+        String::from("auto"),
+        String::from(
+            "auto: contrasting model on the active provider, else another configured agent (recommended)",
+        ),
+    )];
+    if !existing_agents.is_empty() {
+        routes.push((
+            String::from("agent"),
+            String::from("agent: use an existing configured agent as the critic"),
+        ));
     }
-
-    let mode_choices = vec![
-        (String::from("manual"), String::from("manual: review only when you ask")),
-        (String::from("automatic"), String::from("automatic: review risky turns")),
-    ];
-    let mode =
-        match prompt_selection("EE critic mode", &mode_choices, Some("manual"), true)?.as_deref() {
-            Some("automatic") => config::RubberDuckModeSetting::Automatic,
-            _ => config::RubberDuckModeSetting::Manual,
-        };
-
-    println!("The EE critic runs as a separate configured ACP agent server:");
-    let candidate = select_agent(candidates)?;
-    let agent_id = match candidate {
-        SetupCandidate::Local(candidate) => {
-            setup_local_agent(candidate, scope, false, true, false)?
+    routes.push((
+        String::from("model"),
+        String::from("model: contrasting model on the active provider (enter a model id)"),
+    ));
+    routes.push((
+        String::from("new-agent"),
+        String::from("new-agent: set up another agent and use it as the critic"),
+    ));
+    routes.push((String::from("off"), String::from("off: disable the EE rubber duck")));
+    let route = prompt_selection("Rubber duck route", &routes, Some("auto"), true)?;
+    let (enabled, target) = match route.as_deref() {
+        Some("off") => (false, config::RubberDuckTarget::Auto),
+        Some("agent") => {
+            let choices =
+                existing_agents.iter().map(|id| (id.clone(), id.clone())).collect::<Vec<_>>();
+            let Some(agent_id) = prompt_selection("Critic agent", &choices, None, true)? else {
+                return Ok(());
+            };
+            (true, config::RubberDuckTarget::Agent(agent_id))
         }
-        SetupCandidate::Registry(agent) => setup_registry_agent(agent, scope, false)?,
+        Some("model") => {
+            let Some(model_id) =
+                prompt_value("Contrasting model id on the active provider", None, true)?
+            else {
+                return Ok(());
+            };
+            (true, config::RubberDuckTarget::Model(model_id))
+        }
+        Some("new-agent") => {
+            let candidate = select_agent(candidates)?;
+            let agent_id = match candidate {
+                SetupCandidate::Local(candidate) => {
+                    setup_local_agent(candidate, scope, false, false)?
+                }
+                SetupCandidate::Registry(agent) => setup_registry_agent(agent, scope, false)?,
+            };
+            (true, config::RubberDuckTarget::Agent(agent_id))
+        }
+        _ => (true, config::RubberDuckTarget::Auto),
     };
-    let path = config::configure_rubber_duck(scope, mode, Some(&agent_id))?;
-    let mode_name = match mode {
-        config::RubberDuckModeSetting::Manual => "manual",
-        config::RubberDuckModeSetting::Automatic => "automatic",
-        config::RubberDuckModeSetting::Off => unreachable!("wizard never writes off"),
-    };
-    println!("EE rubber duck critic enabled (mode: {mode_name}, external agent: `{agent_id}`).");
+    let path = config::configure_rubber_duck(scope, enabled, &target, None)?;
+    println!("Rubber duck {} (target: {target}).", if enabled { "enabled" } else { "disabled" });
     println!("Wrote [agents.rubber_duck] to {}.", path.display());
     Ok(())
 }
@@ -842,7 +861,8 @@ mod tests {
     fn opencode_manifest_curates_models_and_advertises_remote_search() {
         let manifest = ee_agent_opencode::config::setup_manifest();
 
-        for key in ["model", "critic_model"] {
+        {
+            let key = "model";
             let input = manifest
                 .inputs
                 .iter()
@@ -851,6 +871,10 @@ mod tests {
             assert!(input.remote_choices, "`{key}` offers the full catalog on demand");
             assert!(!input.choices.is_empty(), "`{key}` still shows curated defaults");
         }
+        assert!(
+            manifest.inputs.iter().all(|input| input.key != "critic_model"),
+            "the canonical EE_CRITIC_* contract owns the critic"
+        );
     }
 
     /// Setup must describe Go and Zen as OpenCode's own service surfaces: the

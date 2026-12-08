@@ -67,11 +67,6 @@ pub(crate) use crate::rubber_duck::{
     FindingDecision, RubberDuckFindingLedger, RubberDuckOutcome, RubberDuckRequest,
     RubberDuckRunner, RubberDuckUnavailable,
 };
-pub(crate) use crate::rubber_duck_trigger::{
-    RubberDuckTrigger, RubberDuckTriggerController, RubberDuckTriggerDecision,
-    RubberDuckTriggerDisposition, RubberDuckTriggerFacts, RubberDuckTriggerKey,
-    RubberDuckTriggerPolicy, RubberDuckTriggerReason, RubberDuckTriggerSkipReason,
-};
 pub(crate) use crate::sensitive_data::SensitiveDataGuard;
 pub(crate) use crate::session_log::SessionLogStore;
 pub(crate) use crate::strategy::{
@@ -127,7 +122,7 @@ pub struct StrategicRecoveryTurn {
     pub final_response: FinalResponse,
 }
 
-/// Result of explicit `/rubber-duck`: verified critic evidence followed by one
+/// Outcome of explicit `/rubber-duck`: verified critic evidence followed by one
 /// bounded root-owned synthesis. Raw critic transport output never appears here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManualRubberDuckTurn {
@@ -135,13 +130,6 @@ pub struct ManualRubberDuckTurn {
     pub critic_outcome: RubberDuckOutcome,
     pub synthesis: Option<String>,
     pub timeline_summary: String,
-}
-
-/// Outcome of one deterministic automatic trigger boundary.
-#[derive(Debug, Clone, PartialEq)]
-pub enum AutomaticRubberDuckTurn {
-    Ran { key: RubberDuckTriggerKey, reason: RubberDuckTriggerReason, outcome: RubberDuckOutcome },
-    Skipped(RubberDuckTriggerSkipReason),
 }
 
 /// Inputs shared by a fresh strategic recovery turn and a resumed one.
@@ -213,9 +201,6 @@ pub struct OrchestratorRuntime {
     context_cache: Mutex<ContextPlanCache>,
     /// Internal same-session contrasting-model critic and root-owned findings.
     rubber_duck: Arc<RubberDuckRunner>,
-    /// Automatic-boundary claims. Claimed before dispatch; terminal failures
-    /// remain claimed so equivalent evidence cannot form hidden retry loops.
-    rubber_duck_triggers: Mutex<RubberDuckTriggerController>,
     /// Typed terminal repair stop from latest production turn. This never upgrades
     /// host completion evidence; it only blocks unsupported completion claims.
     last_repair_stop: Mutex<Option<RepairStopReason>>,
@@ -346,17 +331,8 @@ fn manual_rubber_duck_outcome_summary(outcome: &RubberDuckOutcome) -> String {
         RubberDuckOutcome::Completed(_) => "rubber duck completed".into(),
         RubberDuckOutcome::Unavailable(reason) => match reason {
             RubberDuckUnavailable::Disabled => "rubber duck disabled".into(),
-            RubberDuckUnavailable::AutomaticDisabled => {
-                "rubber duck skipped: automatic mode disabled".into()
-            }
             RubberDuckUnavailable::ExternalBackendConfigured { agent_id } => {
                 format!("rubber duck skipped: external backend `{agent_id}` requires host broker")
-            }
-            RubberDuckUnavailable::CallLimitReached { max_calls } => {
-                format!("rubber duck skipped: session call limit {max_calls} reached")
-            }
-            RubberDuckUnavailable::CallAccountingCapacityReached { max_sessions } => {
-                format!("rubber duck skipped: session accounting capacity {max_sessions} reached")
             }
             RubberDuckUnavailable::Contrast(reason) => {
                 format!("rubber duck skipped: {}", contrast_unavailable_summary(reason))

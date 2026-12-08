@@ -14,7 +14,6 @@ use crate::error::OrchestratorError;
 use crate::reflection::ReflectionConfig;
 use crate::repair::RepairConfig;
 use crate::rubber_duck_config::RubberDuckConfig;
-use crate::rubber_duck_trigger::RubberDuckTriggerConfig;
 use crate::session_log::SessionLogConfig;
 use crate::stop_gate::StopGateConfig;
 use crate::stuck::StuckConfig;
@@ -323,9 +322,6 @@ pub struct OrchestratorConfig {
     /// Resolved frontend-owned rubber-duck mode, route, and resource bounds.
     #[serde(default)]
     pub rubber_duck: RubberDuckConfig,
-    /// Deterministic automatic trigger policy; manual-only until replay enables it.
-    #[serde(default)]
-    pub rubber_duck_triggers: RubberDuckTriggerConfig,
     /// Append-only session log: content-addressed message bodies and ordered
     /// model-request records. Memory-only when `dir` is unset.
     #[serde(default)]
@@ -525,7 +521,6 @@ impl Default for OrchestratorConfig {
             compaction: CompactionConfig::default(),
             recovery: RecoveryConfig::default(),
             rubber_duck: RubberDuckConfig::default(),
-            rubber_duck_triggers: RubberDuckTriggerConfig::default(),
             session_log: SessionLogConfig::default(),
             stop_gate: StopGateConfig::default(),
             workspace_isolation: WorkspaceIsolationConfig::default(),
@@ -592,7 +587,6 @@ mod tests {
         assert_eq!(config.recovery, RecoveryConfig::default());
         assert!(!config.recovery.enabled);
         assert_eq!(config.rubber_duck, RubberDuckConfig::default());
-        assert_eq!(config.rubber_duck_triggers, RubberDuckTriggerConfig::default());
         assert_eq!(config.session_log, SessionLogConfig::default());
         assert_eq!(config.stop_gate, StopGateConfig::default());
         assert_eq!(config.workspace_isolation, WorkspaceIsolationConfig::default());
@@ -752,9 +746,6 @@ mod tests {
             compaction: CompactionConfig { max_input_bytes: 2048, ..CompactionConfig::default() },
             recovery: RecoveryConfig { enabled: true, ..RecoveryConfig::default() },
             rubber_duck: RubberDuckConfig::default(),
-            rubber_duck_triggers: RubberDuckTriggerConfig {
-                mode: crate::rubber_duck_trigger::RubberDuckTriggerMode::Automatic,
-            },
             session_log: SessionLogConfig::default(),
             stop_gate: StopGateConfig::default(),
             workspace_isolation: WorkspaceIsolationConfig::default(),

@@ -600,56 +600,77 @@ fn merged_config_document_keeps_agents_enabled_without_config() {
     assert!(text.contains("[mcp.proxy]"), "proxy defaults on with agents mode: {text}");
 }
 #[test]
-fn rubber_duck_config_retires_internal_model_and_roundtrips_limits() {
+fn rubber_duck_defaults_enable_one_auto_critic() {
+    let settings = RubberDuckSettings::default();
+    assert!(settings.enabled);
+    assert_eq!(settings.target, RubberDuckTarget::Auto);
+    assert_eq!(settings.timeout_ms, None);
+}
+
+#[test]
+fn rubber_duck_target_parses_only_auto_agent_and_model() {
+    assert_eq!(RubberDuckTarget::parse("auto").unwrap(), RubberDuckTarget::Auto);
+    assert_eq!(
+        RubberDuckTarget::parse("agent:codex").unwrap(),
+        RubberDuckTarget::Agent(String::from("codex"))
+    );
+    assert_eq!(
+        RubberDuckTarget::parse("model:openai/gpt-5").unwrap(),
+        RubberDuckTarget::Model(String::from("openai/gpt-5"))
+    );
+    for invalid in ["", "agent:", "model:", "agentx:codex", "codex", "model:two words"] {
+        assert!(RubberDuckTarget::parse(invalid).is_err(), "{invalid:?} must fail closed");
+    }
+
+    let zero_timeout = RubberDuckToml { timeout_ms: Some(0), ..Default::default() };
+    assert!(validate_rubber_duck_toml(&zero_timeout).is_err());
+    let bad_target =
+        RubberDuckToml { target: Some(String::from("other:codex")), ..Default::default() };
+    assert!(validate_rubber_duck_toml(&bad_target).is_err());
+}
+
+#[test]
+fn rubber_duck_config_retires_legacy_keys_and_roundtrips_target() {
     let legacy = toml::from_str::<RubberDuckToml>(
         "internal_model_id = \"critic-model\"\nexternal_agent_id = \"critic-agent\"\n",
     );
-    assert!(legacy.is_err(), "the retired internal backend key is rejected, not aliased");
+    assert!(legacy.is_err(), "the retired backend keys are rejected, not aliased");
 
     let patch = RubberDuckToml {
-        mode: Some("automatic".into()),
-        external_agent_id: Some("critic-agent".into()),
-        max_calls: Some(3),
-        max_context_bytes: Some(4096),
-        max_output_bytes: Some(2048),
+        enabled: Some(true),
+        target: Some(String::from("model:openai/gpt-5")),
         timeout_ms: Some(5000),
     };
     let settings = merge_rubber_duck(&RubberDuckSettings::default(), &patch).unwrap();
-    assert_eq!(settings.mode, RubberDuckModeSetting::Automatic);
-    assert_eq!(settings.external_agent_id.as_deref(), Some("critic-agent"));
-    assert_eq!(settings.max_calls, 3);
+    assert!(settings.enabled);
+    assert_eq!(settings.target, RubberDuckTarget::Model(String::from("openai/gpt-5")));
+    assert_eq!(settings.timeout_ms, Some(5000));
 }
+
 #[test]
-fn rubber_duck_workspace_layer_supersedes_inherited_user_backend() {
-    let user: EeToml = toml::from_str(
-        "[agents.rubber_duck]\nmode = \"automatic\"\nexternal_agent_id = \"user-critic\"\n",
-    )
-    .unwrap();
-    let workspace: EeToml = toml::from_str(
-        "[agents.rubber_duck]\nmode = \"manual\"\nexternal_agent_id = \"workspace-critic\"\n",
-    )
-    .unwrap();
+fn rubber_duck_workspace_layer_supersedes_inherited_user_target() {
+    let user: EeToml =
+        toml::from_str("[agents.rubber_duck]\ntarget = \"model:openai/gpt-5\"\n").unwrap();
+    let workspace: EeToml =
+        toml::from_str("[agents.rubber_duck]\ntarget = \"agent:workspace-critic\"\n").unwrap();
     let mut settings = EditorSettings::default();
     settings.merge_toml(&user, ConfigLayerKind::UserXdg);
     settings.merge_toml(&workspace, ConfigLayerKind::Ancestor);
 
-    assert_eq!(settings.agents.rubber_duck.mode, RubberDuckModeSetting::Manual);
     assert_eq!(
-        settings.agents.rubber_duck.external_agent_id.as_deref(),
-        Some("workspace-critic"),
-        "a higher-priority layer replaces the inherited backend id outright"
+        settings.agents.rubber_duck.target,
+        RubberDuckTarget::Agent(String::from("workspace-critic")),
+        "a higher-priority layer replaces the inherited target outright"
     );
 }
+
 #[test]
-fn rubber_duck_retired_internal_model_layer_fails_closed() {
+fn rubber_duck_legacy_layer_fails_closed() {
     let legacy = toml::from_str::<EeToml>(
         "[agents.rubber_duck]\nmode = \"manual\"\ninternal_model_id = \"rubber_duck\"\n",
     );
 
-    assert!(
-        legacy.is_err(),
-        "a layer carrying the retired internal backend key must not silently resurrect it"
-    );
+    assert!(legacy.is_err(), "a layer carrying retired keys must not silently resurrect them");
 }
 #[test]
 fn typed_provider_runtime_settings_merge_validate_and_round_trip() {
@@ -841,12 +862,41 @@ fn setup_keeps_external_agent_env_and_typed_fields_untouched() {
 #[test]
 fn rubber_duck_resolution_degrades_unknown_optional_agent_only() {
     let settings = RubberDuckSettings {
-        external_agent_id: Some("missing".into()),
+        target: RubberDuckTarget::Agent(String::from("missing")),
         ..RubberDuckSettings::default()
     };
     let resolved = settings.resolve_backend_policy(&BTreeSet::from(["root".into()])).unwrap();
     assert!(resolved.unavailable.is_some());
     assert!(!resolved.critic_available());
+}
+
+#[test]
+fn rubber_duck_resolution_maps_auto_model_and_disabled_targets() {
+    let auto = RubberDuckSettings::default()
+        .resolve_backend_policy(&BTreeSet::from(["root".into()]))
+        .unwrap();
+    assert!(auto.critic_available());
+    assert!(auto.config.backend.is_none());
+
+    let model = RubberDuckSettings {
+        target: RubberDuckTarget::Model(String::from("openai/gpt-5")),
+        timeout_ms: Some(5000),
+        ..RubberDuckSettings::default()
+    }
+    .resolve_backend_policy(&BTreeSet::new())
+    .unwrap();
+    assert!(model.critic_available());
+    assert_eq!(model.config.timeout, Some(std::time::Duration::from_millis(5000)));
+
+    let disabled = RubberDuckSettings {
+        enabled: false,
+        target: RubberDuckTarget::Agent(String::from("missing")),
+        ..RubberDuckSettings::default()
+    }
+    .resolve_backend_policy(&BTreeSet::new())
+    .unwrap();
+    assert!(!disabled.critic_available());
+    assert!(disabled.unavailable.is_none(), "a disabled critic never degrades root operation");
 }
 #[test]
 fn agent_setup_writes_complete_server_to_global_config_only() {
@@ -1136,84 +1186,78 @@ fn agent_setup_preserves_explicit_protocol_and_defaults_new_servers_to_auto() {
 }
 
 #[test]
-fn rubber_duck_setup_writes_mode_and_backend_to_chosen_scope() {
+fn rubber_duck_setup_writes_enabled_and_target_to_chosen_scope() {
     let temp = tempfile::tempdir().unwrap();
     let env = test_config_environment(temp.path());
     std::fs::create_dir_all(env.cwd.as_path()).unwrap();
 
-    let path = configure_rubber_duck_with_env(
-        ConfigScope::Local,
-        RubberDuckModeSetting::Automatic,
-        Some("claude-code"),
-        &env,
-    )
-    .expect("configure local rubber duck");
+    let target = RubberDuckTarget::Agent(String::from("claude-code"));
+    let path = configure_rubber_duck_with_env(ConfigScope::Local, true, &target, None, &env)
+        .expect("configure local rubber duck");
 
     assert_eq!(path, env.cwd.join(".ee.toml"));
     let document: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(document["agents"]["rubber_duck"]["mode"].as_str(), Some("automatic"));
-    assert_eq!(
-        document["agents"]["rubber_duck"]["external_agent_id"].as_str(),
-        Some("claude-code")
-    );
-    assert!(document["agents"]["rubber_duck"].get("internal_model_id").is_none());
+    assert_eq!(document["agents"]["rubber_duck"]["enabled"].as_bool(), Some(true));
+    assert_eq!(document["agents"]["rubber_duck"]["target"].as_str(), Some("agent:claude-code"));
+    for legacy in [
+        "mode",
+        "external_agent_id",
+        "max_calls",
+        "max_context_bytes",
+        "max_output_bytes",
+        "internal_model_id",
+    ] {
+        assert!(document["agents"]["rubber_duck"].get(legacy).is_none(), "{legacy} removed");
+    }
 }
+
 #[test]
-fn rubber_duck_reconfigure_removes_retired_internal_model_key() {
+fn rubber_duck_reconfigure_removes_retired_keys_and_roundtrips() {
     let temp = tempfile::tempdir().unwrap();
     let env = test_config_environment(temp.path());
     std::fs::create_dir_all(env.cwd.as_path()).unwrap();
     std::fs::write(
         env.cwd.join(".ee.toml"),
-        "[agents.rubber_duck]\nmode = \"manual\"\ninternal_model_id = \"critic/model\"\n",
+        "[agents.rubber_duck]\nmode = \"manual\"\nexternal_agent_id = \"old\"\nmax_calls = 2\n",
     )
     .unwrap();
 
-    configure_rubber_duck_with_env(
-        ConfigScope::Local,
-        RubberDuckModeSetting::Manual,
-        Some("claude-code"),
-        &env,
-    )
-    .expect("external backend");
+    let target = RubberDuckTarget::Model(String::from("openai/gpt-5"));
+    configure_rubber_duck_with_env(ConfigScope::Local, true, &target, Some(5000), &env)
+        .expect("write unified config");
 
     let document: toml::Value =
         toml::from_str(&std::fs::read_to_string(env.cwd.join(".ee.toml")).unwrap()).unwrap();
-    assert_eq!(
-        document["agents"]["rubber_duck"]["external_agent_id"].as_str(),
-        Some("claude-code")
-    );
-    assert!(
-        document["agents"]["rubber_duck"].get("internal_model_id").is_none(),
-        "the retired backend key must be removed on upgrade"
-    );
+    assert_eq!(document["agents"]["rubber_duck"]["target"].as_str(), Some("model:openai/gpt-5"));
+    assert_eq!(document["agents"]["rubber_duck"]["timeout_ms"].as_integer(), Some(5000));
+    for legacy in ["mode", "external_agent_id", "max_calls"] {
+        assert!(
+            document["agents"]["rubber_duck"].get(legacy).is_none(),
+            "the retired `{legacy}` key must be removed on upgrade"
+        );
+    }
 
     let settings = load_for(&env);
-    assert_eq!(settings.agents.rubber_duck.external_agent_id.as_deref(), Some("claude-code"));
+    assert!(settings.agents.rubber_duck.enabled);
+    assert_eq!(settings.agents.rubber_duck.target, target);
+    assert_eq!(settings.agents.rubber_duck.timeout_ms, Some(5000));
 }
+
 #[test]
-fn rubber_duck_setup_rejects_missing_backend_and_off_mode() {
+fn rubber_duck_setup_rejects_invalid_target() {
     let temp = tempfile::tempdir().unwrap();
     let env = test_config_environment(temp.path());
     std::fs::create_dir_all(env.cwd.as_path()).unwrap();
 
     let error = configure_rubber_duck_with_env(
         ConfigScope::Local,
-        RubberDuckModeSetting::Manual,
+        true,
+        &RubberDuckTarget::Agent(String::from("two words")),
         None,
         &env,
     )
-    .expect_err("missing backend rejected");
-    assert!(error.contains("external agent backend is required"));
-
-    let error = configure_rubber_duck_with_env(
-        ConfigScope::Local,
-        RubberDuckModeSetting::Off,
-        Some("critic-agent"),
-        &env,
-    )
-    .expect_err("off mode rejected");
-    assert!(error.contains("mode `off`"));
+    .expect_err("invalid target rejected");
+    assert!(error.contains("without whitespace"), "{error}");
 }
 
 #[test]

@@ -20,7 +20,7 @@ use super::raw::{
     AgentSandboxToml, AgentServerToml, AgentTerminalSandboxToml, AgentsToml, RubberDuckToml,
     SandboxCommonToml, SandboxLimitsToml, WorkspaceMemoryToml,
 };
-use super::rubber_duck::{RubberDuckModeSetting, RubberDuckSettings};
+use super::rubber_duck::RubberDuckSettings;
 use super::secret_value::ConfigSecretValue;
 #[cfg(feature = "agents")]
 use super::value::{ensure_named_table, mutate_config_at_scope};

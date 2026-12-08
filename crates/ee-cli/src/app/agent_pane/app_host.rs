@@ -254,15 +254,12 @@ impl App {
         self.mode = Mode::Agent;
     }
 
-    pub(super) fn external_rubber_duck_available(&self) -> bool {
-        let settings = &self.config.agents.rubber_duck;
-        if settings.mode == crate::config::RubberDuckModeSetting::Off {
-            return false;
-        }
-        let Some(agent_id) = settings.external_agent_id.as_deref() else {
-            return false;
-        };
-        self.agents.host.as_ref().is_some_and(|host| host.manager.has_agent(agent_id))
+    /// Whether `/rubber-duck` is advertised as a host-local command.
+    ///
+    /// Route availability is resolved separately so a disabled critic never
+    /// creates a dead command and an enabled critic is offered exactly once.
+    pub(super) fn rubber_duck_command_available(&self) -> bool {
+        self.config.agents.rubber_duck.enabled
     }
 
     /// The agent id used for `/agents` / `/new`.
@@ -390,7 +387,6 @@ impl App {
             );
             crate::agent_launch::apply_rubber_duck_settings(
                 &mut launches,
-                &servers,
                 &self.config.agents.rubber_duck,
             );
             launches

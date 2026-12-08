@@ -5,34 +5,27 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// Default maximum critique calls retained per session.
-pub const DEFAULT_RUBBER_DUCK_MAX_CALLS: usize = 2;
-/// Hard maximum critique calls accepted from configuration.
-pub const MAX_RUBBER_DUCK_MAX_CALLS: usize = 16;
-/// Default context byte cap.
-pub const DEFAULT_RUBBER_DUCK_CONTEXT_BYTES: usize = 64 * 1024;
-/// Hard context byte cap.
-pub const MAX_RUBBER_DUCK_CONTEXT_BYTES: usize = 64 * 1024;
-/// Default output byte cap.
-pub const DEFAULT_RUBBER_DUCK_OUTPUT_BYTES: usize = 32 * 1024;
-/// Hard output byte cap.
-pub const MAX_RUBBER_DUCK_OUTPUT_BYTES: usize = 32 * 1024;
-/// Default per-call timeout.
-pub const DEFAULT_RUBBER_DUCK_TIMEOUT: Duration = Duration::from_secs(90);
 /// Hard per-call timeout.
 pub const MAX_RUBBER_DUCK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// User-selected critique mode.
+///
+/// `Off` disables the critic entirely; `Manual` keeps it available for explicit
+/// `/rubber-duck` requests. Automatic critique is not exposed because no
+/// runtime consumer wires it: every critic run is an explicit request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RubberDuckMode {
     Off,
     #[default]
     Manual,
-    Automatic,
 }
 
 /// One unambiguous critic backend route.
+///
+/// `None` on [`RubberDuckConfig::backend`] means the provider-owned in-process
+/// critic selects a contrasting model from its registry. `ExternalAgent` is
+/// host-owned: the provider must not run a second in-process critic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RubberDuckBackend {
@@ -63,15 +56,13 @@ impl RubberDuckBackend {
     }
 }
 
-/// Bounded critic policy. Config loading remains frontend-owned.
+/// Unbounded critic policy. Config loading remains frontend-owned; review
+/// output and tool/model-call counts are deliberately not capped here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RubberDuckConfig {
     pub mode: RubberDuckMode,
     pub backend: Option<RubberDuckBackend>,
-    pub max_calls: usize,
-    pub max_context_bytes: usize,
-    pub max_output_bytes: usize,
     /// Optional critic timeout. `None` means no forced cutoff; cancellation
     /// still stops execution immediately.
     pub timeout: Option<Duration>,
@@ -79,28 +70,13 @@ pub struct RubberDuckConfig {
 
 impl Default for RubberDuckConfig {
     fn default() -> Self {
-        Self {
-            mode: RubberDuckMode::Manual,
-            backend: None,
-            max_calls: DEFAULT_RUBBER_DUCK_MAX_CALLS,
-            max_context_bytes: DEFAULT_RUBBER_DUCK_CONTEXT_BYTES,
-            max_output_bytes: DEFAULT_RUBBER_DUCK_OUTPUT_BYTES,
-            timeout: None,
-        }
+        Self { mode: RubberDuckMode::Manual, backend: None, timeout: None }
     }
 }
 
 impl RubberDuckConfig {
-    /// Validates limits and selected id shape.
+    /// Validates the selected id shape and optional timeout bound.
     pub fn validate(&self) -> Result<(), RubberDuckConfigError> {
-        if !(1..=MAX_RUBBER_DUCK_MAX_CALLS).contains(&self.max_calls) {
-            return Err(RubberDuckConfigError::InvalidLimit {
-                field: "max_calls",
-                max: MAX_RUBBER_DUCK_MAX_CALLS,
-            });
-        }
-        validate_limit("max_context_bytes", self.max_context_bytes, MAX_RUBBER_DUCK_CONTEXT_BYTES)?;
-        validate_limit("max_output_bytes", self.max_output_bytes, MAX_RUBBER_DUCK_OUTPUT_BYTES)?;
         if let Some(timeout) = self.timeout
             && (timeout.is_zero() || timeout > MAX_RUBBER_DUCK_TIMEOUT)
         {
@@ -159,7 +135,6 @@ pub enum RubberDuckConfigUnavailable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RubberDuckConfigError {
     InvalidId { field: &'static str },
-    InvalidLimit { field: &'static str, max: usize },
     InvalidTimeout,
 }
 
@@ -167,9 +142,6 @@ impl std::fmt::Display for RubberDuckConfigError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidId { field } => write!(formatter, "{field} is empty or malformed"),
-            Self::InvalidLimit { field, max } => {
-                write!(formatter, "rubber duck {field} must be between 1 and {max}")
-            }
             Self::InvalidTimeout => write!(
                 formatter,
                 "rubber duck timeout must be between 1ms and {}s",
@@ -180,17 +152,6 @@ impl std::fmt::Display for RubberDuckConfigError {
 }
 
 impl std::error::Error for RubberDuckConfigError {}
-
-fn validate_limit(
-    field: &'static str,
-    value: usize,
-    max: usize,
-) -> Result<(), RubberDuckConfigError> {
-    if value == 0 || value > max {
-        return Err(RubberDuckConfigError::InvalidLimit { field, max });
-    }
-    Ok(())
-}
 
 fn validate_id(field: &'static str, value: &str) -> Result<(), RubberDuckConfigError> {
     if value.is_empty()
@@ -211,7 +172,7 @@ mod tests {
     #[test]
     fn config_and_unavailable_reason_roundtrip() {
         let config = RubberDuckConfig {
-            mode: RubberDuckMode::Automatic,
+            mode: RubberDuckMode::Manual,
             backend: RubberDuckBackend::from_external_id(Some("critic/agent".into())).unwrap(),
             ..RubberDuckConfig::default()
         };
@@ -227,19 +188,13 @@ mod tests {
     #[test]
     fn internal_backend_needs_no_model_id_and_never_degrades() {
         let config = RubberDuckConfig {
-            mode: RubberDuckMode::Automatic,
+            mode: RubberDuckMode::Manual,
             backend: Some(RubberDuckBackend::Internal),
             ..RubberDuckConfig::default()
         };
         let resolved = config.resolve(&BTreeSet::new()).unwrap();
         assert!(resolved.unavailable.is_none());
         assert!(resolved.critic_available());
-    }
-
-    #[test]
-    fn invalid_limits_fail_closed() {
-        let config = RubberDuckConfig { max_calls: 0, ..RubberDuckConfig::default() };
-        assert!(matches!(config.validate(), Err(RubberDuckConfigError::InvalidLimit { .. })));
     }
 
     #[test]

@@ -124,7 +124,6 @@ impl OrchestratorRuntime {
                     revision,
                     observed_context,
                     observed_evidence,
-                    automatic: false,
                 },
                 &mut transcript,
                 &sink,
@@ -223,63 +222,6 @@ impl OrchestratorRuntime {
             ),
             synthesis: Some(response.text),
         })
-    }
-    /// Evaluates, atomically claims, and runs one automatic boundary. Callers
-    /// must supply a request matching policy-selected session, target, and
-    /// revision; mismatch fails closed before model dispatch.
-    pub async fn run_automatic_rubber_duck(
-        &self,
-        trigger: RubberDuckTrigger,
-        facts: &RubberDuckTriggerFacts<'_>,
-        request: RubberDuckRequest,
-        transcript: &mut Transcript,
-        host: (&UpdateSink, &ClientBridge),
-        cancel: watch::Receiver<bool>,
-    ) -> AutomaticRubberDuckTurn {
-        let decision =
-            RubberDuckTriggerPolicy::new(self.config.rubber_duck_triggers).evaluate(trigger, facts);
-        let decision = self
-            .rubber_duck_triggers
-            .lock()
-            .expect("rubber-duck trigger controller poisoned")
-            .claim(decision);
-        let RubberDuckTriggerDecision::Run { key, reason } = decision else {
-            let RubberDuckTriggerDecision::Skip(reason) = decision else {
-                unreachable!("trigger decisions are run or skip")
-            };
-            return AutomaticRubberDuckTurn::Skipped(reason);
-        };
-        if request.session_id != key.session_id
-            || request.revision != key.revision
-            || request.target != key.target
-        {
-            self.rubber_duck_triggers
-                .lock()
-                .expect("rubber-duck trigger controller poisoned")
-                .finish(&key, RubberDuckTriggerDisposition::Failed);
-            return AutomaticRubberDuckTurn::Ran {
-                key,
-                reason,
-                outcome: RubberDuckOutcome::Failed {
-                    reason: "automatic trigger request does not match claimed key".into(),
-                },
-            };
-        }
-        let mut request = request;
-        request.automatic = true;
-        let outcome = self.run_rubber_duck(request, transcript, host.0, host.1, cancel).await;
-        let disposition = match &outcome {
-            RubberDuckOutcome::Completed(_) => RubberDuckTriggerDisposition::Completed,
-            RubberDuckOutcome::Unavailable(_) => RubberDuckTriggerDisposition::Unavailable,
-            RubberDuckOutcome::Quarantined { .. } => RubberDuckTriggerDisposition::Quarantined,
-            RubberDuckOutcome::Cancelled => RubberDuckTriggerDisposition::Cancelled,
-            RubberDuckOutcome::Failed { .. } => RubberDuckTriggerDisposition::Failed,
-        };
-        self.rubber_duck_triggers
-            .lock()
-            .expect("rubber-duck trigger controller poisoned")
-            .finish(&key, disposition);
-        AutomaticRubberDuckTurn::Ran { key, reason, outcome }
     }
     /// Snapshot of root-owned critic finding state.
     #[must_use]

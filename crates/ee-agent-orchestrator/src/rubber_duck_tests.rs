@@ -64,11 +64,18 @@ fn finding() -> CritiqueFinding {
     }
 }
 
-fn harness(response: ModelResponse, mut config: OrchestratorConfig) -> Harness {
+fn harness(response: ModelResponse, config: OrchestratorConfig) -> Harness {
+    harness_with_responses(vec![response], config)
+}
+
+fn harness_with_responses(
+    responses: Vec<ModelResponse>,
+    mut config: OrchestratorConfig,
+) -> Harness {
     config.max_subagents = config.max_subagents.max(1);
     config.max_model_calls = Some(config.max_model_calls.unwrap_or(0).max(2));
     let root = FakeModel::new(vec![]);
-    let critic = FakeModel::new(vec![response]);
+    let critic = FakeModel::new(responses);
     let mut models = ModelRegistry::new();
     models
         .register_model(
@@ -134,31 +141,13 @@ fn request(parent: TaskId, target: CritiqueTarget) -> RubberDuckRequest {
             tools: BTreeSet::new(),
             contexts: BTreeSet::new(),
         },
-        automatic: false,
     }
-}
-
-#[test]
-fn session_call_accounting_fails_closed_at_capacity_without_evicting_quotas() {
-    let mut calls = BTreeMap::new();
-    for index in 0..MAX_RUBBER_DUCK_SESSION_COUNTERS {
-        calls.insert(format!("session-{index:03}"), 1);
-    }
-    assert!(matches!(
-        reserve_session_call(&mut calls, "new-session", 2),
-        Err(RubberDuckUnavailable::CallAccountingCapacityReached { max_sessions })
-            if max_sessions == MAX_RUBBER_DUCK_SESSION_COUNTERS
-    ));
-    assert_eq!(calls.len(), MAX_RUBBER_DUCK_SESSION_COUNTERS);
-    assert!(matches!(
-        reserve_session_call(&mut calls, "session-000", 1),
-        Err(RubberDuckUnavailable::CallLimitReached { max_calls: 1 })
-    ));
 }
 
 #[test]
 fn unavailable_and_resolution_states_roundtrip() {
-    let unavailable = RubberDuckUnavailable::CallLimitReached { max_calls: 2 };
+    let unavailable =
+        RubberDuckUnavailable::ExternalBackendConfigured { agent_id: String::from("critic-agent") };
     let json = serde_json::to_string(&unavailable).unwrap();
     assert_eq!(serde_json::from_str::<RubberDuckUnavailable>(&json).unwrap(), unavailable);
 
@@ -216,12 +205,12 @@ async fn uses_contrasting_adapter_and_injects_only_verified_evidence() {
 }
 
 #[tokio::test]
-async fn config_off_call_limit_and_stale_revision_fail_closed() {
+async fn config_off_and_stale_revision_fail_closed() {
     let response =
         ModelResponse::new().text(report(CritiqueTarget::Implementation, vec![])).completed();
     let mut config = OrchestratorConfig::default();
     config.rubber_duck.mode = RubberDuckMode::Off;
-    let disabled = harness(response.clone(), config);
+    let disabled = harness(response, config);
     let (_tx, rx) = watch::channel(false);
     let (sink, client, _out) = plumbing();
     assert!(matches!(
@@ -239,46 +228,39 @@ async fn config_off_call_limit_and_stale_revision_fail_closed() {
     ));
     assert_eq!(disabled.critic.call_count(), 0);
 
-    let mut config = OrchestratorConfig::default();
-    config.rubber_duck.max_calls = 1;
-    let limited = harness(response, config);
-    let (_tx, rx) = watch::channel(false);
-    let (sink, client, _out) = plumbing();
-    assert!(matches!(
-        limited
-            .runner
-            .run(
-                request(limited.parent.clone(), CritiqueTarget::Implementation),
-                &mut Transcript::new(),
-                &sink,
-                &client,
-                rx,
-            )
-            .await,
-        RubberDuckOutcome::Completed(_)
-    ));
-    limited
-        .runner
-        .invalidate(&ContextInvalidation::DiagnosticsRevision { session_id: "session-1".into() });
-    let (_tx, rx) = watch::channel(false);
-    let (sink, client, _out) = plumbing();
-    assert!(matches!(
-        limited
-            .runner
-            .run(
-                request(limited.parent.clone(), CritiqueTarget::Implementation),
-                &mut Transcript::new(),
-                &sink,
-                &client,
-                rx,
-            )
-            .await,
-        RubberDuckOutcome::Unavailable(RubberDuckUnavailable::CallLimitReached { max_calls: 1 })
-    ));
-
-    let mut stale = request(limited.parent, CritiqueTarget::Implementation);
+    let mut stale = request(disabled.parent, CritiqueTarget::Implementation);
     stale.observed_context.revision = Some("rev-0".into());
-    assert!(validate_request(&stale, MAX_REVIEW_CONTEXT_BYTES).is_err());
+    assert!(validate_request(&stale).is_err());
+}
+
+#[tokio::test]
+async fn repeated_manual_runs_never_hit_a_call_limit() {
+    let response =
+        ModelResponse::new().text(report(CritiqueTarget::Implementation, vec![])).completed();
+    let harness = harness_with_responses(vec![response; 3], OrchestratorConfig::default());
+    for run in 0..3 {
+        if run > 0 {
+            harness.runner.invalidate(&ContextInvalidation::DiagnosticsRevision {
+                session_id: "session-1".into(),
+            });
+        }
+        let (_tx, rx) = watch::channel(false);
+        let (sink, client, _out) = plumbing();
+        let outcome = harness
+            .runner
+            .run(
+                request(harness.parent.clone(), CritiqueTarget::Implementation),
+                &mut Transcript::new(),
+                &sink,
+                &client,
+                rx,
+            )
+            .await;
+        assert!(
+            matches!(outcome, RubberDuckOutcome::Completed(_)),
+            "run {run} must not hit a session call limit: {outcome:?}"
+        );
+    }
 }
 
 #[tokio::test]

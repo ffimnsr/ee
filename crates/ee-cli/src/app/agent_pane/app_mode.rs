@@ -278,7 +278,7 @@ impl App {
         let Some(active) = self.agents.active_thread_index() else {
             return false;
         };
-        let external_rubber_duck = self.external_rubber_duck_available();
+        let external_rubber_duck = self.rubber_duck_command_available();
         let thread = &mut self.agents.threads[active];
         let draft = thread.draft.clone();
         let (current_name, rest) = split_slash_command(&draft);

@@ -56,6 +56,7 @@ mod format;
 mod host;
 mod mention_catalog;
 mod pump;
+mod rubber_duck_route;
 mod secret_values;
 mod state;
 mod thread_ui;
@@ -72,6 +73,8 @@ pub(crate) use constants::{
 };
 #[allow(unused_imports)]
 pub(crate) use format::{format_duration, turn_metrics_label};
+#[allow(unused_imports)]
+pub(crate) use rubber_duck_route::RubberDuckRoute;
 #[allow(unused_imports)]
 pub(crate) use state::{
     AgentPaneLayout, AgentPaneState, ApprovalModeConfirmation, ModeSelectionPrompt,

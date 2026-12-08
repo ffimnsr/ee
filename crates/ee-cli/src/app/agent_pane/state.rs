@@ -112,7 +112,6 @@ pub(super) type SessionLifecycleResult =
 pub(super) struct PendingExternalCritic {
     pub(super) root_session_id: String,
     pub(super) requested_revision: String,
-    pub(super) context_limit: usize,
     pub(super) started_at: Instant,
     pub(super) cancel: watch::Sender<bool>,
     pub(super) reply: std_mpsc::Receiver<ExternalCritiqueOutcome>,
@@ -300,9 +299,8 @@ pub(crate) struct AgentPaneState {
     /// Latest ACP-listed sessions available for remote reconnection.
     pub(crate) remote_sessions: Vec<RemoteAgentSession>,
 
-    pub(crate) pending_thread_action: Option<PendingThreadAction>,
+    pub(super) pending_thread_action: Option<PendingThreadAction>,
     pub(super) pending_external_critic: Option<PendingExternalCritic>,
-    pub(super) rubber_duck_calls: BTreeMap<String, usize>,
     /// Pending permission requests, FIFO within each session.
     pub(crate) permissions: BTreeMap<String, VecDeque<PermissionPrompt>>,
     pub(crate) mode_selection: Option<ModeSelectionPrompt>,
@@ -483,7 +481,6 @@ impl Default for AgentPaneState {
 
             pending_thread_action: None,
             pending_external_critic: None,
-            rubber_duck_calls: BTreeMap::new(),
             permissions: BTreeMap::new(),
             mode_selection: None,
             approval_mode_confirmation: None,
@@ -680,7 +677,6 @@ impl AgentPaneState {
         self.external_read_roots.clear();
         self.elicitations.remove(session_id);
         self.pending_cancels.remove(session_id);
-        self.rubber_duck_calls.remove(session_id);
         if self
             .pending_external_critic
             .as_ref()

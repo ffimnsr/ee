@@ -465,8 +465,7 @@ mod tests {
     #[test]
     fn rubber_duck_policy_reaches_production_orchestrator_config() {
         let mut config = config();
-        config.rubber_duck.mode = ee_agent_orchestrator::RubberDuckMode::Automatic;
-        config.rubber_duck.max_calls = 3;
+        config.rubber_duck.mode = ee_agent_orchestrator::RubberDuckMode::Manual;
         config.rubber_duck.timeout = Some(Duration::from_secs(5));
 
         let orchestrator =
@@ -474,10 +473,6 @@ mod tests {
                 .orchestrator;
 
         assert_eq!(orchestrator.rubber_duck, config.rubber_duck);
-        assert_eq!(
-            orchestrator.rubber_duck_triggers.mode,
-            ee_agent_orchestrator::RubberDuckTriggerMode::Automatic
-        );
     }
 
     #[test]

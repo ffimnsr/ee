@@ -62,18 +62,8 @@ pub(crate) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
             superseded_retention_days: Some(agents.workspace_memory.superseded_retention_days),
         }),
         rubber_duck: Some(RubberDuckToml {
-            mode: Some(
-                match agents.rubber_duck.mode {
-                    RubberDuckModeSetting::Off => "off",
-                    RubberDuckModeSetting::Manual => "manual",
-                    RubberDuckModeSetting::Automatic => "automatic",
-                }
-                .to_string(),
-            ),
-            external_agent_id: agents.rubber_duck.external_agent_id.clone(),
-            max_calls: Some(agents.rubber_duck.max_calls),
-            max_context_bytes: Some(agents.rubber_duck.max_context_bytes),
-            max_output_bytes: Some(agents.rubber_duck.max_output_bytes),
+            enabled: Some(agents.rubber_duck.enabled),
+            target: Some(agents.rubber_duck.target.to_string()),
             timeout_ms: agents.rubber_duck.timeout_ms,
         }),
         sandbox: Some(AgentSandboxToml {
@@ -515,19 +505,20 @@ fn take_parsed<T: std::str::FromStr>(
 }
 
 #[cfg(feature = "agents")]
-/// Writes `[agents.rubber_duck]` mode and the external critic agent id into the
-/// chosen config layer. Limits stay at defaults unless already configured; the
-/// retired `internal_model_id` key is removed so an upgraded file cannot keep a
-/// dead backend.
+/// Writes the single `[agents.rubber_duck]` policy into the chosen config layer.
+/// Legacy split keys and artificial caps are removed so an upgraded file cannot
+/// keep a second, conflicting critic path.
 pub(crate) fn configure_rubber_duck(
     scope: ConfigScope,
-    mode: RubberDuckModeSetting,
-    external_agent_id: Option<&str>,
+    enabled: bool,
+    target: &crate::config::RubberDuckTarget,
+    timeout_ms: Option<u64>,
 ) -> Result<PathBuf, String> {
     configure_rubber_duck_with_env(
         scope,
-        mode,
-        external_agent_id,
+        enabled,
+        target,
+        timeout_ms,
         &ConfigEnvironment::from_process(),
     )
 }
@@ -535,36 +526,36 @@ pub(crate) fn configure_rubber_duck(
 #[cfg(feature = "agents")]
 pub(crate) fn configure_rubber_duck_with_env(
     scope: ConfigScope,
-    mode: RubberDuckModeSetting,
-    external_agent_id: Option<&str>,
+    enabled: bool,
+    target: &crate::config::RubberDuckTarget,
+    timeout_ms: Option<u64>,
     env: &ConfigEnvironment,
 ) -> Result<PathBuf, String> {
-    if matches!(mode, RubberDuckModeSetting::Off) {
-        return Err(String::from("rubber duck setup cannot write mode `off`"));
-    }
-    if external_agent_id.is_none() {
-        return Err(String::from("rubber duck external agent backend is required"));
-    }
+    // Round-trip through the parser so a hand-built target cannot bypass
+    // prefix/id validation.
+    crate::config::RubberDuckTarget::parse(&target.to_string())?;
+    let timeout_value = timeout_ms
+        .map(|value| i64::try_from(value).map_err(|_| String::from("timeout_ms is too large")))
+        .transpose()?;
     mutate_config_at_scope(scope, env, |root| {
         let agents = ensure_named_table(root, "agents", "agents")?;
         let duck = ensure_named_table(agents, "rubber_duck", "agents.rubber_duck")?;
-        duck.insert(
-            String::from("mode"),
-            toml::Value::String(
-                match mode {
-                    RubberDuckModeSetting::Manual => "manual",
-                    RubberDuckModeSetting::Automatic => "automatic",
-                    RubberDuckModeSetting::Off => unreachable!("rejected above"),
-                }
-                .to_owned(),
-            ),
-        );
-        duck.remove("internal_model_id");
-        if let Some(agent_id) = external_agent_id {
-            duck.insert(
-                String::from("external_agent_id"),
-                toml::Value::String(agent_id.to_owned()),
-            );
+        duck.insert(String::from("enabled"), toml::Value::Boolean(enabled));
+        duck.insert(String::from("target"), toml::Value::String(target.to_string()));
+        if let Some(value) = timeout_value {
+            duck.insert(String::from("timeout_ms"), toml::Value::Integer(value));
+        } else {
+            duck.remove("timeout_ms");
+        }
+        for legacy in [
+            "mode",
+            "external_agent_id",
+            "max_calls",
+            "max_context_bytes",
+            "max_output_bytes",
+            "internal_model_id",
+        ] {
+            duck.remove(legacy);
         }
         Ok(())
     })

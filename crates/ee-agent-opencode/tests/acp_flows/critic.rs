@@ -6,7 +6,7 @@ use super::*;
 
 /// Serialized clean critique report the critic model must return.
 fn clean_critique_report() -> String {
-    let report = CritiqueReport::clean(CritiqueTarget::Implementation);
+    let report = CritiqueReport::clean(CritiqueTarget::Plan);
     serde_json::to_string(&report).expect("clean report serializes")
 }
 

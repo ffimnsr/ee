@@ -303,13 +303,13 @@ pub(crate) struct WorkspaceMemoryToml {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RubberDuckToml {
-    /// `off`, `manual`, or `automatic`.
-    pub mode: Option<String>,
-    /// Explicit configured ACP agent id that runs the EE-level critique.
-    pub external_agent_id: Option<String>,
-    pub max_calls: Option<usize>,
-    pub max_context_bytes: Option<usize>,
-    pub max_output_bytes: Option<usize>,
+    /// Enables the one EE rubber duck critic. Defaults to `true`.
+    pub enabled: Option<bool>,
+    /// `auto`, `agent:<id>` for another configured agent, or `model:<id>` for
+    /// a contrasting model on the active provider. Defaults to `auto`.
+    pub target: Option<String>,
+    /// Optional non-zero timeout in milliseconds. Omitted means no forced
+    /// cutoff; the user can still cancel the review.
     pub timeout_ms: Option<u64>,
 }
 

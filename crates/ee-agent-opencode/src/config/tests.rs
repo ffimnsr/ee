@@ -34,8 +34,6 @@ fn args(surface: Option<&str>, model: Option<&str>) -> Args {
         discover_models: false,
         surface: surface.map(String::from),
         model: model.map(String::from),
-        critic_model: None,
-        rubber_duck_mode: None,
         reasoning_effort: None,
         system_prompt: String::from(DEFAULT_SYSTEM_PROMPT),
         timeout_ms: None,
@@ -544,11 +542,6 @@ fn setup_manifest_offers_surface_scoped_model_selections() {
         }
     }
 
-    let critic = manifest.inputs.iter().find(|input| input.key == "critic_model").expect("critic");
-    assert!(!critic.required, "the critic stays optional");
-    assert!(critic.remote_choices, "the critic can search the full catalog too");
-    assert_eq!(critic.choices.len(), model.choices.len(), "critic reuses the curated catalog");
-
     let approval_model = manifest
         .inputs
         .iter()
@@ -572,19 +565,22 @@ fn setup_manifest_offers_surface_scoped_model_selections() {
         ["off", "auto"]
     );
 
-    let mode = manifest.inputs.iter().find(|input| input.key == "rubber_duck_mode").expect("mode");
-    assert_eq!(
-        mode.choices.iter().map(|choice| choice.value.as_str()).collect::<Vec<_>>(),
-        ["off", "manual", "automatic"]
-    );
     assert!(
-        mode.advanced && !mode.required,
-        "the built-in critic mode hides behind advanced setup so EE's critic is prompted first"
+        manifest
+            .inputs
+            .iter()
+            .all(|input| { input.key != "critic_model" && input.key != "rubber_duck_mode" }),
+        "the canonical EE_CRITIC_* contract owns the critic; no provider critic knobs remain"
     );
+    let approval_model = manifest
+        .inputs
+        .iter()
+        .find(|input| input.key == "approval_classifier_model")
+        .expect("approval classifier model");
     assert!(
-        mode.label.contains("Built-in"),
-        "the built-in critic is named separately from EE's rubber-duck critic: {}",
-        mode.label
+        !approval_model.label.contains("built-in critic"),
+        "the classifier label must not claim a separate built-in critic: {}",
+        approval_model.label
     );
 
     let timeout = manifest.inputs.iter().find(|input| input.key == "timeout_ms").expect("timeout");
@@ -623,8 +619,8 @@ fn remote_choices_return_only_the_selected_surface() {
         );
         assert_eq!(
             remote_choices(surface, "critic_model", None).map(|choices| choices.len()),
-            Some(model.len()),
-            "the critic reuses the same catalog"
+            None,
+            "the critic is no longer a provider manifest input"
         );
         assert!(remote_choices(surface, "approval_classifier_model", None).is_none());
         assert!(remote_choices(surface, "surface", None).is_none());
@@ -632,12 +628,10 @@ fn remote_choices_return_only_the_selected_surface() {
 }
 
 #[test]
-fn setup_manifest_exposes_the_critic_mode_and_effort_knobs() {
+fn setup_manifest_exposes_no_provider_critic_knobs() {
     let manifest = setup_manifest();
 
     for (key, env) in [
-        ("critic_model", CRITIC_MODEL_ENV),
-        ("rubber_duck_mode", RUBBER_DUCK_MODE_ENV),
         ("approval_classifier", APPROVAL_CLASSIFIER_ENV),
         ("approval_classifier_model", APPROVAL_CLASSIFIER_MODEL_ENV),
         ("reasoning_effort", REASONING_EFFORT_ENV),
@@ -651,13 +645,18 @@ fn setup_manifest_exposes_the_critic_mode_and_effort_knobs() {
         assert!(!input.label.trim().is_empty(), "{key} has a label");
     }
 
-    let critic = manifest.inputs.iter().find(|input| input.key == "critic_model").expect("critic");
-    assert!(critic.default.is_none(), "the critic stays optional and explicit");
-    assert!(critic.label.contains("same surface"), "{}", critic.label);
-    assert!(critic.label.contains("different vendor"), "{}", critic.label);
-
-    let mode = manifest.inputs.iter().find(|input| input.key == "rubber_duck_mode").expect("mode");
-    assert_eq!(mode.default.as_deref(), Some("manual"), "manual is the documented default");
+    for key in ["critic_model", "rubber_duck_mode"] {
+        assert!(
+            manifest.inputs.iter().all(|input| input.key != key),
+            "the canonical EE_CRITIC_* contract owns the critic; `{key}` must not be a provider input"
+        );
+    }
+    let approval_model = manifest
+        .inputs
+        .iter()
+        .find(|input| input.key == "approval_classifier_model")
+        .expect("approval classifier model");
+    assert!(!approval_model.label.contains("built-in critic"), "{}", approval_model.label);
 
     let effort =
         manifest.inputs.iter().find(|input| input.key == "reasoning_effort").expect("effort");
@@ -708,37 +707,61 @@ fn reasoning_effort_choices_follow_the_selected_model() {
 }
 
 #[test]
-fn args_parse_the_critic_mode_and_effort_selectors() {
+fn args_parse_the_canonical_critic_and_effort_selectors() {
     let parsed = Args::try_parse_from([
         "ee-agent-opencode",
         "--surface",
         "zen",
         "--model",
         "gpt-5.5",
-        "--critic-model",
-        "kimi-k3",
-        "--rubber-duck-mode",
-        "AUTOMATIC",
         "--reasoning-effort",
         "High",
     ])
     .expect("arguments parse");
 
-    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
+    let config = Config::from_args_and_dotenv(
+        parsed,
+        &dotenv(&[(ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV, "kimi-k3")]),
+    )
+    .expect("config resolves");
 
     assert_eq!(config.critic_model.as_deref(), Some("kimi-k3"));
-    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Automatic);
+    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Manual);
     assert_eq!(config.reasoning_effort, Some(ReasoningEffort::High));
 }
 
 #[test]
-fn unsupported_mode_and_effort_values_fail_before_any_request() {
-    let mut with_mode = args(Some("zen"), Some("gpt-5.5"));
-    with_mode.rubber_duck_mode = Some(String::from("sometimes"));
-    let error = Config::from_args_and_dotenv(with_mode, &BTreeMap::new())
-        .expect_err("unsupported mode is rejected at startup");
-    assert!(error.to_string().contains("accepts \"off\", \"manual\", or \"automatic\""), "{error}");
+fn auto_critic_picks_a_contrasting_family_for_each_root_vendor() {
+    for root in ["gpt-5.5", "claude-opus-4-5", "deepseek-v4-flash"] {
+        let config = Config::from_args_and_dotenv(args(Some("zen"), Some(root)), &BTreeMap::new())
+            .expect("config resolves");
+        let critic = config.critic_model.as_deref().unwrap_or_else(|| panic!("critic for {root}"));
+        let critic_route =
+            routes::resolve_route(OpenCodeSurface::Zen, critic).expect("critic route");
+        let root_family = crate::family::route_family(&config.route).expect("root family");
+        let critic_family = crate::family::route_family(&critic_route).expect("critic family");
+        assert_ne!(critic_family, root_family, "{root} auto critic must contrast");
+    }
+}
 
+#[test]
+fn disabled_critic_skips_small_model_and_manifest_config() {
+    let file = crate::config_file::parse(&serde_json::json!({
+        "small_model": "kimi-k3"
+    }))
+    .expect("file parses");
+    let config = Config::from_args_and_dotenv_with_file(
+        args(Some("zen"), Some("gpt-5.5")),
+        &dotenv(&[(ee_agent_protocol::provider_runtime::CRITIC_ENABLED_ENV, "0")]),
+        file,
+    )
+    .expect("config resolves");
+    assert!(config.critic_model.is_none(), "EE_CRITIC_ENABLED=0 wins over small_model");
+    assert_eq!(config.rubber_duck.mode, RubberDuckMode::Off);
+}
+
+#[test]
+fn unsupported_effort_values_fail_before_any_request() {
     let mut with_effort = args(Some("zen"), Some("gpt-5.5"));
     with_effort.reasoning_effort = Some(String::from("ultra"));
     let error = Config::from_args_and_dotenv(with_effort, &BTreeMap::new())
@@ -748,30 +771,17 @@ fn unsupported_mode_and_effort_values_fail_before_any_request() {
 }
 
 #[test]
-fn a_disabled_small_model_never_becomes_the_critic() {
-    let file = crate::config_file::parse(&serde_json::json!({
-        "small_model": "kimi-k3",
-        "models": { "kimi-k3": { "disabled": true } }
-    }))
-    .expect("file parses");
-    let config = Config::from_args_and_dotenv_with_file(
-        args(Some("zen"), Some("gpt-5.5")),
-        &BTreeMap::new(),
-        file,
-    )
-    .expect("config resolves");
-    assert!(config.critic_model.is_none(), "a disabled small model is skipped");
-}
-
-#[test]
-fn blank_critic_and_effort_values_count_as_unset() {
+fn blank_critic_values_count_as_auto_and_effort_values_count_as_unset() {
     let config = Config::from_args_and_dotenv(
         args(Some("zen"), Some("gpt-5.5")),
-        &dotenv(&[(CRITIC_MODEL_ENV, "   "), (REASONING_EFFORT_ENV, "  ")]),
+        &dotenv(&[
+            (ee_agent_protocol::provider_runtime::CRITIC_MODEL_ENV, "   "),
+            (REASONING_EFFORT_ENV, "  "),
+        ]),
     )
     .expect("config resolves");
 
-    assert!(config.critic_model.is_none(), "an empty critic is not a critic");
+    assert!(config.critic_model.is_some(), "a blank critic selector means auto");
     assert!(config.reasoning_effort.is_none(), "an empty effort sends nothing");
     assert_eq!(config.reasoning_effort_note(), None);
 }

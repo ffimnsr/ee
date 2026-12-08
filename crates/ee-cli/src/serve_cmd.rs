@@ -457,11 +457,7 @@ pub(crate) fn build_host_inputs(
         settings.agents.worktree_isolation,
         settings.agents.keep_worktrees,
     );
-    crate::agent_launch::apply_rubber_duck_settings(
-        &mut launches,
-        &settings.agents.servers,
-        &settings.agents.rubber_duck,
-    );
+    crate::agent_launch::apply_rubber_duck_settings(&mut launches, &settings.agents.rubber_duck);
     for (id, message) in &launches.failures {
         eprintln!("ee: warning: agent `{id}` launch aborted: {message}");
     }
@@ -526,7 +522,7 @@ pub(crate) fn build_host_inputs(
             proxy_token_secret,
         ),
         default_agent: settings.agents.default_agent.clone(),
-        external_critic_agent: settings.agents.rubber_duck.external_agent_id.clone(),
+        external_critic_agent: settings.agents.rubber_duck.target.agent_id().map(str::to_string),
         web_context_enabled: settings.agents.web_context.enabled,
         web_context,
         protocols: settings

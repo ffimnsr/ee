@@ -8,10 +8,6 @@
 //! catalog row, fetched after `OPENROUTER_MODEL` exists.
 
 use ee_agent_orchestrator::ReasoningProtocol;
-use ee_agent_orchestrator::{
-    DEFAULT_RUBBER_DUCK_CONTEXT_BYTES, DEFAULT_RUBBER_DUCK_MAX_CALLS,
-    DEFAULT_RUBBER_DUCK_OUTPUT_BYTES, DEFAULT_RUBBER_DUCK_TIMEOUT,
-};
 use ee_agent_protocol::setup::{
     SETUP_MANIFEST_SCHEMA_VERSION, SetupAgent, SetupChoice, SetupEnvVar, SetupInput,
     SetupInputConfig, SetupManifest,
@@ -47,7 +43,7 @@ const CURATED_MODELS: [&str; CURATED_MODEL_LIMIT] = [
 ];
 
 /// Keys that accept the full remotely fetched value set.
-const REMOTE_CHOICE_KEYS: [&str; 3] = ["model", "rubber_duck_model", "reasoning_effort"];
+const REMOTE_CHOICE_KEYS: [&str; 2] = ["model", "reasoning_effort"];
 
 /// Builds the setup manifest emitted by `ee-agent-openrouter --ee-config`.
 #[must_use]
@@ -56,17 +52,6 @@ pub fn setup_manifest() -> SetupManifest {
         input("model", "Model", Some(DEFAULT_MODEL), true, MODEL_SECTION, "OPENROUTER_MODEL");
     model.choices = curated_model_choices();
     model.remote_choices = true;
-
-    let mut rubber_duck_model = input(
-        "rubber_duck_model",
-        "Built-in critic model (optional; separate from EE's rubber-duck critic)",
-        None,
-        false,
-        BEHAVIOR_SECTION,
-        "OPENROUTER_RUBBER_DUCK_MODEL",
-    );
-    rubber_duck_model.choices = curated_model_choices();
-    rubber_duck_model.remote_choices = true;
 
     SetupManifest {
         schema_version: SETUP_MANIFEST_SCHEMA_VERSION,
@@ -84,20 +69,11 @@ pub fn setup_manifest() -> SetupManifest {
             model,
             input(
                 "model_family",
-                "Model family override (blank auto-derives from the committed catalog)",
+                "Model family override (blank auto-derives from the catalog vendor)",
                 None,
                 false,
                 MODEL_SECTION,
                 "OPENROUTER_MODEL_FAMILY",
-            ),
-            rubber_duck_model,
-            input(
-                "rubber_duck_model_family",
-                "Built-in critic family override (blank auto-derives from the catalog)",
-                None,
-                false,
-                BEHAVIOR_SECTION,
-                "OPENROUTER_RUBBER_DUCK_MODEL_FAMILY",
             ),
             {
                 let mut classifier = input(
@@ -120,7 +96,7 @@ pub fn setup_manifest() -> SetupManifest {
             {
                 let mut classifier_model = input(
                     "approval_classifier_model",
-                    "Approval classifier model slot (default: root model; rubber_duck: built-in critic model)",
+                    "Approval classifier model slot (default: root model; rubber_duck: registered critic model when available, otherwise default)",
                     None,
                     false,
                     BEHAVIOR_SECTION,
@@ -128,29 +104,12 @@ pub fn setup_manifest() -> SetupManifest {
                 );
                 classifier_model.choices = vec![
                     choice("default", Some("default: root model")),
-                    choice("rubber_duck", Some("rubber_duck: configured built-in critic model")),
+                    choice(
+                        "rubber_duck",
+                        Some("rubber_duck: registered critic model when available"),
+                    ),
                 ];
                 classifier_model
-            },
-            {
-                // The built-in critic is independent of EE's rubber-duck critic.
-                // Keep its mode behind the advanced gate so normal setup asks
-                // about EE's critic first; manual remains the safe default.
-                let mut mode = input(
-                    "rubber_duck_mode",
-                    "Built-in critic mode (off, manual, automatic; separate from EE's rubber-duck critic)",
-                    Some("manual"),
-                    false,
-                    ADVANCED_SECTION,
-                    "OPENROUTER_RUBBER_DUCK_MODE",
-                );
-                mode.advanced = true;
-                mode.choices = vec![
-                    choice("off", Some("off: no built-in critic")),
-                    choice("manual", Some("manual: run only when asked")),
-                    choice("automatic", Some("automatic: run on risky turns")),
-                ];
-                mode
             },
             {
                 // Catalog rows declare which efforts each model accepts; the
@@ -167,30 +126,6 @@ pub fn setup_manifest() -> SetupManifest {
                 effort.remote_choices = true;
                 effort
             },
-            advanced_input(
-                "rubber_duck_max_calls",
-                "Rubber duck maximum calls per session",
-                Some(DEFAULT_RUBBER_DUCK_MAX_CALLS.to_string()),
-                "OPENROUTER_RUBBER_DUCK_MAX_CALLS",
-            ),
-            advanced_input(
-                "rubber_duck_context_bytes",
-                "Rubber duck context byte limit",
-                Some(DEFAULT_RUBBER_DUCK_CONTEXT_BYTES.to_string()),
-                "OPENROUTER_RUBBER_DUCK_CONTEXT_BYTES",
-            ),
-            advanced_input(
-                "rubber_duck_output_bytes",
-                "Rubber duck output byte limit",
-                Some(DEFAULT_RUBBER_DUCK_OUTPUT_BYTES.to_string()),
-                "OPENROUTER_RUBBER_DUCK_OUTPUT_BYTES",
-            ),
-            advanced_input(
-                "rubber_duck_timeout_ms",
-                "Rubber duck timeout in milliseconds",
-                Some(DEFAULT_RUBBER_DUCK_TIMEOUT.as_millis().to_string()),
-                "OPENROUTER_RUBBER_DUCK_TIMEOUT_MS",
-            ),
             advanced_input(
                 "max_iterations",
                 "Maximum iterations (blank = unlimited)",

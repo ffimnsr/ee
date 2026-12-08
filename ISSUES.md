@@ -445,7 +445,7 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
 
 #### Phase U14 — Collapse Double Rubber Duck into One Unified Config, Auto-Routing & Provider Contract
 
-- [ ] **U14.1 [P1 Unification] Minimal `[agents.rubber_duck]` schema (no call/byte caps or dead `automatic`) & single-critic wizard**
+- [x] **U14.1 [P1 Unification] Minimal `[agents.rubber_duck]` schema (no call/byte caps or dead `automatic`) & single-critic wizard**
   - Problem:
     - `crates/ee-cli/src/config/raw.rs:305-314`, `crates/ee-cli/src/config/rubber_duck.rs:22-143`, and `crates/ee-agent-orchestrator/src/rubber_duck_config.rs:8-131` expose 6 TOML keys (`mode`, `external_agent_id`, `max_calls`, `max_context_bytes`, `max_output_bytes`, `timeout_ms`) where `mode = "automatic"` is unwired dead code in both stacks (`runtime/rubber_duck.rs:195`, `ee-agent-host/src/critic.rs:234`), `DEFAULT == MAX` for both byte caps, and `max_calls = 2` artificially exhausts mid-session.
     - `crates/ee-cli/src/agent_setup.rs:301-344` explicitly frames EE rubber duck as "separate from any built-in critic inside the agent", prompts for dead `automatic` mode, and forces setting up a full second ACP server just to enable critique.
@@ -463,7 +463,7 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
     - `crates/ee-cli/src/config/tests/agents.rs`: tests for default (`enabled = true`, `target = Auto`, `timeout_ms = None`), valid/invalid `target` syntax (`auto`, `agent:codex`, `model:openai/gpt-5`, rejecting empty/bad prefix), `timeout_ms = 0` rejected, cross-layer `target` override, and `configure_rubber_duck` writer roundtrip.
     - `crates/ee-agent-orchestrator/src/rubber_duck_config.rs` & `rubber_duck_tests.rs`: updated config validation/roundtrip tests plus test proving repeated `/rubber-duck` invocations in one session never hit a call limit.
 
-- [ ] **U14.2 [P1 Unification] Eliminate duplicate provider critic configs, enforce mutual exclusion via `EE_CRITIC_*` & add zero-config contrasting-family auto-pick**
+- [x] **U14.2 [P1 Unification] Eliminate duplicate provider critic configs, enforce mutual exclusion via `EE_CRITIC_*` & add zero-config contrasting-family auto-pick**
   - Problem:
     - `crates/ee-cli/src/agent_launch.rs:384-426` hardcodes binary stems (`"ee-agent-opencode"` / `"ee-agent-openrouter"`) and forwards 6 provider-prefixed env vars (`OPENCODE_RUBBER_DUCK_MODE`, `OPENROUTER_RUBBER_DUCK_*`), while `ee-agent-opencode/src/config/manifest.rs:85-133` and `ee-agent-openrouter/src/config/manifest.rs:60-193` expose 9 separate "built-in critic" inputs (filtered via hardcoded `is_critic_input` in `agent_setup_prompt.rs:69-74`).
     - `ee-agent-opencode/src/config.rs:556` and `ee-agent-openrouter/src/config.rs:597` ALSO wire `[agents.servers.<id>].small_model` (`EE_AGENT_SMALL_MODEL` / `file.small_model`) into critic registration, creating a hidden parallel critic config path that ignores `[agents.rubber_duck]`.
@@ -481,7 +481,7 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
     - `crates/ee-agent-openrouter/src/{orchestrated/tests.rs,config/tests.rs}`: verify `auto` picks a contrasting-family catalog model with zero manual `OPENROUTER_MODEL_FAMILY`/`OPENROUTER_RUBBER_DUCK_*`, derives family from `vendor/model` prefix for custom explicit critic IDs, strictly disables critic & skips `RUBBER_DUCK_ROLE` when `EE_CRITIC_ENABLED=0`, and `setup_manifest()` omits the 7 critic inputs.
     - `crates/ee-cli/src/agent_launch.rs`: tests asserting canonical `EE_CRITIC_*` forwarding and mutual exclusion (`EE_CRITIC_ENABLED=0` for `Agent(_)` / `enabled = false`; `EE_CRITIC_ENABLED=1` for `Auto` / `Model(id)`; `EE_CRITIC_TIMEOUT_MS` omitted when `None`) without binary-stem checks.
 
-- [ ] **U14.3 [P1 Unification] Single host `/rubber-duck` router & strictly non-duplicated `/help` advertisement**
+- [x] **U14.3 [P1 Unification] Single host `/rubber-duck` router & strictly non-duplicated `/help` advertisement**
   - Problem:
     - `crates/ee-cli/src/app/agent_pane/app_prompt.rs:59-63` hard-branches on `external_agent_id.is_some()` with no unified auto-fallback across same-provider vs cross-provider critics.
     - `crates/ee-agent-orchestrator/src/provider_adapter/conversation.rs:300` unconditionally advertises `/rubber-duck` even when disabled or unconfigured, causing duplicate `/rubber-duck` rows in `/help` (`app_workflow.rs:33-37,59-67`) and confusing dead commands.

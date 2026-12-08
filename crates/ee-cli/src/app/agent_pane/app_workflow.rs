@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use ee_agent_host::{
     CritiqueTarget, ExternalCriticConfig, ExternalCriticTrust, ExternalCritiqueRequest,
-    ReportEvidence, RubberDuckBackend, RubberDuckMode,
+    ReportEvidence,
 };
 use tokio::sync::watch;
 
@@ -19,7 +19,7 @@ use super::format::{
 };
 use super::state::PendingExternalCritic;
 use super::thread_ui::ThreadUiState;
-use super::{current_effort, current_model_id};
+use super::{RubberDuckRoute, current_effort, current_model_id};
 use crate::clipboard::ClipboardSelection;
 
 fn diff_text(value: &Option<serde_json::Value>) -> Option<String> {
@@ -40,9 +40,9 @@ impl App {
                 .iter()
                 .map(|(usage, description)| format!("{usage} — {description}")),
         );
-        if self.external_rubber_duck_available() {
+        if self.rubber_duck_command_available() {
             items.push(String::from(
-                "/rubber-duck [question] — run configured manual external critic, then root synthesis",
+                "/rubber-duck [question] — run the configured read-only critic route, then root synthesis",
             ));
         }
         if let Some(active) = self.agents.active_thread_index() {
@@ -67,6 +67,10 @@ impl App {
                 items.push(String::from("── Provider commands ──"));
             }
             for command in &self.agents.threads[active].available_commands {
+                // The host owns `/rubber-duck`; never show a second provider row.
+                if command.name == "rubber-duck" {
+                    continue;
+                }
                 let description =
                     ee_agent_host::redact::redact_secret_values(&command.description, &secrets);
                 items.push(if description.is_empty() {
@@ -227,7 +231,26 @@ impl App {
         );
     }
 
-    pub(super) fn agents_submit_external_rubber_duck(&mut self, question: &str) {
+    /// Routes `/rubber-duck` through the one resolved critic route.
+    pub(super) fn agents_submit_rubber_duck(&mut self, question: &str) {
+        match self.resolve_rubber_duck_route() {
+            RubberDuckRoute::Disabled => {
+                self.backend.status_message =
+                    Some(String::from("rubber duck disabled by configuration"));
+            }
+            RubberDuckRoute::Unavailable { reason } => {
+                self.backend.status_message = Some(format!("rubber duck unavailable: {reason}"));
+            }
+            RubberDuckRoute::SameProvider => {
+                self.agents_require_advertised_provider_command("rubber-duck");
+            }
+            RubberDuckRoute::CrossProvider(agent_id) => {
+                self.agents_submit_external_rubber_duck(&agent_id, question);
+            }
+        }
+    }
+
+    pub(super) fn agents_submit_external_rubber_duck(&mut self, agent_id: &str, question: &str) {
         let question = question.trim();
         let Some(active) = self.agents.active_thread_index() else {
             self.backend.status_message = Some(String::from("no active agent session"));
@@ -246,36 +269,15 @@ impl App {
         }
 
         let settings = self.config.agents.rubber_duck.clone();
-        let agent_ids = match self.agents.host.as_ref() {
-            Some(host) => host.manager.agent_ids().into_iter().collect::<BTreeSet<_>>(),
-            None => {
-                self.backend.status_message = Some(String::from("agent host not ready"));
-                return;
-            }
+        let Some(host) = self.agents.host.as_ref() else {
+            self.backend.status_message = Some(String::from("agent host not ready"));
+            return;
         };
-        let resolved = match settings.resolve_backend_policy(&agent_ids) {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                self.backend.status_message = Some(format!("rubber duck config invalid: {error}"));
-                return;
-            }
-        };
-        if resolved.config.mode == RubberDuckMode::Off {
+        if !host.manager.has_agent(agent_id) {
             self.backend.status_message =
-                Some(String::from("rubber duck disabled by configuration"));
+                Some(format!("external rubber duck unavailable: agent `{agent_id}` not found"));
             return;
         }
-        if let Some(unavailable) = resolved.unavailable {
-            self.backend.status_message =
-                Some(format!("external rubber duck unavailable: {unavailable:?}"));
-            return;
-        }
-        let Some(RubberDuckBackend::ExternalAgent { agent_id }) = resolved.config.backend else {
-            self.backend.status_message = Some(String::from(
-                "external rubber duck unavailable: no external_agent_id configured",
-            ));
-            return;
-        };
         let root_agent_id = self.agents.threads[active].agent_id.clone();
         if root_agent_id == agent_id {
             self.backend.status_message =
@@ -283,24 +285,15 @@ impl App {
             return;
         }
         let root_session_id = self.agents.threads[active].session_id.clone();
-        let used = self.agents.rubber_duck_calls.get(&root_session_id).copied().unwrap_or(0);
-        if used >= resolved.config.max_calls {
-            self.backend.status_message = Some(format!(
-                "external rubber duck skipped: session call budget exhausted ({}/{})",
-                used, resolved.config.max_calls
-            ));
-            return;
-        }
 
-        let (context, observed_evidence, revision, dirty) =
-            match self.external_critic_context(resolved.config.max_context_bytes) {
-                Ok(value) => value,
-                Err(error) => {
-                    self.backend.status_message =
-                        Some(format!("external rubber duck context unavailable: {error}"));
-                    return;
-                }
-            };
+        let (context, observed_evidence, revision, dirty) = match self.external_critic_context() {
+            Ok(value) => value,
+            Err(error) => {
+                self.backend.status_message =
+                    Some(format!("external rubber duck context unavailable: {error}"));
+                return;
+            }
+        };
         let worktree_roots = match self.external_critic_roots() {
             Ok(roots) => roots,
             Err(error) => {
@@ -324,32 +317,30 @@ impl App {
             revision: revision.clone(),
         };
         let critic_config = ExternalCriticConfig {
-            agent_id: agent_id.clone(),
+            agent_id: agent_id.to_string(),
             trust: ExternalCriticTrust::HostForwardedReadOnly,
             require_independent_agent: true,
-            mcp_servers: self.mcp_forward_entries(&agent_id),
+            mcp_servers: self.mcp_forward_entries(agent_id),
         };
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        let reply = self
-            .agents
-            .host
-            .as_ref()
-            .expect("agent host validated")
-            .request_external_critique(critic_config, resolved.config.timeout, request, cancel_rx);
-        self.agents.rubber_duck_calls.insert(root_session_id.clone(), used + 1);
+        let reply =
+            self.agents.host.as_ref().expect("agent host validated").request_external_critique(
+                critic_config,
+                settings.timeout_ms.map(std::time::Duration::from_millis),
+                request,
+                cancel_rx,
+            );
         self.agents.pending_external_critic = Some(PendingExternalCritic {
             root_session_id,
             requested_revision: revision,
-            context_limit: resolved.config.max_context_bytes,
             started_at: Instant::now(),
             cancel: cancel_tx,
             reply,
         });
         let warning = "host-forwarded read-only only; agent-native filesystem and terminal tools remain outside EE control";
-        let timeout = resolved
-            .config
-            .timeout
-            .map_or_else(|| String::from("none"), |timeout| format!("{}ms", timeout.as_millis()));
+        let timeout = settings
+            .timeout_ms
+            .map_or_else(|| String::from("none"), |timeout| format!("{timeout}ms"));
         let notice = format!(
             "external rubber duck selected: {agent_id}; extra provider/model call; timeout {timeout}; estimated cost unknown; manual-only; warning: {warning}"
         );
@@ -359,7 +350,6 @@ impl App {
 
     pub(crate) fn external_critic_context(
         &mut self,
-        max_bytes: usize,
     ) -> Result<(String, ReportEvidence, String, bool), String> {
         let review_context = self.proxy_review_context().map_err(|error| error.to_string())?;
         let files = review_context
@@ -397,17 +387,6 @@ impl App {
         let mut context =
             serde_json::to_string_pretty(&redacted).map_err(|error| error.to_string())?;
         context = ee_agent_host::redact::redact_secret_values(&context, &secrets);
-        if context.len() > max_bytes {
-            const MARKER: &str = "\n[EE external critic context truncated]";
-            let mut end = max_bytes.saturating_sub(MARKER.len());
-            while end > 0 && !context.is_char_boundary(end) {
-                end -= 1;
-            }
-            context.truncate(end);
-            if MARKER.len() <= max_bytes {
-                context.push_str(MARKER);
-            }
-        }
         let mut observed_evidence = ReportEvidence::default();
         observed_evidence.files = files.into_iter().filter(|path| context.contains(path)).collect();
         if diff_present {

@@ -56,11 +56,10 @@ impl App {
                 self.agents_submit_review_workflow(args, true);
                 true
             }
-            "rubber-duck" if self.config.agents.rubber_duck.external_agent_id.is_some() => {
-                self.agents_submit_external_rubber_duck(raw_args.trim_end());
+            "rubber-duck" => {
+                self.agents_submit_rubber_duck(raw_args.trim_end());
                 true
             }
-            "rubber-duck" => self.agents_require_advertised_provider_command("rubber-duck"),
             "diff" if args.is_empty() => {
                 self.open_workspace_git_diff();
                 true

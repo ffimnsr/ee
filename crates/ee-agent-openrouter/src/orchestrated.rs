@@ -59,14 +59,6 @@ pub fn openrouter_orchestrator_config(
             max_loop_iterations: config.max_iterations,
             max_model_calls: config.max_iterations,
             rubber_duck: config.rubber_duck.clone(),
-            rubber_duck_triggers: ee_agent_orchestrator::RubberDuckTriggerConfig {
-                mode: if config.rubber_duck.mode == ee_agent_orchestrator::RubberDuckMode::Automatic
-                {
-                    ee_agent_orchestrator::RubberDuckTriggerMode::Automatic
-                } else {
-                    ee_agent_orchestrator::RubberDuckTriggerMode::ManualOnly
-                },
-            },
             // Recovery remains same-process only until EE_CHECKPOINT_DIR supplies
             // explicit durable storage; never imply crash recovery without it.
             recovery: match config.checkpoint_dir.clone() {
@@ -227,47 +219,52 @@ pub fn openrouter_multi_model_provider(
         )
         .map_err(|error| error.to_string())?;
 
-    let critic_warning = match (
-        config.rubber_duck_model.as_deref(),
-        config.rubber_duck_model_family.as_deref(),
-        root_family,
-    ) {
-        (None, None, _) => Some("rubber duck unavailable: no critic model configured".to_string()),
-        (Some(_), None, _) | (None, Some(_), _) => Some(
-            "rubber duck unavailable: OPENROUTER_RUBBER_DUCK_MODEL and OPENROUTER_RUBBER_DUCK_MODEL_FAMILY must be set together"
-                .to_string(),
-        ),
-        (Some(_), Some(_), Err(error)) => Some(format!(
-            "rubber duck unavailable: invalid root model family metadata: {error}"
-        )),
-        (Some(model_id), Some(family), Ok(Some(root_family))) => {
-            match ModelFamily::from_str(family) {
+    let critic_warning = if config.rubber_duck.mode == ee_agent_orchestrator::RubberDuckMode::Off {
+        None
+    } else {
+        match (
+            config.rubber_duck_model.as_deref(),
+            config.rubber_duck_model_family.as_deref(),
+        ) {
+            (None, _) => Some(
+                "rubber duck unavailable: no contrasting model found in the catalog".to_string(),
+            ),
+            (Some(_), None) => Some(
+                "rubber duck unavailable: no vendor family could be derived for the critic model"
+                    .to_string(),
+            ),
+            (Some(model_id), Some(family)) => match &root_family {
                 Err(error) => Some(format!(
-                    "rubber duck unavailable: invalid critic model family metadata: {error}"
+                    "rubber duck unavailable: invalid root model family metadata: {error}"
                 )),
-                Ok(_) if model_id == config.model => Some(
-                    "rubber duck unavailable: critic model id must differ from root model id"
+                Ok(None) => Some(
+                    "rubber duck unavailable: root model family is not declared; set model `vendor/<id>` or OPENROUTER_MODEL_FAMILY"
                         .to_string(),
                 ),
-                Ok(critic_family) if critic_family == root_family => Some(
-                    "rubber duck unavailable: critic model family must differ from root model family"
-                        .to_string(),
-                ),
-                Ok(critic_family) => register_openrouter_critic(
-                    &mut registry,
-                    config,
-                    model_id,
-                    critic_family,
-                    http,
-                )
-                .err()
-                .map(|error| format!("rubber duck unavailable: {error}")),
-            }
+                Ok(Some(root)) => match ModelFamily::from_str(family) {
+                    Err(error) => Some(format!(
+                        "rubber duck unavailable: invalid critic model family metadata: {error}"
+                    )),
+                    Ok(_) if model_id == config.model => Some(
+                        "rubber duck unavailable: critic model id must differ from root model id"
+                            .to_string(),
+                    ),
+                    Ok(critic_family) if &critic_family == root => Some(
+                        "rubber duck unavailable: critic model family must differ from root model family"
+                            .to_string(),
+                    ),
+                    Ok(critic_family) => register_openrouter_critic(
+                        &mut registry,
+                        config,
+                        model_id,
+                        critic_family,
+                        http,
+                    )
+                    .err()
+                    .map(|error| format!("rubber duck unavailable: {error}")),
+                },
+            },
         }
-        (Some(_), Some(_), Ok(None)) => Some(
-            "rubber duck unavailable: OPENROUTER_MODEL_FAMILY must be set explicitly"
-                .to_string(),
-        ),
     };
 
     let provider_config = openrouter_orchestrator_config(config, session_state_dir);

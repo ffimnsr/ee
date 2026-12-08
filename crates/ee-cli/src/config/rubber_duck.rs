@@ -19,67 +19,122 @@ use ee_agent_host::{
     ResolvedRubberDuckConfig, RubberDuckBackend, RubberDuckConfig, RubberDuckMode,
 };
 
-const DEFAULT_CRITIC_MAX_CALLS: usize = 2;
-const MAX_CRITIC_MAX_CALLS: usize = 16;
-const DEFAULT_CRITIC_CONTEXT_BYTES: usize = 64 * 1024;
-const MAX_CRITIC_CONTEXT_BYTES: usize = 64 * 1024;
-const DEFAULT_CRITIC_OUTPUT_BYTES: usize = 32 * 1024;
-const MAX_CRITIC_OUTPUT_BYTES: usize = 32 * 1024;
 const MAX_CRITIC_TIMEOUT_MS: u64 = 300_000;
+const MAX_TARGET_FIELD_CHARS: usize = 256;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum RubberDuckModeSetting {
-    Off,
+/// Where the one Rubber Duck runs.
+///
+/// `Auto` lets the host prefer a contrasting model on the active provider and
+/// fall back to another configured provider/agent. `Agent` routes strictly to
+/// another configured ACP agent (the active provider's in-process critic stays
+/// off), while `Model` selects a contrasting model on the active provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum RubberDuckTarget {
     #[default]
-    Manual,
-    Automatic,
+    Auto,
+    Agent(String),
+    Model(String),
+}
+
+impl std::fmt::Display for RubberDuckTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Auto => formatter.write_str("auto"),
+            Self::Agent(id) => write!(formatter, "agent:{id}"),
+            Self::Model(id) => write!(formatter, "model:{id}"),
+        }
+    }
+}
+
+impl RubberDuckTarget {
+    /// Parses `auto`, `agent:<id>`, or `model:<id>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a user-facing reason when the prefix is unknown, the id is
+    /// empty, or the id contains whitespace/control characters.
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        let value = value.trim();
+        if value == "auto" {
+            return Ok(Self::Auto);
+        }
+        if let Some(agent_id) = value.strip_prefix("agent:") {
+            validate_target_id("agent", agent_id)?;
+            return Ok(Self::Agent(agent_id.to_string()));
+        }
+        if let Some(model_id) = value.strip_prefix("model:") {
+            validate_target_id("model", model_id)?;
+            return Ok(Self::Model(model_id.to_string()));
+        }
+        Err(String::from("target must be auto, agent:<id>, or model:<id>"))
+    }
+
+    pub(crate) fn agent_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn model_id(&self) -> Option<&str> {
+        match self {
+            Self::Model(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+fn validate_target_id(kind: &str, value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.chars().count() > MAX_TARGET_FIELD_CHARS
+        || value.chars().any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(format!("{kind} target must be a non-empty id without whitespace"));
+    }
+    Ok(())
 }
 
 /// Fully merged frontend-owned rubber-duck settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RubberDuckSettings {
-    pub mode: RubberDuckModeSetting,
-    pub external_agent_id: Option<String>,
-    pub max_calls: usize,
-    pub max_context_bytes: usize,
-    pub max_output_bytes: usize,
+    pub enabled: bool,
+    pub target: RubberDuckTarget,
     pub timeout_ms: Option<u64>,
 }
 
 impl Default for RubberDuckSettings {
     fn default() -> Self {
-        Self {
-            mode: RubberDuckModeSetting::Manual,
-            external_agent_id: None,
-            max_calls: DEFAULT_CRITIC_MAX_CALLS,
-            max_context_bytes: DEFAULT_CRITIC_CONTEXT_BYTES,
-            max_output_bytes: DEFAULT_CRITIC_OUTPUT_BYTES,
-            timeout_ms: None,
-        }
+        Self { enabled: true, target: RubberDuckTarget::Auto, timeout_ms: None }
     }
 }
 
 #[cfg(any(feature = "agents", test))]
 impl RubberDuckSettings {
-    /// Translates frontend config into validated backend policy. The EE-level
-    /// critic is one configured external agent; unknown optional ids degrade
+    /// Translates frontend config into validated backend policy.
+    ///
+    /// A cross-provider `agent:<id>` target becomes the host-owned external
+    /// backend; `auto` and `model:<id>` leave the backend unset so the active
+    /// provider owns the in-process critic. Unknown optional ids degrade the
     /// critic only so ordinary agent operation remains usable.
     pub(crate) fn resolve_backend_policy(
         &self,
         agent_ids: &BTreeSet<String>,
     ) -> Result<ResolvedRubberDuckConfig, String> {
-        let backend = RubberDuckBackend::from_external_id(self.external_agent_id.clone())
-            .map_err(|error| error.to_string())?;
+        let backend = if !self.enabled {
+            None
+        } else {
+            match &self.target {
+                RubberDuckTarget::Agent(agent_id) => Some(
+                    RubberDuckBackend::from_external_id(Some(agent_id.clone()))
+                        .map_err(|error| error.to_string())?
+                        .expect("agent target produces an external backend"),
+                ),
+                RubberDuckTarget::Auto | RubberDuckTarget::Model(_) => None,
+            }
+        };
         let config = RubberDuckConfig {
-            mode: match self.mode {
-                RubberDuckModeSetting::Off => RubberDuckMode::Off,
-                RubberDuckModeSetting::Manual => RubberDuckMode::Manual,
-                RubberDuckModeSetting::Automatic => RubberDuckMode::Automatic,
-            },
+            mode: if self.enabled { RubberDuckMode::Manual } else { RubberDuckMode::Off },
             backend,
-            max_calls: self.max_calls,
-            max_context_bytes: self.max_context_bytes,
-            max_output_bytes: self.max_output_bytes,
             timeout: self.timeout_ms.map(std::time::Duration::from_millis),
         };
         config.resolve(agent_ids).map_err(|error| error.to_string())
@@ -92,25 +147,11 @@ pub(super) fn merge_rubber_duck(
 ) -> Result<RubberDuckSettings, String> {
     validate_rubber_duck_toml(patch)?;
     let mut resolved = existing.clone();
-    if let Some(mode) = patch.mode.as_deref() {
-        resolved.mode = match mode {
-            "off" => RubberDuckModeSetting::Off,
-            "manual" => RubberDuckModeSetting::Manual,
-            "automatic" => RubberDuckModeSetting::Automatic,
-            _ => return Err(String::from("mode must be off, manual, or automatic")),
-        };
+    if let Some(enabled) = patch.enabled {
+        resolved.enabled = enabled;
     }
-    if let Some(agent_id) = &patch.external_agent_id {
-        resolved.external_agent_id = Some(agent_id.clone());
-    }
-    if let Some(value) = patch.max_calls {
-        resolved.max_calls = value;
-    }
-    if let Some(value) = patch.max_context_bytes {
-        resolved.max_context_bytes = value;
-    }
-    if let Some(value) = patch.max_output_bytes {
-        resolved.max_output_bytes = value;
+    if let Some(target) = &patch.target {
+        resolved.target = RubberDuckTarget::parse(target)?;
     }
     if let Some(value) = patch.timeout_ms {
         resolved.timeout_ms = Some(value);
@@ -119,21 +160,8 @@ pub(super) fn merge_rubber_duck(
 }
 
 pub(super) fn validate_rubber_duck_toml(config: &RubberDuckToml) -> Result<(), String> {
-    if config.external_agent_id.as_deref().is_some_and(|value| value.trim().is_empty()) {
-        return Err(String::from("external_agent_id must not be empty"));
-    }
-    if let Some(value) = config.max_calls
-        && !(1..=MAX_CRITIC_MAX_CALLS).contains(&value)
-    {
-        return Err(format!("max_calls must be between 1 and {MAX_CRITIC_MAX_CALLS}"));
-    }
-    for (field, value, max) in [
-        ("max_context_bytes", config.max_context_bytes, MAX_CRITIC_CONTEXT_BYTES),
-        ("max_output_bytes", config.max_output_bytes, MAX_CRITIC_OUTPUT_BYTES),
-    ] {
-        if value.is_some_and(|value| value == 0 || value > max) {
-            return Err(format!("{field} must be between 1 and {max}"));
-        }
+    if let Some(target) = &config.target {
+        RubberDuckTarget::parse(target)?;
     }
     if config.timeout_ms.is_some_and(|value| value == 0 || value > MAX_CRITIC_TIMEOUT_MS) {
         return Err(format!("timeout_ms must be between 1 and {MAX_CRITIC_TIMEOUT_MS}"));

@@ -324,7 +324,7 @@ impl App {
         let elapsed_ms =
             u64::try_from(pending.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let revision_current = self
-            .external_critic_context(pending.context_limit)
+            .external_critic_context()
             .is_ok_and(|(_, _, revision, _)| revision == pending.requested_revision);
         let mut outcome = outcome;
         if !revision_current && let ExternalCritiqueOutcome::Completed(completed) = &mut outcome {

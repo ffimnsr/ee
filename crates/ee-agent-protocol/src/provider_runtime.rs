@@ -61,6 +61,12 @@ pub const KEEP_WORKTREES_ENV: &str = "EE_KEEP_WORKTREES";
 pub const APPROVAL_CLASSIFIER_ENV: &str = "EE_APPROVAL_CLASSIFIER";
 /// Registered model id used by the approval classifier.
 pub const APPROVAL_CLASSIFIER_MODEL_ENV: &str = "EE_APPROVAL_CLASSIFIER_MODEL";
+/// Canonical host-to-provider critic enable flag (`1` or `0`).
+pub const CRITIC_ENABLED_ENV: &str = "EE_CRITIC_ENABLED";
+/// Canonical host-to-provider critic model selector: `auto` or an exact id.
+pub const CRITIC_MODEL_ENV: &str = "EE_CRITIC_MODEL";
+/// Canonical host-to-provider critic timeout in milliseconds (omitted = none).
+pub const CRITIC_TIMEOUT_MS_ENV: &str = "EE_CRITIC_TIMEOUT_MS";
 
 /// Deprecated out-of-band OpenCode configuration file name.
 pub const LEGACY_OPENCODE_CONFIG_FILE: &str = "agent-opencode.json";

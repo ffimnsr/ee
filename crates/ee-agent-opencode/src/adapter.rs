@@ -600,14 +600,6 @@ pub fn opencode_orchestrator_config(
             max_loop_iterations: config.max_iterations,
             max_model_calls: config.max_iterations,
             rubber_duck: config.rubber_duck.clone(),
-            rubber_duck_triggers: ee_agent_orchestrator::RubberDuckTriggerConfig {
-                mode: if config.rubber_duck.mode == ee_agent_orchestrator::RubberDuckMode::Automatic
-                {
-                    ee_agent_orchestrator::RubberDuckTriggerMode::Automatic
-                } else {
-                    ee_agent_orchestrator::RubberDuckTriggerMode::ManualOnly
-                },
-            },
             recovery: match config.checkpoint_dir.clone() {
                 Some(directory) => RecoveryConfig::durable(directory),
                 None => RecoveryConfig::memory_only(),

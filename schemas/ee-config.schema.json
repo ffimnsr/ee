@@ -1165,45 +1165,22 @@
     "RubberDuckToml": {
       "type": "object",
       "properties": {
-        "mode": {
-          "description": "`off`, `manual`, or `automatic`.",
+        "enabled": {
+          "description": "Enables the one EE rubber duck critic. Defaults to `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "`auto`, `agent:<id>` for another configured agent, or `model:<id>` for\na contrasting model on the active provider. Defaults to `auto`.",
           "type": [
             "string",
             "null"
           ]
-        },
-        "external_agent_id": {
-          "description": "Explicit configured ACP agent id that runs the EE-level critique.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "max_calls": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0
-        },
-        "max_context_bytes": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0
-        },
-        "max_output_bytes": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0
         },
         "timeout_ms": {
+          "description": "Optional non-zero timeout in milliseconds. Omitted means no forced\ncutoff; the user can still cancel the review.",
           "type": [
             "integer",
             "null"

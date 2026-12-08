@@ -112,17 +112,24 @@ macro_rules! prompt_method {
             )
             .map_err(ProviderError::InvalidRequest)?;
             let user_commands = runtime.user_commands_snapshot();
+            let rubber_duck = runtime.rubber_duck_command_available();
             // Refresh completion when the template set changed; builtins are
             // always included so the list replaces the previous session state.
-            let mut command_names =
-                initial_commands_with(runtime.config().recovery.enabled, &additional_commands)
-                    .into_iter()
+            let mut command_names = initial_commands_with(
+                runtime.config().recovery.enabled,
+                &additional_commands,
+                rubber_duck,
+            )
+            .into_iter()
                     .map(|command| command.name)
                     .collect::<Vec<_>>();
             command_names.extend(user_commands.iter().map(|command| command.name.clone()));
             if runtime.commands_were_advertised() || !user_commands.is_empty() {
-                let mut commands =
-                    initial_commands_with(runtime.config().recovery.enabled, &additional_commands);
+                let mut commands = initial_commands_with(
+                    runtime.config().recovery.enabled,
+                    &additional_commands,
+                    rubber_duck,
+                );
                 commands.extend(user_commands.available_commands());
                 if runtime.mark_commands_advertised(&command_names) {
                     sink.available_commands_replace(commands).map_err(|error| {

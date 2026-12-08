@@ -154,7 +154,27 @@ fn single_model_configuration_reports_critic_unavailable() {
     )
     .expect("single-model provider");
     assert_eq!(provider.registered_models().len(), 1);
-    assert!(warning.expect("warning").contains("no critic model configured"));
+    assert!(warning.expect("warning").contains("no contrasting model found"));
+}
+
+#[test]
+fn disabled_critic_skips_role_registration() {
+    let mut config = test_config();
+    config.rubber_duck.mode = ee_agent_orchestrator::RubberDuckMode::Off;
+    config.rubber_duck_model = Some("openai/critic".into());
+    config.rubber_duck_model_family = Some("openai".into());
+
+    let (provider, warning) = openrouter_multi_model_provider(
+        &config,
+        PathBuf::from("/tmp/ee-openrouter-disabled-critic-test"),
+    )
+    .expect("root provider builds");
+    assert_eq!(provider.registered_models().len(), 1);
+    assert!(
+        provider.registered_models().iter().all(|model| model.id != RUBBER_DUCK_ROLE),
+        "EE_CRITIC_ENABLED=0 must skip RUBBER_DUCK_ROLE"
+    );
+    assert!(warning.is_none(), "a disabled critic does not warn: {warning:?}");
 }
 
 #[test]
