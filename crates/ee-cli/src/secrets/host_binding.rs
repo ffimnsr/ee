@@ -174,31 +174,33 @@ fn read_machine_id_file(path: &Path) -> Result<Vec<u8>, SecretStoreError> {
     Ok(trim_line_endings(raw))
 }
 
-/// Reads the macOS hardware UUID via `sysctl(3) hw.uuid` (the same value as
-/// IOKit `IOPlatformUUID`).
+/// Reads the macOS host UUID via `gethostuuid(2)` as canonical uppercase
+/// hyphenated text (for example `2F606430-D8BA-5D7A-85DA-BFE1F045D0BC`).
+///
+/// `gethostuuid` returns the same identifier as the IOKit `IOPlatformUUID`
+/// (the hardware UUID) and is stable across reboots. The `hw.uuid` sysctl used
+/// previously does not exist on macOS, so reading it always failed closed. The
+/// uppercase text form is preserved so vaults bound to the textual
+/// `IOPlatformUUID` keep verifying.
 #[cfg(target_os = "macos")]
 fn read_macos_hardware_uuid() -> Result<Vec<u8>, SecretStoreError> {
-    let name = c"hw.uuid".as_ptr();
-    let mut size: libc::size_t = 0;
-    // First call queries the required buffer size.
-    if unsafe { libc::sysctlbyname(name, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) }
-        != 0
-    {
+    let mut uuid = [0u8; 16];
+    // The identifier is resolved on first use after boot; wait briefly for it
+    // instead of blocking the CLI indefinitely.
+    let timeout = libc::timespec { tv_sec: 5, tv_nsec: 0 };
+    if unsafe { libc::gethostuuid(uuid.as_mut_ptr(), &timeout) } != 0 {
         return Err(SecretStoreError::HostBindingUnavailable);
     }
-    let mut buffer = vec![0u8; size];
-    if unsafe {
-        libc::sysctlbyname(name, buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0)
-    } != 0
-    {
-        return Err(SecretStoreError::HostBindingUnavailable);
-    }
-    buffer.truncate(size);
-    // sysctl strings are NUL-terminated; the NUL is not identifier data.
-    while buffer.last() == Some(&0) {
-        buffer.pop();
-    }
-    Ok(trim_line_endings(buffer))
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02X}")).collect::<String>();
+    let text = format!(
+        "{}-{}-{}-{}-{}",
+        hex(&uuid[0..4]),
+        hex(&uuid[4..6]),
+        hex(&uuid[6..8]),
+        hex(&uuid[8..10]),
+        hex(&uuid[10..16]),
+    );
+    Ok(text.into_bytes())
 }
 
 /// Reads the Windows `MachineGuid` registry value
@@ -322,6 +324,24 @@ mod tests {
             HostBinding::from_identifier_bytes(&trim_line_endings(b"  machine-id\n".to_vec()))
                 .expect("valid");
         assert_ne!(plain, padded);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_host_identifier_is_canonical_uuid_text() {
+        let identifier = read_macos_hardware_uuid().expect("gethostuuid must yield a host UUID");
+        let text = String::from_utf8(identifier).expect("host UUID text is ASCII");
+        assert_eq!(text.len(), 36, "canonical UUID text is 36 characters");
+        assert_eq!(
+            text.match_indices('-').map(|(index, _)| index).collect::<Vec<_>>(),
+            vec![8, 13, 18, 23],
+            "uuid groups are 8-4-4-4-12"
+        );
+        assert!(
+            text.chars().all(|ch| ch.is_ascii_digit() || ('A'..='F').contains(&ch) || ch == '-'),
+            "uuid text is uppercase hexadecimal with hyphens: {text}"
+        );
+        assert!(HostBinding::from_identifier_bytes(text.as_bytes()).is_ok());
     }
 
     #[cfg(target_os = "linux")]

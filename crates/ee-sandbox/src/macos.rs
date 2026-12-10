@@ -1,9 +1,9 @@
 //! macOS Seatbelt profile and command construction.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::DEFAULT_SANDBOX_PATH;
 use crate::spec::{NetworkAccess, ReadAccess, SandboxCommand, SandboxError, SandboxSpec};
-use crate::{DEFAULT_SANDBOX_PATH, SANDBOX_TEMP_DIR};
 
 /// Mach services needed by ordinary developer tooling. LaunchServices,
 /// launchd, the pasteboard, and audio services are intentionally absent.
@@ -174,13 +174,6 @@ fn override_env(env: &mut Vec<(String, String)>, name: &str, value: &str) {
     } else {
         env.push((name.to_string(), value.to_string()));
     }
-}
-
-/// Default temporary root used by the macOS adapter when it cannot create a
-/// per-command directory.
-#[must_use]
-pub fn default_temp_root() -> PathBuf {
-    PathBuf::from(SANDBOX_TEMP_DIR)
 }
 
 #[cfg(target_os = "macos")]
