@@ -6,3 +6,8 @@ channel = "1.100.1"
 # extra components (miri, cranelift) are not shipped for every channel.
 profile = "minimal"
 components = ["clippy", "rustfmt"]
+# Guest builds (the wasm32 plugin example and ee-web-frontend) need this
+# target. Declaring it here keeps local and CI toolchains identical: rustup
+# installs it for the pinned channel, instead of CI installing it onto a
+# different toolchain than the one `rust-toolchain.toml` selects.
+targets = ["wasm32-unknown-unknown"]
