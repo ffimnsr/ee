@@ -7,9 +7,8 @@ agent_id: null
 content_type: text/markdown
 identity_kind: artifact_label
 identity_value: mk-install-default-runtime-prune
-repo_roots:
-  - /home/pastel/Projects/ee
-repo_ids: []
+repo_fingerprints:
+  - repo_fp_fcf5e9faa924857e
 created_at: 2026-11-23T13:07:05.226226308Z
 ---
 # mk install default-runtime pruning

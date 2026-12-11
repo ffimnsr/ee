@@ -7,9 +7,8 @@ agent_id: null
 content_type: text/plain
 identity_kind: artifact_label
 identity_value: ee agent session-6 transcript check
-repo_roots:
-  - /home/pastel/Projects/ee
-repo_ids: []
+repo_fingerprints:
+  - repo_fp_fcf5e9faa924857e
 created_at: 2026-11-25T14:09:09.282397133Z
 ---
 # ee agent session-6 transcript check (2026-11-25)
