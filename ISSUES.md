@@ -620,3 +620,25 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
   - Required tests:
     - `crates/ee-paths`: precedence and fallback-chain unit tests.
     - `crates/ee-agent-memory/tests/paths.rs`: `WorkspaceMemory::new` creates its database under the shared `ee` state directory without an explicit `database_path`.
+
+---
+
+## Part 6 — Provider-Ranked Rubber Duck Auto Selection (2026-12-12)
+
+- [x] **P6.1 Rank `auto` critic candidates by provider advertisement order**
+  - Problem: `auto` selected the first contrasting model by model-id order, ignored catalog price/capability, and could not derive a family for the opaque `default` root value advertised by built-in orchestrator providers.
+  - Required changes:
+    1. Add `ModelRegistration::advertise_rank` and sort `ModelRegistry::advertised()` by rank then id; reserve rank 0 for the active root.
+    2. Add `critic_advertise_rank` capability gates (active, tools, >=32k context, >=8k output), prefer reasoning and 200k+ context, then rank by output price as the catalog-wide strength proxy.
+    3. Apply provider ranks in `ee-agent-opencode` and `ee-agent-openrouter`; host consumes the order.
+    4. Derive family from choice display names when the ACP value is opaque, including the `default` root.
+  - Required tests:
+    - `critic_model`: opaque root and opaque candidate display-name family fallback.
+    - `model_registry`: rank-then-id advertisement order.
+    - `ee-agent-opencode`: Go catalog advertisement order places `kimi-k3` before cheaper active routes and deprecated routes last.
+    - `ee-cli` route tests: opaque `default` root with provider-ranked options resolves `same-provider kimi-k3`.
+
+- [x] **P6.2 Isolate unit tests from the real OS keychain**
+  - Problem: `App::from_path(None)` merges the developer's global config, whose `secret://` references made the lazy store open the real vault; a locked macOS keychain then blocked `agent_pane` tests in an authorization prompt.
+  - Fix: test builds resolve only an injected `test_secret_store` and never fall back to `SecretStore::default()`; production behavior is unchanged.
+  - Test: `unit_tests_never_resolve_secrets_from_the_real_store`.

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ee_agent_orchestrator::{
     DEFAULT_MODEL_ID, ModelAdapter, ModelCapability, ModelIdentity, ModelRegistration,
-    ModelRegistry, ModelTier, OrchestratorProvider,
+    ModelRegistry, ModelTier, OrchestratorProvider, critic_advertise_rank,
 };
 
 use crate::adapter::{OpenCodeModelAdapter, opencode_orchestrator_config};
@@ -147,7 +147,15 @@ fn registry_with_root(
             .register_model(
                 route.model_id,
                 adapter,
-                ModelRegistration::new(route_identity(&route)?).tier(ModelTier::Strong),
+                ModelRegistration::new(route_identity(&route)?)
+                    .tier(ModelTier::Strong)
+                    .advertise_rank(critic_advertise_rank(
+                        route.entry.status.is_empty() && !route.entry.legacy,
+                        route.entry.tools_supported,
+                        route.entry.reasoning.supported,
+                        route.entry.limits,
+                        route.entry.cost,
+                    )),
             )
             .map_err(|error| format!("invalid model registration: {error}"))?;
     }
@@ -159,4 +167,46 @@ fn route_identity(route: &OpenCodeRoute) -> Result<ModelIdentity, String> {
         .ok_or_else(|| format!("model {} has no declared vendor family", route.model_id))?;
     ModelIdentity::new(route.model_id, "opencode", family, route.model_id, ROUTE_CAPABILITIES)
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ee_agent_orchestrator::{ModelAdapter, test_support::FakeModel};
+
+    use super::*;
+    use crate::routes::{OpenCodeSurface, resolve_route};
+
+    fn fake() -> Arc<dyn ModelAdapter> {
+        Arc::new(FakeModel::new(Vec::new()))
+    }
+
+    fn route(model_id: &str) -> OpenCodeRoute {
+        resolve_route(OpenCodeSurface::Go, model_id).expect("Go route")
+    }
+
+    #[test]
+    fn critic_rank_orders_the_advertised_go_catalog() {
+        let root = route("deepseek-v4.1-flash");
+        let registry = registry_with_root(
+            fake(),
+            root,
+            vec![
+                (route("claude-haiku-5-5"), fake()),
+                (route("glm-5.3"), fake()),
+                (route("kimi-k3"), fake()),
+                (route("beam-free"), fake()),
+                (route("cat-jam-free"), fake()),
+            ],
+        )
+        .expect("registry builds");
+
+        let advertised = registry.advertised();
+        let ids: Vec<&str> = advertised.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["default", "kimi-k3", "glm-5.3", "claude-haiku-5-5", "beam-free", "cat-jam-free"]
+        );
+    }
 }

@@ -13,8 +13,10 @@ target = "auto" # auto | agent:<id> | model:<id>
 ```
 
 - `auto` picks the first advertised contrasting model on the active ACP
-  server. Otherwise it falls back to another configured agent, sorted by id
-  for determinism.
+  server. Built-in providers rank candidates by capability (active chat route,
+  tools, reasoning, context floor) and then by output price as the catalog-wide
+  strength proxy; explicit `model:<id>` overrides the ranking. Otherwise it
+  falls back to another configured agent, sorted by id for determinism.
 - `agent:<id>` routes only to another configured ACP agent.
 - `model:<id>` routes only to that advertised model on the active ACP server.
 - `enabled = false` removes the command and route entirely.

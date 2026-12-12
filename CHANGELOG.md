@@ -4,6 +4,8 @@
 
 ### Features
 
+- rank rubber-duck `auto` critic candidates by provider advertisement order instead of model-id order: built-in providers put active, tool-capable, reasoning-capable routes with at least 32k context first, prefer 200k+ context, and use output price as the only catalog-wide strength proxy, while the host derives opaque `default` roots from their display-name family; explicit `model:<id>` still overrides
+
 - replace the blocking pre-TUI workspace-trust stdin prompt with an inline `[y]es / [n]o / [s]ession` answer in the agents pane, where `s` trusts only the current process; expand `/mcp` to `trust|inspect|diff|reload|prompt`, consolidate `/permissions` and `/approval` into `/trust rules|approval` and `/export`/`/details` into `/transcript`, keep `/new_thread` as a hidden alias, render `/help` as a searchable grouped picker, show the real agent id in the footer, add trust-gated `${ENV}` expansion to `[agents.servers]` env values, and shrink `config init` to a concise starter with accurate proxy/sandbox defaults and inherited sandbox fields
 
 - unify headless `serve`/`serve-mcp` with the editor: both resolve the same layered `EditorSettings` (including `--config` and `--allow-root` workspace layers), forward protocol, `[mcp.proxy]`, external MCP, references, read-only modes, sandbox, approval, and launch settings, support `session/set_config_option` plus a headless elicitation policy (`--headless-elicitation decline|cancel|accept-defaults`), derive `steering`/`queueing` from built-in prompt-delivery support, and expose `ee_agents_list`, `ee_session_resume`, `ee_session_close`, `ee_session_set_mode`, `ee_session_set_model`, and `ee_session_set_config_option` on the MCP control plane

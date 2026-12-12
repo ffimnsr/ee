@@ -71,11 +71,18 @@ pub fn select_contrasting_model(
         .filter(|id| !id.trim().is_empty())
         .map(str::to_string)
         .or_else(|| current_model_value(option))?;
-    let root_family = model_vendor_family(&root)?;
-    model_choices(option)
+    let choices = model_choices(option);
+    let root_family = choices
+        .iter()
+        .find(|choice| choice.value == root)
+        .and_then(|choice| choice.family.clone())
+        .or_else(|| model_vendor_family(&root).map(str::to_string))?;
+    choices
         .into_iter()
         .filter(|choice| choice.value != root)
-        .find(|choice| choice.family.as_deref().is_some_and(|family| family != root_family))
+        .find(|choice| {
+            choice.family.as_deref().is_some_and(|family| family != root_family.as_str())
+        })
         .map(|choice| choice.value)
 }
 
@@ -101,7 +108,9 @@ pub fn read_only_mode(
 fn flat_choice(option: &SessionConfigSelectOption) -> ModelChoice {
     let value = option.value.0.to_string();
     ModelChoice {
-        family: model_vendor_family(&value).map(str::to_string),
+        family: model_vendor_family(&value)
+            .or_else(|| model_vendor_family(&option.name))
+            .map(str::to_string),
         value,
         name: option.name.clone(),
     }
@@ -198,6 +207,39 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .category(SessionConfigOptionCategory::Model)
+    }
+
+    #[test]
+    fn opaque_root_value_uses_the_choice_display_name_for_family() {
+        let option = SessionConfigOption::select(
+            "model",
+            "Model",
+            "default",
+            vec![
+                SessionConfigSelectOption::new("default", "deepseek-v4.1-flash"),
+                SessionConfigSelectOption::new("kimi-k3", "kimi-k3"),
+                SessionConfigSelectOption::new("claude-haiku-5-5", "claude-haiku-5-5"),
+            ],
+        )
+        .category(SessionConfigOptionCategory::Model);
+        assert_eq!(
+            select_contrasting_model(&[option], Some("default")).as_deref(),
+            Some("kimi-k3")
+        );
+    }
+
+    #[test]
+    fn opaque_choice_value_uses_its_display_name_for_family() {
+        let mut option = select("claude-sonnet-4", &["claude-opus-4", "opaque-model"]);
+        if let SessionConfigKind::Select(select) = &mut option.kind
+            && let SessionConfigSelectOptions::Ungrouped(options) = &mut select.options
+        {
+            options[1].name = String::from("gpt-5");
+        }
+        assert_eq!(
+            select_contrasting_model(&[option], Some("claude-sonnet-4")).as_deref(),
+            Some("opaque-model")
+        );
     }
 
     #[test]

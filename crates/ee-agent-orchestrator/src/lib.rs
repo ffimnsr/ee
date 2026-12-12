@@ -218,6 +218,7 @@ pub mod milestones;
 pub mod model;
 pub mod model_metadata;
 pub mod model_options;
+pub mod model_rank;
 pub mod model_registry;
 pub mod model_router;
 pub mod observability;
@@ -434,6 +435,7 @@ pub use model_metadata::{
     apply_catalog_cost, bounded_media, find_variant, format_price_micros, guard_transcript,
     media_bytes, reasoning_variants, sanitize_modalities, usage_with_cost, variant_ids,
 };
+pub use model_rank::{UNSUITABLE_ADVERTISE_RANK, critic_advertise_rank};
 pub use model_registry::{
     ContrastUnavailable, ContrastingModel, DEFAULT_MODEL_ID, ModelCapability, ModelFamily,
     ModelIdentity, ModelInfo, ModelRegistration, ModelRegistry,

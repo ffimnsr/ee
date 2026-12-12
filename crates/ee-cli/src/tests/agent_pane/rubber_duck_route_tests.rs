@@ -11,6 +11,10 @@ fn start_alpha(app: &mut App) {
 }
 
 fn alpha_with_models(models: serde_json::Value) -> FakeAgentScript {
+    alpha_with_model_option("claude-sonnet-4", models)
+}
+
+fn alpha_with_model_option(current: &'static str, models: serde_json::Value) -> FakeAgentScript {
     FakeAgentScript::new()
         .wait_for("initialize")
         .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
@@ -22,7 +26,7 @@ fn alpha_with_models(models: serde_json::Value) -> FakeAgentScript {
                 "name": "Model",
                 "category": "model",
                 "type": "select",
-                "currentValue": "claude-sonnet-4",
+                "currentValue": current,
                 "options": models,
             }]
         }))
@@ -54,6 +58,27 @@ fn auto_selects_a_contrasting_model_on_the_active_acp_server() {
     assert_eq!(
         app.resolve_rubber_duck_route(),
         RubberDuckRoute::SameProvider { model_id: String::from("gemini-3-pro") }
+    );
+}
+
+#[test]
+fn auto_uses_provider_order_and_opaque_root_display_name() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app_with_scripts(
+        alpha_with_model_option(
+            "default",
+            json!([
+                { "value": "default", "name": "deepseek-v4.1-flash" },
+                { "value": "kimi-k3", "name": "kimi-k3" },
+                { "value": "claude-haiku-5-5", "name": "claude-haiku-5-5" }
+            ]),
+        ),
+        beta_script(),
+    );
+    start_alpha(&mut app);
+
+    assert_eq!(
+        app.resolve_rubber_duck_route(),
+        RubberDuckRoute::SameProvider { model_id: String::from("kimi-k3") }
     );
 }
 

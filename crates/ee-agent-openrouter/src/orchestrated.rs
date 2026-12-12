@@ -222,6 +222,9 @@ pub fn openrouter_multi_model_provider(
         if model_id == root_model {
             continue;
         }
+        let Some(entry) = crate::catalog::find(model_id) else {
+            continue;
+        };
         let Some(family) = crate::config::family_for_model(model_id) else {
             continue;
         };
@@ -243,7 +246,15 @@ pub fn openrouter_multi_model_provider(
         let _ = registry.register_model(
             model_id,
             Arc::new(adapter),
-            ModelRegistration::new(identity).tier(ModelTier::Strong),
+            ModelRegistration::new(identity).tier(ModelTier::Strong).advertise_rank(
+                ee_agent_orchestrator::critic_advertise_rank(
+                    entry.status.is_empty(),
+                    entry.tools_supported,
+                    entry.reasoning.supported,
+                    entry.limits,
+                    entry.cost,
+                ),
+            ),
         );
     }
 

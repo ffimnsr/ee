@@ -575,19 +575,30 @@ impl AgentPaneState {
     /// the real keychain-backed default on first use.
     pub(crate) fn secret_store(&mut self) -> Option<&crate::secrets::SecretStore> {
         #[cfg(test)]
-        if self.secret_store.is_none() {
-            self.secret_store = self.test_secret_store.take();
+        {
+            if self.secret_store.is_none() {
+                self.secret_store = self.test_secret_store.take();
+            }
+            // Test binaries merge the developer's real global config, which may
+            // carry `secret://` references. Never fall back to the OS keychain
+            // here: a locked keychain blocks the test process on an
+            // authorization prompt. Tests that need secrets inject
+            // `test_secret_store`.
+            self.secret_store.as_ref()
         }
-        if self.secret_store.is_none() {
-            self.secret_store = match crate::secrets::SecretStore::default() {
-                Ok(store) => Some(store),
-                Err(err) => {
-                    eprintln!("ee: warning: secrets store unavailable: {err}");
-                    None
-                }
-            };
+        #[cfg(not(test))]
+        {
+            if self.secret_store.is_none() {
+                self.secret_store = match crate::secrets::SecretStore::default() {
+                    Ok(store) => Some(store),
+                    Err(err) => {
+                        eprintln!("ee: warning: secrets store unavailable: {err}");
+                        None
+                    }
+                };
+            }
+            self.secret_store.as_ref()
         }
-        self.secret_store.as_ref()
     }
 
     pub(super) fn next_lifecycle_key(

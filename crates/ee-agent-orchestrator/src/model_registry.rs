@@ -149,12 +149,26 @@ pub struct ModelRegistration {
     pub roles: Vec<String>,
     pub tier: ModelTier,
     pub enabled: bool,
+    /// Lower values are advertised first. `0` is reserved for the active root.
+    pub advertise_rank: u64,
 }
 
 impl ModelRegistration {
     #[must_use]
     pub fn new(identity: ModelIdentity) -> Self {
-        Self { identity, roles: Vec::new(), tier: ModelTier::Cheap, enabled: true }
+        Self {
+            identity,
+            roles: Vec::new(),
+            tier: ModelTier::Cheap,
+            enabled: true,
+            advertise_rank: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn advertise_rank(mut self, rank: u64) -> Self {
+        self.advertise_rank = rank;
+        self
     }
 
     #[must_use]
@@ -405,7 +419,15 @@ impl ModelRegistry {
 
     #[must_use]
     pub fn advertised(&self) -> Vec<ModelInfo> {
-        self.entries.iter().map(|(id, entry)| model_info(id, entry)).collect()
+        let mut models: Vec<(u64, ModelInfo)> = self
+            .entries
+            .iter()
+            .map(|(id, entry)| (entry.registration.advertise_rank, model_info(id, entry)))
+            .collect();
+        models.sort_by(|(left_rank, left), (right_rank, right)| {
+            left_rank.cmp(right_rank).then_with(|| left.id.cmp(&right.id))
+        });
+        models.into_iter().map(|(_, info)| info).collect()
     }
 
     /// Selects different-id, different-family model with all required
@@ -557,6 +579,62 @@ mod tests {
             registry.select_contrasting(DEFAULT_MODEL_ID, &BTreeSet::new()).unwrap_err(),
             ContrastUnavailable::NoAlternative
         );
+    }
+
+    #[test]
+    fn advertised_order_uses_rank_then_id() {
+        let mut registry = ModelRegistry::new();
+        registry
+            .register_model(
+                DEFAULT_MODEL_ID,
+                model(),
+                ModelRegistration::new(identity(
+                    "root",
+                    ModelFamily::DeepSeek,
+                    &[ModelCapability::ChatCompletion],
+                ))
+                .advertise_rank(0),
+            )
+            .unwrap();
+        registry
+            .register_model(
+                "z-cheap",
+                model(),
+                ModelRegistration::new(identity(
+                    "z-cheap",
+                    ModelFamily::OpenAi,
+                    &[ModelCapability::ChatCompletion],
+                ))
+                .advertise_rank(20),
+            )
+            .unwrap();
+        registry
+            .register_model(
+                "b-strong",
+                model(),
+                ModelRegistration::new(identity(
+                    "b-strong",
+                    ModelFamily::Anthropic,
+                    &[ModelCapability::ChatCompletion],
+                ))
+                .advertise_rank(10),
+            )
+            .unwrap();
+        registry
+            .register_model(
+                "a-strong",
+                model(),
+                ModelRegistration::new(identity(
+                    "a-strong",
+                    ModelFamily::Google,
+                    &[ModelCapability::ChatCompletion],
+                ))
+                .advertise_rank(10),
+            )
+            .unwrap();
+
+        let ids: Vec<String> = registry.advertised().into_iter().map(|info| info.id).collect();
+        assert_eq!(ids, ["default", "a-strong", "b-strong", "z-cheap"]);
     }
 
     #[test]

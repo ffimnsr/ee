@@ -18,6 +18,16 @@ fn app_with_workspace_memory(temp: &tempfile::TempDir, enabled: bool) -> App {
 }
 
 #[test]
+fn unit_tests_never_resolve_secrets_from_the_real_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = app_with_workspace_memory(&temp, false);
+    assert!(
+        app.agents.secret_store().is_none(),
+        "unit tests must not fall back to the developer's OS keychain"
+    );
+}
+
+#[test]
 fn memory_store_commands_delete_notes_curated_and_experience() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = app_with_workspace_memory(&temp, true);
