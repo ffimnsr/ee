@@ -71,13 +71,13 @@ impl App {
     }
 
     /// Opens the floating prompt editor, snapshotting the draft so Esc can
-    /// cancel. Triggered by the Insert key.
+    /// cancel. Triggered by Insert or F2.
     pub(super) fn agents_open_prompt_editor(&mut self) {
         if let Some(active) = self.agents.active_thread_index() {
             let thread = &mut self.agents.threads[active];
             thread.prompt_editor_snapshot = Some(thread.draft.clone());
             self.backend.status_message =
-                Some(String::from("prompt editor: Enter newline · Insert accept · Esc cancel"));
+                Some(String::from("prompt editor: Enter newline · Insert/F2 accept · Esc cancel"));
         }
     }
 
@@ -108,8 +108,9 @@ impl App {
             KeyCode::Esc => {
                 self.agents_close_prompt_editor(false);
             }
-            // INSERT toggles: the same key that opened the editor accepts it.
-            KeyCode::Insert => {
+            // INSERT or F2 toggles: the same key that opened the editor
+            // accepts it.
+            KeyCode::Insert | KeyCode::F(2) => {
                 self.agents_close_prompt_editor(true);
             }
             KeyCode::Enter => {

@@ -38,6 +38,7 @@ mod app_host;
 
 pub(crate) use app_host::{acp_permission_store, import_legacy_acp_permissions};
 mod app_draft;
+mod app_key_aliases;
 mod app_keys;
 mod app_mentions;
 mod app_mode;

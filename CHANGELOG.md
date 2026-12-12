@@ -4,6 +4,8 @@
 
 ### Features
 
+- add portable `F2`–`F7` agent-pane aliases so legacy terminals can reach actions bound to Insert or `Ctrl+Shift`: `F2` prompt editor (open and accept), `F3` external editor, `F4` collapse selected response group, `F5`/`F6` stash/restore draft, and `F7` newline; active on every platform, with the original bindings unchanged
+
 - rank rubber-duck `auto` critic candidates by provider advertisement order instead of model-id order: built-in providers put active, tool-capable, reasoning-capable routes with at least 32k context first, prefer 200k+ context, and use output price as the only catalog-wide strength proxy, while the host derives opaque `default` roots from their display-name family; explicit `model:<id>` still overrides
 
 - replace the blocking pre-TUI workspace-trust stdin prompt with an inline `[y]es / [n]o / [s]ession` answer in the agents pane, where `s` trusts only the current process; expand `/mcp` to `trust|inspect|diff|reload|prompt`, consolidate `/permissions` and `/approval` into `/trust rules|approval` and `/export`/`/details` into `/transcript`, keep `/new_thread` as a hidden alias, render `/help` as a searchable grouped picker, show the real agent id in the footer, add trust-gated `${ENV}` expansion to `[agents.servers]` env values, and shrink `config init` to a concise starter with accurate proxy/sandbox defaults and inherited sandbox fields

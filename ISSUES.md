@@ -642,3 +642,17 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
   - Problem: `App::from_path(None)` merges the developer's global config, whose `secret://` references made the lazy store open the real vault; a locked macOS keychain then blocked `agent_pane` tests in an authorization prompt.
   - Fix: test builds resolve only an injected `test_secret_store` and never fall back to `SecretStore::default()`; production behavior is unchanged.
   - Test: `unit_tests_never_resolve_secrets_from_the_real_store`.
+
+---
+
+## Part 7 — Portable Agent Key Aliases (2026-12-12)
+
+- [x] **P7.1 Add cross-platform function-key aliases for agent actions**
+  - Problem: legacy terminals (macOS Terminal.app, tmux in legacy key mode) cannot send Insert, collapse `Ctrl+Shift+<letter>` to the plain Ctrl byte, reserve `Ctrl-S` for flow control, and do not send `Option+Enter` as Meta. The same actions were unreachable there while Linux terminals kept the original keys.
+  - Required changes:
+    1. Dispatch `F2`–`F7` from a dedicated module so `app_keys.rs` stays below the 1K LOC threshold.
+    2. `F2` opens and accepts the floating prompt editor; `F3` external editor; `F4` collapse selected response group; `F5`/`F6` stash/restore draft; `F7` newline.
+    3. Keep the original Insert, Ctrl-Shift, Ctrl-S/Ctrl-O, and Alt-Enter bindings unchanged on every platform.
+    4. Document the aliases in `/keys`, `/draft`, the prompt-editor title, and status hints.
+  - Required tests:
+    - `key_alias_tests`: F2 editor round-trip, F3 editor request, F4 group collapse, F5/F6 draft stash/restore, F7 newline without submit.

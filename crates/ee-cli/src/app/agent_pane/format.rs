@@ -485,7 +485,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ),
     ("/queue <message>", "run message after current turn; /queue list manages follow-ups"),
     ("/transcript", "raw|grouped|toggle|details on|off|toggle|open|export local transcript"),
-    ("/draft", "restore|clear long prompt draft; Ctrl-S stash, Ctrl-Shift-E edit"),
+    ("/draft", "restore|clear long prompt draft; Ctrl-S/F5 stash, Ctrl-Shift-E/F3 edit"),
     ("/keys", "show Agents TUI keyboard shortcuts"),
     ("/quit, /q", "close Agents pane"),
     ("/quit_full, /qf", "exit EE"),

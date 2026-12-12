@@ -560,6 +560,10 @@ impl App {
             return;
         }
 
+        if self.agents_handle_key_alias(key) {
+            return;
+        }
+
         match key.code {
             KeyCode::Char(c) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -572,17 +576,21 @@ impl App {
                         'h' => self.agents_draft_delete_word(),
                         // Readline-style word delete; same action as insert-mode Ctrl-W.
                         'w' => self.agents_draft_delete_word(),
-                        'r' if key.modifiers.contains(KeyModifiers::SHIFT)
-                            || self
-                                .agents
-                                .active_thread_index()
-                                .and_then(|index| self.agents.threads.get(index))
-                                .is_some_and(|thread| thread.selected_response_group.is_some()) =>
+                        'r' | 'R'
+                            if c == 'R'
+                                || key.modifiers.contains(KeyModifiers::SHIFT)
+                                || self
+                                    .agents
+                                    .active_thread_index()
+                                    .and_then(|index| self.agents.threads.get(index))
+                                    .is_some_and(|thread| {
+                                        thread.selected_response_group.is_some()
+                                    }) =>
                         {
                             self.agents_toggle_selected_response_group()
                         }
                         'r' => self.agents_reverse_prompt_history_search(),
-                        'e' if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                        'e' | 'E' if c == 'E' || key.modifiers.contains(KeyModifiers::SHIFT) => {
                             self.request_agent_external_editor()
                         }
                         'e' => self.agents_toggle_selected_tool_details(),

@@ -661,7 +661,7 @@ impl App {
             }
             _ => {
                 self.backend.status_message = Some(String::from(
-                    "usage: /draft restore|clear (Ctrl-S stash, Ctrl-Shift-E edit)",
+                    "usage: /draft restore|clear (Ctrl-S/F5 stash, Ctrl-Shift-E/F3 edit)",
                 ))
             }
         }
@@ -807,7 +807,11 @@ impl App {
   Ctrl-G              plan modal\n\
   Ctrl-E              toggle selected group's tool detail\n\
   Ctrl-K              toggle agents pane/editor\n\
-  Insert              open prompt editor (Insert accepts)\n\
+  Insert / F2         open prompt editor (Insert/F2 accepts)\n\
+  F3                  external editor\n\
+  F4                  collapse selected response group\n\
+  F5 / F6             stash / restore draft\n\
+  F7                  insert newline\n\
   Ctrl-←/→            select response group\n\
   Ctrl-↑/↓            select agent final response\n\
   {fork_hint:<18} fork from selected response\n\
@@ -816,6 +820,8 @@ impl App {
   Ctrl-PgUp/Ctrl-PgDn  jump to transcript top/bottom\n\
   Ctrl-Home/Ctrl-End   jump to transcript top/bottom\n\
   Tab                 slash/@ completion\n\
+F2-F7 are portable aliases for terminals without Insert or Ctrl-Shift keys\n\
+(macOS Terminal.app, legacy tmux); they work on Linux too.\n\
 Configure mode=agent bindings in [keymap]."
         );
         match self.agents.active_thread_index() {
