@@ -23,8 +23,10 @@ enum Row {
 /// How a rendered row joins the previous row produced by the same source line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowWrap {
-    /// First row of a source line / paragraph: start a new line.
+    /// First row of a source line: start a new line.
     Newline,
+    /// Paragraph start after one or more blank source lines: keep a blank gap.
+    Paragraph,
     /// Word-wrap continuation: join with one space.
     Space,
     /// Hard split inside one token (long code/URL): join with nothing.
@@ -50,15 +52,30 @@ pub(crate) fn markdown_message_lines_with_wraps(
     let width = width.max(4);
     let rows = parse_rows(text, base);
     let mut lines = Vec::new();
+    let mut pending_paragraph = false;
     for row in rows {
         match row {
             Row::Code(code) => {
-                push_wrapped(&mut lines, wrap_code(&code, width, code_style(base)), RowWrap::Glue)
+                let first = if pending_paragraph { RowWrap::Paragraph } else { RowWrap::Newline };
+                push_wrapped(
+                    &mut lines,
+                    wrap_code(&code, width, code_style(base)),
+                    RowWrap::Glue,
+                    first,
+                );
+                pending_paragraph = false;
             }
             Row::Styled(spans)
-                if spans.is_empty() || spans.iter().all(|span| span.content.trim().is_empty()) => {}
+                if spans.is_empty() || spans.iter().all(|span| span.content.trim().is_empty()) =>
+            {
+                // Blank source line: remembered so the next rendered row keeps
+                // a paragraph gap on copy.
+                pending_paragraph = true;
+            }
             Row::Styled(spans) => {
-                push_wrapped(&mut lines, wrap_styled(spans, width), RowWrap::Space);
+                let first = if pending_paragraph { RowWrap::Paragraph } else { RowWrap::Newline };
+                push_wrapped(&mut lines, wrap_styled(spans, width), RowWrap::Space, first);
+                pending_paragraph = false;
             }
         }
     }
@@ -69,9 +86,10 @@ fn push_wrapped(
     out: &mut Vec<(Line<'static>, RowWrap)>,
     wrapped: Vec<Line<'static>>,
     continuation: RowWrap,
+    first: RowWrap,
 ) {
     for (index, line) in wrapped.into_iter().enumerate() {
-        out.push((line, if index == 0 { RowWrap::Newline } else { continuation }));
+        out.push((line, if index == 0 { first } else { continuation }));
     }
 }
 
@@ -268,6 +286,7 @@ fn wrap_styled(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
         }
         let token_width = token.width();
         if current_width > 0 && current_width + token_width > width {
+            trim_trailing_spaces(&mut current, &mut current_width);
             lines.push(Line::from(std::mem::take(&mut current)));
             current_width = 0;
         }
@@ -290,12 +309,22 @@ fn wrap_styled(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
         current_width += token_width;
     }
     if !current.is_empty() {
+        trim_trailing_spaces(&mut current, &mut current_width);
         lines.push(Line::from(current));
     }
     if lines.is_empty() {
         lines.push(Line::default());
     }
     lines
+}
+
+/// Word-wrap breaks can leave the separator space at the end of a row; the
+/// next row starts at the word, so the trailing space is a layout artifact.
+fn trim_trailing_spaces(spans: &mut Vec<Span<'static>>, width: &mut usize) {
+    while spans.last().is_some_and(|span| span.content == " ") {
+        spans.pop();
+        *width = width.saturating_sub(1);
+    }
 }
 
 /// Splits spans into word and single-space tokens, each carrying the source

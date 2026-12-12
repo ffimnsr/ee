@@ -307,6 +307,26 @@ fn mixed_range_skips_chrome_rows() {
 }
 
 #[test]
+fn paragraph_break_survives_reflowed_copy() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    let text = "first paragraph\n\nsecond paragraph";
+    push_assistant(&mut app, text, Some(1));
+
+    let first = line_index_containing(&app, "first paragraph");
+    let last = line_index_containing(&app, "second paragraph");
+    assert_eq!(last, first + 1, "blank source line produces no visual row");
+
+    let pane = transcript_pane(&app);
+    let from = (0, row_for_line(&app, first));
+    let to = (pane.right().saturating_sub(1), row_for_line(&app, last));
+    drag(&mut app, from, to);
+    press(&mut app, KeyCode::Char('y'), KeyModifiers::CONTROL);
+
+    assert_eq!(app.registers.get(&RegisterName::Clipboard), text);
+}
+
+#[test]
 fn ctrl_y_copies_the_selected_range() {
     let (mut app, _temp, _fake) = fake_agents_app(base_script());
     open_pane_and_wait_ready(&mut app);

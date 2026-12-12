@@ -406,11 +406,18 @@ fn selection_text(
             .min(row.len())
             .max(byte_start);
         let piece = row[byte_start..byte_end].trim_end();
-        let new_logical_line =
-            last_group != Some(group) || join == crate::ui::markdown::RowWrap::Newline;
+        let same_message = last_group == Some(group);
+        let new_logical_line = !same_message
+            || matches!(
+                join,
+                crate::ui::markdown::RowWrap::Newline | crate::ui::markdown::RowWrap::Paragraph
+            );
         if new_logical_line {
             if started {
                 logical.push(std::mem::take(&mut current).trim_end().to_string());
+                if same_message && join == crate::ui::markdown::RowWrap::Paragraph {
+                    logical.push(String::new());
+                }
             }
         } else if join == crate::ui::markdown::RowWrap::Space && !current.is_empty() {
             // The wrapper may leave a trailing space on the previous row.
