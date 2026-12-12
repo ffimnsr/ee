@@ -335,7 +335,7 @@ fn render_agent_transcript(
         let span_end = lines.len();
         row_action_at.resize(span_end, None);
         if let Some(group) = final_response_group
-            && thread.selected_final_response == Some(group)
+            && thread.selected_final_response() == Some(group)
         {
             highlight_response_rows(&mut lines[span_start..span_end], width);
         }
@@ -348,6 +348,17 @@ fn render_agent_transcript(
                 });
             }
         }
+    }
+    if let Some(crate::app::TranscriptSelection::Range { anchor, cursor }) = thread.selection {
+        // Second pass over the finished rows: per-item logic above stays
+        // untouched, and the spinner row appended below is never painted.
+        super::agents_selection::apply_range_highlight(
+            &mut lines,
+            anchor,
+            cursor,
+            width,
+            app.config.tab_width,
+        );
     }
     if let Some(line) = thinking_line(thread) {
         lines.push(line);

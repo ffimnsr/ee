@@ -363,6 +363,8 @@ fn fmt_hhmm(at: std::time::SystemTime) -> String {
 }
 
 pub(crate) mod agents_pane;
+#[cfg(feature = "agents")]
+mod agents_selection;
 mod annotations;
 mod composer;
 mod indent_guides;

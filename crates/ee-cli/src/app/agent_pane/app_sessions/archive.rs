@@ -227,7 +227,8 @@ impl App {
             return;
         };
         let thread = &self.agents.threads[active];
-        let Some(group) = thread.selected_final_response.or(thread.selected_response_group) else {
+        let Some(group) = thread.selected_final_response().or(thread.selected_response_group)
+        else {
             self.backend.status_message = Some(String::from(
                 "no response selected; Ctrl+Up/Ctrl+Down selects a final response, Ctrl+Left/Ctrl+Right selects a group",
             ));

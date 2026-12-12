@@ -602,6 +602,7 @@ impl App {
                 return;
             }
         }
+        thread.clear_range_selection();
         self.backend.status_message = Some(format!(
             "sanitized transcript tool details {}",
             if thread.transcript_detail { "shown" } else { "hidden" }
@@ -627,6 +628,7 @@ impl App {
                     "" | "toggle" => thread.transcript_raw = !thread.transcript_raw,
                     _ => unreachable!(),
                 }
+                thread.clear_range_selection();
                 self.backend.status_message = Some(format!(
                     "transcript view: {} (safe local scrollback)",
                     if thread.transcript_raw { "raw" } else { "grouped" }
@@ -930,6 +932,9 @@ Configure mode=agent bindings in [keymap]."
             }
         };
         self.agents.show_thoughts = show;
+        for thread in &mut self.agents.threads {
+            thread.clear_range_selection();
+        }
         self.backend.status_message =
             Some(format!("agent thoughts {}", if show { "visible" } else { "hidden" }));
     }

@@ -146,6 +146,9 @@ impl App {
         }
         let current = self.agents.active_thread.unwrap_or(0) as isize;
         let next = (current + delta).rem_euclid(count as isize) as usize;
+        for thread in &mut self.agents.threads {
+            thread.clear_range_selection();
+        }
         self.focus_thread(next);
     }
 
@@ -361,7 +364,8 @@ impl App {
             active_response_group: None,
             next_response_group,
             selected_response_group: None,
-            selected_final_response: None,
+            selection: None,
+            selection_width: 0,
             collapsed_response_groups: BTreeSet::new(),
             collapse_incoming_response_groups: restored,
             expanded_tool_details: BTreeSet::new(),

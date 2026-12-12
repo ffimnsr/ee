@@ -513,7 +513,7 @@ impl App {
             thread.state = ThreadUiState::Running;
             thread.turn_started_at = Some(Instant::now());
             thread.active_response_group = None;
-            thread.selected_final_response = None;
+            thread.clear_block_selection();
             // A user turn ends the load-replay window: streamed chunks for
             // this new turn are live transcript, not a bounded provider
             // replay, and must reach the journal.

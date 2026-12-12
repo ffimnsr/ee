@@ -16,15 +16,12 @@ fn render_agents_rows(app: &App) -> Vec<String> {
 }
 
 fn mouse_click_cell(app: &mut App, x: u16, y: u16) {
-    app.handle_mouse_event_in_area(
-        MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: x,
-            row: y,
-            modifiers: KeyModifiers::NONE,
-        },
-        Rect { x: 0, y: 0, width: 80, height: 20 },
-    );
+    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+        app.handle_mouse_event_in_area(
+            MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE },
+            Rect { x: 0, y: 0, width: 80, height: 20 },
+        );
+    }
 }
 
 #[test]
@@ -593,7 +590,7 @@ fn transcript_rows_stay_unhighlighted_without_a_selected_final_response() {
         response_group: Some(1),
         at: SystemTime::now(),
     });
-    assert_eq!(thread.selected_final_response, None);
+    assert_eq!(thread.selected_final_response(), None);
 
     let lines = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80);
     assert!(
@@ -620,7 +617,7 @@ fn selected_final_response_highlights_only_that_answer() {
             at: SystemTime::now(),
         });
     }
-    thread.selected_final_response = Some(2);
+    thread.set_selected_final_response(2);
     thread.transcript.push(TranscriptItem::System {
         text: String::from("Agents keys:\nCtrl-K toggle pane"),
         response_group: None,

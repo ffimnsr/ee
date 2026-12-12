@@ -589,6 +589,7 @@ impl App {
                         's' => self.agents_stash_draft(),
                         'o' => self.agents_restore_draft(),
                         'u' => self.agents_clear_draft(),
+                        'y' => self.agents_copy_selection(),
                         _ => {}
                     }
                 } else if !key.modifiers.contains(KeyModifiers::ALT) {
@@ -639,7 +640,7 @@ impl App {
             KeyCode::Delete => self.agents_draft_delete_forward(),
             KeyCode::Up => self.agents_navigate_prompt_history(-1),
             KeyCode::Down => self.agents_navigate_prompt_history(1),
-            KeyCode::Esc => {}
+            KeyCode::Esc => self.agents_clear_range_selection(),
             KeyCode::PageUp if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.agents_scroll_to(0);
             }
@@ -671,73 +672,8 @@ impl App {
         }
     }
 
-    /// Selects a response group containing reasoning or tool calls.
-    fn agents_select_response_group(&mut self, delta: isize) {
-        let Some(active) = self.agents.active_thread_index() else {
-            return;
-        };
-        let groups = self.agents.threads[active].response_group_ids();
-        if groups.is_empty() {
-            self.backend.status_message = Some(String::from("no response groups to select"));
-            return;
-        }
-        let selected = {
-            let thread = &mut self.agents.threads[active];
-            let selected = match thread
-                .selected_response_group
-                .and_then(|group| groups.iter().position(|candidate| *candidate == group))
-            {
-                Some(index) => {
-                    groups[(index as isize + delta).rem_euclid(groups.len() as isize) as usize]
-                }
-                None => groups[groups.len() - 1],
-            };
-            thread.selected_response_group = Some(selected);
-            thread.selected_final_response = None;
-            selected
-        };
-        self.agents_scroll_to_response_anchor(active, selected, false);
-    }
-
-    /// Selects one completed final agent response for copy/fork navigation.
-    fn agents_select_final_response(&mut self, delta: isize) {
-        let Some(active) = self.agents.active_thread_index() else {
-            return;
-        };
-        if !self.agents_thread_is_idle(active) {
-            self.agents.threads[active].selected_final_response = None;
-            self.backend.status_message =
-                Some(String::from("agent is active; final-response selection resumes when idle"));
-            return;
-        }
-        let groups = self.agents.threads[active].completed_assistant_response_groups();
-        if groups.is_empty() {
-            self.backend.status_message =
-                Some(String::from("no completed agent responses to select"));
-            return;
-        }
-        let (selected, position, total) = {
-            let thread = &mut self.agents.threads[active];
-            let index = match thread
-                .selected_final_response
-                .and_then(|group| groups.iter().position(|candidate| *candidate == group))
-            {
-                Some(index) => (index as isize + delta).rem_euclid(groups.len() as isize) as usize,
-                None => groups.len() - 1,
-            };
-            let selected = groups[index];
-            thread.selected_final_response = Some(selected);
-            thread.selected_response_group = None;
-            (selected, index + 1, groups.len())
-        };
-        self.agents_scroll_to_response_anchor(active, selected, true);
-        self.backend.status_message = Some(format!(
-            "agent response {position}/{total} selected; /copy copies it and /fork captures it from the selected response"
-        ));
-    }
-
     /// Scrolls the transcript so `group`'s header or final response is visible.
-    fn agents_scroll_to_response_anchor(
+    pub(crate) fn agents_scroll_to_response_anchor(
         &mut self,
         active: usize,
         group: crate::app::ResponseGroupId,
@@ -785,6 +721,7 @@ impl App {
         if !thread.response_group_ids().contains(&group) {
             return;
         }
+        thread.clear_range_selection();
         if !thread.collapsed_response_groups.insert(group) {
             thread.collapsed_response_groups.remove(&group);
         }
@@ -803,6 +740,7 @@ impl App {
         if !thread.response_group_ids().contains(&group) {
             return;
         }
+        thread.clear_range_selection();
         if !thread.expanded_tool_details.insert(group) {
             thread.expanded_tool_details.remove(&group);
         }

@@ -171,7 +171,7 @@ impl App {
                     self.agents.threads[index].verification_paths.clear();
                     self.agents.threads[index].verification_revision = None;
                     self.agents.threads[index].active_response_group = None;
-                    self.agents.threads[index].selected_final_response = None;
+                    self.agents.threads[index].clear_block_selection();
                     self.agents.threads[index].collapse_incoming_response_groups = false;
                     self.agents.threads[index].turn_started_at = Some(Instant::now());
                     // Lifecycle markers are debugging aids, not chat content;
@@ -190,7 +190,7 @@ impl App {
             AgentEvent::TurnQueued { session_id, position } => {
                 if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
                     self.agents.threads[index].state = ThreadUiState::Queued;
-                    self.agents.threads[index].selected_final_response = None;
+                    self.agents.threads[index].clear_block_selection();
                     self.agents.threads[index]
                         .push_system(format!("provider prompt queued (position {position})"));
                     self.notify_unread(index);

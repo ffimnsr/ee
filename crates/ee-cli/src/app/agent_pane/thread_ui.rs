@@ -9,6 +9,7 @@ use ee_agent_host::{AgentThread, EvidenceRevision, TurnEvidenceSummary};
 use ee_agent_protocol::{AvailableCommand, ContentBlock};
 
 use super::constants::AGENT_PROMPT_HISTORY_MAX;
+use super::selection::TranscriptSelection;
 
 // ── Transcript model ─────────────────────────────────────────────────────────
 
@@ -214,8 +215,12 @@ pub(crate) struct AgentThreadUi {
     pub(crate) next_response_group: ResponseGroupId,
     /// Response group selected for keyboard collapse control.
     pub(crate) selected_response_group: Option<ResponseGroupId>,
-    /// Completed assistant response selected for copy/fork navigation.
-    pub(crate) selected_final_response: Option<ResponseGroupId>,
+    /// Active transcript selection: keyboard block (Ctrl-Up/Ctrl-Down) or a
+    /// live mouse drag range. One slot so render and copy always agree.
+    pub(crate) selection: Option<TranscriptSelection>,
+    /// Render width captured when a mouse range begins; copy reuses it so
+    /// display columns map back to the same wrapped rows the user saw.
+    pub(crate) selection_width: usize,
     /// Response groups whose reasoning and tools are hidden.
     pub(crate) collapsed_response_groups: BTreeSet<ResponseGroupId>,
     /// While a restored or reconnected transcript is still arriving, every
@@ -506,7 +511,7 @@ impl AgentThreadUi {
         self.next_response_group += 1;
         self.active_response_group = Some(group);
         self.selected_response_group = Some(group);
-        self.selected_final_response = None;
+        self.clear_block_selection();
         if self.collapse_incoming_response_groups {
             self.collapsed_response_groups.insert(group);
         }
@@ -863,7 +868,8 @@ impl AgentThreadUi {
         self.active_response_group = None;
         self.next_response_group = 1;
         self.selected_response_group = None;
-        self.selected_final_response = None;
+        self.selection = None;
+        self.selection_width = 0;
         self.collapsed_response_groups.clear();
         self.expanded_tool_details.clear();
         self.tool_detail_overrides.clear();

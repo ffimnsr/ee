@@ -707,6 +707,7 @@ mod reconnect_tests;
 mod render_tests;
 mod rubber_duck_command_tests;
 mod rubber_duck_route_tests;
+mod selection_tests;
 mod slash_tests;
 mod thread_tests;
 mod transcript_tests;

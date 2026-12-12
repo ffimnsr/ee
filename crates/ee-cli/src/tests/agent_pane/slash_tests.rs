@@ -627,11 +627,11 @@ fn final_response_navigation_selects_copy_target_and_clears_on_new_turn() {
     );
 
     press(&mut app, KeyCode::Up, KeyModifiers::CONTROL);
-    assert_eq!(app.agents.threads[0].selected_final_response, Some(3));
+    assert_eq!(app.agents.threads[0].selected_final_response(), Some(3));
     assert_eq!(app.agents.threads[0].selected_response_group, None);
 
     press(&mut app, KeyCode::Up, KeyModifiers::CONTROL);
-    assert_eq!(app.agents.threads[0].selected_final_response, Some(2));
+    assert_eq!(app.agents.threads[0].selected_final_response(), Some(2));
 
     type_text(&mut app, "/copy");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -641,7 +641,8 @@ fn final_response_navigation_selects_copy_target_and_clears_on_new_turn() {
     type_text(&mut app, "next turn");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(
-        app.agents.threads[0].selected_final_response, None,
+        app.agents.threads[0].selected_final_response(),
+        None,
         "starting a turn must turn the selection highlight off"
     );
 }

@@ -568,13 +568,17 @@ impl App {
     }
 
     pub(super) fn agents_copy_assistant_response(&mut self, args: &str) {
+        if args == "range" {
+            self.agents_copy_selection();
+            return;
+        }
         let position = match args {
             "" => None,
             value => match value.parse::<usize>() {
                 Ok(position) if position > 0 => Some(position),
                 _ => {
                     self.backend.status_message =
-                        Some(String::from("usage: /copy [positive response number]"));
+                        Some(String::from("usage: /copy [range|positive response number]"));
                     return;
                 }
             },
@@ -583,6 +587,10 @@ impl App {
             self.backend.status_message = Some(String::from("no active agent session"));
             return;
         };
+        if position.is_none() && self.agents.threads[active].selection_range().is_some() {
+            self.agents_copy_selection();
+            return;
+        }
         let thread = &self.agents.threads[active];
         let (group, label) = if let Some(position) = position {
             let Some(group) =
@@ -594,7 +602,7 @@ impl App {
             };
             (group, format!("assistant response {position}"))
         } else if let Some(group) =
-            thread.selected_final_response.filter(|group| thread.has_response_group(*group))
+            thread.selected_final_response().filter(|group| thread.has_response_group(*group))
         {
             (group, String::from("selected assistant response"))
         } else {
