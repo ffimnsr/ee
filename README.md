@@ -596,10 +596,12 @@ transcript is missing.
 ### Durable workspace memory
 
 Agents mode stores durable workspace facts in one SQLite database under the
-platform state directory, keyed by canonical workspace identity. The store is
-shared by every thread, session, agent, and `ee` process for that workspace;
-transcript content is never stored there. `/memory status` is the unified
-inspection surface: it reports the SQLite facts and quotas plus the adjacent
+platform user state directory (`$XDG_STATE_HOME/ee`, or `~/.local/state/ee`
+when unset, on Linux; `~/Library/Application Support/ee` on macOS), keyed by
+canonical workspace identity. The store is shared by every thread, session,
+agent, and `ee` process for that workspace; transcript content is never stored
+there. `/memory status` is the unified inspection surface: it reports the
+SQLite facts and quotas plus the adjacent
 session-note, curated-Markdown (`.agents/memories`, `$XDG_CONFIG_HOME/ee/memories`),
 and harness-experience (`.agents/experience`) stores. Session notes stay
 in-memory by default and persist to `agent-notes.json` only when

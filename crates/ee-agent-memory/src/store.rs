@@ -24,6 +24,7 @@ pub struct WorkspaceMemory {
 }
 
 impl WorkspaceMemory {
+    /// Opens the default database under the shared `ee` user state directory.
     pub fn new(config: MemoryConfig) -> Result<Self, MemoryError> {
         Self::at_path(crate::store_paths::default_database_path()?, config)
     }

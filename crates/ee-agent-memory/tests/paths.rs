@@ -1,7 +1,10 @@
-use std::{ffi::OsString, path::Path};
+use std::{ffi::OsString, path::Path, sync::Mutex};
 
 use ee_agent_memory::{MemoryConfig, WorkspaceMemory};
 use tempfile::TempDir;
+
+/// Serializes environment mutation for tests in this binary.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 /// Restores `XDG_STATE_HOME` on drop so this test cannot leak process state.
 struct XdgStateHomeGuard {
@@ -11,8 +14,8 @@ struct XdgStateHomeGuard {
 impl XdgStateHomeGuard {
     fn set(path: &Path) -> Self {
         let previous = std::env::var_os("XDG_STATE_HOME");
-        // SAFETY: this integration-test binary runs one test, so no other
-        // thread reads or writes the environment concurrently.
+        // SAFETY: callers hold `ENV_LOCK`, so no other test thread reads or
+        // writes the environment concurrently.
         unsafe { std::env::set_var("XDG_STATE_HOME", path) };
         Self { previous }
     }
@@ -20,7 +23,8 @@ impl XdgStateHomeGuard {
 
 impl Drop for XdgStateHomeGuard {
     fn drop(&mut self) {
-        // SAFETY: same single-threaded test-process invariant as `set`.
+        // SAFETY: callers hold `ENV_LOCK`; the guard restores the previous
+        // value before the lock is released.
         unsafe {
             match &self.previous {
                 Some(value) => std::env::set_var("XDG_STATE_HOME", value),
@@ -32,6 +36,7 @@ impl Drop for XdgStateHomeGuard {
 
 #[test]
 fn default_store_uses_shared_ee_state_directory() {
+    let _lock = ENV_LOCK.lock().expect("environment lock poisoned");
     let temp = TempDir::new().unwrap();
     let state_home = temp.path().join("state-home");
     let _guard = XdgStateHomeGuard::set(&state_home);
