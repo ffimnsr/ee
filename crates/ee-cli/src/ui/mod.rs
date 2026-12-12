@@ -368,7 +368,7 @@ mod agents_selection;
 mod annotations;
 mod composer;
 mod indent_guides;
-mod markdown;
+pub(crate) mod markdown;
 mod panels;
 mod picker;
 mod prompt;

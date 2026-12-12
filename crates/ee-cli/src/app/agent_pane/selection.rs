@@ -18,8 +18,7 @@ use ratatui::layout::Rect;
 use super::super::*;
 use crate::clipboard::ClipboardSelection;
 use crate::ui::agents_pane::{
-    TranscriptRowAction, agent_transcript_lines, agent_transcript_lines_with_actions,
-    agents_pane_rows,
+    TranscriptRowAction, TranscriptRowInfo, agent_transcript_lines_with_actions, agents_pane_rows,
 };
 
 /// One display cell in the rendered transcript.
@@ -109,7 +108,7 @@ fn transcript_hit(
         return None;
     }
     let width = usize::from(transcript_area.width.saturating_sub(1));
-    let (lines, row_action_at) = agent_transcript_lines_with_actions(app, thread, width);
+    let (lines, row_action_at, row_info) = agent_transcript_lines_with_actions(app, thread, width);
     let visible_height = usize::from(transcript_area.height);
     let max_scroll = lines.len().saturating_sub(visible_height);
     let top = if thread.stick_to_bottom { max_scroll } else { thread.scroll.min(max_scroll) };
@@ -123,6 +122,16 @@ fn transcript_hit(
         return None;
     }
     let col = usize::from(column.saturating_sub(transcript_area.x)).min(width.saturating_sub(1));
+    let col = match row_info.get(line_index).copied().unwrap_or(TranscriptRowInfo::Chrome) {
+        TranscriptRowInfo::Body { body_start, .. } => {
+            // Only message text is selectable: clamp chrome columns
+            // (timestamp/nick/indent) to the body range.
+            let body_end = lines[line_index].width().saturating_sub(1).min(width.saturating_sub(1));
+            let body_start = body_start.min(body_end);
+            col.clamp(body_start, body_end)
+        }
+        TranscriptRowInfo::Chrome => col,
+    };
     Some(TranscriptHit {
         cell: Cell { line: line_index, col: u16::try_from(col).unwrap_or(u16::MAX) },
         action: row_action_at.get(line_index).cloned().flatten(),
@@ -141,6 +150,9 @@ impl App {
             transcript_hit(self, thread, pane, column, row)
         };
         let Some(hit) = hit else {
+            // Down outside the rendered rows (bottom padding): treat as a
+            // click on empty space and drop any stale range.
+            self.agents.threads[active].clear_range_selection();
             return;
         };
         let thread = &mut self.agents.threads[active];
@@ -188,15 +200,22 @@ impl App {
         let Some((anchor, cursor)) = self.agents.threads[active].selection_range() else {
             return;
         };
-        if anchor != cursor {
-            // Include the release position in the range.
-            self.agents_selection_drag(pane, column, row);
-            return;
-        }
         let hit = {
             let thread = &self.agents.threads[active];
             transcript_hit(self, thread, pane, column, row)
         };
+        // A release on a different cell is a drag even when no intermediate
+        // Drag events arrived; extend instead of firing a click action.
+        let release_moved = hit.as_ref().is_some_and(|hit| hit.cell != anchor);
+        if cursor != anchor || release_moved {
+            if let Some(hit) = hit
+                && let Some(TranscriptSelection::Range { cursor, .. }) =
+                    &mut self.agents.threads[active].selection
+            {
+                *cursor = hit.cell;
+            }
+            return;
+        }
         self.agents.threads[active].selection = None;
         let Some(hit) = hit else {
             return;
@@ -247,7 +266,7 @@ impl App {
         let text = selection_text(self, &self.agents.threads[active], width, anchor, cursor);
         let Some(text) = text else {
             self.backend.status_message =
-                Some(String::from("selected transcript rows are no longer visible"));
+                Some(String::from("selection covers no agent message text"));
             return;
         };
         let text = ee_agent_host::redact::redact_secret_values(&text, &self.agents_secret_values());
@@ -335,6 +354,10 @@ impl App {
 }
 
 /// Extracts the text covered by `anchor..=cursor` from the rendered transcript.
+///
+/// Only agent message bodies contribute. Word-wrap continuations are reflowed
+/// with a single space; source line breaks are preserved as newlines; hard
+/// splits inside one token (long code/URL) rejoin without a separator.
 fn selection_text(
     app: &App,
     thread: &AgentThreadUi,
@@ -342,7 +365,7 @@ fn selection_text(
     anchor: Cell,
     cursor: Cell,
 ) -> Option<String> {
-    let lines = agent_transcript_lines(app, thread, width);
+    let (lines, _, row_info) = agent_transcript_lines_with_actions(app, thread, width);
     if lines.is_empty() {
         return None;
     }
@@ -353,19 +376,59 @@ fn selection_text(
     }
     let end_line = end.line.min(last);
     let tab_width = app.config.tab_width;
-    let mut rows = Vec::with_capacity(end_line - start.line + 1);
+    let mut logical: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut last_group: Option<usize> = None;
     for (index, line) in lines.iter().enumerate().take(end_line + 1).skip(start.line) {
-        let row: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
-        let from = if index == start.line { usize::from(start.col) } else { 0 };
-        let to = if index == end.line { Some(usize::from(end.col)) } else { None };
-        let byte_start = crate::text::display_col_to_byte(&row, from, tab_width).min(row.len());
-        let byte_end = match to {
-            Some(to) => crate::text::display_col_to_byte(&row, to.saturating_add(1), tab_width)
-                .min(row.len()),
-            None => row.len(),
+        let Some(TranscriptRowInfo::Body { body_start, join, group }) =
+            row_info.get(index).copied()
+        else {
+            continue;
         };
-        let byte_end = byte_end.max(byte_start);
-        rows.push(row[byte_start..byte_end].trim_end().to_string());
+        let body_end = line.width().saturating_sub(1);
+        if body_start > body_end {
+            continue;
+        }
+        let raw_start = if index == start.line { usize::from(start.col) } else { body_start };
+        let raw_end = if index == end.line { usize::from(end.col) } else { body_end };
+        if raw_end < body_start || raw_start > body_end {
+            continue;
+        }
+        let from = raw_start.clamp(body_start, body_end);
+        let to = raw_end.clamp(body_start, body_end);
+        if from > to {
+            continue;
+        }
+        let row: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+        let byte_start = crate::text::display_col_to_byte(&row, from, tab_width).min(row.len());
+        let byte_end = crate::text::display_col_to_byte(&row, to.saturating_add(1), tab_width)
+            .min(row.len())
+            .max(byte_start);
+        let piece = row[byte_start..byte_end].trim_end();
+        let new_logical_line =
+            last_group != Some(group) || join == crate::ui::markdown::RowWrap::Newline;
+        if new_logical_line {
+            if started {
+                logical.push(std::mem::take(&mut current).trim_end().to_string());
+            }
+        } else if join == crate::ui::markdown::RowWrap::Space && !current.is_empty() {
+            // The wrapper may leave a trailing space on the previous row.
+            let trimmed = current.trim_end();
+            current.truncate(trimmed.len());
+            if !current.is_empty() {
+                current.push(' ');
+            }
+        }
+        current.push_str(piece);
+        started = true;
+        last_group = Some(group);
     }
-    Some(rows.join("\n"))
+    if started {
+        logical.push(current.trim_end().to_string());
+    }
+    if logical.is_empty() {
+        return None;
+    }
+    Some(logical.join("\n"))
 }

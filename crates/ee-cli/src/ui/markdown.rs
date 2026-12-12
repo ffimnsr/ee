@@ -20,22 +20,59 @@ enum Row {
     Code(String),
 }
 
+/// How a rendered row joins the previous row produced by the same source line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowWrap {
+    /// First row of a source line / paragraph: start a new line.
+    Newline,
+    /// Word-wrap continuation: join with one space.
+    Space,
+    /// Hard split inside one token (long code/URL): join with nothing.
+    Glue,
+}
+
 /// Renders an assistant message as wrapped, styled lines. `base` is the
 /// default message style; markdown constructs layer modifiers on top.
 #[must_use]
 pub(crate) fn markdown_message_lines(text: &str, width: usize, base: Style) -> Vec<Line<'static>> {
+    markdown_message_lines_with_wraps(text, width, base).into_iter().map(|(line, _)| line).collect()
+}
+
+/// Like [`markdown_message_lines`], but keeps per-row wrap provenance so
+/// transcript selection can reflow word-wrapped rows without losing original
+/// line breaks.
+#[must_use]
+pub(crate) fn markdown_message_lines_with_wraps(
+    text: &str,
+    width: usize,
+    base: Style,
+) -> Vec<(Line<'static>, RowWrap)> {
     let width = width.max(4);
     let rows = parse_rows(text, base);
     let mut lines = Vec::new();
     for row in rows {
         match row {
-            Row::Code(code) => lines.extend(wrap_code(&code, width, code_style(base))),
+            Row::Code(code) => {
+                push_wrapped(&mut lines, wrap_code(&code, width, code_style(base)), RowWrap::Glue)
+            }
             Row::Styled(spans)
                 if spans.is_empty() || spans.iter().all(|span| span.content.trim().is_empty()) => {}
-            Row::Styled(spans) => lines.extend(wrap_styled(spans, width)),
+            Row::Styled(spans) => {
+                push_wrapped(&mut lines, wrap_styled(spans, width), RowWrap::Space);
+            }
         }
     }
     lines
+}
+
+fn push_wrapped(
+    out: &mut Vec<(Line<'static>, RowWrap)>,
+    wrapped: Vec<Line<'static>>,
+    continuation: RowWrap,
+) {
+    for (index, line) in wrapped.into_iter().enumerate() {
+        out.push((line, if index == 0 { RowWrap::Newline } else { continuation }));
+    }
 }
 
 fn parse_rows(text: &str, base: Style) -> Vec<Row> {
@@ -230,7 +267,7 @@ fn wrap_styled(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
             continue;
         }
         let token_width = token.width();
-        if current_width > 0 && current_width + 1 + token_width > width {
+        if current_width > 0 && current_width + token_width > width {
             lines.push(Line::from(std::mem::take(&mut current)));
             current_width = 0;
         }
@@ -248,10 +285,6 @@ fn wrap_styled(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
                 current_width = rest_width;
             }
             continue;
-        }
-        if current_width > 0 {
-            current.push(Span::raw(" "));
-            current_width += 1;
         }
         current.push(token);
         current_width += token_width;

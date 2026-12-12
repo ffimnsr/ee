@@ -1,17 +1,32 @@
 //! UI: agents_pane rendering.
 use super::*;
 
-pub(super) fn transcript_lines(
+/// Selection metadata for one rendered transcript row.
+#[cfg(feature = "agents")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TranscriptRowInfo {
+    /// Non-selectable chrome: group header, tool row, system notice, spinner.
+    Chrome,
+    /// Agent message body (Assistant/Thought). `body_start` is the display
+    /// column where the message text begins (after timestamp/nick/indent).
+    Body { body_start: usize, join: crate::ui::markdown::RowWrap, group: usize },
+}
+
+#[cfg(feature = "agents")]
+pub(super) fn transcript_lines_with_info(
     item: &crate::app::TranscriptItem,
     width: usize,
     show_tool_detail: bool,
-) -> Vec<Line<'static>> {
+    item_index: usize,
+) -> (Vec<Line<'static>>, Vec<TranscriptRowInfo>) {
     use crate::app::{MessageRenderKind, TranscriptItem};
     let width = width.max(8);
     let nick_col = crate::app::AGENTS_NICK_COL_WIDTH;
     let indent = "[HH:MM] ".chars().count() + nick_col + 1;
     let text_width = width.saturating_sub(indent).max(4);
     let mut lines = Vec::new();
+    // (rendered row index, body start col, wrap provenance, item index)
+    let mut body_rows: Vec<(usize, usize, crate::ui::markdown::RowWrap, usize)> = Vec::new();
     let dim = Style::default().fg(theme::FG_DIM);
     match item {
         TranscriptItem::Message { nick, text, kind, at, .. } => {
@@ -31,10 +46,12 @@ pub(super) fn transcript_lines(
                     // styled, wrapped lines with the same first-line prefix
                     // layout. The accumulated text is re-parsed every frame, so
                     // streaming chunks restyle as soon as their markers close.
-                    for (index, line) in
-                        crate::ui::markdown::markdown_message_lines(text, text_width, style)
-                            .into_iter()
-                            .enumerate()
+                    for (index, (line, join)) in
+                        crate::ui::markdown::markdown_message_lines_with_wraps(
+                            text, text_width, style,
+                        )
+                        .into_iter()
+                        .enumerate()
                     {
                         let mut spans = Vec::with_capacity(line.spans.len() + 2);
                         if index == 0 {
@@ -47,6 +64,7 @@ pub(super) fn transcript_lines(
                         }
                         spans.extend(line.spans);
                         lines.push(Line::from(spans));
+                        body_rows.push((lines.len() - 1, indent, join, item_index));
                     }
                 }
                 MessageRenderKind::User => {
@@ -163,7 +181,21 @@ pub(super) fn transcript_lines(
             ]));
         }
     }
-    lines
+    let mut info = vec![TranscriptRowInfo::Chrome; lines.len()];
+    for (index, body_start, join, group) in body_rows {
+        info[index] = TranscriptRowInfo::Body { body_start, join, group };
+    }
+    (lines, info)
+}
+
+/// Line-only wrapper for renderer unit tests.
+#[cfg(test)]
+pub(super) fn transcript_lines(
+    item: &crate::app::TranscriptItem,
+    width: usize,
+    show_tool_detail: bool,
+) -> Vec<Line<'static>> {
+    transcript_lines_with_info(item, width, show_tool_detail, 0).0
 }
 
 #[cfg(feature = "agents")]
@@ -218,9 +250,9 @@ pub(crate) fn agent_transcript_lines_with_actions(
     app: &App,
     thread: &crate::app::AgentThreadUi,
     width: usize,
-) -> (Vec<Line<'static>>, Vec<Option<TranscriptRowAction>>) {
+) -> (Vec<Line<'static>>, Vec<Option<TranscriptRowAction>>, Vec<TranscriptRowInfo>) {
     let render = render_agent_transcript(app, thread, width);
-    (render.lines, render.row_action_at)
+    (render.lines, render.row_action_at, render.row_info)
 }
 
 /// Visual row where one response group's header or final assistant message starts.
@@ -249,6 +281,7 @@ pub(crate) fn agent_transcript_final_response_line(
 #[derive(Default)]
 struct AgentTranscriptRender {
     lines: Vec<Line<'static>>,
+    row_info: Vec<TranscriptRowInfo>,
     row_action_at: Vec<Option<TranscriptRowAction>>,
     group_header_at: std::collections::BTreeMap<crate::app::ResponseGroupId, usize>,
     final_response_at: std::collections::BTreeMap<crate::app::ResponseGroupId, usize>,
@@ -261,11 +294,12 @@ fn render_agent_transcript(
     width: usize,
 ) -> AgentTranscriptRender {
     let mut lines = Vec::new();
+    let mut row_info = Vec::new();
     let mut row_action_at = Vec::new();
     let mut group_header_at = std::collections::BTreeMap::new();
     let mut final_response_at = std::collections::BTreeMap::new();
     let mut rendered_response_groups = std::collections::BTreeSet::new();
-    for item in &thread.transcript {
+    for (item_index, item) in thread.transcript.iter().enumerate() {
         if matches!(item, crate::app::TranscriptItem::Message { text, .. } if text.trim().is_empty())
         {
             continue;
@@ -321,6 +355,7 @@ fn render_agent_transcript(
                 }
                 group_header_at.insert(group, lines.len());
                 lines.push(Line::from(Span::styled(header, Style::default().fg(theme::FG_DIM))));
+                row_info.push(TranscriptRowInfo::Chrome);
                 row_action_at.push(Some(TranscriptRowAction::ToggleCollapse(group)));
             }
             if !thread.transcript_raw && thread.collapsed_response_groups.contains(&group) {
@@ -331,7 +366,10 @@ fn render_agent_transcript(
             final_response_at.entry(group).or_insert(lines.len());
         }
         let span_start = lines.len();
-        lines.extend(transcript_lines(item, width, show_tool_detail));
+        let (item_lines, item_info) =
+            transcript_lines_with_info(item, width, show_tool_detail, item_index);
+        lines.extend(item_lines);
+        row_info.extend(item_info);
         let span_end = lines.len();
         row_action_at.resize(span_end, None);
         if let Some(group) = final_response_group
@@ -354,6 +392,7 @@ fn render_agent_transcript(
         // untouched, and the spinner row appended below is never painted.
         super::agents_selection::apply_range_highlight(
             &mut lines,
+            &row_info,
             anchor,
             cursor,
             width,
@@ -362,9 +401,10 @@ fn render_agent_transcript(
     }
     if let Some(line) = thinking_line(thread) {
         lines.push(line);
+        row_info.push(TranscriptRowInfo::Chrome);
         row_action_at.push(None);
     }
-    AgentTranscriptRender { lines, row_action_at, group_header_at, final_response_at }
+    AgentTranscriptRender { lines, row_info, row_action_at, group_header_at, final_response_at }
 }
 
 /// Paints a selected final response as one full-width row with readable text.

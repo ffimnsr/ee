@@ -100,6 +100,8 @@ fn drag_paints_only_covered_cells() {
     assert_eq!(cursor.col, end);
     assert!(span_painted(&app, "hello"), "covered cells are highlighted");
     assert!(!span_painted(&app, "world"), "cells outside the range stay unpainted");
+    assert!(!span_painted(&app, "["), "timestamp chrome is never highlighted");
+    assert!(!span_painted(&app, "agent"), "nick chrome is never highlighted");
 }
 
 #[test]
@@ -107,11 +109,11 @@ fn multi_row_drag_paints_middle_rows() {
     let (mut app, _temp, _fake) = fake_agents_app(base_script());
     open_pane_and_wait_ready(&mut app);
     app.agents.threads[0].transcript.push(TranscriptItem::Message {
-        nick: String::from("you"),
+        nick: String::from("agent"),
         text: String::from("alpha\nbravo\ncharlie"),
-        kind: MessageRenderKind::User,
+        kind: MessageRenderKind::Assistant,
         message_id: None,
-        response_group: None,
+        response_group: Some(1),
         at: SystemTime::now(),
     });
 
@@ -176,6 +178,132 @@ fn click_still_toggles_collapse_and_drag_does_not() {
         "dragging from a header must not toggle collapse"
     );
     assert!(app.agents.threads[0].selection_range().is_some());
+}
+
+#[test]
+fn up_on_another_cell_without_drag_extends_range() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    for (nick, text, kind) in [
+        (String::from("fake"), String::from("answer"), MessageRenderKind::Assistant),
+        (String::from("think"), String::from("hmm"), MessageRenderKind::Thought),
+    ] {
+        app.agents.threads[0].transcript.push(TranscriptItem::Message {
+            nick,
+            text,
+            kind,
+            message_id: None,
+            response_group: Some(1),
+            at: SystemTime::now(),
+        });
+    }
+
+    let header_line = line_index_containing(&app, "response:");
+    let thought_line = line_index_containing(&app, "hmm");
+    let header = (chars_before(&app, "["), row_for_line(&app, header_line));
+    let thought = (chars_before(&app, "hmm"), row_for_line(&app, thought_line));
+
+    // Release arrives on a different cell without intermediate Drag events:
+    // treat it as a drag, never as a click on the release row.
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), header.0, header.1);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), thought.0, thought.1);
+
+    assert!(
+        !app.agents.threads[0].collapsed_response_groups.contains(&1),
+        "releasing on another row must not toggle its action"
+    );
+    let (_, cursor) = app.agents.threads[0].selection_range().expect("range kept");
+    assert_eq!(cursor.line, thought_line);
+}
+
+#[test]
+fn click_on_empty_padding_clears_range() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    push_assistant(&mut app, "hello world", Some(1));
+
+    let line = line_index_containing(&app, "hello world");
+    let y = row_for_line(&app, line);
+    let start = chars_before(&app, "hello");
+    drag(&mut app, (start, y), (start + 4, y));
+    assert!(app.agents.threads[0].selection_range().is_some());
+
+    let empty_y = transcript_pane(&app).y;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 1, empty_y);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 1, empty_y);
+    assert_eq!(app.agents.threads[0].selection, None, "clicking empty space dismisses the range");
+}
+
+#[test]
+fn copy_excludes_layout_chrome() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    push_assistant(&mut app, "hello world", Some(1));
+
+    let line = line_index_containing(&app, "hello world");
+    let y = row_for_line(&app, line);
+    let end = chars_before(&app, "hello") + 4;
+
+    // Start at column 0 (timestamp chrome): the hit clamps to the body start.
+    drag(&mut app, (0, y), (end, y));
+    press(&mut app, KeyCode::Char('y'), KeyModifiers::CONTROL);
+
+    assert_eq!(app.registers.get(&RegisterName::Clipboard), "hello");
+}
+
+#[test]
+fn wrapped_paragraph_reflows_without_hard_breaks() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    let text =
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho";
+    push_assistant(&mut app, text, Some(1));
+
+    let first = line_index_containing(&app, "alpha");
+    let last = line_index_containing(&app, "rho");
+    assert!(last > first, "test text must wrap across rows");
+
+    let pane = transcript_pane(&app);
+    let from = (0, row_for_line(&app, first));
+    let to = (pane.right().saturating_sub(1), row_for_line(&app, last));
+    drag(&mut app, from, to);
+    press(&mut app, KeyCode::Char('y'), KeyModifiers::CONTROL);
+
+    assert_eq!(
+        app.registers.get(&RegisterName::Clipboard),
+        text,
+        "word-wrapped rows rejoin with spaces instead of hard newlines"
+    );
+}
+
+#[test]
+fn mixed_range_skips_chrome_rows() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    push_assistant(&mut app, "first message", Some(1));
+    app.agents.threads[0].transcript.push(TranscriptItem::ToolCall {
+        id: String::from("call_1"),
+        title: String::from("Run tests"),
+        status: String::from("completed"),
+        detail: String::from("detail"),
+        response_group: 1,
+        at: SystemTime::now(),
+    });
+    push_assistant(&mut app, "second message", Some(2));
+
+    let pane = transcript_pane(&app);
+    let from = (0, row_for_line(&app, line_index_containing(&app, "first message")));
+    let to = (
+        pane.right().saturating_sub(1),
+        row_for_line(&app, line_index_containing(&app, "second message")),
+    );
+    drag(&mut app, from, to);
+    press(&mut app, KeyCode::Char('y'), KeyModifiers::CONTROL);
+
+    let copied = app.registers.get(&RegisterName::Clipboard);
+    assert_eq!(copied, "first message\nsecond message");
+    assert!(!copied.contains('*'), "tool rows never copy");
+    assert!(!copied.contains('['), "timestamp chrome never copies");
 }
 
 #[test]

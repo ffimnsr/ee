@@ -1,18 +1,21 @@
 //! Range-selection overlay for the agent transcript.
 //!
-//! The agent transcript has no horizontal scroll (`left = 0`) and no backend
-//! document; a selection is presentation state owned by
-//! `crate::app::TranscriptSelection`. This module only paints it.
+//! Only agent message bodies (Assistant/Thought rows) are selectable. Layout
+//! chrome — timestamps, nick columns, continuation indents, group headers,
+//! tool rows, system notices — never paints and never copies. The agent
+//! transcript has no horizontal scroll (`left = 0`) and no backend document;
+//! a selection is presentation state owned by `crate::app::TranscriptSelection`.
 
 use ratatui::text::Line;
 
+use super::agents_pane::TranscriptRowInfo;
 use crate::app::Cell;
 
-/// Paints the display-cell range `anchor..=cursor` with the visual selection
-/// colours. Covered cells only: text outside the range keeps its style, and
-/// rows between the endpoints are painted to the right edge of the transcript.
+/// Paints the body-cell range `anchor..=cursor` with the visual selection
+/// colours. Rows without body metadata are skipped entirely.
 pub(crate) fn apply_range_highlight(
     lines: &mut [Line<'static>],
+    row_info: &[TranscriptRowInfo],
     anchor: Cell,
     cursor: Cell,
     width: usize,
@@ -29,15 +32,18 @@ pub(crate) fn apply_range_highlight(
     }
     let max_col = width - 1;
     for (index, line) in lines.iter_mut().enumerate().take(end_line + 1).skip(start.line) {
-        let (col_start, col_end) = if start.line == end.line {
-            (usize::from(start.col).min(max_col), usize::from(end.col).min(max_col))
-        } else if index == start.line {
-            (usize::from(start.col).min(max_col), max_col)
-        } else if index == end.line {
-            (0, usize::from(end.col).min(max_col))
-        } else {
-            (0, max_col)
+        let Some(TranscriptRowInfo::Body { body_start, .. }) = row_info.get(index) else {
+            continue;
         };
+        let body_end = line.width().saturating_sub(1).min(max_col);
+        let body_start = (*body_start).min(body_end);
+        let raw_start = if index == start.line { usize::from(start.col) } else { body_start };
+        let raw_end = if index == end.line { usize::from(end.col) } else { body_end };
+        if raw_end < body_start || raw_start > body_end {
+            continue;
+        }
+        let col_start = raw_start.clamp(body_start, body_end);
+        let col_end = raw_end.clamp(body_start, body_end);
         if col_start > col_end {
             continue;
         }
