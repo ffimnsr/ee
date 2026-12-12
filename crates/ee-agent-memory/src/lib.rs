@@ -8,6 +8,8 @@ mod identity;
 mod migrations;
 mod model;
 mod store;
+mod store_paths;
+mod store_usage;
 mod validation;
 
 pub use identity::{WorkspaceIdentity, WorkspaceRootSet};

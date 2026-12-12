@@ -606,3 +606,17 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
   - Required tests:
     - `tests/agent_pane/selection_tests.rs`: partial single-row drag paints only covered cells; multi-row drag paints middle bodies; click still toggles collapse while header drag does not; Ctrl-Y copies the exact message text without chrome; wrapped paragraph reflows without hard breaks; paragraph gaps survive; mixed ranges skip tool/header rows; Esc clears the range; sending a turn keeps a live mouse range; `/copy range` uses the live selection.
     - Existing mouse tests updated to send `Down`+`Up`; `slash_tests`/`transcript_tests` selection assertions updated to the `selection` accessors.
+
+---
+
+## Part 5 — Cross-Platform Workspace Memory State Directory (2026-12-12)
+
+- [x] **P5.1 Resolve workspace memory through the shared `ee-paths` state directory**
+  - Problem: `WorkspaceMemory::new` used `dirs::state_dir()`, which is `None` on macOS, so `ee agent memory status` reported `enabled=true · availability=Unavailable` and the durable store never opened in production.
+  - Required changes:
+    1. Add `crates/ee-paths` with `user_state_dir()` implementing `XDG_STATE_HOME` -> platform state dir -> local data dir -> data dir, sharing the macOS/Windows fallback with the editor.
+    2. Rewire `xi-core-lib` to re-export `ee_paths::user_state_dir` and delete the duplicated module.
+    3. Rewire `WorkspaceMemory::new` to resolve `workspace-memory.sqlite3` through `ee_paths::user_state_dir`; split shared usage/quota helpers out of `store.rs` to keep it below 1,000 LOC.
+  - Required tests:
+    - `crates/ee-paths`: precedence and fallback-chain unit tests.
+    - `crates/ee-agent-memory/tests/paths.rs`: `WorkspaceMemory::new` creates its database under the shared `ee` state directory without an explicit `database_path`.

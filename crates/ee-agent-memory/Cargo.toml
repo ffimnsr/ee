@@ -17,7 +17,7 @@ vendored = ["rusqlite/bundled"]
 [dependencies]
 serde.workspace = true
 sha2.workspace = true
-dirs.workspace = true
+ee-paths.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
 chrono.workspace = true

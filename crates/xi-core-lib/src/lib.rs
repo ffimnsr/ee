@@ -56,7 +56,6 @@ pub mod object;
 pub mod open_policy;
 #[cfg(test)]
 pub(crate) mod open_probe;
-pub(crate) mod paths;
 pub mod plugin_runtime;
 #[cfg(test)]
 pub mod recorder;
@@ -87,7 +86,7 @@ pub mod rpc;
 pub use crate::config::{BufferItems as BufferConfig, Table as ConfigTable};
 pub use crate::core::{WeakXiCore, XiCore};
 pub use crate::editor::EditType;
-pub use crate::paths::user_state_dir;
 pub use crate::syntax::{LanguageDefinition, LanguageId};
 pub use crate::tabs::test_helpers;
 pub use crate::tabs::{BufferId, BufferIdentifier, ViewId};
+pub use ee_paths::user_state_dir;

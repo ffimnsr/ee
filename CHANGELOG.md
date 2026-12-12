@@ -73,6 +73,7 @@
 
 ### Fixes
 
+- resolve durable workspace memory through the shared `ee` user state directory, so macOS no longer reports `availability=Unavailable` because `dirs::state_dir()` is absent; editor state and the SQLite store now share one `ee-paths` fallback chain
 - recover agent sessions whose registry record was lost: the transcript journal repopulates `/archive list`, failed restores stay archived instead of being dropped by the next registry write, `/archive export <N>` writes a redacted Markdown copy without reconnecting, the registry stays owner-only, and test builds without an injected state base no longer overwrite the real `agent-sessions.json`
 - keep the agent session registry intact when ee exits without opening the agents pane, write it through an owner-only atomic rename, and log registry write failures instead of losing them silently
 - keep search-match highlighting aligned on lines the whitespace pass rewrote: matches are now located in the source line and painted through the display-column annotation overlay, instead of assuming the rendered spans are byte-identical to the line after tab expansion and visible-whitespace marker substitution
