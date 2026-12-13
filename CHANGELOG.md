@@ -77,6 +77,8 @@
 
 ### Fixes
 
+- format expanded tool-call detail as labelled `input:` / `output:` sections with pretty-printed, structurally redacted JSON, configured secret-value redaction, a 16 KiB per-section cap, and preformatted rendering that preserves JSON indentation; input and output rows use distinct colors
+
 - organize `/status` into a sectioned table: session identity and runtime/config fields render through the same width-aware notice table as `/keys`, while the footer keeps a short `status: <session> · <agent> · <connection>` line
 
 - render agent replies and thoughts with real paragraph gaps and GitHub-style tables: blank source lines now produce a visible blank row instead of only a copy-time flag, and pipe tables render as width-aware boxed tables with left/center/right column alignment, wrapped cells, and inline markers stripped

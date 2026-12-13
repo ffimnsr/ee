@@ -97,10 +97,21 @@ pub(super) fn transcript_lines_with_info(
                 Span::styled(format!("{title} [{status}]"), Style::default().fg(theme::FG_WARNING)),
             ]));
             if show_tool_detail {
-                for segment in crate::app::wrap_text(detail, text_width) {
+                let mut section = ToolDetailSection::Meta;
+                for segment in preformatted_rows(detail, text_width) {
+                    let trimmed = segment.trim_end();
+                    let style = if trimmed == "input:" {
+                        section = ToolDetailSection::Input;
+                        Style::default().fg(theme::FG_KEY).add_modifier(Modifier::BOLD)
+                    } else if trimmed == "output:" {
+                        section = ToolDetailSection::Output;
+                        Style::default().fg(theme::FG_INFO).add_modifier(Modifier::BOLD)
+                    } else {
+                        section.style(dim)
+                    };
                     lines.push(Line::from(vec![
                         Span::raw(" ".repeat(indent)),
-                        Span::styled(segment, dim),
+                        Span::styled(segment, style),
                     ]));
                 }
             }
@@ -202,6 +213,41 @@ fn system_notice_rows(text: &str, width: usize) -> Vec<String> {
         }
     }
     rows
+}
+
+/// Preformatted tool-detail rows: JSON indentation is preserved, and overlong
+/// lines hard-wrap without collapsing internal spaces.
+#[cfg(feature = "agents")]
+fn preformatted_rows(text: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        if UnicodeWidthStr::width(line) <= width {
+            rows.push(line.to_string());
+        } else {
+            rows.extend(crate::text::wrap_text_hard(line, width));
+        }
+    }
+    rows
+}
+
+/// Which tool-detail section the current row belongs to.
+#[cfg(feature = "agents")]
+#[derive(Clone, Copy)]
+enum ToolDetailSection {
+    Meta,
+    Input,
+    Output,
+}
+
+#[cfg(feature = "agents")]
+impl ToolDetailSection {
+    fn style(self, dim: Style) -> Style {
+        match self {
+            Self::Meta => dim,
+            Self::Input => Style::default().fg(theme::FG_KEY),
+            Self::Output => Style::default().fg(theme::FG_TEXT),
+        }
+    }
 }
 
 /// Line-only wrapper for renderer unit tests.

@@ -677,3 +677,8 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
   - Problem: `/status` pushed one concatenated `key:value ...` line, so session and runtime fields wrapped into an unreadable blob.
   - Fix: build session and runtime sections and render them through the shared notice table; keep a short footer summary.
   - Tests: `/status` tests read the transcript notice and assert sectioned, bordered output.
+
+- [x] **P8.3 Format expanded tool-call input and output**
+  - Problem: expanded tool detail was a single ` · `-joined line; raw input/output were withheld behind a generic "captured" note, so JSON was unreadable and input/output were indistinguishable.
+  - Fix: emit line-oriented detail with metadata plus `input:` / `output:` sections, pretty-print raw JSON after structural redaction, apply configured secret-value redaction before storing, cap each section at 16 KiB, preserve indentation in the transcript, and color input/output rows distinctly.
+  - Tests: `tool_detail` unit tests for pretty JSON, encoded-string arguments, redaction, and truncation; permissions integration asserts labels, redaction, and rendered sections.

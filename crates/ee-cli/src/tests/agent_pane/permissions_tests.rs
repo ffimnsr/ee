@@ -950,7 +950,10 @@ fn tool_call_details_stay_collapsed_until_toggled_during_active_turn() {
                         && detail.contains("diff: new file /tmp/src/lib.rs")
                         && detail.contains("terminal: term-1")
                         && detail.contains("locations: /tmp/src/lib.rs:7, /tmp/tests/lib.rs")
-                        && detail.contains("diagnostics: raw input/output captured")
+                        && detail.contains("input:\n{")
+                        && detail.contains("\"token\": \"***\"")
+                        && detail.contains("output:\n{")
+                        && detail.contains("\"password\": \"***\"")
                         && !detail.contains("super-secret")
                         && !detail.contains("nope")
             )
@@ -987,6 +990,18 @@ fn tool_call_details_stay_collapsed_until_toggled_during_active_turn() {
     assert!(
         expanded.iter().any(|row| row.contains("content: cargo test --quiet")),
         "expanded tool detail must render: {expanded:#?}"
+    );
+    assert!(
+        expanded.iter().any(|row| row.contains("input:")),
+        "expanded detail labels the tool input: {expanded:#?}"
+    );
+    assert!(
+        expanded.iter().any(|row| row.contains("output:")),
+        "expanded detail labels the tool output: {expanded:#?}"
+    );
+    assert!(
+        !expanded.iter().any(|row| row.contains("super-secret")),
+        "raw secrets must be redacted in expanded detail: {expanded:#?}"
     );
 
     press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);

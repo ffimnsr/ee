@@ -22,10 +22,11 @@ use super::constants::AGENT_DISPLAY_NAME;
 use super::elicitation::{ElicitationPrompt, ElicitationReply};
 use super::format::{
     client_request_label, content_block_text, plan_entry_marker, plan_entry_priority_label,
-    thread_display_name, tool_call_detail_from_state, tool_call_status_label,
+    thread_display_name, tool_call_status_label,
 };
 use super::state::{AgentPaneLayout, AgentPaneState, PermissionPrompt};
 use super::thread_ui::{MessageRenderKind, PendingRecovery, ThreadUiState, TranscriptItem};
+use super::tool_detail::tool_call_detail_from_state;
 
 // ── App integration ──────────────────────────────────────────────────────────
 
@@ -914,6 +915,7 @@ impl App {
     }
 
     fn sync_tool_call_notice(&mut self, thread_index: usize, tool_call_id: &str) {
+        let secrets = self.agents_secret_values();
         let Some(thread) = self.agents.threads.get_mut(thread_index) else {
             return;
         };
@@ -922,11 +924,13 @@ impl App {
             return;
         };
         let response_group = thread.response_group_for_tool_call(&tool_call.tool_call_id);
+        let detail = tool_call_detail_from_state(tool_call);
+        let detail = ee_agent_host::redact::redact_secret_values(&detail, &secrets);
         thread.push_tool_call(
             &tool_call.tool_call_id,
             &tool_call.title,
             &tool_call_status_label(tool_call.status),
-            &tool_call_detail_from_state(tool_call),
+            &detail,
             response_group,
         );
     }

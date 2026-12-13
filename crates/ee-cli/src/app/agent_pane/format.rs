@@ -2,12 +2,11 @@
 
 use std::time::Duration;
 
-use ee_agent_host::ToolCallState;
 use ee_agent_host::events::{AgentConnectionState, TurnMetrics};
 use ee_agent_protocol::{
     AvailableCommand, ContentBlock, PlanEntryPriority, PlanEntryStatus, SessionConfigKind,
     SessionConfigOption, SessionConfigOptionValue, SessionConfigSelectOptions,
-    SessionConfigValueId, TextContent, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolKind,
+    SessionConfigValueId, TextContent, ToolCallStatus,
 };
 
 use super::thread_ui::{
@@ -50,22 +49,6 @@ pub(super) fn tool_call_status_label(status: ToolCallStatus) -> String {
         ToolCallStatus::Failed => String::from("failed"),
         // Non-exhaustive upstream.
         _ => String::from("?"),
-    }
-}
-
-pub(super) fn tool_kind_label(kind: ToolKind) -> &'static str {
-    match kind {
-        ToolKind::Read => "read",
-        ToolKind::Edit => "edit",
-        ToolKind::Delete => "delete",
-        ToolKind::Move => "move",
-        ToolKind::Search => "search",
-        ToolKind::Execute => "execute",
-        ToolKind::Think => "think",
-        ToolKind::Fetch => "fetch",
-        ToolKind::SwitchMode => "switch_mode",
-        ToolKind::Other => "other",
-        _ => "other",
     }
 }
 
@@ -112,75 +95,6 @@ pub(super) fn client_request_label(method: &str, target: Option<&str>) -> String
         Some(target) if !target.trim().is_empty() => format!("{label} {target}"),
         _ => label,
     }
-}
-
-pub(super) fn tool_call_content_summary(content: &ToolCallContent) -> String {
-    match content {
-        ToolCallContent::Content(content) => content_block_text(&content.content),
-        ToolCallContent::Diff(diff) => {
-            let path = diff.path.display();
-            if diff.old_text.is_some() {
-                format!("diff: {path}")
-            } else {
-                format!("diff: new file {path}")
-            }
-        }
-        ToolCallContent::Terminal(terminal) => {
-            format!("terminal: {}", terminal.terminal_id.0)
-        }
-        _ => String::from("content: [unknown]"),
-    }
-}
-
-pub(super) fn tool_call_location_summary(location: &ToolCallLocation) -> String {
-    match location.line {
-        Some(line) => format!("{}:{line}", location.path.display()),
-        None => location.path.display().to_string(),
-    }
-}
-
-pub(super) fn tool_call_detail_from_state(tool_call: &ToolCallState) -> String {
-    if tool_call.kind == ToolKind::Fetch {
-        // ACP may carry remote request/response bytes in generic content or raw
-        // fields. Keep lifecycle visible without treating that content as local
-        // transcript, planner, or export data.
-        return String::from(
-            "kind: fetch · external content: untrusted · remote payload withheld · use source provenance from tool result",
-        );
-    }
-    let mut sections = vec![format!("kind: {}", tool_kind_label(tool_call.kind))];
-
-    if !tool_call.content.is_empty() {
-        let content = tool_call
-            .content
-            .iter()
-            .map(tool_call_content_summary)
-            .filter(|item| !item.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join(" | ");
-        if !content.is_empty() {
-            sections.push(format!("content: {content}"));
-        }
-    }
-
-    if !tool_call.locations.is_empty() {
-        let locations = tool_call
-            .locations
-            .iter()
-            .map(tool_call_location_summary)
-            .collect::<Vec<_>>()
-            .join(", ");
-        sections.push(format!("locations: {locations}"));
-    }
-
-    match (tool_call.raw_input.is_some(), tool_call.raw_output.is_some()) {
-        (true, true) => sections.push(String::from("diagnostics: raw input/output captured")),
-        (true, false) => sections.push(String::from("diagnostics: raw input captured")),
-        (false, true) => sections.push(String::from("diagnostics: raw output captured")),
-        (false, false) => {}
-    }
-
-    sections.join(" · ")
 }
 
 pub(super) fn plan_entry_marker(status: PlanEntryStatus) -> char {

@@ -66,6 +66,7 @@ mod secret_values;
 mod selection;
 mod state;
 mod thread_ui;
+mod tool_detail;
 
 // Re-exports consumed by `crate::app` (see `app/mod.rs`) and by `state.rs`
 // (`crate::app::agent_pane::AgentPaneState`).  `unused_imports` is allowed
