@@ -308,6 +308,7 @@ pub(crate) fn inspect_protected_state_path(
 /// and toolchain redirects diagnostics into it, and denying that hard-blocks
 /// ordinary commands while protecting nothing. Devices, FIFOs, and sockets that
 /// can carry or store data stay guarded.
+#[cfg(unix)]
 fn is_discard_sink(path: &Path) -> bool {
     path == Path::new("/dev/null")
 }
@@ -321,6 +322,7 @@ pub(crate) fn inspect_mutation_target(
     protected_files: &[PathBuf],
     workspace_roots: &[PathBuf],
 ) -> Option<SafeguardMatch> {
+    #[cfg(unix)]
     if is_discard_sink(path) {
         return None;
     }

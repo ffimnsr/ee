@@ -125,13 +125,15 @@ fn profile(
         .push_str(&format!("(allow file-write* (subpath \"{workspace}\") (subpath \"{temp}\"))\n"));
     profile.push_str(&format!("(allow file-read* (subpath \"{temp}\"))\n"));
     // Device sinks the shell and toolchains write through. Every script
-    // redirects diagnostics into `/dev/null`, and `/dev/stdout`/"/dev/stderr"
-    // resolve into `/dev/fd`, so denying these turns plain commands (`git`,
-    // `cc`, `cargo`) into sandbox errors that read as toolchain breakage.
-    // Each sink discards or echoes data; none of them mutate stored state.
+    // redirects diagnostics into `/dev/null`, and `/dev/stdout`/`/dev/stderr`
+    // resolve to descriptors 1 and 2, so denying these turns plain commands
+    // (`git`, `cc`, `cargo`) into sandbox errors that read as toolchain
+    // breakage. Only discard/echo sinks are permitted; arbitrary inherited
+    // descriptors stay outside the grant.
     profile.push_str("(allow file-write* (literal \"/dev/null\"))\n");
     profile.push_str("(allow file-write* (literal \"/dev/tty\"))\n");
-    profile.push_str("(allow file-write* (subpath \"/dev/fd\"))\n");
+    profile.push_str("(allow file-write* (literal \"/dev/fd/1\"))\n");
+    profile.push_str("(allow file-write* (literal \"/dev/fd/2\"))\n");
     if let Some(git) = crate::git_metadata_path(workspace_path) {
         profile.push_str(&format!("(deny file-write* (subpath \"{}\"))\n", seatbelt_path(&git)?));
     }
@@ -219,6 +221,27 @@ mod integration_tests {
             .unwrap();
         assert!(status.success(), "workspace write should succeed");
         assert!(inside.exists());
+
+        let command =
+            seatbelt_command(program, &spec, "printf ok >/dev/null", &[], temp.path()).unwrap();
+        let status = std::process::Command::new(&command.program)
+            .args(&command.args)
+            .env_clear()
+            .envs(command.env.iter().cloned())
+            .status()
+            .unwrap();
+        assert!(status.success(), "discard-sink write should succeed");
+
+        let command =
+            seatbelt_command(program, &spec, "printf ok >/dev/stdout", &[], temp.path()).unwrap();
+        let status = std::process::Command::new(&command.program)
+            .args(&command.args)
+            .env_clear()
+            .envs(command.env.iter().cloned())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "stdout sink write should succeed");
 
         let outside_marker = outside.path().join("outside-marker");
         let command = seatbelt_command(
@@ -312,7 +335,9 @@ mod tests {
         // them `git`, `cc`, and `cargo` fail as sandbox errors.
         assert!(profile.contains("(allow file-write* (literal \"/dev/null\"))"));
         assert!(profile.contains("(allow file-write* (literal \"/dev/tty\"))"));
-        assert!(profile.contains("(allow file-write* (subpath \"/dev/fd\"))"));
+        assert!(profile.contains("(allow file-write* (literal \"/dev/fd/1\"))"));
+        assert!(profile.contains("(allow file-write* (literal \"/dev/fd/2\"))"));
+        assert!(!profile.contains("(subpath \"/dev/fd\")"));
 
         // Last match wins in Seatbelt, so the git deny must stay after the
         // device allowances and keep `.git` unwritable.

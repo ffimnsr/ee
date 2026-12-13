@@ -147,7 +147,7 @@ fn override_env(env: &mut Vec<(String, String)>, name: &str, value: &str) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
