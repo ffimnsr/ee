@@ -172,6 +172,9 @@ impl App {
                     self.agents.threads[index].verification_paths.clear();
                     self.agents.threads[index].verification_revision = None;
                     self.agents.threads[index].active_response_group = None;
+                    self.agents.threads[index].active_response_group_answered = false;
+                    self.agents.threads[index].active_response_message_id = None;
+                    self.agents.threads[index].turn_response_groups.clear();
                     self.agents.threads[index].clear_block_selection();
                     self.agents.threads[index].collapse_incoming_response_groups = false;
                     self.agents.threads[index].turn_started_at = Some(Instant::now());
@@ -269,13 +272,23 @@ impl App {
                         ee_agent_host::MessageKind::Assistant => MessageRenderKind::Assistant,
                         ee_agent_host::MessageKind::Thought => MessageRenderKind::Thought,
                     };
-                    let response_group = if render_kind == MessageRenderKind::User {
-                        None
-                    } else {
-                        Some(self.agents.threads[index].ensure_response_group())
-                    };
                     let text = blocks
                         .map(|blocks| blocks.iter().map(content_block_text).collect::<String>());
+                    let has_text = text.as_ref().is_some_and(|text| !text.trim().is_empty());
+                    let response_group = if !has_text {
+                        None
+                    } else {
+                        match render_kind {
+                            MessageRenderKind::User => None,
+                            MessageRenderKind::Assistant => Some(
+                                self.agents.threads[index]
+                                    .ensure_response_group_for_assistant(Some(message_id.as_str())),
+                            ),
+                            MessageRenderKind::Thought => {
+                                Some(self.agents.threads[index].ensure_response_group_for_detail())
+                            }
+                        }
+                    };
                     self.agents.threads[index].sync_whole_message(
                         &nick,
                         render_kind,
@@ -484,6 +497,9 @@ impl App {
             }
             SessionUpdate::AgentMessageChunk(chunk) => {
                 let text = content_block_text(&chunk.content);
+                if text.trim().is_empty() {
+                    return;
+                }
                 let message_id = chunk.message_id.as_ref().map(|id| id.0.to_string());
                 if message_id
                     .as_deref()
@@ -506,7 +522,8 @@ impl App {
                     return;
                 }
                 let thread = &mut self.agents.threads[thread_index];
-                let response_group = thread.ensure_response_group();
+                let response_group =
+                    thread.ensure_response_group_for_assistant(message_id.as_deref());
                 thread.push_message(
                     &nick,
                     &text,
@@ -517,9 +534,12 @@ impl App {
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
                 let text = content_block_text(&chunk.content);
+                if text.trim().is_empty() {
+                    return;
+                }
                 let message_id = chunk.message_id.as_ref().map(|id| id.0.to_string());
                 let thread = &mut self.agents.threads[thread_index];
-                let response_group = thread.ensure_response_group();
+                let response_group = thread.ensure_response_group_for_detail();
                 thread.push_message(
                     "think",
                     &text,
@@ -910,7 +930,7 @@ impl App {
             return;
         };
         let thread = &mut self.agents.threads[active];
-        let group = thread.ensure_response_group();
+        let group = thread.ensure_response_group_for_detail();
         thread.push_tool_call(id, title, status, detail, group);
     }
 

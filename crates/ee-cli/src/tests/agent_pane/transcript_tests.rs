@@ -167,15 +167,66 @@ fn streamed_assistant_chunks_render_in_order_with_thoughts() {
     }
 
     let thread = &app.agents.threads[0];
-    assert_eq!(thread.response_group_ids(), vec![1]);
-    assert_eq!(thread.response_group_counts(1), (1, 0));
-    assert_eq!(thread.selected_response_group, Some(1));
-    assert!(thread.collapsed_response_groups.contains(&1), "completed turns collapse");
+    // The thought arrives after the assistant message, so it opens the next
+    // response group (the assistant-only group has no collapsible detail).
+    assert_eq!(thread.response_group_ids(), vec![2]);
+    assert_eq!(thread.response_group_counts(2), (1, 0));
+    assert_eq!(thread.selected_response_group, Some(2));
+    assert!(thread.collapsed_response_groups.contains(&2), "completed turns collapse");
 
     press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
-    assert!(!app.agents.threads[0].collapsed_response_groups.contains(&1));
+    assert!(!app.agents.threads[0].collapsed_response_groups.contains(&2));
     press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
-    assert!(app.agents.threads[0].collapsed_response_groups.contains(&1));
+    assert!(app.agents.threads[0].collapsed_response_groups.contains(&2));
+}
+
+#[test]
+fn each_agent_response_opens_its_own_response_group() {
+    let script = base_script()
+        .wait_for("session/prompt")
+        .emit(wire::session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "messageId": "msg-1",
+                "content": { "type": "text", "text": "think one" }
+            }),
+        ))
+        .emit(wire::session_update("s1", wire::agent_message_chunk("msg-1", "first response")))
+        .emit(wire::session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "messageId": "msg-2",
+                "content": { "type": "text", "text": "think two" }
+            }),
+        ))
+        .emit(wire::session_update("s1", wire::agent_message_chunk("msg-2", "second response")))
+        .respond(json!({ "stopReason": "end_turn" }));
+    let (mut app, _temp, _fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "go");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "both responses land", |app| {
+        app.agents.threads[0].message_pairs().len() >= 4
+    });
+
+    let thread = &app.agents.threads[0];
+    assert_eq!(thread.response_group_ids(), vec![1, 2], "one group per agent response");
+    assert_eq!(thread.response_group_counts(1), (1, 0));
+    assert_eq!(thread.response_group_counts(2), (1, 0));
+    assert!(
+        thread.collapsed_response_groups.contains(&1)
+            && thread.collapsed_response_groups.contains(&2),
+        "completed turn collapses every response group"
+    );
+    let pairs = thread.message_pairs();
+    assert_eq!(pairs[1].0, "think");
+    assert_eq!(pairs[1].1, "think one");
+    assert_eq!(pairs[2].1, "first response");
+    assert_eq!(pairs[3].1, "think two");
+    assert_eq!(pairs[4].1, "second response");
 }
 
 #[test]

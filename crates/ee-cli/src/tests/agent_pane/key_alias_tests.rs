@@ -54,7 +54,6 @@ fn uppercase_csi_u_e_reaches_the_external_editor() {
 fn f4_toggles_the_selected_response_group() {
     let script = base_script()
         .wait_for("session/prompt")
-        .emit(wire::session_update("s1", wire::agent_message_chunk("m1", "hello")))
         .emit(wire::session_update(
             "s1",
             json!({
@@ -62,6 +61,7 @@ fn f4_toggles_the_selected_response_group() {
                 "content": { "type": "text", "text": "hmm" }
             }),
         ))
+        .emit(wire::session_update("s1", wire::agent_message_chunk("m1", "hello")))
         .respond(json!({ "stopReason": "end_turn" }));
     let (mut app, _temp, _fake) = fake_agents_app(script);
     open_pane_and_wait_ready(&mut app);

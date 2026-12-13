@@ -215,6 +215,16 @@ pub(crate) struct AgentThreadUi {
     pub(crate) verification_revision: Option<EvidenceRevision>,
     /// Active local group for the currently streaming agent turn.
     pub(crate) active_response_group: Option<ResponseGroupId>,
+    /// Whether the active group already produced an assistant response. The
+    /// next thought/tool starts a new group so each agent response keeps its
+    /// own reasoning and tool detail.
+    pub(crate) active_response_group_answered: bool,
+    /// Assistant message id that last answered the active group, so streaming
+    /// chunks of the same message stay in one group.
+    pub(crate) active_response_message_id: Option<Option<String>>,
+    /// Response groups created during the current turn; they collapse together
+    /// when the turn finishes.
+    pub(crate) turn_response_groups: Vec<ResponseGroupId>,
     /// Next response-group identifier for this thread.
     pub(crate) next_response_group: ResponseGroupId,
     /// Response group selected for keyboard collapse control.
@@ -521,6 +531,9 @@ impl AgentThreadUi {
         let group = self.next_response_group;
         self.next_response_group += 1;
         self.active_response_group = Some(group);
+        self.active_response_group_answered = false;
+        self.active_response_message_id = None;
+        self.turn_response_groups.push(group);
         self.selected_response_group = Some(group);
         self.clear_block_selection();
         if self.collapse_incoming_response_groups {
@@ -529,13 +542,43 @@ impl AgentThreadUi {
         group
     }
 
-    /// Collapses the completed turn's reasoning and tool calls, returning
-    /// the group that finished (for attaching per-turn metrics).
+    /// Group for a reasoning/tool/system row. A row that arrives after the
+    /// group's assistant response belongs to the next response.
+    pub(super) fn ensure_response_group_for_detail(&mut self) -> ResponseGroupId {
+        if self.active_response_group_answered {
+            self.active_response_group = None;
+        }
+        self.ensure_response_group()
+    }
+
+    /// Group for an assistant message. Streaming chunks of the same message id
+    /// stay together; a new response after an answer starts a new group.
+    pub(super) fn ensure_response_group_for_assistant(
+        &mut self,
+        message_id: Option<&str>,
+    ) -> ResponseGroupId {
+        let same_message = self.active_response_group.is_some()
+            && match (&self.active_response_message_id, message_id) {
+                (Some(Some(previous)), Some(current)) => previous == current,
+                (Some(None), None) => true,
+                _ => false,
+            };
+        if self.active_response_group_answered && !same_message {
+            self.active_response_group = None;
+        }
+        let group = self.ensure_response_group();
+        self.active_response_group_answered = true;
+        self.active_response_message_id = Some(message_id.map(str::to_string));
+        group
+    }
+
+    /// Collapses every response group from the finished turn and returns the
+    /// group that finished (for attaching per-turn metrics).
     pub(super) fn finish_response_group(&mut self) -> Option<ResponseGroupId> {
         let group = self.active_response_group.take();
-        if let Some(group) = group {
-            self.collapsed_response_groups.insert(group);
-        }
+        self.collapsed_response_groups.extend(self.turn_response_groups.drain(..));
+        self.active_response_group_answered = false;
+        self.active_response_message_id = None;
         group
     }
 
@@ -557,7 +600,7 @@ impl AgentThreadUi {
                 }
                 _ => None,
             })
-            .unwrap_or_else(|| self.ensure_response_group())
+            .unwrap_or_else(|| self.ensure_response_group_for_detail())
     }
 
     pub(crate) fn response_group_ids(&self) -> Vec<ResponseGroupId> {
@@ -883,6 +926,9 @@ impl AgentThreadUi {
         self.scroll = 0;
         self.stick_to_bottom = true;
         self.active_response_group = None;
+        self.active_response_group_answered = false;
+        self.active_response_message_id = None;
+        self.turn_response_groups.clear();
         self.next_response_group = 1;
         self.selected_response_group = None;
         self.selection = None;
