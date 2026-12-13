@@ -682,3 +682,12 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
   - Problem: expanded tool detail was a single ` · `-joined line; raw input/output were withheld behind a generic "captured" note, so JSON was unreadable and input/output were indistinguishable.
   - Fix: emit line-oriented detail with metadata plus `input:` / `output:` sections, pretty-print raw JSON after structural redaction, apply configured secret-value redaction before storing, cap each section at 16 KiB, preserve indentation in the transcript, and color input/output rows distinctly.
   - Tests: `tool_detail` unit tests for pretty JSON, encoded-string arguments, redaction, and truncation; permissions integration asserts labels, redaction, and rendered sections.
+
+---
+
+## Part 9 — Smooth Agent Transcript Scrolling (2026-12-14)
+
+- [x] **P9.1 Start upward scrolling from the rendered bottom while pinned**
+  - Problem: a pinned transcript renders at `max_scroll` but keeps its old `scroll` field; the first wheel-up step applied `-1` to that stale offset, jumping several response groups (often to the top) after expanding a tool or response group.
+  - Fix: `scroll_by` uses `max_scroll` as the base whenever `stick_to_bottom` is set, then applies the delta and unpins only when the result is above the bottom.
+  - Test: `long_agent_responses_scroll_by_visual_rows` covers a stale pinned offset, one-row up/down steps, and re-pinning.

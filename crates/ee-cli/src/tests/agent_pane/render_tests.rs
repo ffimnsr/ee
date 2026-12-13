@@ -199,9 +199,17 @@ fn long_agent_responses_scroll_by_visual_rows() {
     );
 
     let thread = &mut app.agents.threads[0];
-    thread.scroll_by(1, max_scroll);
-    assert_eq!(thread.scroll, 1, "one scroll step advances one rendered row");
+    // Regression: pinned views keep a stale `scroll` offset while the renderer
+    // follows `max_scroll`. One upward step must move exactly one row from the
+    // rendered bottom, not jump to the stale offset (often the top).
+    thread.scroll = 0;
+    thread.stick_to_bottom = true;
+    thread.scroll_by(-1, max_scroll);
+    assert_eq!(thread.scroll, max_scroll - 1, "first upward step starts from the rendered bottom");
     assert!(!thread.stick_to_bottom, "scrolling up unpins the view");
+    thread.scroll_by(1, max_scroll);
+    assert_eq!(thread.scroll, max_scroll, "one downward step advances one rendered row");
+    assert!(thread.stick_to_bottom, "returning to the last row re-pins the view");
     thread.scroll_to(usize::MAX, max_scroll);
     assert_eq!(thread.scroll, max_scroll, "scroll stays within visual-row bounds");
     assert!(thread.stick_to_bottom, "last rendered row re-pins the view");

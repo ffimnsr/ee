@@ -311,7 +311,11 @@ impl AgentThreadUi {
 
     /// Moves within transcript visual rows, clamped to rendered scroll bounds.
     pub(crate) fn scroll_by(&mut self, delta: isize, max_scroll: usize) {
-        self.scroll = (self.scroll as isize + delta).clamp(0, max_scroll as isize) as usize;
+        // While pinned to the bottom the rendered window follows `max_scroll`,
+        // so `scroll` can be stale (often 0). Start an upward step from the
+        // row actually on screen instead of jumping to that stale offset.
+        let base = if self.stick_to_bottom { max_scroll } else { self.scroll.min(max_scroll) };
+        self.scroll = (base as isize + delta).clamp(0, max_scroll as isize) as usize;
         // Keep the user's explicit upward-scroll intent even when transcript
         // currently fits viewport; later streamed rows must not pull view down.
         self.stick_to_bottom = delta >= 0 && self.scroll == max_scroll;

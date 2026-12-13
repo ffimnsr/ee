@@ -77,6 +77,8 @@
 
 ### Fixes
 
+- keep mouse-wheel and keyboard scrolling smooth while the transcript is pinned to the bottom: the first upward step now starts from the rendered bottom row instead of a stale `scroll` offset, so expanding a response or tool group no longer causes a multi-response jump
+
 - format expanded tool-call detail as labelled `input:` / `output:` sections with pretty-printed, structurally redacted JSON, configured secret-value redaction, a 16 KiB per-section cap, and preformatted rendering that preserves JSON indentation; input and output rows use distinct colors
 
 - organize `/status` into a sectioned table: session identity and runtime/config fields render through the same width-aware notice table as `/keys`, while the footer keeps a short `status: <session> · <agent> · <connection>` line
