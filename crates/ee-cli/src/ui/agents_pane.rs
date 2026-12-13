@@ -167,9 +167,7 @@ pub(super) fn transcript_lines_with_info(
         }
         TranscriptItem::System { text, .. } => {
             let notice_width = width.saturating_sub(4).max(4);
-            for (index, segment) in
-                crate::app::wrap_text(text, notice_width).into_iter().enumerate()
-            {
+            for (index, segment) in system_notice_rows(text, notice_width).into_iter().enumerate() {
                 let prefix = if index == 0 { "-!- " } else { "    " };
                 lines.push(Line::from(vec![Span::styled(prefix, dim), Span::styled(segment, dim)]));
             }
@@ -186,6 +184,24 @@ pub(super) fn transcript_lines_with_info(
         info[index] = TranscriptRowInfo::Body { body_start, join, group };
     }
     (lines, info)
+}
+
+/// Splits one system notice into display rows.
+///
+/// Lines that already fit are kept verbatim so preformatted notices such as the
+/// `/keys` table keep their column alignment; only overlong lines fall back to
+/// whitespace-collapsing prose wrapping.
+#[cfg(feature = "agents")]
+fn system_notice_rows(text: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        if UnicodeWidthStr::width(line) <= width {
+            rows.push(line.to_string());
+        } else {
+            rows.extend(crate::app::wrap_text(line, width));
+        }
+    }
+    rows
 }
 
 /// Line-only wrapper for renderer unit tests.

@@ -18,6 +18,20 @@ fn keys_command_renders_help_each_time_it_is_invoked() {
     );
     assert!(notices.contains("Ctrl-↑/↓"), "final-response keys are listed: {notices}");
     assert!(notices.contains("Ctrl-←/→"), "response-group keys are listed: {notices}");
+    assert!(notices.contains("┌") && notices.contains("└"), "help renders as a table: {notices}");
+    assert!(notices.contains("│ Key"), "table has a header row: {notices}");
+    assert!(notices.contains("PORTABLE ALIASES"), "aliases are grouped: {notices}");
+    assert!(notices.contains("F7") && notices.contains("F2"), "F-keys are listed: {notices}");
+    let row_widths: Vec<usize> = notices
+        .lines()
+        .filter(|line| line.starts_with('│'))
+        .map(|line| line.chars().count())
+        .collect();
+    assert!(row_widths.len() > 20, "table has body rows: {notices}");
+    assert!(
+        row_widths.iter().all(|width| *width == row_widths[0]),
+        "table rows stay aligned: {row_widths:?}\n{notices}"
+    );
     assert!(
         notices.lines().filter(|line| line.contains("Ctrl-") || line.contains("↑/↓")).count() >= 10,
         "shortcuts are rendered line by line: {notices}"

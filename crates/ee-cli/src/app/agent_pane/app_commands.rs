@@ -788,42 +788,9 @@ impl App {
                 })
             })
             .collect::<Vec<_>>();
-        let fork_hint = if fork_keys.is_empty() {
-            String::from("unbound (set mode=agent binding)")
-        } else {
-            fork_keys.join(", ")
-        };
-        let help = format!(
-            "Agents keys:\n\
-  ↑/↓                 prompt history\n\
-  Ctrl-R              reverse history search\n\
-  Ctrl-Shift-R        collapse selected response group\n\
-  Enter               send, or queue while the turn runs\n\
-  Alt-Enter           insert newline\n\
-  Ctrl-U              clear draft\n\
-  Ctrl-W              delete previous word (Ctrl/Alt-Backspace, Ctrl-H)\n\
-  Ctrl-S / Ctrl-O     stash / restore draft\n\
-  Ctrl-Shift-E        external editor\n\
-  Ctrl-G              plan modal\n\
-  Ctrl-E              toggle selected group's tool detail\n\
-  Ctrl-K              toggle agents pane/editor\n\
-  Insert / F2         open prompt editor (Insert/F2 accepts)\n\
-  F3                  external editor\n\
-  F4                  collapse selected response group\n\
-  F5 / F6             stash / restore draft\n\
-  F7                  insert newline\n\
-  Ctrl-←/→            select response group\n\
-  Ctrl-↑/↓            select agent final response\n\
-  {fork_hint:<18} fork from selected response\n\
-  /copy               copy selected final response, else latest\n\
-  PgUp/PgDn            scroll transcript\n\
-  Ctrl-PgUp/Ctrl-PgDn  jump to transcript top/bottom\n\
-  Ctrl-Home/Ctrl-End   jump to transcript top/bottom\n\
-  Tab                 slash/@ completion\n\
-F2-F7 are portable aliases for terminals without Insert or Ctrl-Shift keys\n\
-(macOS Terminal.app, legacy tmux); they work on Linux too.\n\
-Configure mode=agent bindings in [keymap]."
-        );
+        let fork_hint =
+            if fork_keys.is_empty() { String::from("unbound") } else { fork_keys.join(", ") };
+        let help = super::key_help::render(self.last_terminal_size.0, &fork_hint);
         match self.agents.active_thread_index() {
             Some(active) => {
                 // Transcript notices keep repeated `/keys` invocations visible;

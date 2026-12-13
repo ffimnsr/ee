@@ -653,6 +653,8 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
     1. Dispatch `F2`–`F7` from a dedicated module so `app_keys.rs` stays below the 1K LOC threshold.
     2. `F2` opens and accepts the floating prompt editor; `F3` external editor; `F4` collapse selected response group; `F5`/`F6` stash/restore draft; `F7` newline.
     3. Keep the original Insert, Ctrl-Shift, Ctrl-S/Ctrl-O, and Alt-Enter bindings unchanged on every platform.
-    4. Document the aliases in `/keys`, `/draft`, the prompt-editor title, and status hints.
+    4. Render `/keys` as a grouped, width-aware table; update `/draft` and prompt-editor hints.
   - Required tests:
     - `key_alias_tests`: F2 editor round-trip, F3 editor request, F4 group collapse, F5/F6 draft stash/restore, F7 newline without submit.
+    - `key_help`: aligned, untruncated table at common widths; configured fork binding replaces the placeholder.
+    - `ui::tests`: system notices preserve table column alignment through the transcript renderer.

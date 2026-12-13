@@ -55,6 +55,7 @@ mod constants;
 mod elicitation;
 mod format;
 mod host;
+mod key_help;
 mod mention_catalog;
 mod pump;
 mod rubber_duck_command;

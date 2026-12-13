@@ -21,6 +21,31 @@ fn agents_system_notices_wrap_inside_transcript_width() {
     assert_eq!(lines[1].spans[0].content, "    ");
 }
 
+#[cfg(feature = "agents")]
+#[test]
+fn agents_system_tables_keep_column_alignment() {
+    let item = crate::app::TranscriptItem::System {
+        text: String::from(
+            "Agents keys:\n\n┌─────┬──────┐\n│ Key │ Action │\n│ F2  │ Foo    │\n└─────┴──────┘",
+        ),
+        response_group: None,
+        at: std::time::SystemTime::UNIX_EPOCH,
+    };
+
+    let lines = transcript_lines(&item, 80, false);
+    let rows: Vec<String> = lines
+        .iter()
+        .filter(|line| line.spans.iter().any(|span| span.content.contains('│')))
+        .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
+        .collect();
+    assert_eq!(rows.len(), 2, "header and body row: {rows:?}");
+    let width = rows[0].chars().count();
+    assert!(
+        rows.iter().all(|row| row.chars().count() == width),
+        "table columns must stay aligned: {rows:?}"
+    );
+}
+
 #[test]
 fn apply_annotation_overlay_styles_target_range() {
     let spans = vec![Span::styled("alpha", Style::default().fg(theme::BORDER_PICKER_RESULTS))];

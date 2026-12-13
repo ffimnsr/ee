@@ -4,7 +4,7 @@
 
 ### Features
 
-- add portable `F2`–`F7` agent-pane aliases so legacy terminals can reach actions bound to Insert or `Ctrl+Shift`: `F2` prompt editor (open and accept), `F3` external editor, `F4` collapse selected response group, `F5`/`F6` stash/restore draft, and `F7` newline; active on every platform, with the original bindings unchanged
+- add portable `F2`–`F7` agent-pane aliases so legacy terminals can reach actions bound to Insert or `Ctrl+Shift`: `F2` prompt editor (open and accept), `F3` external editor, `F4` collapse selected response group, `F5`/`F6` stash/restore draft, and `F7` newline; active on every platform, with the original bindings unchanged, and render `/keys` as a grouped, width-aware table
 
 - rank rubber-duck `auto` critic candidates by provider advertisement order instead of model-id order: built-in providers put active, tool-capable, reasoning-capable routes with at least 32k context first, prefer 200k+ context, and use output price as the only catalog-wide strength proxy, while the host derives opaque `default` roots from their display-name family; explicit `model:<id>` still overrides
 
