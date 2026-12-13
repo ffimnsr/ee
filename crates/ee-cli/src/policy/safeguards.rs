@@ -179,9 +179,7 @@ fn inspect_command_mutation_paths(
     }
     targets.into_iter().find_map(|target| {
         let path = lexical_absolute(Path::new(target), cwd);
-        inspect_protected_state_path(&path, protected_files)
-            .or_else(|| inspect_special_file(&path))
-            .or_else(|| inspect_path_escape(&path, workspace_roots))
+        inspect_mutation_target(&path, protected_files, workspace_roots)
     })
 }
 
@@ -303,6 +301,32 @@ pub(crate) fn inspect_protected_state_path(
             SafeguardCategory::ProtectedStateMutation,
         ))
     })
+}
+
+/// True for sinks that drop their writes on the spot. `/dev/null` stores
+/// nothing and changes no state, so it is never a mutation target: every shell
+/// and toolchain redirects diagnostics into it, and denying that hard-blocks
+/// ordinary commands while protecting nothing. Devices, FIFOs, and sockets that
+/// can carry or store data stay guarded.
+fn is_discard_sink(path: &Path) -> bool {
+    path == Path::new("/dev/null")
+}
+
+/// Single entry point for path-mutation safeguards: protected state, special
+/// files, and workspace escapes, with discard sinks exempted. Every caller that
+/// guards a write target routes through here so the sink contract cannot drift
+/// between the command parser, the bridge approvals, and the ACP policy.
+pub(crate) fn inspect_mutation_target(
+    path: &Path,
+    protected_files: &[PathBuf],
+    workspace_roots: &[PathBuf],
+) -> Option<SafeguardMatch> {
+    if is_discard_sink(path) {
+        return None;
+    }
+    inspect_protected_state_path(path, protected_files)
+        .or_else(|| inspect_special_file(path))
+        .or_else(|| inspect_path_escape(path, workspace_roots))
 }
 
 pub(crate) fn inspect_special_file(path: &Path) -> Option<SafeguardMatch> {
@@ -568,16 +592,49 @@ mod tests {
         );
     }
 
+    /// A unix socket on disk is a special file (`symlink_metadata` reports
+    /// neither file, dir, nor symlink), so it stands in for devices and FIFOs
+    /// without depending on hardware CI may not have.
+    #[cfg(unix)]
+    fn special_file_fixture() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("sink.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let rendered = socket.display().to_string();
+        (dir, rendered)
+    }
+
     #[cfg(unix)]
     #[test]
     fn output_redirections_and_device_writer_arguments_are_typed_paths() {
-        for script in ["echo x > /dev/null", "tee /dev/null", "dd if=/tmp/in of=/dev/null"] {
+        let (_dir, socket) = special_file_fixture();
+        for script in [
+            format!("echo x > {socket}"),
+            format!("echo x >> {socket}"),
+            format!("tee {socket}"),
+            format!("dd if=/dev/null of={socket}"),
+        ] {
             assert_eq!(
-                inspect(script).map(|matched| matched.category),
+                inspect(&script).map(|matched| matched.category),
                 Some(SafeguardCategory::SpecialFileMutation),
                 "script: {script}"
             );
         }
         assert_eq!(inspect("echo x > build.log"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discard_sink_redirections_are_not_mutations() {
+        for script in [
+            "echo x > /dev/null",
+            "echo x >> /dev/null",
+            "tee /dev/null",
+            "dd if=/tmp/in of=/dev/null",
+            "printf 'x' 2>/dev/null",
+            "cargo test --quiet > /dev/null 2>&1",
+        ] {
+            assert_eq!(inspect(script), None, "script: {script}");
+        }
     }
 }

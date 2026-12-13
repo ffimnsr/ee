@@ -124,6 +124,14 @@ fn profile(
     profile
         .push_str(&format!("(allow file-write* (subpath \"{workspace}\") (subpath \"{temp}\"))\n"));
     profile.push_str(&format!("(allow file-read* (subpath \"{temp}\"))\n"));
+    // Device sinks the shell and toolchains write through. Every script
+    // redirects diagnostics into `/dev/null`, and `/dev/stdout`/"/dev/stderr"
+    // resolve into `/dev/fd`, so denying these turns plain commands (`git`,
+    // `cc`, `cargo`) into sandbox errors that read as toolchain breakage.
+    // Each sink discards or echoes data; none of them mutate stored state.
+    profile.push_str("(allow file-write* (literal \"/dev/null\"))\n");
+    profile.push_str("(allow file-write* (literal \"/dev/tty\"))\n");
+    profile.push_str("(allow file-write* (subpath \"/dev/fd\"))\n");
     if let Some(git) = crate::git_metadata_path(workspace_path) {
         profile.push_str(&format!("(deny file-write* (subpath \"{}\"))\n", seatbelt_path(&git)?));
     }
@@ -290,5 +298,28 @@ mod tests {
         assert!(profile.contains("(allow network*)"));
         assert!(!profile.contains("(allow file-read*)"));
         assert!(profile.contains("(allow file-read*"));
+    }
+
+    #[test]
+    fn profile_allows_device_sinks_and_keeps_git_writes_denied() {
+        let (_workspace, temp, spec) = spec();
+        let command =
+            seatbelt_command(Path::new("/usr/bin/sandbox-exec"), &spec, "true", &[], temp.path())
+                .unwrap();
+        let profile = &command.args[1];
+
+        // Shells and build tools redirect diagnostics into these sinks; without
+        // them `git`, `cc`, and `cargo` fail as sandbox errors.
+        assert!(profile.contains("(allow file-write* (literal \"/dev/null\"))"));
+        assert!(profile.contains("(allow file-write* (literal \"/dev/tty\"))"));
+        assert!(profile.contains("(allow file-write* (subpath \"/dev/fd\"))"));
+
+        // Last match wins in Seatbelt, so the git deny must stay after the
+        // device allowances and keep `.git` unwritable.
+        let device_sink = profile
+            .find("(allow file-write* (literal \"/dev/null\"))")
+            .expect("device sink allowance");
+        let git_deny = profile.find("(deny file-write*").expect("git write deny");
+        assert!(device_sink < git_deny, "git deny must follow the device sinks");
     }
 }

@@ -24,8 +24,8 @@ use crate::policy::{
     ACP_PERMISSION_IDENTITY_VERSION, DecisionReason, OperationIdentity, PolicyInput,
     SafeguardMatch, SessionPolicy, TransportKind, TrustCategory, TrustEffect, TrustOperation,
     TrustOutcome, TrustRule, TrustRuleScope, TrustStoreDocument, UsageSnapshot, WorkspaceIdentity,
-    evaluate, inspect_path_escape, inspect_protected_state_path, inspect_special_file,
-    inspect_terminal_command, parse_terminal_command, resolve_command_cwd,
+    evaluate, inspect_mutation_target, inspect_terminal_command, parse_terminal_command,
+    resolve_command_cwd,
 };
 
 /// Snapshot-based decider built from the effective trust document and the
@@ -267,9 +267,8 @@ impl UnifiedAcpPermissionPolicy {
         }
         if let Some(path) = path_argument(tool_call) {
             let path = if path.is_absolute() { path } else { self.primary_root.join(path) };
-            if let Some(safeguard) = inspect_protected_state_path(&path, &self.protected_paths)
-                .or_else(|| inspect_special_file(&path))
-                .or_else(|| inspect_path_escape(&path, &self.workspace_roots))
+            if let Some(safeguard) =
+                inspect_mutation_target(&path, &self.protected_paths, &self.workspace_roots)
             {
                 return Some(safeguard);
             }

@@ -116,8 +116,9 @@ pub(crate) use rules::{
 #[allow(unused_imports)]
 pub(crate) use safeguards::{
     ARGUMENT_SUMMARY_RULE_ID, CATASTROPHIC_DELETE_RULE_ID, PROTECTED_STATE_RULE_ID,
-    SAFEGUARD_REGISTRY_VERSION, SafeguardCategory, SafeguardMatch, inspect_path_escape,
-    inspect_protected_state_path, inspect_special_file, inspect_terminal_command,
+    SAFEGUARD_REGISTRY_VERSION, SafeguardCategory, SafeguardMatch, inspect_mutation_target,
+    inspect_path_escape, inspect_protected_state_path, inspect_special_file,
+    inspect_terminal_command,
 };
 #[allow(unused_imports)]
 pub(crate) use session::{SessionChoice, SessionPolicy};

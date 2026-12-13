@@ -488,11 +488,23 @@ mod gate {
         std::env::set_current_dir(temp.path()).unwrap();
         set_decision(&state_dir, temp.path(), WorkspaceTrustDecision::Trusted);
 
-        assert_eq!(
-            app.v2_command_permission("test-session", "tee /dev/null", temp.path()),
-            V2CommandPermission::Deny,
-            "special-file mutation hides behind a simple argv and must deny"
-        );
+        // A unix socket is a special file, so an innocent-looking argv that
+        // writes into one must still deny. `/dev/null` cannot stand in here: it
+        // is a discard sink and stays allowed.
+        #[cfg(unix)]
+        {
+            let socket = temp.path().join("sink.sock");
+            let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            assert_eq!(
+                app.v2_command_permission(
+                    "test-session",
+                    &format!("tee {}", socket.display()),
+                    temp.path()
+                ),
+                V2CommandPermission::Deny,
+                "special-file mutation hides behind a simple argv and must deny"
+            );
+        }
 
         let store = TrustStore::at(&state_dir, temp.path()).expect("trust store");
         store

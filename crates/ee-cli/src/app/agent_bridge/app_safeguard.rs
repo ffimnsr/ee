@@ -12,8 +12,7 @@ use ee_agent_protocol::{ApprovalRiskClass, HardBlockCategory, inspect_arguments}
 
 use crate::policy::{
     ARGUMENT_SUMMARY_RULE_ID, CATASTROPHIC_DELETE_RULE_ID, SafeguardCategory, SafeguardMatch,
-    inspect_path_escape, inspect_protected_state_path, inspect_special_file,
-    inspect_terminal_command,
+    inspect_mutation_target, inspect_terminal_command,
 };
 
 use super::approval::ApprovalKind;
@@ -158,8 +157,10 @@ impl App {
     }
 
     fn inspect_mutation_path(&self, path: &Path) -> Option<SafeguardMatch> {
-        inspect_protected_state_path(path, &self.protected_state_paths())
-            .or_else(|| inspect_special_file(path))
-            .or_else(|| inspect_path_escape(path, &self.canonical_workspace_roots()))
+        inspect_mutation_target(
+            path,
+            &self.protected_state_paths(),
+            &self.canonical_workspace_roots(),
+        )
     }
 }
