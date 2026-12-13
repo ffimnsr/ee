@@ -315,7 +315,7 @@ fn paragraph_break_survives_reflowed_copy() {
 
     let first = line_index_containing(&app, "first paragraph");
     let last = line_index_containing(&app, "second paragraph");
-    assert_eq!(last, first + 1, "blank source line produces no visual row");
+    assert_eq!(last, first + 2, "paragraph gap renders one blank row");
 
     let pane = transcript_pane(&app);
     let from = (0, row_for_line(&app, first));

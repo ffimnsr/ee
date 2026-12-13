@@ -46,6 +46,57 @@ fn agents_system_tables_keep_column_alignment() {
     );
 }
 
+#[cfg(feature = "agents")]
+#[test]
+fn assistant_paragraphs_keep_a_visual_blank_row() {
+    let item = crate::app::TranscriptItem::Message {
+        nick: String::from("agent"),
+        text: String::from("first paragraph\n\nsecond paragraph"),
+        kind: crate::app::MessageRenderKind::Assistant,
+        message_id: None,
+        response_group: None,
+        at: std::time::SystemTime::UNIX_EPOCH,
+    };
+
+    let lines = transcript_lines(&item, 80, false);
+    let bodies: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+    assert!(
+        bodies.iter().any(|line| line.trim().is_empty()),
+        "paragraph gap must render as a blank row: {bodies:?}"
+    );
+    assert!(bodies.iter().any(|line| line.contains("first paragraph")));
+    assert!(bodies.iter().any(|line| line.contains("second paragraph")));
+}
+
+#[cfg(feature = "agents")]
+#[test]
+fn assistant_markdown_tables_render_boxed_and_aligned() {
+    let item = crate::app::TranscriptItem::Message {
+        nick: String::from("agent"),
+        text: String::from("| Key | Action |\n|---|---|\n| F2 | prompt editor |"),
+        kind: crate::app::MessageRenderKind::Assistant,
+        message_id: None,
+        response_group: None,
+        at: std::time::SystemTime::UNIX_EPOCH,
+    };
+
+    let lines = transcript_lines(&item, 80, false);
+    let boxed: Vec<String> = lines
+        .iter()
+        .map(|line| line.to_string())
+        .filter_map(|line| {
+            let start = line.find(['┌', '│', '├', '└'])?;
+            Some(line[start..].to_string())
+        })
+        .collect();
+    assert!(boxed.len() >= 5, "box rows render: {boxed:?}");
+    let width = boxed[0].chars().count();
+    assert!(
+        boxed.iter().all(|line| line.chars().count() == width),
+        "table columns stay aligned in the transcript: {boxed:?}"
+    );
+}
+
 #[test]
 fn apply_annotation_overlay_styles_target_range() {
     let spans = vec![Span::styled("alpha", Style::default().fg(theme::BORDER_PICKER_RESULTS))];

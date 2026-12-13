@@ -77,6 +77,8 @@
 
 ### Fixes
 
+- render agent replies and thoughts with real paragraph gaps and GitHub-style tables: blank source lines now produce a visible blank row instead of only a copy-time flag, and pipe tables render as width-aware boxed tables with left/center/right column alignment, wrapped cells, and inline markers stripped
+
 - resolve durable workspace memory through the shared `ee` user state directory, so macOS no longer reports `availability=Unavailable` because `dirs::state_dir()` is absent; editor state and the SQLite store now share one `ee-paths` fallback chain
 - recover agent sessions whose registry record was lost: the transcript journal repopulates `/archive list`, failed restores stay archived instead of being dropped by the next registry write, `/archive export <N>` writes a redacted Markdown copy without reconnecting, the registry stays owner-only, and test builds without an injected state base no longer overwrite the real `agent-sessions.json`
 - keep the agent session registry intact when ee exits without opening the agents pane, write it through an owner-only atomic rename, and log registry write failures instead of losing them silently

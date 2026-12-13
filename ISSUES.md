@@ -658,3 +658,17 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
     - `key_alias_tests`: F2 editor round-trip, F3 editor request, F4 group collapse, F5/F6 draft stash/restore, F7 newline without submit.
     - `key_help`: aligned, untruncated table at common widths; configured fork binding replaces the placeholder.
     - `ui::tests`: system notices preserve table column alignment through the transcript renderer.
+
+---
+
+## Part 8 — Agent Markdown Paragraphs and Tables (2026-12-12)
+
+- [x] **P8.1 Render paragraph gaps and pipe tables in replies and thoughts**
+  - Problem: blank markdown source lines only set `RowWrap::Paragraph` for copy; the renderer dropped the gap, so paragraphs ran together. Pipe tables had no renderer and appeared as literal `|` text.
+  - Required changes:
+    1. Emit a `RowWrap::Gap` visual row for paragraph boundaries while keeping `Paragraph` on the next text row so copied text still contains one blank logical line.
+    2. Detect GitHub-style header/delimiter pipe tables; render width-aware boxes with cell wrapping and left/center/right alignment from the delimiter row.
+    3. Strip inline markers in cells; keep box borders dim and header bold.
+  - Required tests:
+    - `markdown`: paragraph gap row, aligned box table, right-aligned cells, cell wrapping within message width.
+    - `ui::tests`: assistant transcript keeps a visible blank row between paragraphs and renders aligned boxed tables.

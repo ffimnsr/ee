@@ -120,7 +120,7 @@ fn agents_transcript_preserves_agent_markdown_newlines() {
 }
 
 #[test]
-fn agent_transcript_discards_blank_rendered_lines() {
+fn agent_transcript_keeps_paragraph_gap_and_trims_trailing_blanks() {
     let script = base_script()
         .wait_for("session/prompt")
         .emit(wire::session_update(
@@ -151,7 +151,19 @@ fn agent_transcript_discards_blank_rendered_lines() {
     let second_row =
         rendered.iter().position(|row| row.contains("second line")).expect("second row");
 
-    assert_eq!(second_row, first_row + 1, "blank transcript rows must be trimmed: {rendered:#?}");
+    assert_eq!(
+        second_row,
+        first_row + 2,
+        "one paragraph gap row between paragraphs: {rendered:#?}"
+    );
+    assert!(
+        rendered[first_row + 1].trim().is_empty(),
+        "paragraph gap row must be blank: {rendered:#?}"
+    );
+    assert!(
+        rendered[second_row + 1].contains("agent [ready]"),
+        "trailing blank source lines must not add visual rows: {rendered:#?}"
+    );
 }
 
 #[test]

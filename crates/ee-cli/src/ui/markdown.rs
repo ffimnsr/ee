@@ -9,7 +9,9 @@
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
+use crate::text::wrap_text;
 use crate::ui::theme;
 
 /// One rendered source row before width wrapping.
@@ -31,6 +33,8 @@ pub(crate) enum RowWrap {
     Space,
     /// Hard split inside one token (long code/URL): join with nothing.
     Glue,
+    /// Rendered paragraph gap row: carries no text and joins nothing.
+    Gap,
 }
 
 /// Renders an assistant message as wrapped, styled lines. `base` is the
@@ -50,13 +54,16 @@ pub(crate) fn markdown_message_lines_with_wraps(
     base: Style,
 ) -> Vec<(Line<'static>, RowWrap)> {
     let width = width.max(4);
-    let rows = parse_rows(text, base);
+    let rows = parse_rows(text, base, width);
     let mut lines = Vec::new();
     let mut pending_paragraph = false;
     for row in rows {
         match row {
             Row::Code(code) => {
                 let first = if pending_paragraph { RowWrap::Paragraph } else { RowWrap::Newline };
+                if pending_paragraph {
+                    lines.push((Line::default(), RowWrap::Gap));
+                }
                 push_wrapped(
                     &mut lines,
                     wrap_code(&code, width, code_style(base)),
@@ -68,12 +75,16 @@ pub(crate) fn markdown_message_lines_with_wraps(
             Row::Styled(spans)
                 if spans.is_empty() || spans.iter().all(|span| span.content.trim().is_empty()) =>
             {
-                // Blank source line: remembered so the next rendered row keeps
-                // a paragraph gap on copy.
+                // Blank source line: renders one visual gap before the next
+                // row, and keeps `RowWrap::Paragraph` so copy inserts a blank
+                // logical line there too.
                 pending_paragraph = true;
             }
             Row::Styled(spans) => {
                 let first = if pending_paragraph { RowWrap::Paragraph } else { RowWrap::Newline };
+                if pending_paragraph {
+                    lines.push((Line::default(), RowWrap::Gap));
+                }
                 push_wrapped(&mut lines, wrap_styled(spans, width), RowWrap::Space, first);
                 pending_paragraph = false;
             }
@@ -93,10 +104,13 @@ fn push_wrapped(
     }
 }
 
-fn parse_rows(text: &str, base: Style) -> Vec<Row> {
+fn parse_rows(text: &str, base: Style, width: usize) -> Vec<Row> {
+    let lines: Vec<&str> = text.split('\n').collect();
     let mut rows = Vec::new();
     let mut fence: Option<&str> = None;
-    for line in text.split('\n') {
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
         let trimmed = line.trim_start();
         if let Some(marker) = fence {
             if trimmed.starts_with(marker) {
@@ -105,11 +119,17 @@ fn parse_rows(text: &str, base: Style) -> Vec<Row> {
             } else {
                 rows.push(Row::Code(line.to_string()));
             }
+            index += 1;
             continue;
         }
         if let Some(marker) = ["```", "~~~"].iter().find(|marker| trimmed.starts_with(**marker)) {
             fence = Some(marker);
             rows.push(Row::Styled(vec![Span::styled(line.to_string(), dim(base))]));
+            index += 1;
+            continue;
+        }
+        if looks_like_table(&lines, index) {
+            index += push_table(&lines[index..], base, width, &mut rows);
             continue;
         }
         if trimmed.starts_with('#') {
@@ -119,17 +139,20 @@ fn parse_rows(text: &str, base: Style) -> Vec<Row> {
                     heading.to_string(),
                     base.add_modifier(Modifier::BOLD).fg(theme::FG_KEY),
                 )]));
+                index += 1;
                 continue;
             }
         }
         if matches!(trimmed, "---" | "***" | "___") {
             rows.push(Row::Styled(vec![Span::styled(trimmed.to_string(), dim(base))]));
+            index += 1;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix('>') {
             let mut spans = vec![Span::styled("▍ ", dim(base))];
             spans.extend(inline_spans(rest.trim_start(), base));
             rows.push(Row::Styled(spans));
+            index += 1;
             continue;
         }
         if let Some((rest, checked)) = checkbox_rest(trimmed) {
@@ -139,23 +162,202 @@ fn parse_rows(text: &str, base: Style) -> Vec<Row> {
             )];
             spans.extend(inline_spans(rest.trim_start(), base));
             rows.push(Row::Styled(spans));
+            index += 1;
             continue;
         }
         if let Some(rest) = bullet_rest(trimmed) {
             let mut spans = vec![Span::styled("• ", base.fg(theme::FG_KEY))];
             spans.extend(inline_spans(rest.trim_start(), base));
             rows.push(Row::Styled(spans));
+            index += 1;
             continue;
         }
         if let Some((number, rest)) = numbered_rest(trimmed) {
             let mut spans = vec![Span::styled(format!("{number}. "), base.fg(theme::FG_KEY))];
             spans.extend(inline_spans(rest.trim_start(), base));
             rows.push(Row::Styled(spans));
+            index += 1;
             continue;
         }
         rows.push(Row::Styled(inline_spans(line, base)));
+        index += 1;
     }
     rows
+}
+
+#[derive(Clone, Copy)]
+enum ColumnAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Whether `lines[index]` starts a GitHub-style pipe table: a header row with
+/// at least one pipe followed by a delimiter row of dashes and colons.
+fn looks_like_table(lines: &[&str], index: usize) -> bool {
+    let Some(header) = lines.get(index) else {
+        return false;
+    };
+    let Some(delimiter) = lines.get(index + 1) else {
+        return false;
+    };
+    if !header.contains('|') {
+        return false;
+    }
+    let columns = split_table_row(header).len();
+    is_table_delimiter(delimiter, columns)
+}
+
+fn is_table_delimiter(line: &str, columns: usize) -> bool {
+    let cells: Vec<&str> = split_table_row(line);
+    cells.len() == columns
+        && cells.iter().all(|cell| {
+            let dash = cell.trim_start_matches(':').trim_end_matches(':');
+            !dash.is_empty() && dash.chars().all(|ch| ch == '-')
+        })
+}
+
+fn split_table_row(line: &str) -> Vec<&str> {
+    let trimmed = line.trim();
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = trimmed.strip_suffix('|').unwrap_or(trimmed);
+    trimmed.split('|').map(str::trim).collect()
+}
+
+fn column_align(cell: &str) -> ColumnAlign {
+    let cell = cell.trim();
+    match (cell.starts_with(':'), cell.ends_with(':')) {
+        (true, true) => ColumnAlign::Center,
+        (false, true) => ColumnAlign::Right,
+        _ => ColumnAlign::Left,
+    }
+}
+
+/// Renders one pipe table inline, appending its box rows. Returns the number of
+/// source lines consumed.
+fn push_table(lines: &[&str], base: Style, width: usize, out: &mut Vec<Row>) -> usize {
+    let header: Vec<String> =
+        split_table_row(lines[0]).into_iter().map(|cell| table_cell_text(cell, base)).collect();
+    if header.is_empty() {
+        return 0;
+    }
+    let columns = header.len();
+    let aligns: Vec<ColumnAlign> = split_table_row(lines[1])
+        .into_iter()
+        .map(column_align)
+        .chain(std::iter::repeat(ColumnAlign::Left))
+        .take(columns)
+        .collect();
+    let mut body = Vec::new();
+    let mut consumed = 2;
+    while let Some(line) = lines.get(consumed) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.contains('|') {
+            break;
+        }
+        let mut cells: Vec<String> =
+            split_table_row(line).into_iter().map(|cell| table_cell_text(cell, base)).collect();
+        cells.truncate(columns);
+        cells.resize(columns, String::new());
+        body.push(cells);
+        consumed += 1;
+    }
+
+    let widths = table_column_widths(&header, &body, width);
+    push_table_rule(out, '┌', '┬', '┐', &widths, base);
+    push_table_row(out, &header, &aligns, &widths, base.add_modifier(Modifier::BOLD));
+    push_table_rule(out, '├', '┼', '┤', &widths, base);
+    for row in &body {
+        push_table_row(out, row, &aligns, &widths, base);
+    }
+    push_table_rule(out, '└', '┴', '┘', &widths, base);
+    consumed
+}
+
+fn table_cell_text(cell: &str, base: Style) -> String {
+    inline_spans(cell, base).iter().map(|span| span.content.as_ref()).collect()
+}
+
+const MIN_TABLE_COLUMN: usize = 3;
+
+fn table_column_widths(header: &[String], body: &[Vec<String>], width: usize) -> Vec<usize> {
+    let columns = header.len();
+    let mut widths = vec![0usize; columns];
+    for (index, cell) in header.iter().enumerate() {
+        widths[index] = UnicodeWidthStr::width(cell.as_str());
+    }
+    for row in body {
+        for (index, cell) in row.iter().enumerate() {
+            widths[index] = widths[index].max(UnicodeWidthStr::width(cell.as_str()));
+        }
+    }
+    let budget = width.saturating_sub(columns * 3 + 1);
+    while widths.iter().sum::<usize>() > budget {
+        let Some((index, _)) = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| **column > MIN_TABLE_COLUMN)
+            .max_by_key(|(_, column)| **column)
+        else {
+            break;
+        };
+        widths[index] -= 1;
+    }
+    widths
+}
+
+fn push_table_rule(
+    out: &mut Vec<Row>,
+    left: char,
+    middle: char,
+    right: char,
+    widths: &[usize],
+    base: Style,
+) {
+    let mut line = String::new();
+    line.push(left);
+    for (index, width) in widths.iter().enumerate() {
+        line.push_str(&"─".repeat(width + 2));
+        line.push(if index + 1 == widths.len() { right } else { middle });
+    }
+    out.push(Row::Styled(vec![Span::styled(line, dim(base))]));
+}
+
+fn push_table_row(
+    out: &mut Vec<Row>,
+    cells: &[String],
+    aligns: &[ColumnAlign],
+    widths: &[usize],
+    style: Style,
+) {
+    let dim = Style::default().fg(theme::FG_DIM);
+    let wrapped: Vec<Vec<String>> = widths
+        .iter()
+        .enumerate()
+        .map(|(index, width)| wrap_text(cells.get(index).map(String::as_str).unwrap_or(""), *width))
+        .collect();
+    let height = wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    for line_index in 0..height {
+        let mut spans = vec![Span::styled("│ ", dim)];
+        for (column, width) in widths.iter().enumerate() {
+            let text = wrapped[column].get(line_index).map(String::as_str).unwrap_or("");
+            spans.push(Span::styled(align_table_cell(text, *width, aligns[column]), style));
+            spans.push(Span::styled(if column + 1 == widths.len() { " │" } else { " │ " }, dim));
+        }
+        out.push(Row::Styled(spans));
+    }
+}
+
+fn align_table_cell(text: &str, width: usize, align: ColumnAlign) -> String {
+    let pad = width.saturating_sub(UnicodeWidthStr::width(text));
+    match align {
+        ColumnAlign::Left => format!("{text}{}", " ".repeat(pad)),
+        ColumnAlign::Right => format!("{}{text}", " ".repeat(pad)),
+        ColumnAlign::Center => {
+            let left = pad / 2;
+            format!("{}{text}{}", " ".repeat(left), " ".repeat(pad - left))
+        }
+    }
 }
 
 /// `- [ ]` / `- [x]` checkbox content and state.
@@ -398,9 +600,54 @@ mod tests {
     }
 
     #[test]
-    fn blank_lines_are_trimmed() {
+    fn blank_lines_render_a_paragraph_gap() {
         let text = "first\n\nsecond";
-        assert_eq!(plain(text), vec!["first".to_string(), "second".to_string()]);
+        assert_eq!(plain(text), vec!["first".to_string(), String::new(), "second".to_string()]);
+    }
+
+    #[test]
+    fn github_tables_render_aligned_boxes() {
+        let text = "| Name | Value |\n|:-----|------:|\n| alpha | 1 |\n| beta | 22 |";
+        let lines = plain(text);
+        assert!(lines[0].starts_with('┌'), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("Name") && line.contains("Value")));
+        assert!(lines.iter().any(|line| line.contains("alpha")));
+        assert!(lines.iter().any(|line| line.contains("beta")));
+        let boxed: Vec<&String> =
+            lines.iter().filter(|line| line.starts_with(['│', '┌', '├', '└'])).collect();
+        assert!(boxed.len() >= 6, "full box with rules: {lines:?}");
+        let width = boxed[0].chars().count();
+        assert!(
+            boxed.iter().all(|line| line.chars().count() == width),
+            "table rows must stay aligned: {boxed:?}"
+        );
+        assert!(lines.last().is_some_and(|line| line.starts_with('└')), "{lines:?}");
+    }
+
+    #[test]
+    fn single_column_tables_do_not_eat_thematic_rules() {
+        let table = plain("| Item |\n|---|\n| one |");
+        assert!(table[0].starts_with('┌'), "{table:?}");
+        assert!(table.iter().any(|line| line.contains("one")), "{table:?}");
+
+        let rule = plain("prose | with pipe\n---");
+        assert_eq!(rule, vec!["prose | with pipe".to_string(), "---".to_string()]);
+    }
+
+    #[test]
+    fn table_cells_wrap_instead_of_breaking_the_box() {
+        let text = "| Key | Description |\n|---|---|\n| F2 | open the floating prompt editor for long input |";
+        let lines = markdown_message_lines(text, 40, Style::default());
+        let bodies: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+        let boxed: Vec<&String> =
+            bodies.iter().filter(|line| line.starts_with(['│', '┌', '├', '└'])).collect();
+        let width = boxed[0].chars().count();
+        assert!(width <= 40, "table fits the message width: {bodies:?}");
+        assert!(
+            boxed.iter().all(|line| line.chars().count() == width),
+            "wrapped rows keep the border aligned: {bodies:?}"
+        );
+        assert!(bodies.iter().any(|line| line.contains("editor")), "{bodies:?}");
     }
 
     #[test]
