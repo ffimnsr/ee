@@ -170,10 +170,12 @@ fn phase_one_slash_commands_are_local_and_safe() {
 
     type_text(&mut app, "/status");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    let status = app.backend.status_message.as_deref().expect("status output");
-    assert!(status.contains("session:s1"));
-    assert!(status.contains("agent:fake"));
-    assert!(status.contains("approval:default"));
+    let status = app.agents.threads[0].system_notices().last().cloned().unwrap_or_default();
+    assert!(status.contains("SESSION"), "status is organized into sections: {status}");
+    assert!(status.contains("│"), "status renders as a table: {status}");
+    assert!(status.contains("s1"), "{status}");
+    assert!(status.contains("fake"), "{status}");
+    assert!(status.contains("default"), "{status}");
 
     app.agents.threads[0].transcript.push(TranscriptItem::Message {
         nick: String::from("fake"),

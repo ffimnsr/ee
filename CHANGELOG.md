@@ -77,6 +77,8 @@
 
 ### Fixes
 
+- organize `/status` into a sectioned table: session identity and runtime/config fields render through the same width-aware notice table as `/keys`, while the footer keeps a short `status: <session> · <agent> · <connection>` line
+
 - render agent replies and thoughts with real paragraph gaps and GitHub-style tables: blank source lines now produce a visible blank row instead of only a copy-time flag, and pipe tables render as width-aware boxed tables with left/center/right column alignment, wrapped cells, and inline markers stripped
 
 - resolve durable workspace memory through the shared `ee` user state directory, so macOS no longer reports `availability=Unavailable` because `dirs::state_dir()` is absent; editor state and the SQLite store now share one `ee-paths` fallback chain

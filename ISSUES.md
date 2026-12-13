@@ -672,3 +672,8 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
   - Required tests:
     - `markdown`: paragraph gap row, aligned box table, right-aligned cells, cell wrapping within message width.
     - `ui::tests`: assistant transcript keeps a visible blank row between paragraphs and renders aligned boxed tables.
+
+- [x] **P8.2 Render `/status` as an organized table**
+  - Problem: `/status` pushed one concatenated `key:value ...` line, so session and runtime fields wrapped into an unreadable blob.
+  - Fix: build session and runtime sections and render them through the shared notice table; keep a short footer summary.
+  - Tests: `/status` tests read the transcript notice and assert sectioned, bordered output.

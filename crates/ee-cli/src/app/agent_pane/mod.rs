@@ -57,6 +57,7 @@ mod format;
 mod host;
 mod key_help;
 mod mention_catalog;
+mod notice_table;
 mod pump;
 mod rubber_duck_command;
 mod rubber_duck_progress;

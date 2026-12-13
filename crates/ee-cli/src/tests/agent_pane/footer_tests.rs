@@ -160,9 +160,9 @@ fn footer_renders_model_and_effort_when_space_allows() {
 
     type_text(&mut app, "/status");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    let status = app.backend.status_message.as_deref().expect("status output");
-    assert!(status.contains("model:model-b"), "{status}");
-    assert!(status.contains("effort:high"), "{status}");
+    let status = app.agents.threads[0].system_notices().last().cloned().unwrap_or_default();
+    assert!(status.contains("model") && status.contains("model-b"), "{status}");
+    assert!(status.contains("effort") && status.contains("high"), "{status}");
 }
 
 #[test]

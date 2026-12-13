@@ -225,8 +225,8 @@ fn status_command_appends_the_resolved_critic_route_token() {
     start_alpha(&mut app);
 
     submit(&mut app, "/status");
-    let line = app.backend.status_message.as_deref().expect("status line");
-    assert!(line.contains("critic:beta"), "{line}");
+    let status = app.agents.threads[0].system_notices().last().cloned().unwrap_or_default();
+    assert!(status.contains("critic") && status.contains("beta"), "{status}");
 }
 
 #[test]

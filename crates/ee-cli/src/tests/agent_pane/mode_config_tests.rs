@@ -437,10 +437,7 @@ fn model_slash_command_falls_back_to_agent_setup_choices() {
     type_text(&mut app, "/status");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     let status = app.agents.threads[0].system_notices().last().cloned().unwrap_or_default();
-    assert!(
-        status.contains("model:model-b"),
-        "status must show the session model switch: {status}"
-    );
+    assert!(status.contains("model-b"), "status must show the session model switch: {status}");
 }
 
 #[test]

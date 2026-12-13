@@ -135,25 +135,53 @@ impl App {
         .unwrap_or_else(|| String::from("—"));
         let effort = current_effort(&snapshot.config_options, agent_config.as_ref())
             .unwrap_or_else(|| String::from("—"));
-        let summary = format!(
-            "session:{} name:{} agent:{} connection:{} mode:{} mode-class:{} model:{} effort:{} approval:{} context:{}/{} bytes {} provider-commands:{} critic:{}",
-            thread.session_id,
-            name,
-            thread.agent_id,
-            thread_state_label(thread.state),
-            mode,
-            mode_class,
-            model,
-            effort,
-            approval,
-            thread.context_files.len(),
-            context_bytes,
-            self.mcp_status_summary(),
-            thread.available_commands.len(),
-            critic,
+        let status_sections = vec![
+            (
+                "Session",
+                vec![
+                    (String::from("id"), thread.session_id.clone()),
+                    (String::from("name"), name.to_string()),
+                    (String::from("agent"), thread.agent_id.clone()),
+                    (String::from("connection"), thread_state_label(thread.state).to_string()),
+                ],
+            ),
+            (
+                "Runtime",
+                vec![
+                    (String::from("mode"), mode),
+                    (String::from("mode class"), mode_class),
+                    (String::from("model"), model),
+                    (String::from("effort"), effort),
+                    (String::from("approval"), approval.to_string()),
+                    (
+                        String::from("context"),
+                        format!("{} files / {} bytes", thread.context_files.len(), context_bytes),
+                    ),
+                    (String::from("MCP"), self.mcp_status_summary()),
+                    (
+                        String::from("provider commands"),
+                        thread.available_commands.len().to_string(),
+                    ),
+                    (String::from("critic"), critic),
+                ],
+            ),
+        ];
+        let summary = super::notice_table::render(
+            "Agents status",
+            "Field",
+            "Value",
+            &status_sections,
+            self.last_terminal_size.0,
+            &[],
         );
-        self.agents.threads[active].push_system(summary.clone());
-        self.backend.status_message = Some(summary);
+        let footer = format!(
+            "status: {} · {} · {}",
+            thread.session_id,
+            thread.agent_id,
+            thread_state_label(thread.state)
+        );
+        self.agents.threads[active].push_system(summary);
+        self.backend.status_message = Some(footer);
     }
 
     /// Read-only local diagnostics. It never reconnects, resets, repairs, or starts services.
