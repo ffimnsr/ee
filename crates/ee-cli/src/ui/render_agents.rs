@@ -46,6 +46,9 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
             agent_transcript_lines(app, thread, transcript_area.width.saturating_sub(1) as usize);
         let visible_height = transcript_area.height as usize;
         let max_scroll = lines.len().saturating_sub(visible_height);
+        // Scroll input reuses this instead of re-rendering the full transcript
+        // on every wheel event.
+        thread.last_scroll_max.set(Some(max_scroll));
         let top = if thread.stick_to_bottom { max_scroll } else { thread.scroll.min(max_scroll) };
         let mut window: Vec<Line<'static>> =
             lines.into_iter().skip(top).take(visible_height).collect();

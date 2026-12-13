@@ -77,6 +77,8 @@
 
 ### Fixes
 
+- stop re-rendering the whole agent transcript on every scroll event: the renderer caches each thread's maximum scroll offset, scroll input reuses it, and transcript or visibility changes invalidate the cache, keeping long live sessions responsive
+
 - keep mouse-wheel and keyboard scrolling smooth while the transcript is pinned to the bottom: the first upward step now starts from the rendered bottom row instead of a stale `scroll` offset, so expanding a response or tool group no longer causes a multi-response jump
 
 - format expanded tool-call detail as labelled `input:` / `output:` sections with pretty-printed, structurally redacted JSON, configured secret-value redaction, a 16 KiB per-section cap, and preformatted rendering that preserves JSON indentation; input and output rows use distinct colors

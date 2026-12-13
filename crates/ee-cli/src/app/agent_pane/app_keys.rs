@@ -730,6 +730,7 @@ impl App {
             return;
         }
         thread.clear_range_selection();
+        thread.last_scroll_max.set(None);
         if !thread.collapsed_response_groups.insert(group) {
             thread.collapsed_response_groups.remove(&group);
         }
@@ -749,6 +750,7 @@ impl App {
             return;
         }
         thread.clear_range_selection();
+        thread.last_scroll_max.set(None);
         if !thread.expanded_tool_details.insert(group) {
             thread.expanded_tool_details.remove(&group);
         }
@@ -798,9 +800,24 @@ impl App {
         }
     }
 
+    /// Returns the active transcript's maximum scroll offset, reusing the last
+    /// render's cached value. Scroll events are high-frequency; recomputing the
+    /// full rendered transcript per wheel tick makes long live sessions lag.
+    fn agents_cached_scroll_max(&mut self) -> usize {
+        let Some(active) = self.agents.active_thread_index() else {
+            return 0;
+        };
+        if let Some(max_scroll) = self.agents.threads[active].last_scroll_max.get() {
+            return max_scroll;
+        }
+        let max_scroll = self.agents_transcript_scroll_max();
+        self.agents.threads[active].last_scroll_max.set(Some(max_scroll));
+        max_scroll
+    }
+
     /// Scrolls the active transcript by visual rows (`delta`: negative = up).
     pub(crate) fn agents_scroll(&mut self, delta: isize) {
-        let max_scroll = self.agents_transcript_scroll_max();
+        let max_scroll = self.agents_cached_scroll_max();
         if let Some(active) = self.agents.active_thread_index() {
             self.agents.threads[active].scroll_by(delta, max_scroll);
         }
@@ -808,7 +825,7 @@ impl App {
 
     /// Jumps to a fixed visual-row offset.
     fn agents_scroll_to(&mut self, offset: usize) {
-        let max_scroll = self.agents_transcript_scroll_max();
+        let max_scroll = self.agents_cached_scroll_max();
         if let Some(active) = self.agents.active_thread_index() {
             self.agents.threads[active].scroll_to(offset, max_scroll);
         }
@@ -816,7 +833,7 @@ impl App {
 
     /// Pins transcript to newest rendered row.
     fn agents_scroll_to_bottom(&mut self) {
-        let max_scroll = self.agents_transcript_scroll_max();
+        let max_scroll = self.agents_cached_scroll_max();
         if let Some(active) = self.agents.active_thread_index() {
             self.agents.threads[active].scroll_to(max_scroll, max_scroll);
         }

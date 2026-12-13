@@ -1,5 +1,6 @@
 //! Thread transcript model: `AgentThreadUi`, `TranscriptItem`, queued prompts.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
@@ -189,6 +190,9 @@ pub(crate) struct AgentThreadUi {
     pub(crate) scroll: usize,
     /// When true new content keeps the view pinned to the newest line.
     pub(crate) stick_to_bottom: bool,
+    /// Maximum scroll offset from the last transcript render. Scroll input
+    /// reuses it instead of re-rendering every item on each wheel event.
+    pub(crate) last_scroll_max: Cell<Option<usize>>,
     /// Rendered usage summary (tokens / cost) from the latest update.
     pub(crate) usage: Option<String>,
     /// Model selected through `session/set_model` on this connection. Agents
@@ -348,6 +352,7 @@ impl AgentThreadUi {
         if text.trim().is_empty() {
             return;
         }
+        self.last_scroll_max.set(None);
         if kind == MessageRenderKind::User
             && let Some(index) = self.optimistic_message.take()
             && let Some(TranscriptItem::Message { text: target, .. }) =
@@ -412,6 +417,7 @@ impl AgentThreadUi {
         text: Option<String>,
         response_group: Option<ResponseGroupId>,
     ) {
+        self.last_scroll_max.set(None);
         let position = self
             .transcript
             .iter()
@@ -475,6 +481,7 @@ impl AgentThreadUi {
         detail: &str,
         response_group: ResponseGroupId,
     ) {
+        self.last_scroll_max.set(None);
         let target = self.transcript.iter_mut().find(
             |item| matches!(item, TranscriptItem::ToolCall { id: existing, .. } if existing == id),
         );
@@ -599,6 +606,7 @@ impl AgentThreadUi {
             .entry(group)
             .or_default()
             .insert(tool_call_id.to_string(), expanded);
+        self.last_scroll_max.set(None);
     }
 
     /// Collapses every response group currently in the transcript and keeps
@@ -606,6 +614,7 @@ impl AgentThreadUi {
     /// sessions start compact instead of replaying all reasoning and tool
     /// rows that the user had already finished reading.
     pub(super) fn collapse_restored_response_groups(&mut self) {
+        self.last_scroll_max.set(None);
         self.collapse_incoming_response_groups = true;
         self.collapsed_response_groups = self.response_group_ids().into_iter().collect();
     }
@@ -690,6 +699,7 @@ impl AgentThreadUi {
 
     /// Appends a global system notice.
     pub(crate) fn push_system(&mut self, text: impl Into<String>) {
+        self.last_scroll_max.set(None);
         self.transcript.push(TranscriptItem::System {
             text: text.into(),
             response_group: None,
@@ -703,6 +713,7 @@ impl AgentThreadUi {
     /// collapsing the group hides them with the reasoning and tool rows. Falls
     /// back to a global notice outside a turn.
     pub(crate) fn push_turn_notice(&mut self, text: impl Into<String>) {
+        self.last_scroll_max.set(None);
         self.transcript.push(TranscriptItem::System {
             text: text.into(),
             response_group: self.active_response_group,
@@ -861,10 +872,12 @@ impl AgentThreadUi {
     /// Appends a stderr/debug line. The full transcript is retained; the
     /// durable journal is responsible for bounding disk growth by rotation.
     pub(super) fn push_stderr(&mut self, line: impl Into<String>) {
+        self.last_scroll_max.set(None);
         self.transcript.push(TranscriptItem::Stderr { text: line.into(), at: SystemTime::now() });
     }
 
     pub(super) fn clear_transcript_state(&mut self) {
+        self.last_scroll_max.set(None);
         self.transcript.clear();
         self.optimistic_message = None;
         self.scroll = 0;

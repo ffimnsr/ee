@@ -691,3 +691,8 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
   - Problem: a pinned transcript renders at `max_scroll` but keeps its old `scroll` field; the first wheel-up step applied `-1` to that stale offset, jumping several response groups (often to the top) after expanding a tool or response group.
   - Fix: `scroll_by` uses `max_scroll` as the base whenever `stick_to_bottom` is set, then applies the delta and unpins only when the result is above the bottom.
   - Test: `long_agent_responses_scroll_by_visual_rows` covers a stale pinned offset, one-row up/down steps, and re-pinning.
+
+- [x] **P9.2 Cache the transcript scroll bound**
+  - Problem: every wheel event called `agents_transcript_scroll_max`, which re-rendered the entire transcript (markdown, wrapping, tool details) just to clamp the offset; long live sessions paid that cost per input event on top of the frame render.
+  - Fix: the transcript renderer stores `max_scroll` on the thread; scroll paths reuse it. Content appends, transcript view changes, thought visibility, and collapse/detail toggles invalidate the cache.
+  - Test: `scroll_max_is_cached_from_the_last_render` asserts the cached bound drives an upward step without recomputation and that new content invalidates it.

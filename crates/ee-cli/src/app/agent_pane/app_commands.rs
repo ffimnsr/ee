@@ -603,6 +603,7 @@ impl App {
             }
         }
         thread.clear_range_selection();
+        thread.last_scroll_max.set(None);
         self.backend.status_message = Some(format!(
             "sanitized transcript tool details {}",
             if thread.transcript_detail { "shown" } else { "hidden" }
@@ -629,6 +630,7 @@ impl App {
                     _ => unreachable!(),
                 }
                 thread.clear_range_selection();
+                thread.last_scroll_max.set(None);
                 self.backend.status_message = Some(format!(
                     "transcript view: {} (safe local scrollback)",
                     if thread.transcript_raw { "raw" } else { "grouped" }
@@ -907,6 +909,7 @@ impl App {
         self.agents.show_thoughts = show;
         for thread in &mut self.agents.threads {
             thread.clear_range_selection();
+            thread.last_scroll_max.set(None);
         }
         self.backend.status_message =
             Some(format!("agent thoughts {}", if show { "visible" } else { "hidden" }));

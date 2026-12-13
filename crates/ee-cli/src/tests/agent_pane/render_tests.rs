@@ -216,6 +216,51 @@ fn long_agent_responses_scroll_by_visual_rows() {
 }
 
 #[test]
+fn scroll_max_is_cached_from_the_last_render() {
+    let response = "wrapped response ".repeat(200);
+    let script = base_script()
+        .wait_for("session/prompt")
+        .emit(wire::session_update("s1", wire::agent_message_chunk("m1", &response)))
+        .respond(json!({ "stopReason": "end_turn" }));
+    let (mut app, _temp, _fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+    run_ex(&mut app, "agents_layout full");
+
+    type_text(&mut app, "go");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "long assistant response lands", |app| {
+        app.agents.threads[0]
+            .message_pairs()
+            .iter()
+            .any(|(nick, text)| nick == "agent" && text == &response)
+    });
+
+    let backend = TestBackend::new(40, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| ui(frame, &app)).unwrap();
+    let max_scroll = app.agents.threads[0]
+        .last_scroll_max
+        .get()
+        .expect("transcript render caches the scroll bound");
+
+    app.agents.threads[0].scroll = 0;
+    app.agents.threads[0].stick_to_bottom = true;
+    app.agents_scroll(-1);
+    assert_eq!(
+        app.agents.threads[0].scroll,
+        max_scroll - 1,
+        "wheel scroll reuses the cached bound without re-rendering"
+    );
+
+    app.agents.threads[0].push_system("content changed");
+    assert_eq!(
+        app.agents.threads[0].last_scroll_max.get(),
+        None,
+        "new transcript content invalidates the cached bound"
+    );
+}
+
+#[test]
 fn scrollback_pins_to_bottom_until_user_scrolls_up() {
     let script = base_script()
         .wait_for("session/prompt")

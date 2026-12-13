@@ -352,6 +352,7 @@ impl App {
             transcript_detail: false,
             scroll: 0,
             stick_to_bottom: true,
+            last_scroll_max: std::cell::Cell::new(None),
             usage: None,
             current_model: None,
             stop_reason: None,
