@@ -311,6 +311,8 @@ fn explicit_diff_targets_implementation_even_on_a_clean_tree() {
 fn live_progress_is_visible_and_cleared_on_cancellation() {
     let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
     start_alpha(&mut app);
+    app.agents.threads[0]
+        .push_system("rubber-duck [alpha/openai/gpt-5] · running · timeout none · read-only");
     let (progress_tx, progress_rx) = std_mpsc::channel();
     let (cancel, _cancel_rx) = watch::channel(false);
     let (reply_tx, reply_rx) = std_mpsc::channel();
@@ -338,11 +340,53 @@ fn live_progress_is_visible_and_cleared_on_cancellation() {
     assert!(line.contains("rubber-duck [alpha/openai/gpt-5]"), "{line}");
     assert!(line.contains("reading src/lib.rs (1 tools)"), "{line}");
     assert!(line.contains("read-only"), "{line}");
+    let notices = app.agents.threads[0].system_notices();
+    assert!(
+        notices.iter().any(|notice| notice.contains("reading src/lib.rs")),
+        "progress must reach the transcript notice: {notices:?}"
+    );
+    assert_eq!(
+        notices.iter().filter(|notice| notice.starts_with("rubber-duck [")).count(),
+        1,
+        "progress must update the running notice, not append: {notices:?}"
+    );
 
     reply_tx.send(ExternalCritiqueOutcome::Cancelled).unwrap();
     app.pump_external_critic_reply();
     assert_eq!(app.backend.status_message.as_deref(), Some("external rubber duck cancelled"));
     assert!(app.agents.pending_external_critic.is_none());
+    let notices = app.agents.threads[0].system_notices();
+    assert!(notices.iter().any(|notice| notice == "external rubber duck cancelled"), "{notices:?}");
+    assert!(!notices.iter().any(|notice| notice.contains("reading src/lib.rs")), "{notices:?}");
+}
+
+#[test]
+fn findings_render_in_a_titled_collapsible_group() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+    start_alpha(&mut app);
+    let group = app.agents.threads[0].push_rubber_duck_findings(
+        "## rubber-duck findings\n\n### [blocking] plan-order\n\n- **issue:** stale plan",
+    );
+    let expanded = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(expanded.contains("rubber-duck review"), "{expanded}");
+    assert!(expanded.contains("stale plan"), "{expanded}");
+
+    assert!(app.agents.threads[0].selectable_response_group_ids().contains(&group));
+    app.agents.threads[0].selected_response_group = Some(group);
+    app.agents_toggle_selected_response_group();
+    assert!(app.agents.threads[0].collapsed_response_groups.contains(&group));
+    let collapsed =
+        crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+    assert!(collapsed.contains("rubber-duck review"), "{collapsed}");
+    assert!(!collapsed.contains("stale plan"), "{collapsed}");
 }
 
 #[test]
@@ -367,15 +411,12 @@ fn full_findings_render_every_field_and_citation_without_truncation() {
     };
 
     let findings = format_critique_findings(&report);
-    assert!(findings.contains("[blocking] plan-order"), "{findings}");
+    assert!(findings.contains("### [blocking] plan-order"), "{findings}");
     assert!(findings.contains(&issue), "long issue must not be truncated");
-    assert!(findings.contains("impact: user evidence can be lost"), "{findings}");
-    assert!(findings.contains("recommended change: persist evidence"), "{findings}");
-    assert!(findings.contains("confidence: high"), "{findings}");
-    assert!(
-        findings.contains("evidence: file:src/app.rs, tool:read_file, context:plan"),
-        "{findings}"
-    );
+    assert!(findings.contains("- **impact:** user evidence can be lost"), "{findings}");
+    assert!(findings.contains("- **recommended change:** persist evidence"), "{findings}");
+    assert!(findings.contains("- **confidence:** high"), "{findings}");
+    assert!(findings.contains("`file:src/app.rs`, `tool:read_file`, `context:plan`"), "{findings}");
 
     let status = format_critique_status(
         "beta",

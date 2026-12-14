@@ -49,9 +49,9 @@ pub fn format_critique_findings(report: &CritiqueReport) -> String {
     if report.findings.is_empty() {
         return String::new();
     }
-    let mut output = String::from("rubber duck findings");
+    let mut output = String::from("## rubber-duck findings");
     for finding in &report.findings {
-        let _ = write!(output, "\n\n{}", render_finding(finding));
+        let _ = write!(output, "\n\n### {}\n\n{}", finding_title(finding), render_finding(finding));
     }
     output
 }
@@ -68,15 +68,24 @@ fn severity_counts(report: &CritiqueReport) -> [usize; 3] {
     counts
 }
 
+fn finding_title(finding: &CritiqueFinding) -> String {
+    format!("[{}] {}", severity_label(finding.severity), finding.key)
+}
+
+/// Markdown body: the transcript renderer styles bullet labels and inline code.
 fn render_finding(finding: &CritiqueFinding) -> String {
     let mut output = String::new();
-    let _ = writeln!(output, "[{}] {}", severity_label(finding.severity), finding.key);
-    let _ = writeln!(output, "issue: {}", finding.issue);
-    let _ = writeln!(output, "impact: {}", finding.impact);
-    let _ = writeln!(output, "recommended change: {}", finding.recommended_change);
-    let _ = writeln!(output, "confidence: {}", confidence_label(finding.confidence));
-    let evidence = finding.evidence.iter().map(evidence_label).collect::<Vec<_>>().join(", ");
-    let _ = write!(output, "evidence: {evidence}");
+    let _ = writeln!(output, "- **issue:** {}", finding.issue);
+    let _ = writeln!(output, "- **impact:** {}", finding.impact);
+    let _ = writeln!(output, "- **recommended change:** {}", finding.recommended_change);
+    let _ = writeln!(output, "- **confidence:** {}", confidence_label(finding.confidence));
+    let evidence = finding
+        .evidence
+        .iter()
+        .map(|evidence| format!("`{}`", evidence_label(evidence)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = write!(output, "- **evidence:** {evidence}");
     output
 }
 
@@ -146,15 +155,18 @@ mod tests {
     }
 
     #[test]
-    fn findings_render_every_verified_field_and_citation() {
+    fn findings_render_markdown_fields_and_citations() {
         let output = format_critique_findings(&report());
         for expected in [
-            "[blocking] auth-order",
-            "issue: token verification",
-            "impact: expired sessions",
-            "recommended change: validate expiry",
-            "confidence: high",
-            "evidence: file:src/auth.rs, tool:read_file, context:diff",
+            "## rubber-duck findings",
+            "### [blocking] auth-order",
+            "- **issue:** token verification",
+            "- **impact:** expired sessions",
+            "- **recommended change:** validate expiry",
+            "- **confidence:** high",
+            "`file:src/auth.rs`",
+            "`tool:read_file`",
+            "`context:diff`",
         ] {
             assert!(output.contains(expected), "missing {expected:?} in {output}");
         }

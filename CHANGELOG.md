@@ -4,6 +4,8 @@
 
 ### Features
 
+- render rubber-duck critique in the transcript as a titled, collapsible `rubber-duck review` group with markdown headings/bullets per finding, update the running critic notice in place with live activity instead of appending progress rows, and replace that notice on completion so each critique leaves one status line
+
 - add portable `F2`–`F7` agent-pane aliases so legacy terminals can reach actions bound to Insert or `Ctrl+Shift`: `F2` prompt editor (open and accept), `F3` external editor, `F4` collapse selected response group, `F5`/`F6` stash/restore draft, and `F7` newline; active on every platform, with the original bindings unchanged, and render `/keys` as a grouped, width-aware table
 
 - rank rubber-duck `auto` critic candidates by provider advertisement order instead of model-id order: built-in providers put active, tool-capable, reasoning-capable routes with at least 32k context first, prefer 200k+ context, and use output price as the only catalog-wide strength proxy, while the host derives opaque `default` roots from their display-name family; explicit `model:<id>` still overrides

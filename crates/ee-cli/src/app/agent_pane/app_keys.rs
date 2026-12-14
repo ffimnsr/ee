@@ -726,7 +726,7 @@ impl App {
         let Some(group) = thread.selected_response_group else {
             return;
         };
-        if !thread.response_group_ids().contains(&group) {
+        if !thread.selectable_response_group_ids().contains(&group) {
             return;
         }
         thread.clear_range_selection();

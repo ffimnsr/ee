@@ -377,7 +377,15 @@ fn render_agent_transcript(
         {
             continue;
         }
-        let response_group = thread.response_group_for_item(item);
+        let response_group = thread.response_group_for_item(item).or_else(|| match item {
+            crate::app::TranscriptItem::Message {
+                nick,
+                kind: crate::app::MessageRenderKind::Assistant,
+                response_group: Some(group),
+                ..
+            } if nick == "rubber-duck" => Some(*group),
+            _ => None,
+        });
         let final_response_group = match item {
             crate::app::TranscriptItem::Message {
                 kind: crate::app::MessageRenderKind::Assistant,
@@ -394,14 +402,24 @@ fn render_agent_transcript(
         };
         if let Some(group) = response_group {
             if !thread.transcript_raw && rendered_response_groups.insert(group) {
-                let (thoughts, tools) = thread.response_group_counts(group);
                 let selected = thread.selected_response_group == Some(group);
                 let collapsed = thread.collapsed_response_groups.contains(&group);
                 let marker = if collapsed { "+" } else { "−" };
                 let selected_marker = if selected { "> " } else { "  " };
-                let mut header = format!(
-                    "{selected_marker}[{marker}] response: {thoughts} reasoning, {tools} tools"
-                );
+                let header_title = match item {
+                    crate::app::TranscriptItem::Message { nick, .. } if nick == "rubber-duck" => {
+                        Some("rubber-duck review")
+                    }
+                    _ => None,
+                };
+                let mut header = if let Some(title) = header_title {
+                    format!("{selected_marker}[{marker}] {title}")
+                } else {
+                    let (thoughts, tools) = thread.response_group_counts(group);
+                    format!(
+                        "{selected_marker}[{marker}] response: {thoughts} reasoning, {tools} tools"
+                    )
+                };
                 if let Some(summary) = thread.response_group_change_summary(group) {
                     header.push_str(&format!(" · {summary}"));
                 }

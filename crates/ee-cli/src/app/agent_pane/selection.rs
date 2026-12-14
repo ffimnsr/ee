@@ -292,7 +292,7 @@ impl App {
         let Some(active) = self.agents.active_thread_index() else {
             return;
         };
-        let groups = self.agents.threads[active].response_group_ids();
+        let groups = self.agents.threads[active].selectable_response_group_ids();
         if groups.is_empty() {
             self.backend.status_message = Some(String::from("no response groups to select"));
             return;

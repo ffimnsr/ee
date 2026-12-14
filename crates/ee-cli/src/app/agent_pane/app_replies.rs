@@ -11,7 +11,7 @@ use super::app_events::session_update_replays_transcript;
 use super::state::{
     PendingSession, PersistedAgentSession, SessionLifecycleKey, SessionLifecycleResult,
 };
-use super::thread_ui::{MessageRenderKind, ThreadUiState};
+use super::thread_ui::ThreadUiState;
 impl App {
     /// Polls every pending lifecycle reply without serializing unrelated sessions.
     pub(super) fn pump_session_reply(&mut self) {
@@ -348,16 +348,10 @@ impl App {
                     completed.stale,
                     attribution.trust.warning().as_deref(),
                 );
-                self.agents.threads[thread_index].push_system(status.clone());
+                self.agents.threads[thread_index].set_rubber_duck_notice(status.clone());
                 let findings = ee_agent_host::format_critique_findings(completed.report.report());
                 if !findings.is_empty() {
-                    self.agents.threads[thread_index].push_message(
-                        "rubber-duck",
-                        &findings,
-                        MessageRenderKind::Assistant,
-                        Some(String::from("rubber-duck-findings")),
-                        None,
-                    );
+                    self.agents.threads[thread_index].push_rubber_duck_findings(&findings);
                 }
                 if self.agents.threads[thread_index].state != ThreadUiState::Ready {
                     self.backend.status_message =
@@ -384,7 +378,7 @@ impl App {
             }
             ExternalCritiqueOutcome::Unavailable(reason) => {
                 let message = format!("external rubber duck skipped: {reason}");
-                self.agents.threads[thread_index].push_system(message.clone());
+                self.agents.threads[thread_index].set_rubber_duck_notice(message.clone());
                 self.backend.status_message = Some(message);
             }
             ExternalCritiqueOutcome::Quarantined { reason, .. } => {
@@ -392,17 +386,17 @@ impl App {
                     "external rubber duck quarantined after {elapsed_ms}ms: {}",
                     reason.chars().take(256).collect::<String>()
                 );
-                self.agents.threads[thread_index].push_system(message.clone());
+                self.agents.threads[thread_index].set_rubber_duck_notice(message.clone());
                 self.backend.status_message = Some(message);
             }
             ExternalCritiqueOutcome::Cancelled => {
                 let message = String::from("external rubber duck cancelled");
-                self.agents.threads[thread_index].push_system(message.clone());
+                self.agents.threads[thread_index].set_rubber_duck_notice(message.clone());
                 self.backend.status_message = Some(message);
             }
             ExternalCritiqueOutcome::TimedOut => {
                 let message = format!("external rubber duck timed out after {elapsed_ms}ms");
-                self.agents.threads[thread_index].push_system(message.clone());
+                self.agents.threads[thread_index].set_rubber_duck_notice(message.clone());
                 self.backend.status_message = Some(message);
             }
             ExternalCritiqueOutcome::Failed { reason } => {
@@ -410,7 +404,7 @@ impl App {
                     "external rubber duck failed: {}",
                     reason.chars().take(256).collect::<String>()
                 );
-                self.agents.threads[thread_index].push_system(message.clone());
+                self.agents.threads[thread_index].set_rubber_duck_notice(message.clone());
                 self.backend.status_message = Some(message);
             }
         }

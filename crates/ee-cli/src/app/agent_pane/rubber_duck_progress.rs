@@ -43,8 +43,14 @@ impl App {
         let route = pending.route_label.clone();
         let tools = pending.tools_seen;
         let activity = pending.last_activity.clone();
-        self.backend.status_message = Some(format!(
-            "rubber-duck [{route}] · {activity} ({tools} tools) · {elapsed}s · read-only"
-        ));
+        let root_session_id = pending.root_session_id.clone();
+        let line =
+            format!("rubber-duck [{route}] · {activity} ({tools} tools) · {elapsed}s · read-only");
+        if let Some(index) =
+            self.agents.threads.iter().position(|thread| thread.session_id == root_session_id)
+        {
+            self.agents.threads[index].set_rubber_duck_notice(line.clone());
+        }
+        self.backend.status_message = Some(line);
     }
 }
