@@ -275,17 +275,24 @@ impl App {
                     let text = blocks
                         .map(|blocks| blocks.iter().map(content_block_text).collect::<String>());
                     let has_text = text.as_ref().is_some_and(|text| !text.trim().is_empty());
+                    let existing_group = self.agents.threads[index]
+                        .response_group_for_message(render_kind, Some(message_id.as_str()));
                     let response_group = if !has_text {
                         None
                     } else {
                         match render_kind {
                             MessageRenderKind::User => None,
-                            MessageRenderKind::Assistant => Some(
-                                self.agents.threads[index]
-                                    .ensure_response_group_for_assistant(Some(message_id.as_str())),
-                            ),
+                            MessageRenderKind::Assistant => {
+                                Some(existing_group.unwrap_or_else(|| {
+                                    self.agents.threads[index].ensure_response_group_for_assistant(
+                                        Some(message_id.as_str()),
+                                    )
+                                }))
+                            }
                             MessageRenderKind::Thought => {
-                                Some(self.agents.threads[index].ensure_response_group_for_detail())
+                                Some(existing_group.unwrap_or_else(|| {
+                                    self.agents.threads[index].ensure_response_group_for_detail()
+                                }))
                             }
                         }
                     };
@@ -522,8 +529,11 @@ impl App {
                     return;
                 }
                 let thread = &mut self.agents.threads[thread_index];
-                let response_group =
-                    thread.ensure_response_group_for_assistant(message_id.as_deref());
+                let response_group = thread
+                    .response_group_for_message(MessageRenderKind::Assistant, message_id.as_deref())
+                    .unwrap_or_else(|| {
+                        thread.ensure_response_group_for_assistant(message_id.as_deref())
+                    });
                 thread.push_message(
                     &nick,
                     &text,
@@ -539,7 +549,9 @@ impl App {
                 }
                 let message_id = chunk.message_id.as_ref().map(|id| id.0.to_string());
                 let thread = &mut self.agents.threads[thread_index];
-                let response_group = thread.ensure_response_group_for_detail();
+                let response_group = thread
+                    .response_group_for_message(MessageRenderKind::Thought, message_id.as_deref())
+                    .unwrap_or_else(|| thread.ensure_response_group_for_detail());
                 thread.push_message(
                     "think",
                     &text,

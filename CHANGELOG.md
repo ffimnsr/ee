@@ -77,7 +77,7 @@
 
 ### Fixes
 
-- split an agent turn into one response group per agent response: once an assistant message answers a group, the next thought or tool call opens a new group, so expanding a completed turn shows only that response's reasoning and tool detail; every group in the turn collapses together when it ends
+- split an agent turn into one response group per agent response: once an assistant message answers a group, the next thought or tool call opens a new group, so expanding a completed turn shows only that response's reasoning and tool detail; every group in the turn collapses together when it ends, and message-id lookups stay within the current turn so providers that reuse ids never merge a new response into an older group
 
 - stop re-rendering the whole agent transcript on every scroll event: the renderer caches each thread's maximum scroll offset, scroll input reuses it, and transcript or visibility changes invalidate the cache, keeping long live sessions responsive
 

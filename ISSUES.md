@@ -700,4 +700,5 @@ Static audit of internal (`ee-agent-orchestrator` / `ee-agent-opencode` / `ee-ag
 - [x] **P9.3 Split response groups per agent response**
   - Problem: one user turn created one response group, so expanding it revealed every thought and tool cycle in the whole turn; session-2 groups held up to six assistant responses.
   - Fix: an assistant message marks its group answered; the next thought/tool/system opens a new group. Streaming chunks with the same message id stay together, and all groups from the turn collapse together when it finishes.
-  - Tests: `each_agent_response_opens_its_own_response_group` asserts two thought/response cycles produce groups 1 and 2 with separate counts and collapse together.
+  - Refinements: late chunks and whole-message syncs reuse the existing group for their message id; that lookup is limited to the current turn because providers reuse ids across turns; finishing a turn invalidates the cached scroll bound.
+  - Tests: `each_agent_response_opens_its_own_response_group` asserts two thought/response cycles produce groups 1 and 2 with separate counts and collapse together; `message_ids_reused_in_a_later_turn_do_not_merge_into_old_groups` proves cross-turn id reuse cannot append to an older response.

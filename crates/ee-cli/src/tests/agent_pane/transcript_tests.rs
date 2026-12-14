@@ -230,6 +230,60 @@ fn each_agent_response_opens_its_own_response_group() {
 }
 
 #[test]
+fn message_ids_reused_in_a_later_turn_do_not_merge_into_old_groups() {
+    let script = base_script()
+        .wait_for("session/prompt")
+        .emit(wire::session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "messageId": "msg-1",
+                "content": { "type": "text", "text": "think one" }
+            }),
+        ))
+        .emit(wire::session_update("s1", wire::agent_message_chunk("msg-1", "first answer")))
+        .respond(json!({ "stopReason": "end_turn" }))
+        .wait_for("session/prompt")
+        .emit(wire::session_update(
+            "s1",
+            json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "messageId": "msg-1",
+                "content": { "type": "text", "text": "think two" }
+            }),
+        ))
+        .emit(wire::session_update("s1", wire::agent_message_chunk("msg-1", "second answer")))
+        .respond(json!({ "stopReason": "end_turn" }));
+    let (mut app, _temp, _fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+
+    type_text(&mut app, "one");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "first turn lands", |app| {
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0].message_pairs().iter().any(|(_, text)| text == "first answer")
+    });
+
+    type_text(&mut app, "two");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "second turn lands", |app| {
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0].message_pairs().iter().any(|(_, text)| text == "second answer")
+    });
+
+    let thread = &app.agents.threads[0];
+    assert_eq!(thread.response_group_ids(), vec![1, 2], "one detail group per turn");
+    let pairs = thread.message_pairs();
+    let answers: Vec<&str> =
+        pairs.iter().filter(|(nick, _)| nick == "agent").map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        answers,
+        vec!["first answer", "second answer"],
+        "reused message ids must not append to the previous turn's message"
+    );
+}
+
+#[test]
 fn blank_agent_chunks_do_not_create_transcript_gaps() {
     let script = base_script()
         .wait_for("session/prompt")

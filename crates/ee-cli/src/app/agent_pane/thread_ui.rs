@@ -542,6 +542,33 @@ impl AgentThreadUi {
         group
     }
 
+    /// Existing group for an assistant/thought message id inside the current
+    /// turn. Late chunks or whole-message syncs for a message that already
+    /// belongs to a group must reuse that group instead of re-marking the
+    /// currently active one. Message ids are provider-scoped and can repeat in
+    /// later turns, so older groups never match.
+    pub(super) fn response_group_for_message(
+        &self,
+        kind: MessageRenderKind,
+        message_id: Option<&str>,
+    ) -> Option<ResponseGroupId> {
+        let message_id = message_id?;
+        self.transcript.iter().find_map(|item| match item {
+            TranscriptItem::Message {
+                kind: existing_kind,
+                message_id: Some(existing_id),
+                response_group: Some(group),
+                ..
+            } if *existing_kind == kind
+                && existing_id == message_id
+                && self.turn_response_groups.contains(group) =>
+            {
+                Some(*group)
+            }
+            _ => None,
+        })
+    }
+
     /// Group for a reasoning/tool/system row. A row that arrives after the
     /// group's assistant response belongs to the next response.
     pub(super) fn ensure_response_group_for_detail(&mut self) -> ResponseGroupId {
@@ -579,6 +606,7 @@ impl AgentThreadUi {
         self.collapsed_response_groups.extend(self.turn_response_groups.drain(..));
         self.active_response_group_answered = false;
         self.active_response_message_id = None;
+        self.last_scroll_max.set(None);
         group
     }
 
