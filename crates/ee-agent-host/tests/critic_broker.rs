@@ -275,7 +275,30 @@ async fn two_agents_stay_separate_and_verified_report_can_feed_root_synthesis() 
 #[tokio::test]
 async fn malformed_report_is_quarantined_and_ephemeral_session_closes() {
     let root = ScriptedFake::new(root_script());
-    let critic = ScriptedFake::new(critic_script(String::from("not json")));
+    let critic = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({
+                "protocolVersion": 1,
+                "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+            }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "critic-s" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "critic-s",
+                wire::agent_message_chunk("critic-m1", "not json"),
+            ))
+            .respond(json!({ "stopReason": "end_turn" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "critic-s",
+                wire::agent_message_chunk("critic-m2", "still not json"),
+            ))
+            .respond(json!({ "stopReason": "end_turn" }))
+            .wait_for("session/close")
+            .respond(json!({})),
+    );
     let (manager, _) = make_manager(&root, &critic);
     let broker = CriticAgentBroker::with_timeout(
         &manager,
@@ -288,6 +311,7 @@ async fn malformed_report_is_quarantined_and_ephemeral_session_closes() {
     let outcome = broker.critique(request(false), rx, None).await;
     assert!(matches!(outcome, ExternalCritiqueOutcome::Quarantined { .. }));
     let critic_agent = critic.agent().await;
+    assert_eq!(critic_agent.requests_by_method("session/prompt").len(), 2);
     tokio::time::timeout(TEST_TIMEOUT, async {
         while critic_agent.requests_by_method("session/close").is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -295,6 +319,153 @@ async fn malformed_report_is_quarantined_and_ephemeral_session_closes() {
     })
     .await
     .expect("ephemeral session closes");
+    manager.shutdown().await;
+    critic_agent.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
+async fn malformed_report_recovers_on_one_shot_repair_turn() {
+    let root = ScriptedFake::new(root_script());
+    let clean =
+        serde_json::to_string(&CritiqueReport::clean(CritiqueTarget::Implementation)).unwrap();
+    let critic = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({
+                "protocolVersion": 1,
+                "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+            }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "critic-s" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "critic-s",
+                wire::agent_message_chunk("critic-m1", "looks good overall"),
+            ))
+            .respond(json!({ "stopReason": "end_turn" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update("critic-s", wire::agent_message_chunk("critic-m2", &clean)))
+            .respond(json!({ "stopReason": "end_turn" }))
+            .wait_for("session/close")
+            .respond(json!({})),
+    );
+    let (manager, _) = make_manager(&root, &critic);
+    let broker = CriticAgentBroker::with_timeout(
+        &manager,
+        config(ExternalCriticTrust::SandboxEnforcedReadOnly),
+        Some(TEST_TIMEOUT),
+        revision_observer(),
+    )
+    .unwrap();
+    let (_tx, rx) = watch::channel(false);
+    let outcome = broker.critique(request(false), rx, None).await;
+    assert!(matches!(outcome, ExternalCritiqueOutcome::Completed(_)), "{outcome:?}");
+    let critic_agent = critic.agent().await;
+    let prompts = critic_agent.requests_by_method("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1]["params"]["prompt"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("failed strict verification")),
+        "second prompt must be the bounded repair instruction"
+    );
+    manager.shutdown().await;
+    critic_agent.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
+async fn critic_permissions_auto_allow_reads_and_deny_writes_without_deadlock() {
+    #[derive(Debug)]
+    struct AlwaysAskDecider;
+    impl ee_agent_host::AcpPermissionDecider for AlwaysAskDecider {
+        fn decide(
+            &self,
+            _context: &ee_agent_host::AcpPermissionContext<'_>,
+        ) -> ee_agent_host::AcpPermissionDecision {
+            ee_agent_host::AcpPermissionDecision::Ask
+        }
+    }
+
+    let root_dir = std::env::temp_dir().canonicalize().unwrap();
+    let root = ScriptedFake::new(root_script());
+    let clean =
+        serde_json::to_string(&CritiqueReport::clean(CritiqueTarget::Implementation)).unwrap();
+    let read_path = root_dir.join("src/lib.rs");
+    let critic = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({
+                "protocolVersion": 1,
+                "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+            }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "critic-s" }))
+            .wait_for("session/prompt")
+            .emit(json!({
+                "jsonrpc": "2.0",
+                "id": 901,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "critic-s",
+                    "toolCall": {
+                        "toolCallId": "read-1",
+                        "title": "Read src/lib.rs",
+                        "name": "Read",
+                        "kind": "read",
+                        "locations": [{ "path": read_path.display().to_string() }]
+                    },
+                    "options": [
+                        { "optionId": "allow_once", "name": "Allow", "kind": "allow_once" },
+                        { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
+                    ]
+                }
+            }))
+            .wait_for_response(901)
+            .emit(json!({
+                "jsonrpc": "2.0",
+                "id": 902,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "critic-s",
+                    "toolCall": {
+                        "toolCallId": "write-1",
+                        "title": "Edit src/lib.rs",
+                        "name": "Edit",
+                        "kind": "edit",
+                        "locations": [{ "path": read_path.display().to_string() }]
+                    },
+                    "options": [
+                        { "optionId": "allow_once", "name": "Allow", "kind": "allow_once" },
+                        { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
+                    ]
+                }
+            }))
+            .wait_for_response(902)
+            .emit(wire::session_update("critic-s", wire::agent_message_chunk("critic-m", &clean)))
+            .respond(json!({ "stopReason": "end_turn" }))
+            .wait_for("session/close")
+            .respond(json!({})),
+    );
+    let (manager, _) = make_manager(&root, &critic);
+    manager.set_acp_permission_decider(Some(Arc::new(AlwaysAskDecider)));
+    let broker = CriticAgentBroker::with_timeout(
+        &manager,
+        config(ExternalCriticTrust::HostForwardedReadOnly),
+        Some(TEST_TIMEOUT),
+        revision_observer(),
+    )
+    .unwrap();
+    let mut req = request(false);
+    req.worktree_roots = vec![root_dir];
+    let (_tx, rx) = watch::channel(false);
+    let outcome = broker.critique(req, rx, None).await;
+    assert!(matches!(outcome, ExternalCritiqueOutcome::Completed(_)), "{outcome:?}");
+
+    let critic_agent = critic.agent().await;
+    let read_reply = critic_agent.response_with_id(901).expect("read reply");
+    let write_reply = critic_agent.response_with_id(902).expect("write reply");
+    assert_eq!(read_reply["result"]["outcome"]["optionId"], "allow_once");
+    assert_eq!(write_reply["result"]["outcome"]["optionId"], "reject_once");
     manager.shutdown().await;
     critic_agent.join(TEST_TIMEOUT).await;
 }

@@ -25,14 +25,15 @@ use crate::connection::AgentConnectionOptions;
 use crate::critic_model::{
     mode_config_option, model_config_option, read_only_mode, select_contrasting_model,
 };
+use crate::critic_policy::{
+    CriticReadOnlyPermissionDecider, critic_read_only_handler, safe_workspace_root,
+};
 use crate::critic_progress::{CriticProgressEvent, spawn_critic_watcher};
 use crate::error::AgentError;
 use crate::events::AgentEvent;
-use crate::inbound::{
-    ClientRequest, ClientRequestHandler, ClientRequestResult, HandlerCapabilities,
-};
 use crate::manager::AgentManager;
 use crate::mcp_over_acp::EeProxyToolProfile;
+use crate::permission::AcpPermissionDecider;
 use crate::reducer::MessageKind;
 use crate::session::AgentThread;
 
@@ -211,6 +212,7 @@ pub struct CriticAgentBroker {
     private_events: Option<broadcast::Receiver<AgentEvent>>,
     read_only_modes: BTreeSet<String>,
     owns_manager: bool,
+    base_permission_decider: Option<Arc<dyn AcpPermissionDecider>>,
 }
 
 impl std::fmt::Debug for CriticAgentBroker {
@@ -251,6 +253,7 @@ impl CriticAgentBroker {
         let forward = broadcast_tx.clone();
         tokio::spawn(async move { pump_private_events(private_events, forward).await });
         let read_only_modes = isolated.read_only_modes();
+        let base_permission_decider = manager.base_permission_decider();
         Ok(Self {
             manager: isolated,
             config,
@@ -261,6 +264,7 @@ impl CriticAgentBroker {
             private_events: Some(broadcast_tx.subscribe()),
             read_only_modes,
             owns_manager: true,
+            base_permission_decider,
         })
     }
 
@@ -271,6 +275,7 @@ impl CriticAgentBroker {
         timeout: Option<Duration>,
         revision_observer: Arc<dyn CriticRevisionObserver>,
         private_events: broadcast::Receiver<AgentEvent>,
+        base_permission_decider: Option<Arc<dyn AcpPermissionDecider>>,
     ) -> Result<Self, AgentError> {
         Self::validate_config(&config, timeout)?;
         let read_only_modes = manager.read_only_modes();
@@ -284,6 +289,7 @@ impl CriticAgentBroker {
             private_events: Some(private_events),
             read_only_modes,
             owns_manager: false,
+            base_permission_decider,
         })
     }
 
@@ -357,6 +363,12 @@ impl CriticAgentBroker {
             return ExternalCritiqueOutcome::Cancelled;
         }
         send_progress(&progress, CriticProgressEvent::Connecting);
+        self.manager.set_acp_permission_decider(Some(Arc::new(
+            CriticReadOnlyPermissionDecider::new(
+                self.base_permission_decider.clone(),
+                request.worktree_roots.clone(),
+            ),
+        )));
 
         let thread = match self
             .manager
@@ -407,40 +419,12 @@ impl CriticAgentBroker {
                 request.worktree_roots.clone(),
                 observed.clone(),
                 progress.clone(),
+                Some(thread.clone()),
             )
         });
         let before_messages = thread.snapshot().messages.len();
         let prompt = build_external_critique_prompt(&request);
-        enum TurnResult {
-            Response(Box<Result<PromptResponse, AgentError>>),
-            Cancelled,
-            TimedOut,
-        }
-        let turn = {
-            let prompt_future =
-                thread.send_prompt(vec![ContentBlock::Text(TextContent::new(prompt))]);
-            tokio::pin!(prompt_future);
-            match self.timeout {
-                Some(limit) => tokio::select! {
-                    result = &mut prompt_future => TurnResult::Response(Box::new(result)),
-                    _ = cancellation_signal(&mut cancel) => {
-                        let _ = thread.cancel().await;
-                        TurnResult::Cancelled
-                    }
-                    _ = tokio::time::sleep(limit) => {
-                        let _ = thread.cancel().await;
-                        TurnResult::TimedOut
-                    }
-                },
-                None => tokio::select! {
-                    result = &mut prompt_future => TurnResult::Response(Box::new(result)),
-                    _ = cancellation_signal(&mut cancel) => {
-                        let _ = thread.cancel().await;
-                        TurnResult::Cancelled
-                    }
-                },
-            }
-        };
+        let turn = run_critic_turn(&thread, prompt, &mut cancel, self.timeout).await;
 
         let observed = match watcher {
             Some(watcher) => watcher.finish().await,
@@ -448,22 +432,55 @@ impl CriticAgentBroker {
         };
         send_progress(&progress, CriticProgressEvent::Verifying);
         let mut outcome = match turn {
-            TurnResult::Cancelled => ExternalCritiqueOutcome::Cancelled,
-            TurnResult::TimedOut => ExternalCritiqueOutcome::TimedOut,
-            TurnResult::Response(response) => match *response {
+            CriticTurnResult::Cancelled => ExternalCritiqueOutcome::Cancelled,
+            CriticTurnResult::TimedOut => ExternalCritiqueOutcome::TimedOut,
+            CriticTurnResult::Response(response) => match *response {
                 Err(AgentError::Cancelled) => ExternalCritiqueOutcome::Cancelled,
                 Err(error) => ExternalCritiqueOutcome::Failed { reason: bounded_error(&error) },
                 Ok(response) => self.verify_response(VerificationInput {
                     thread: &thread,
                     before_messages,
                     request: &request,
-                    session_id,
+                    session_id: session_id.clone(),
                     response: &response,
                     setup: &setup,
                     observed: &observed,
                 }),
             },
         };
+        if let ExternalCritiqueOutcome::Quarantined { reason, .. } = &outcome
+            && !*cancel.borrow()
+        {
+            let remaining = self.timeout.map(|limit| limit.saturating_sub(started.elapsed()));
+            if remaining.is_none_or(|limit| !limit.is_zero()) {
+                let repair_before = thread.snapshot().messages.len();
+                let repair_prompt = build_repair_critique_prompt(&request, &observed, reason);
+                match run_critic_turn(&thread, repair_prompt, &mut cancel, remaining).await {
+                    CriticTurnResult::Cancelled => {
+                        outcome = ExternalCritiqueOutcome::Cancelled;
+                    }
+                    CriticTurnResult::TimedOut => {
+                        outcome = ExternalCritiqueOutcome::TimedOut;
+                    }
+                    CriticTurnResult::Response(response) => {
+                        if let Ok(response) = *response {
+                            let repaired = self.verify_response(VerificationInput {
+                                thread: &thread,
+                                before_messages: repair_before,
+                                request: &request,
+                                session_id,
+                                response: &response,
+                                setup: &setup,
+                                observed: &observed,
+                            });
+                            if matches!(repaired, ExternalCritiqueOutcome::Completed(_)) {
+                                outcome = repaired;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let ExternalCritiqueOutcome::Completed(completed) = &mut outcome
             && !self.revision_is_current(&request)
         {
@@ -715,6 +732,9 @@ impl CriticAgentBroker {
         } else {
             thread.close();
         }
+        self.manager.set_acp_permission_decider(Some(Arc::new(
+            CriticReadOnlyPermissionDecider::new(self.base_permission_decider.clone(), Vec::new()),
+        )));
         if self.owns_manager {
             self.close_connection().await;
         }
@@ -786,100 +806,57 @@ async fn apply_read_only_mode(thread: &AgentThread, mode_id: &str) -> Result<(),
     thread.set_mode(SessionModeId::new(mode_id)).await
 }
 
-/// Restricts direct ACP requests and MCP backend dispatch independently of discovery.
-struct CriticReadOnlyHandler {
-    inner: Arc<dyn ClientRequestHandler>,
+enum CriticTurnResult {
+    Response(Box<Result<PromptResponse, AgentError>>),
+    Cancelled,
+    TimedOut,
 }
 
-/// Wraps any inbound handler with the critic read-only gate. Every isolated
-/// critic manager must use this, including warm pooled connections.
-pub(crate) fn critic_read_only_handler(
-    inner: Arc<dyn ClientRequestHandler>,
-) -> Arc<dyn ClientRequestHandler> {
-    Arc::new(CriticReadOnlyHandler::new(inner))
-}
-
-impl CriticReadOnlyHandler {
-    fn new(inner: Arc<dyn ClientRequestHandler>) -> Self {
-        Self { inner }
-    }
-}
-
-impl ClientRequestHandler for CriticReadOnlyHandler {
-    fn capabilities(&self) -> HandlerCapabilities {
-        let inner = self.inner.capabilities();
-        HandlerCapabilities {
-            fs_read: inner.fs_read,
-            fs_write: false,
-            terminal: false,
-            elicitation_form: false,
-            elicitation_url: false,
-            session_config_boolean: inner.session_config_boolean,
-            proxy_discovery: inner.proxy_discovery,
-            web_context: inner.web_context,
-            workspace_memory_mutation_approval: false,
-        }
-    }
-
-    fn handle(
-        &self,
-        request: ClientRequest,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ClientRequestResult> + Send + '_>> {
-        Box::pin(async move {
-            if !critic_request_is_read_only(&request) {
-                return Err(AgentError::NonOverridableDenied {
-                    rule_id: "external_critic.read_only.v1".into(),
-                    category: "critic_mutation".into(),
-                });
+async fn run_critic_turn(
+    thread: &AgentThread,
+    prompt: String,
+    cancel: &mut watch::Receiver<bool>,
+    timeout: Option<Duration>,
+) -> CriticTurnResult {
+    let prompt_future = thread.send_prompt(vec![ContentBlock::Text(TextContent::new(prompt))]);
+    tokio::pin!(prompt_future);
+    match timeout {
+        Some(limit) => tokio::select! {
+            result = &mut prompt_future => CriticTurnResult::Response(Box::new(result)),
+            _ = cancellation_signal(cancel) => {
+                let _ = thread.cancel().await;
+                CriticTurnResult::Cancelled
             }
-            self.inner.handle(request).await
-        })
-    }
-}
-
-fn critic_request_is_read_only(request: &ClientRequest) -> bool {
-    match request {
-        ClientRequest::ReadTextFile(_) => true,
-        request if request.method().starts_with("_ee/") => {
-            let tool = request.method().replacen("_ee/", "ee_", 1);
-            ee_mcp::critic_read_only_tool_names(ee_mcp::ToolTransport::Acp).contains(&tool.as_str())
-        }
-        _ => false,
-    }
-}
-
-fn safe_workspace_root(root: &std::path::Path) -> bool {
-    if !root.is_absolute()
-        || root.components().any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return false;
-    }
-    let mut ancestor = root;
-    let mut suffix = Vec::new();
-    loop {
-        match std::fs::symlink_metadata(ancestor) {
-            Ok(metadata) if metadata.file_type().is_symlink() => return false,
-            Ok(_) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let Some(name) = ancestor.file_name() else {
-                    return false;
-                };
-                suffix.push(name.to_os_string());
-                let Some(parent) = ancestor.parent() else {
-                    return false;
-                };
-                ancestor = parent;
+            _ = tokio::time::sleep(limit) => {
+                let _ = thread.cancel().await;
+                CriticTurnResult::TimedOut
             }
-            Err(_) => return false,
-        }
+        },
+        None => tokio::select! {
+            result = &mut prompt_future => CriticTurnResult::Response(Box::new(result)),
+            _ = cancellation_signal(cancel) => {
+                let _ = thread.cancel().await;
+                CriticTurnResult::Cancelled
+            }
+        },
     }
-    let Ok(mut canonical) = ancestor.canonicalize() else {
-        return false;
-    };
-    for component in suffix.iter().rev() {
-        canonical.push(component);
-    }
-    canonical == root
+}
+
+fn build_repair_critique_prompt(
+    request: &ExternalCritiqueRequest,
+    observed: &ReportEvidence,
+    reason: &str,
+) -> String {
+    let target_json = serde_json::to_string(&request.target).unwrap_or_else(|_| "null".into());
+    let allowlist =
+        serde_json::to_string(observed).unwrap_or_else(|_| r#"{"files":[],"tools":[]}"#.into());
+    format!(
+        "Your previous CritiqueReport failed strict verification: {reason}\n\
+         Do not call any tools. Return ONLY one valid JSON CritiqueReport object with \
+         \"schema_version\":1, \"target\":{target_json}, and \"findings\":[...] (empty array if clean). \
+         Use lowercase finding keys, no unknown JSON fields, and cite ONLY entries present in this \
+         observed allowlist:\n<observed_evidence_allowlist>\n{allowlist}\n</observed_evidence_allowlist>"
+    )
 }
 
 fn build_external_critique_prompt(request: &ExternalCritiqueRequest) -> String {

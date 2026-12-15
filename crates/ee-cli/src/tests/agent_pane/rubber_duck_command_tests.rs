@@ -326,6 +326,7 @@ fn live_progress_is_visible_and_cleared_on_cancellation() {
         tools_seen: 0,
         last_activity: String::from("connecting"),
         route_label: String::from("alpha/openai/gpt-5"),
+        fix_after_review: false,
     });
 
     progress_tx
@@ -427,4 +428,182 @@ fn full_findings_render_every_field_and_citation_without_truncation() {
     );
     assert!(status.contains("1 blocking, 0 non-blocking, 0 suggestions"), "{status}");
     assert!(status.contains("2.5s"), "{status}");
+}
+
+#[test]
+fn external_critic_context_budgets_large_diffs_and_normalizes_paths_to_relative() {
+    let (mut app, temp, _alpha, _beta) = two_fake_agents_app();
+    fs::write(temp.path().join("src_big.rs"), "pub fn init() {}\n").unwrap();
+    commit_git_baseline(temp.path());
+    let huge = "pub fn line() { let _ = 1234567890; }\n".repeat(3_000);
+    fs::write(temp.path().join("src_big.rs"), &huge).unwrap();
+
+    let (context, observed, _revision, dirty) =
+        app.external_critic_context().expect("context builds cleanly for large diff");
+    assert!(dirty);
+    assert!(
+        context.len() <= ee_agent_host::MAX_EXTERNAL_CRITIC_CONTEXT_BYTES,
+        "context {} exceeded 64 KiB cap",
+        context.len()
+    );
+    assert!(
+        observed.files.contains("src_big.rs"),
+        "observed files must be repo-relative: {:?}",
+        observed.files
+    );
+    assert!(
+        observed.files.iter().all(|path| !path.starts_with('/')),
+        "observed files must not stay absolute: {:?}",
+        observed.files
+    );
+}
+
+#[test]
+fn rubber_duck_works_outside_git_repository() {
+    let (mut app, _temp, _alpha, _beta) = two_fake_agents_app();
+    start_alpha(&mut app);
+
+    let (context, _observed, revision, dirty) =
+        app.external_critic_context().expect("non-git workspace must not fail");
+    assert!(!dirty);
+    assert!(!revision.is_empty());
+    assert!(context.contains("\"git_repository\": false"), "{context}");
+
+    submit(&mut app, "/rubber-duck plan review architecture");
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|line| line.contains("rubber-duck [beta] · running")),
+        "{:?}",
+        app.backend.status_message
+    );
+}
+
+#[test]
+fn rubber_duck_fix_runs_review_then_sends_fix_prompt_and_reuses_fresh_findings() {
+    let (mut app, temp, _alpha, _beta) = two_fake_agents_app();
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+    commit_git_baseline(temp.path());
+    fs::write(temp.path().join("lib.rs"), "pub fn value() -> u8 { 2 }\n").unwrap();
+
+    let report = serde_json::to_string(&CritiqueReport {
+        schema_version: CRITIQUE_REPORT_SCHEMA_VERSION,
+        target: CritiqueTarget::Implementation,
+        findings: vec![CritiqueFinding {
+            key: String::from("value-regression"),
+            severity: CritiqueSeverity::Blocking,
+            issue: String::from("value changed from 1 to 2"),
+            impact: String::from("callers expect 1"),
+            recommended_change: String::from("restore 1 or update callers"),
+            confidence: FindingConfidence::High,
+            evidence: vec![FindingEvidence::File(String::from("lib.rs"))],
+        }],
+    })
+    .unwrap();
+
+    let alpha = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "alpha-root" }))
+            .wait_for("session/set_mode")
+            .respond(json!({}))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "alpha-root",
+                wire::agent_message_chunk("root-1", "Synthesized finding."),
+            ))
+            .respond(json!({ "stopReason": "end_turn" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "alpha-root",
+                wire::agent_message_chunk("root-2", "Applied accepted fix."),
+            ))
+            .respond(json!({ "stopReason": "end_turn" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "alpha-root",
+                wire::agent_message_chunk("root-3", "Reviewed and applied fix."),
+            ))
+            .respond(json!({ "stopReason": "end_turn" })),
+    );
+    let beta = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "beta-critic-1" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "beta-critic-1",
+                wire::agent_message_chunk("critic-report-1", &report),
+            ))
+            .respond(json!({ "stopReason": "end_turn" }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "beta-critic-2" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "beta-critic-2",
+                wire::agent_message_chunk("critic-report-2", &report),
+            ))
+            .respond(json!({ "stopReason": "end_turn" })),
+    );
+    app.agents.test_fake_transports.insert(String::from("alpha"), Arc::new(alpha.clone()));
+    app.agents.test_fake_transports.insert(String::from("beta"), Arc::new(beta.clone()));
+    app.config.agents.rubber_duck.target =
+        crate::config::RubberDuckTarget::Agent(String::from("beta"));
+
+    start_alpha(&mut app);
+
+    // 1. Plain `/rubber-duck diff` produces synthesis only (with fix hint).
+    submit(&mut app, "/rubber-duck diff");
+    wait_until(&mut app, "first synthesis completed", |app| {
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0]
+                .message_pairs()
+                .iter()
+                .any(|(_, text)| text.contains("Synthesized finding."))
+    });
+    assert_eq!(beta.agent().requests_by_method("session/prompt").len(), 1);
+    let root_prompts = alpha.agent().requests_by_method("session/prompt");
+    assert_eq!(root_prompts.len(), 1);
+    let first_root = root_prompts[0]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(first_root.contains("Produce one bounded synthesis"), "{first_root}");
+
+    // 2. Plain `/rubber-duck fix` immediately reuses fresh findings without re-running critic.
+    submit(&mut app, "/rubber-duck fix");
+    wait_until(&mut app, "reuse fix completed", |app| {
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0]
+                .message_pairs()
+                .iter()
+                .any(|(_, text)| text.contains("Applied accepted fix."))
+    });
+    assert_eq!(
+        beta.agent().requests_by_method("session/prompt").len(),
+        1,
+        "fresh `/rubber-duck fix` must reuse stored findings instead of re-running critic"
+    );
+    let root_prompts = alpha.agent().requests_by_method("session/prompt");
+    assert_eq!(root_prompts.len(), 2);
+    let second_root = root_prompts[1]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(second_root.contains("User explicitly requested `/rubber-duck fix`"), "{second_root}");
+    assert!(second_root.contains("value-regression"), "{second_root}");
+
+    // 3. Explicit `/rubber-duck fix diff` runs a fresh review then dispatches the fix prompt.
+    submit(&mut app, "/rubber-duck fix diff");
+    wait_until(&mut app, "explicit fix diff completed", |app| {
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0]
+                .message_pairs()
+                .iter()
+                .any(|(_, text)| text.contains("Reviewed and applied fix."))
+    });
+    assert_eq!(beta.agent().requests_by_method("session/prompt").len(), 2);
+    let root_prompts = alpha.agent().requests_by_method("session/prompt");
+    assert_eq!(root_prompts.len(), 3);
+    let third_root = root_prompts[2]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(third_root.contains("User explicitly requested `/rubber-duck fix`"), "{third_root}");
 }

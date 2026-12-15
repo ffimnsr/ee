@@ -1,5 +1,5 @@
 use super::*;
-use crate::inbound::{ClientRequestResponse, RecordingHandler};
+use crate::inbound::{ClientRequest, ClientRequestResponse, HandlerCapabilities, RecordingHandler};
 use ee_agent_protocol::{
     CreateTerminalRequest, SessionId, WriteTextFileRequest, WriteTextFileResponse,
 };
@@ -28,7 +28,7 @@ fn backend_selection_and_trust_roundtrip_without_credentials() {
 #[tokio::test]
 async fn read_only_handler_denies_forwarded_write_even_when_inner_advertises_it() {
     let inner = Arc::new(RecordingHandler::new(HandlerCapabilities::all()));
-    let restricted = CriticReadOnlyHandler::new(inner.clone());
+    let restricted = critic_read_only_handler(inner.clone());
     let request = ClientRequest::WriteTextFile(WriteTextFileRequest::new(
         SessionId::new("critic"),
         "/work/file.rs",

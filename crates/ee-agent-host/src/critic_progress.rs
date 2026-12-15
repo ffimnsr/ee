@@ -9,12 +9,15 @@ use std::path::{Path, PathBuf};
 
 use ee_agent_orchestrator::ReportEvidence;
 use ee_agent_protocol::{
-    SessionId, SessionUpdate, ToolCall, ToolCallStatus, ToolCallUpdate, ToolKind,
+    RequestPermissionOutcome, SessionId, SessionUpdate, ToolCall, ToolCallStatus, ToolCallUpdate,
+    ToolKind,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use crate::critic_policy::{extract_raw_input_paths, is_read_only_tool_name};
 use crate::events::AgentEvent;
+use crate::session::AgentThread;
 
 /// Bounded live critic progress surfaced by the host bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,19 +49,20 @@ pub(crate) fn spawn_critic_watcher(
     worktree_roots: Vec<PathBuf>,
     mut observed: ReportEvidence,
     progress: Option<mpsc::UnboundedSender<CriticProgressEvent>>,
+    thread: Option<AgentThread>,
 ) -> CriticWatcher {
     let (stop, mut stop_rx) = oneshot::channel();
     let handle = tokio::spawn(async move {
         loop {
             tokio::select! {
                 event = events.recv() => match event {
-                    Ok(event) => record_event(&event, &session_id, &worktree_roots, &mut observed, &progress),
+                    Ok(event) => record_event(&event, &session_id, &worktree_roots, &mut observed, &progress, thread.as_ref()),
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 _ = &mut stop_rx => {
                     while let Ok(event) = events.try_recv() {
-                        record_event(&event, &session_id, &worktree_roots, &mut observed, &progress);
+                        record_event(&event, &session_id, &worktree_roots, &mut observed, &progress, thread.as_ref());
                     }
                     break;
                 }
@@ -75,10 +79,21 @@ fn record_event(
     worktree_roots: &[PathBuf],
     observed: &mut ReportEvidence,
     progress: &Option<mpsc::UnboundedSender<CriticProgressEvent>>,
+    thread: Option<&AgentThread>,
 ) {
     match event {
         AgentEvent::SessionUpdate { session_id: session, update } if session == session_id => {
             record_update(update, worktree_roots, observed, progress);
+        }
+        // Belt-and-suspenders: if an agent permission request ever escapes
+        // preflight (for instance, zero allow options), cancel immediately so
+        // the private critic session can never deadlock awaiting user UI.
+        AgentEvent::PermissionRequested { session_id: session, request }
+            if session == session_id =>
+        {
+            if let Some(thread) = thread {
+                thread.respond_permission(request.request_id, RequestPermissionOutcome::Cancelled);
+            }
         }
         AgentEvent::ClientRequestDispatched { session_id: Some(session), method, target }
             if session == session_id =>
@@ -131,11 +146,16 @@ fn record_tool_call(
     progress: &Option<mpsc::UnboundedSender<CriticProgressEvent>>,
 ) {
     let read_only = tool_is_read_only(tool.name.as_deref(), tool.kind);
-    if read_only && let Some(name) = tool.name.as_deref() {
-        observed.tools.insert(name.to_string());
-    }
-    for location in &tool.locations {
-        record_path(&location.path.display().to_string(), worktree_roots, observed);
+    if read_only {
+        if let Some(name) = tool.name.as_deref() {
+            observed.tools.insert(name.to_string());
+        }
+        for location in &tool.locations {
+            record_path(&location.path.display().to_string(), worktree_roots, observed);
+        }
+        for path in extract_raw_input_paths(tool.raw_input.as_ref()) {
+            record_path(&path, worktree_roots, observed);
+        }
     }
     send(
         progress,
@@ -155,11 +175,16 @@ fn record_tool_update(
 ) {
     let kind = update.fields.kind.unwrap_or_default();
     let read_only = tool_is_read_only(update.fields.name.as_deref(), kind);
-    if read_only && let Some(name) = update.fields.name.as_deref() {
-        observed.tools.insert(name.to_string());
-    }
-    for location in update.fields.locations.iter().flatten() {
-        record_path(&location.path.display().to_string(), worktree_roots, observed);
+    if read_only {
+        if let Some(name) = update.fields.name.as_deref() {
+            observed.tools.insert(name.to_string());
+        }
+        for location in update.fields.locations.iter().flatten() {
+            record_path(&location.path.display().to_string(), worktree_roots, observed);
+        }
+        for path in extract_raw_input_paths(update.fields.raw_input.as_ref()) {
+            record_path(&path, worktree_roots, observed);
+        }
     }
     if let Some(title) = update.fields.title.as_deref() {
         send(
@@ -198,26 +223,7 @@ fn tool_is_read_only(name: Option<&str>, kind: ToolKind) -> bool {
     if matches!(kind, ToolKind::Read | ToolKind::Search | ToolKind::Think | ToolKind::Fetch) {
         return true;
     }
-    let Some(name) = name else {
-        return false;
-    };
-    ee_mcp::critic_read_only_tool_names(ee_mcp::ToolTransport::Acp).contains(&name)
-        || matches!(
-            name,
-            "read_file"
-                | "read_text_file"
-                | "grep"
-                | "glob"
-                | "search"
-                | "list_directory"
-                | "view"
-                | "cat"
-                | "ls"
-                | "find"
-                | "codebase_search"
-                | "ripgrep"
-                | "file_search"
-        )
+    name.is_some_and(is_read_only_tool_name)
 }
 
 fn read_only_request_tool(method: &str) -> Option<String> {
@@ -302,5 +308,27 @@ mod tests {
         record_tool_update(&update, &[PathBuf::from("/work")], &mut observed, &None);
         assert!(observed.tools.contains("grep"));
         assert!(observed.files.contains("src/main.rs"));
+    }
+
+    #[test]
+    fn native_capitalized_read_tools_and_raw_input_paths_enter_allowlist_but_writes_do_not() {
+        let mut observed = ReportEvidence::default();
+        let roots = vec![PathBuf::from("/work")];
+        let read_tool = ToolCall::new("call-4", "Read")
+            .name("Read")
+            .kind(ToolKind::Other)
+            .raw_input(serde_json::json!({ "file_path": "/work/src/auth.rs" }));
+        record_tool_call(&read_tool, &roots, &mut observed, &None);
+        assert!(observed.tools.contains("Read"));
+        assert!(observed.files.contains("src/auth.rs"));
+
+        let write_tool = ToolCall::new("call-5", "Edit")
+            .name("Edit")
+            .kind(ToolKind::Edit)
+            .locations(vec![ToolCallLocation::new("/work/src/secret.rs")])
+            .raw_input(serde_json::json!({ "file_path": "/work/src/secret.rs" }));
+        record_tool_call(&write_tool, &roots, &mut observed, &None);
+        assert!(!observed.tools.contains("Edit"));
+        assert!(!observed.files.contains("src/secret.rs"));
     }
 }

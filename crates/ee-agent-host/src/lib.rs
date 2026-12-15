@@ -17,6 +17,7 @@
 pub mod connection;
 pub mod critic;
 pub mod critic_model;
+mod critic_policy;
 pub mod critic_pool;
 pub mod critic_progress;
 pub mod error;

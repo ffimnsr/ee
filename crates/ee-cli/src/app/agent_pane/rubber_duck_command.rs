@@ -2,11 +2,14 @@
 
 use ee_agent_host::CritiqueTarget;
 use ee_agent_protocol::{
-    RubberDuckCommand, RubberDuckReviewTarget, RubberDuckUseTarget, parse_rubber_duck_command,
+    ContentBlock, RubberDuckCommand, RubberDuckReviewTarget, RubberDuckUseTarget, TextContent,
+    parse_rubber_duck_command,
 };
 
 use super::super::*;
 use super::RubberDuckRoute;
+use super::app_replies::build_root_fix_prompt;
+use super::thread_ui::ThreadUiState;
 use crate::config::RubberDuckTarget;
 
 impl App {
@@ -31,15 +34,60 @@ impl App {
                 true
             }
             RubberDuckCommand::Review { target, question } => {
-                self.agents_submit_rubber_duck_review(target, question)
+                self.agents_submit_rubber_duck_review(target, question, false)
+            }
+            RubberDuckCommand::Fix { target, question } => {
+                self.agents_submit_rubber_duck_fix(target, question)
             }
         }
+    }
+
+    fn agents_submit_rubber_duck_fix(
+        &mut self,
+        target: Option<RubberDuckReviewTarget>,
+        question: Option<String>,
+    ) -> bool {
+        // When invoked with no explicit target/question and a fresh verified
+        // critique with findings already exists for the current workspace
+        // revision, remediate those findings immediately without re-running
+        // the critic.
+        if target.is_none()
+            && question.is_none()
+            && let Some(active) = self.agents.active_thread_index()
+            && self.agents.pending_external_critic.is_none()
+            && self.agents.threads[active].state == ThreadUiState::Ready
+        {
+            let session_id = self.agents.threads[active].session_id.clone();
+            if let Some(stored) = self.agents.last_verified_critique.get(&session_id).cloned()
+                && stored.has_findings
+                && !stored.stale
+                && self
+                    .external_critic_context()
+                    .is_ok_and(|(_, _, revision, _)| revision == stored.revision)
+            {
+                let instruction = build_root_fix_prompt(&stored.report_json);
+                self.send_agent_prompt_blocks(
+                    active,
+                    String::from(
+                        "EE /rubber-duck fix requested; applying accepted findings under normal approvals.",
+                    ),
+                    vec![ContentBlock::Text(TextContent::new(instruction))],
+                    None,
+                );
+                self.backend.status_message = Some(String::from(
+                    "rubber-duck fix dispatched to root agent from latest verified review",
+                ));
+                return true;
+            }
+        }
+        self.agents_submit_rubber_duck_review(target, question, true)
     }
 
     fn agents_submit_rubber_duck_review(
         &mut self,
         target: Option<RubberDuckReviewTarget>,
         question: Option<String>,
+        fix_after_review: bool,
     ) -> bool {
         match self.resolve_rubber_duck_route() {
             RubberDuckRoute::Disabled => {
@@ -65,6 +113,7 @@ impl App {
                     false,
                     explicit,
                     question,
+                    fix_after_review,
                 );
                 true
             }
@@ -73,7 +122,14 @@ impl App {
                     RubberDuckReviewTarget::Diff => CritiqueTarget::Implementation,
                     RubberDuckReviewTarget::Plan => CritiqueTarget::Plan,
                 });
-                self.agents_submit_external_rubber_duck(&agent_id, None, true, explicit, question);
+                self.agents_submit_external_rubber_duck(
+                    &agent_id,
+                    None,
+                    true,
+                    explicit,
+                    question,
+                    fix_after_review,
+                );
                 true
             }
         }

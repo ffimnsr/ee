@@ -201,6 +201,10 @@ pub enum RubberDuckUseTarget {
 pub enum RubberDuckCommand {
     /// Run a review. `target` is an explicit shorthand; `None` means auto.
     Review { target: Option<RubberDuckReviewTarget>, question: Option<String> },
+    /// Fix accepted findings from the latest fresh review, or run a review and
+    /// immediately ask the root agent to fix accepted findings under normal
+    /// approval gates.
+    Fix { target: Option<RubberDuckReviewTarget>, question: Option<String> },
     /// Show the resolved host route.
     Status,
     /// Apply a session-local host route override.
@@ -211,8 +215,10 @@ pub enum RubberDuckCommand {
 ///
 /// `instructions` is the text after the command name. An empty value selects
 /// the automatic target. A leading `diff` or `plan` token selects an explicit
-/// target and leaves the remaining text as the optional question. `status`
-/// and `use` are exact host shorthands; every other text is a user question.
+/// target and leaves the remaining text as the optional question. `fix`
+/// requests root remediation of accepted findings (accepting optional `diff`
+/// or `plan` and question). `status` and `use` are exact host shorthands;
+/// every other text is a user question.
 ///
 /// # Errors
 ///
@@ -226,6 +232,7 @@ pub fn parse_rubber_duck_command(instructions: Option<&str>) -> Result<RubberDuc
     match head {
         "status" if rest.is_empty() => Ok(RubberDuckCommand::Status),
         "use" => parse_rubber_duck_use(rest).map(RubberDuckCommand::Use),
+        "fix" => Ok(parse_rubber_duck_fix(rest)),
         "diff" => Ok(RubberDuckCommand::Review {
             target: Some(RubberDuckReviewTarget::Diff),
             question: non_empty_question(rest),
@@ -235,6 +242,25 @@ pub fn parse_rubber_duck_command(instructions: Option<&str>) -> Result<RubberDuc
             question: non_empty_question(rest),
         }),
         _ => Ok(RubberDuckCommand::Review { target: None, question: Some(text.to_string()) }),
+    }
+}
+
+fn parse_rubber_duck_fix(rest: &str) -> RubberDuckCommand {
+    if rest.is_empty() {
+        return RubberDuckCommand::Fix { target: None, question: None };
+    }
+    let (head, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let tail = tail.trim();
+    match head {
+        "diff" => RubberDuckCommand::Fix {
+            target: Some(RubberDuckReviewTarget::Diff),
+            question: non_empty_question(tail),
+        },
+        "plan" => RubberDuckCommand::Fix {
+            target: Some(RubberDuckReviewTarget::Plan),
+            question: non_empty_question(tail),
+        },
+        _ => RubberDuckCommand::Fix { target: None, question: Some(rest.to_string()) },
     }
 }
 
@@ -554,6 +580,31 @@ mod tests {
             Ok(RubberDuckCommand::Review {
                 target: None,
                 question: Some("why does auth fail?".into()),
+            })
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("fix")),
+            Ok(RubberDuckCommand::Fix { target: None, question: None })
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("fix diff")),
+            Ok(RubberDuckCommand::Fix {
+                target: Some(RubberDuckReviewTarget::Diff),
+                question: None,
+            })
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("fix plan check ordering")),
+            Ok(RubberDuckCommand::Fix {
+                target: Some(RubberDuckReviewTarget::Plan),
+                question: Some("check ordering".into()),
+            })
+        );
+        assert_eq!(
+            parse_rubber_duck_command(Some("fix tighten auth checks")),
+            Ok(RubberDuckCommand::Fix {
+                target: None,
+                question: Some("tighten auth checks".into()),
             })
         );
     }

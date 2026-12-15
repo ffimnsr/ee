@@ -130,11 +130,66 @@ impl ReportEvidence {
     #[must_use]
     pub fn contains(&self, citation: &FindingEvidence) -> bool {
         match citation {
-            FindingEvidence::File(path) => self.files.contains(path),
-            FindingEvidence::Tool(name) => self.tools.contains(name),
-            FindingEvidence::Context(scope) => self.contexts.contains(scope),
+            FindingEvidence::File(path) => {
+                if self.files.contains(path) {
+                    return true;
+                }
+                let normalized = normalize_evidence_file_path(path);
+                if normalized.is_empty() {
+                    return false;
+                }
+                self.files.iter().any(|entry| normalize_evidence_file_path(entry) == normalized)
+            }
+            FindingEvidence::Tool(name) => {
+                let trimmed = name.trim();
+                self.tools.contains(trimmed)
+                    || self.tools.iter().any(|entry| entry.eq_ignore_ascii_case(trimmed))
+            }
+            FindingEvidence::Context(scope) => {
+                let trimmed = scope.trim();
+                self.contexts.contains(trimmed)
+                    || self.contexts.iter().any(|entry| entry.eq_ignore_ascii_case(trimmed))
+            }
         }
     }
+}
+
+/// Normalizes a cited or observed file path for exact allowlist matching:
+/// converts `\` to `/`, strips leading `./`, and strips trailing `:line[:col]`
+/// or `#L...` line anchors without relaxing path identity.
+pub(crate) fn normalize_evidence_file_path(raw: &str) -> String {
+    let mut path = raw.trim().replace('\\', "/");
+    if let Some((prefix, fragment)) = path.rsplit_once('#')
+        && is_line_fragment(fragment)
+    {
+        path = prefix.to_string();
+    }
+    while let Some((prefix, suffix)) = path.rsplit_once(':') {
+        if !prefix.is_empty() && is_line_suffix(suffix) {
+            path = prefix.to_string();
+        } else {
+            break;
+        }
+    }
+    while let Some(stripped) = path.strip_prefix("./") {
+        path = stripped.to_string();
+    }
+    path
+}
+
+fn is_line_fragment(fragment: &str) -> bool {
+    let bytes = fragment.as_bytes();
+    matches!(bytes.first(), Some(b'L' | b'l'))
+        && bytes.len() > 1
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'L' | b'l' | b'C' | b'c'))
+}
+
+fn is_line_suffix(suffix: &str) -> bool {
+    let bytes = suffix.as_bytes();
+    matches!(bytes.first(), Some(b) if b.is_ascii_digit())
+        && bytes.iter().all(|b| b.is_ascii_digit() || *b == b'-')
 }
 
 /// Result of report-schema verification.

@@ -1,13 +1,10 @@
 //! `impl App`: status, doctor, rubber-duck and review workflows, copy/rename.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::time::Instant;
 
 use ee_agent_host::{
     CritiqueTarget, ExternalCriticConfig, ExternalCriticTrust, ExternalCritiqueRequest,
-    ReportEvidence,
 };
 use tokio::sync::watch;
 
@@ -15,22 +12,12 @@ use super::super::*;
 
 use super::constants::AGENT_REVIEW_CONTEXT_MAX_BYTES;
 use super::format::{
-    LOCAL_AGENT_SLASH_HELP, PROVIDER_CONFIG_ALIASES, critic_context_revision,
-    prompt_blocks_with_context, thread_state_label,
+    LOCAL_AGENT_SLASH_HELP, PROVIDER_CONFIG_ALIASES, prompt_blocks_with_context, thread_state_label,
 };
 use super::state::PendingExternalCritic;
 use super::thread_ui::ThreadUiState;
 use super::{current_effort, current_model_id};
 use crate::clipboard::ClipboardSelection;
-
-fn diff_text(value: &Option<serde_json::Value>) -> Option<String> {
-    value
-        .as_ref()
-        .and_then(|value| value.get("diff"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-        .map(str::to_string)
-}
 
 impl App {
     pub(super) fn agents_show_help(&mut self) {
@@ -43,7 +30,7 @@ impl App {
         );
         if self.rubber_duck_command_available() {
             items.push(String::from(
-                "/rubber-duck [diff|plan|status|use auto|off|agent:<id>|model:<id>] [question] — one read-only critic route, then root synthesis",
+                "/rubber-duck [diff|plan|fix|status|use auto|off|agent:<id>|model:<id>] [question] — one read-only critic route, then root synthesis (or fix)",
             ));
         }
         if let Some(active) = self.agents.active_thread_index() {
@@ -269,6 +256,7 @@ impl App {
         require_independent_agent: bool,
         target: Option<CritiqueTarget>,
         question: Option<String>,
+        fix_after_review: bool,
     ) {
         let question = question
             .map(|question| question.trim().to_string())
@@ -384,6 +372,7 @@ impl App {
                 Some(model_id) => format!("{agent_id}/{model_id}"),
                 None => agent_id.to_string(),
             },
+            fix_after_review,
         });
         let warning = "host-forwarded read-only only; agent-native filesystem and terminal tools remain outside EE control";
         let timeout = settings
@@ -393,119 +382,11 @@ impl App {
             Some(model_id) => format!("{agent_id}/{model_id}"),
             None => agent_id.to_string(),
         };
+        let phase = if fix_after_review { "running (fix)" } else { "running" };
         let notice =
-            format!("rubber-duck [{route}] · running · timeout {timeout} · read-only; {warning}");
+            format!("rubber-duck [{route}] · {phase} · timeout {timeout} · read-only; {warning}");
         self.agents.threads[active].push_system(notice.clone());
         self.backend.status_message = Some(notice);
-    }
-
-    pub(crate) fn external_critic_context(
-        &mut self,
-    ) -> Result<(String, ReportEvidence, String, bool), String> {
-        self.external_critic_context_with_focus(None)
-    }
-
-    fn external_critic_context_with_focus(
-        &mut self,
-        focus: Option<&str>,
-    ) -> Result<(String, ReportEvidence, String, bool), String> {
-        let review_context = self.proxy_review_context().map_err(|error| error.to_string())?;
-        let files = review_context
-            .get("changedFiles")
-            .or_else(|| review_context.get("changed_files"))
-            .and_then(|value| value.get("files"))
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.get("path").and_then(serde_json::Value::as_str))
-            .map(str::to_string)
-            .collect::<BTreeSet<_>>();
-        let unstaged_diff = self.proxy_git_diff().ok();
-        let staged_diff = self.proxy_git_diff_staged().ok();
-        let diff_present = diff_text(&unstaged_diff).is_some() || diff_text(&staged_diff).is_some();
-        let (conversation, plan) = self.external_critic_conversation();
-        let review_snapshot = serde_json::json!({
-            "changed_files": files.clone(),
-            "unstaged_diff": diff_text(&unstaged_diff).unwrap_or_default(),
-            "staged_diff": diff_text(&staged_diff).unwrap_or_default(),
-        });
-        let revision = critic_context_revision(
-            &serde_json::to_string(&review_snapshot).map_err(|error| error.to_string())?,
-        );
-        let dirty = !files.is_empty() || diff_present;
-        let payload = serde_json::json!({
-            "review_context": review_context,
-            "unstaged_diff": unstaged_diff,
-            "staged_diff": staged_diff,
-            "conversation": conversation,
-            "plan": plan,
-            "focus": focus,
-        });
-        let secrets = self.agents_secret_values();
-        let redacted = ee_agent_host::redact::redact_json(&payload);
-        let mut context =
-            serde_json::to_string_pretty(&redacted).map_err(|error| error.to_string())?;
-        context = ee_agent_host::redact::redact_secret_values(&context, &secrets);
-        let mut observed_evidence = ReportEvidence::default();
-        observed_evidence.files = files.into_iter().filter(|path| context.contains(path)).collect();
-        if diff_present {
-            observed_evidence.contexts.insert("diff".into());
-        }
-        if conversation.is_some() {
-            observed_evidence.contexts.insert("conversation".into());
-        }
-        if plan.is_some() {
-            observed_evidence.contexts.insert("plan".into());
-        }
-        Ok((context, observed_evidence, revision, dirty))
-    }
-
-    fn external_critic_conversation(&self) -> (Option<String>, Option<String>) {
-        let Some(active) = self.agents.active_thread_index() else {
-            return (None, None);
-        };
-        let thread = &self.agents.threads[active];
-        let last_user = thread.transcript.iter().rev().find_map(|item| match item {
-            super::thread_ui::TranscriptItem::Message {
-                kind: super::thread_ui::MessageRenderKind::User,
-                text,
-                ..
-            } => Some(text.clone()),
-            _ => None,
-        });
-        let last_assistant = thread
-            .completed_assistant_response_groups()
-            .into_iter()
-            .last()
-            .map(|group| thread.assistant_response_text(group))
-            .filter(|text| !text.trim().is_empty());
-        let plan = if thread.current_plan.is_empty() {
-            last_assistant
-        } else {
-            Some(
-                thread
-                    .current_plan
-                    .iter()
-                    .map(|(content, marker)| format!("{marker} {content}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-        };
-        (last_user, plan)
-    }
-
-    fn external_critic_roots(&self) -> Result<Vec<PathBuf>, String> {
-        let mut roots =
-            vec![std::fs::canonicalize(&self.working_dir).map_err(|error| error.to_string())?];
-        for root in &self.agents.additional_workspace_roots {
-            roots.push(std::fs::canonicalize(root).map_err(|error| error.to_string())?);
-        }
-        roots.sort();
-        roots.dedup();
-        if roots.len() > ee_agent_host::MAX_EXTERNAL_CRITIC_ROOTS {
-            roots.truncate(ee_agent_host::MAX_EXTERNAL_CRITIC_ROOTS);
-        }
-        Ok(roots)
     }
 
     /// Sends bounded, redacted local review evidence to current agent without persisting or rendering body.

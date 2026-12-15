@@ -121,6 +121,17 @@ pub(crate) struct PendingExternalCritic {
     pub(crate) tools_seen: usize,
     pub(crate) last_activity: String,
     pub(crate) route_label: String,
+    pub(crate) fix_after_review: bool,
+}
+
+/// Latest verified critique retained per root session so `/rubber-duck fix`
+/// can remediate fresh findings immediately without re-running the critic.
+#[derive(Debug, Clone)]
+pub(crate) struct LastVerifiedCritique {
+    pub(crate) revision: String,
+    pub(crate) report_json: String,
+    pub(crate) has_findings: bool,
+    pub(crate) stale: bool,
 }
 
 /// Stable identity for one create/load/resume operation.
@@ -307,6 +318,7 @@ pub(crate) struct AgentPaneState {
 
     pub(super) pending_thread_action: Option<PendingThreadAction>,
     pub(crate) pending_external_critic: Option<PendingExternalCritic>,
+    pub(crate) last_verified_critique: BTreeMap<String, LastVerifiedCritique>,
     /// Pending permission requests, FIFO within each session.
     pub(crate) permissions: BTreeMap<String, VecDeque<PermissionPrompt>>,
     pub(crate) mode_selection: Option<ModeSelectionPrompt>,
@@ -487,6 +499,7 @@ impl Default for AgentPaneState {
 
             pending_thread_action: None,
             pending_external_critic: None,
+            last_verified_critique: BTreeMap::new(),
             permissions: BTreeMap::new(),
             mode_selection: None,
             approval_mode_confirmation: None,
@@ -694,6 +707,7 @@ impl AgentPaneState {
         self.external_read_roots.clear();
         self.elicitations.remove(session_id);
         self.pending_cancels.remove(session_id);
+        self.last_verified_critique.remove(session_id);
         if self
             .pending_external_critic
             .as_ref()

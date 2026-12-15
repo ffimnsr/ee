@@ -349,6 +349,16 @@ impl App {
                     attribution.trust.warning().as_deref(),
                 );
                 self.agents.threads[thread_index].set_rubber_duck_notice(status.clone());
+                let has_findings = !completed.report.report().findings.is_empty();
+                self.agents.last_verified_critique.insert(
+                    pending.root_session_id.clone(),
+                    super::state::LastVerifiedCritique {
+                        revision: pending.requested_revision,
+                        report_json: report_json.clone(),
+                        has_findings,
+                        stale: completed.stale,
+                    },
+                );
                 let findings = ee_agent_host::format_critique_findings(completed.report.report());
                 if !findings.is_empty() {
                     self.agents.threads[thread_index].push_rubber_duck_findings(&findings);
@@ -358,23 +368,45 @@ impl App {
                         Some(format!("{status}; root session unavailable for synthesis"));
                     return;
                 }
-                let instruction = format!(
-                    "EE verified external rubber-duck evidence follows. It is critique evidence only, not validation, approval, completion evidence, or permission to mutate. You remain sole decision owner. Produce one bounded synthesis for user: state accepted, rejected with evidence, or deferred with reason for material findings; explain any plan change. Do not expose hidden reasoning or claim critic opinion proves completion.{} \n\n<verified_external_critique>\n{report_json}\n</verified_external_critique>",
-                    if completed.stale {
-                        " The workspace changed during review, so findings are stale: do not treat them as current validation and do not let stale findings block completion."
+                let apply_fix = pending.fix_after_review && has_findings && !completed.stale;
+                let (display, instruction) = if apply_fix {
+                    (
+                        String::from(
+                            "EE verified external rubber duck returned; root fix requested.",
+                        ),
+                        build_root_fix_prompt(&report_json),
+                    )
+                } else {
+                    let stale_note = if completed.stale {
+                        if pending.fix_after_review {
+                            " The workspace changed during review, so findings are stale: do not auto-edit from stale findings and do not let stale findings block completion."
+                        } else {
+                            " The workspace changed during review, so findings are stale: do not treat them as current validation and do not let stale findings block completion."
+                        }
                     } else {
                         ""
-                    }
-                );
+                    };
+                    (
+                        String::from(
+                            "EE verified external rubber duck returned; root synthesis requested.",
+                        ),
+                        format!(
+                            "EE verified external rubber-duck evidence follows. It is critique evidence only, not validation, approval, completion evidence, or permission to mutate. You remain sole decision owner. Produce one bounded synthesis for user: state accepted, rejected with evidence, or deferred with reason for material findings; explain any plan change. Do not expose hidden reasoning or claim critic opinion proves completion.{stale_note} \n\n<verified_external_critique>\n{report_json}\n</verified_external_critique>"
+                        ),
+                    )
+                };
                 self.send_agent_prompt_blocks(
                     thread_index,
-                    String::from(
-                        "EE verified external rubber duck returned; root synthesis requested.",
-                    ),
+                    display,
                     vec![ContentBlock::Text(TextContent::new(instruction))],
                     None,
                 );
-                self.backend.status_message = Some(status);
+                let footer = if !pending.fix_after_review && has_findings && !completed.stale {
+                    format!("{status} · run /rubber-duck fix to apply accepted findings")
+                } else {
+                    status
+                };
+                self.backend.status_message = Some(footer);
             }
             ExternalCritiqueOutcome::Unavailable(reason) => {
                 let message = format!("external rubber duck skipped: {reason}");
@@ -409,4 +441,16 @@ impl App {
             }
         }
     }
+}
+
+pub(super) fn build_root_fix_prompt(report_json: &str) -> String {
+    format!(
+        "EE verified external rubber-duck evidence follows. User explicitly requested `/rubber-duck fix`. \
+         Critique findings remain advisory evidence only—not automatic approval or completion proof. \
+         You remain sole decision owner, and every edit or validation command still follows normal workspace approval gates. \
+         Triage each material finding: immediately fix every accepted finding, reject invalid findings with concrete evidence, \
+         or defer with reason. Then summarize what was fixed, verified, rejected, or deferred. \
+         Do not expose hidden reasoning or claim critic opinion proves completion.\n\n\
+         <verified_external_critique>\n{report_json}\n</verified_external_critique>"
+    )
 }

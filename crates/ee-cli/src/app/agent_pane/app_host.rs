@@ -147,6 +147,7 @@ impl App {
         if let Some(pending) = self.agents.pending_external_critic.take() {
             let _ = pending.cancel.send(true);
         }
+        self.agents.last_verified_critique.clear();
         // 3. Kill agent-owned terminals.
         self.agents.terminals.kill_all();
         // 4. Stop MCP servers and the proxy listener.

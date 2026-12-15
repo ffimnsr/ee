@@ -58,7 +58,7 @@ impl CriticWarmPool {
                 let (event_tx, mut event_rx) = mpsc::unbounded_channel();
                 let manager = self.base.isolated_for_agent_with_events(
                     &config.agent_id,
-                    crate::critic::critic_read_only_handler(
+                    crate::critic_policy::critic_read_only_handler(
                         self.base.handler_for_isolated_connection(),
                     ),
                     crate::critic::critic_connection_options(&self.base),
@@ -83,7 +83,14 @@ impl CriticWarmPool {
                 (warm, subscription)
             }
         };
-        CriticAgentBroker::with_warm_events(manager, config, timeout, revision_observer, events)
+        CriticAgentBroker::with_warm_events(
+            manager,
+            config,
+            timeout,
+            revision_observer,
+            events,
+            self.base.base_permission_decider(),
+        )
     }
 
     /// Tears down one warm critic connection.

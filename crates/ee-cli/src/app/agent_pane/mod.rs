@@ -60,6 +60,7 @@ mod mention_catalog;
 mod notice_table;
 mod pump;
 mod rubber_duck_command;
+mod rubber_duck_context;
 mod rubber_duck_progress;
 mod rubber_duck_route;
 mod rubber_duck_transcript;

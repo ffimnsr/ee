@@ -204,6 +204,12 @@ impl AgentManager {
         }
     }
 
+    pub(crate) fn base_permission_decider(
+        &self,
+    ) -> Option<Arc<dyn crate::permission::AcpPermissionDecider>> {
+        self.acp_permission_decider()
+    }
+
     fn acp_permission_decider(&self) -> Option<Arc<dyn crate::permission::AcpPermissionDecider>> {
         self.acp_permission_decider.lock().expect("permission decider poisoned").clone()
     }
@@ -707,7 +713,15 @@ impl AgentManager {
                 .unwrap_or_default(),
             ee_proxy_enabled: snapshot.ee_proxy_enabled,
             workspace_memory: snapshot.workspace_memory.clone(),
-            acp_permission_decider: self.acp_permission_decider(),
+            // Never hand the raw root decider to an isolated critic connection:
+            // install a read-only non-blocking decider by default so mutations
+            // are denied and unanswered `Ask` prompts cannot deadlock the turn.
+            acp_permission_decider: Some(Arc::new(
+                crate::critic_policy::CriticReadOnlyPermissionDecider::new(
+                    self.acp_permission_decider(),
+                    Vec::new(),
+                ),
+            )),
             read_only_modes: snapshot.read_only_modes.clone(),
             mcp_pool: snapshot.mcp_pool.clone(),
             #[cfg(feature = "test-utils")]

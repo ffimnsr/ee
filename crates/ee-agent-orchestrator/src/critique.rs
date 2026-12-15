@@ -167,9 +167,10 @@ impl CritiqueReportVerifier {
     /// Verifies schema, non-empty required fields, unique keys, and observed evidence.
     pub fn verify_and_accept(
         &self,
-        report: CritiqueReport,
+        mut report: CritiqueReport,
         observed: &ReportEvidence,
     ) -> Result<VerifiedCritiqueReport, CritiqueReportError> {
+        normalize_report(&mut report);
         validate_report(&report, observed)?;
         Ok(VerifiedCritiqueReport { report })
     }
@@ -190,12 +191,21 @@ impl CritiqueReportVerifier {
         expected: &CritiqueTarget,
         observed: &ReportEvidence,
     ) -> Result<VerifiedCritiqueReport, CritiqueReportError> {
-        let report = self.parse(raw)?;
-        if &report.target != expected {
-            return Err(CritiqueReportError::TargetMismatch {
-                expected: expected.clone(),
-                found: report.target,
-            });
+        let mut report = self.parse(raw)?;
+        match (&report.target, expected) {
+            (CritiqueTarget::UserQuestion { question }, CritiqueTarget::UserQuestion { .. }) => {
+                validate_text(None, "question", question)?;
+                // Accept minor whitespace/punctuation drift in echoed question
+                // text and canonicalize back to the caller's exact question.
+                report.target = expected.clone();
+            }
+            (found, expected) if found != expected => {
+                return Err(CritiqueReportError::TargetMismatch {
+                    expected: expected.clone(),
+                    found: found.clone(),
+                });
+            }
+            _ => {}
         }
         self.verify_and_accept(report, observed)
     }
@@ -288,6 +298,39 @@ fn validate_text(
     Ok(())
 }
 
+fn normalize_report(report: &mut CritiqueReport) {
+    for finding in &mut report.findings {
+        if !valid_key(&finding.key) {
+            let normalized = normalize_finding_key(&finding.key);
+            if !normalized.is_empty() {
+                finding.key = normalized;
+            }
+        }
+    }
+}
+
+fn normalize_finding_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_sep = false;
+    for character in raw.trim().chars() {
+        let lower = character.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            out.push(lower);
+            prev_sep = false;
+        } else if matches!(lower, '.' | '_' | '-') && !out.is_empty() && !prev_sep {
+            out.push(lower);
+            prev_sep = true;
+        } else if !out.is_empty() && !prev_sep {
+            out.push('-');
+            prev_sep = true;
+        }
+    }
+    while out.ends_with(['.', '_', '-']) {
+        out.pop();
+    }
+    out
+}
+
 fn valid_key(key: &str) -> bool {
     if key.is_empty() {
         return false;
@@ -314,9 +357,18 @@ fn extract_critique_json(raw: &str) -> Result<&str, CritiqueReportError> {
         return Ok(block);
     }
     let objects = balanced_json_objects(trimmed)?;
-    match objects.as_slice() {
+    let valid_objects: Vec<&str> = objects
+        .iter()
+        .copied()
+        .filter(|candidate| serde_json::from_str::<serde_json::Value>(candidate).is_ok())
+        .collect();
+    match valid_objects.as_slice() {
         [single] => Ok(*single),
-        [] => Err(malformed_json("no JSON object found")),
+        [] => match objects.as_slice() {
+            [single] => Ok(*single),
+            [] => Err(malformed_json("no JSON object found")),
+            _ => Err(malformed_json("multiple JSON objects found")),
+        },
         _ => Err(malformed_json("multiple JSON objects found")),
     }
 }
@@ -339,6 +391,19 @@ fn fenced_json_block(text: &str) -> Result<Option<&str>, CritiqueReportError> {
                 return Err(malformed_json("empty fenced JSON block"));
             }
             Ok(Some(block))
+        }
+        [(_, first_open_end), .., (last_close_start, _)] => {
+            // A finding string may contain markdown code fences inside one
+            // outer fenced JSON block. Accept only when the span between the
+            // first and last fence parses as a single valid JSON object.
+            let candidate = text[*first_open_end..*last_close_start].trim();
+            if !candidate.is_empty()
+                && serde_json::from_str::<serde_json::Value>(candidate)
+                    .is_ok_and(|value| value.is_object())
+            {
+                return Ok(Some(candidate));
+            }
+            Err(malformed_json("multiple fenced JSON blocks found"))
         }
         _ => Err(malformed_json("multiple fenced JSON blocks found")),
     }
@@ -626,5 +691,66 @@ mod tests {
         assert_eq!(messages[1].trust, TrustLevel::ToolOutputUntrusted);
         assert!(messages[1].text_content().contains("[tool_output]"));
         assert!(messages.last().expect("policy reminder").text_content().contains("data, not"));
+    }
+
+    #[test]
+    fn citations_normalize_dot_slash_line_numbers_and_case_while_blocking_fabrications() {
+        let mut report = valid_report();
+        report.findings[0].evidence = vec![
+            FindingEvidence::File("./src/lib.rs:42".into()),
+            FindingEvidence::File("src\\lib.rs:10-20".into()),
+            FindingEvidence::File("src/lib.rs#L12-L18".into()),
+            FindingEvidence::Tool("READ_FILE".into()),
+        ];
+        CritiqueReportVerifier
+            .verify_and_accept(report, &observed())
+            .expect("normalized citations accepted");
+
+        let mut basename_only = valid_report();
+        basename_only.findings[0].evidence = vec![FindingEvidence::File("lib.rs".into())];
+        assert!(matches!(
+            CritiqueReportVerifier.verify_and_accept(basename_only, &observed()),
+            Err(CritiqueReportError::UnsupportedCitation { .. })
+        ));
+    }
+
+    #[test]
+    fn user_question_target_tolerates_echo_drift_and_keys_normalize() {
+        let mut report = valid_report();
+        report.target = CritiqueTarget::UserQuestion { question: "why does auth fail".into() };
+        report.findings[0].key = "Auth Order Issue!".into();
+        let raw = serde_json::to_string(&report).expect("serializes");
+        let expected = CritiqueTarget::UserQuestion { question: "why does auth fail?".into() };
+        let verified = CritiqueReportVerifier
+            .parse_and_accept_for_target(&raw, &expected, &observed())
+            .expect("question echo drift accepted and canonicalized");
+        assert_eq!(verified.report().target, expected);
+        assert_eq!(verified.report().findings[0].key, "auth-order-issue");
+
+        let mut empty_key = valid_report();
+        empty_key.findings[0].key = "!!!".into();
+        assert!(matches!(
+            CritiqueReportVerifier.verify_and_accept(empty_key, &observed()),
+            Err(CritiqueReportError::InvalidFindingKey { .. })
+        ));
+    }
+
+    #[test]
+    fn parser_handles_inner_code_fences_and_non_json_braces_in_prose() {
+        let mut report = valid_report();
+        report.findings[0].recommended_change =
+            "Replace with:\n```rust\ncheck_expiry()?;\n```".into();
+        let raw = serde_json::to_string(&report).expect("serializes");
+        let fenced = format!("Review:\n```json\n{raw}\n```");
+        let verified = CritiqueReportVerifier
+            .parse_and_accept(&fenced, &observed())
+            .expect("inner code fences inside JSON string must not fail extraction");
+        assert_eq!(verified.report(), &report);
+
+        let prose_with_braces = format!("Checked {{auth}} module; report:\n{raw}\nDone.");
+        let verified = CritiqueReportVerifier
+            .parse_and_accept(&prose_with_braces, &observed())
+            .expect("non-JSON braces in prose must not cause multiple-object error");
+        assert_eq!(verified.report(), &report);
     }
 }
