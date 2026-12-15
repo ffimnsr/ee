@@ -737,26 +737,26 @@ Pure structural refactor with zero CLI behavior change. `crates/ee-cli/src/args/
 
 #### Work Items
 
-- [ ] Split `crates/ee-cli/src/args.rs` and `crates/ee-cli/src/args/agent.rs` into `crates/ee-cli/src/args/` submodules
-  - [ ] Replace `crates/ee-cli/src/args.rs` with `crates/ee-cli/src/args/mod.rs` containing `Cli`, `Commands`, `DoCommands`, `DoctorArgs`, and `pub(crate) use` re-exports of all submodules
-  - [ ] Keep `crates/ee-cli/src/args/agent.rs` focused on `AgentCliArgs`, `AskArgs`, `AgentCommands`, `AgentSetupArgs`, `AgentListArgs`, `AgentAddArgs`, `AgentRemoveArgs`, `AgentTestArgs`, `AgentSessionsCommands`, and `AgentSessions*Args`
-  - [ ] Create `crates/ee-cli/src/args/mcp.rs` containing `AgentMcpCommands`, `AgentMcpAddArgs`, `AgentMcpListArgs`, `AgentMcpRemoveArgs`, `AgentMcpSetupArgs`, `AgentMcpTrustArgs`, `AgentMcpRevokeArgs`, `AgentMcpInspectArgs`, `McpTrustCommands`, and `McpTrustTransport`
-  - [ ] Create `crates/ee-cli/src/args/trust.rs` containing `TrustCommands`, `WorkspaceTrustCommands`, and `TerminalTrustCommands`
-  - [ ] Create `crates/ee-cli/src/args/memory.rs` containing `AgentMemoryCommands` and all `AgentMemory*Args` / `AgentMemory*Action` types
-  - [ ] Create `crates/ee-cli/src/args/harness.rs` containing `HarnessCommands`, `HarnessAdoptArgs`, `HarnessSweepArgs`, `HarnessImproveArgs`, `ReflectionChoiceArg`, and `HarnessModeArg`
-  - [ ] Create `crates/ee-cli/src/args/editor.rs` containing `ConfigScopeArgs`, `ConfigCommands`, `ConfigSetupCommands`, `LanguageCommands`, `PluginCommands`, `RuntimeCommands`, `FileCommands`, `SchemaCommands`, and `SecretsCommands`
+- [x] Split `crates/ee-cli/src/args.rs` and `crates/ee-cli/src/args/agent.rs` into `crates/ee-cli/src/args/` submodules
+  - [x] Replace `crates/ee-cli/src/args.rs` with `crates/ee-cli/src/args/mod.rs` containing `Cli`, `Commands`, `DoCommands`, `DoctorArgs`, and `pub(crate) use` re-exports of all submodules
+  - [x] Keep `crates/ee-cli/src/args/agent.rs` focused on `AgentCliArgs`, `AskArgs`, `AgentCommands`, `AgentSetupArgs`, `AgentListArgs`, `AgentAddArgs`, `AgentRemoveArgs`, `AgentTestArgs`, `AgentSessionsCommands`, and `AgentSessions*Args`
+  - [x] Create `crates/ee-cli/src/args/mcp.rs` containing `AgentMcpCommands`, `AgentMcpAddArgs`, `AgentMcpListArgs`, `AgentMcpRemoveArgs`, `AgentMcpSetupArgs`, `AgentMcpTrustArgs`, `AgentMcpRevokeArgs`, `AgentMcpInspectArgs`, `McpTrustCommands`, and `McpTrustTransport`
+  - [x] Create `crates/ee-cli/src/args/trust.rs` containing `TrustCommands`, `WorkspaceTrustCommands`, and `TerminalTrustCommands`
+  - [x] Create `crates/ee-cli/src/args/memory.rs` containing `AgentMemoryCommands` and all `AgentMemory*Args` / `AgentMemory*Action` types
+  - [x] Create `crates/ee-cli/src/args/harness.rs` containing `HarnessCommands`, `HarnessAdoptArgs`, `HarnessSweepArgs`, `HarnessImproveArgs`, `ReflectionChoiceArg`, and `HarnessModeArg`
+  - [x] Create `crates/ee-cli/src/args/editor.rs` containing `ConfigScopeArgs`, `ConfigCommands`, `ConfigSetupCommands`, `LanguageCommands`, `PluginCommands`, `RuntimeCommands`, `FileCommands`, `SchemaCommands`, and `SecretsCommands`
 
-- [ ] Extract CLI subcommand dispatch from `crates/ee-cli/src/entry.rs` into `crates/ee-cli/src/dispatch.rs`
-  - [ ] Create `crates/ee-cli/src/dispatch.rs` exposing `pub(crate) enum DispatchOutcome { Exit, LaunchEditor { open_agent_shell: bool } }` and `pub(crate) fn run(cli: &Cli, command: Option<Commands>) -> io::Result<DispatchOutcome>`
-  - [ ] Register `mod dispatch;` in `crates/ee-cli/src/lib.rs`
-  - [ ] Update `crates/ee-cli/src/entry.rs::run_cli` to call `dispatch::run`, returning `Ok(())` on `DispatchOutcome::Exit` and setting `launch_agent_shell` from `DispatchOutcome::LaunchEditor { open_agent_shell }`
-  - [ ] Add unit tests in `crates/ee-cli/src/dispatch.rs` (`#[cfg(test)] mod tests`) asserting `DispatchOutcome::LaunchEditor { open_agent_shell: true }` for `cli.agent = true` with `command: None` and `open_agent_shell: false` for plain file launch
+- [x] Extract CLI subcommand dispatch from `crates/ee-cli/src/entry.rs` into `crates/ee-cli/src/dispatch.rs`
+  - [x] Create `crates/ee-cli/src/dispatch.rs` exposing `pub(crate) enum DispatchOutcome { Exit, LaunchEditor { open_agent_shell: bool } }` and `pub(crate) fn run(cli: &Cli, command: Option<Commands>) -> io::Result<DispatchOutcome>`
+  - [x] Register `mod dispatch;` in `crates/ee-cli/src/lib.rs`
+  - [x] Update `crates/ee-cli/src/entry.rs::run_cli` to call `dispatch::run`, returning `Ok(())` on `DispatchOutcome::Exit` and setting `launch_agent_shell` from `DispatchOutcome::LaunchEditor { open_agent_shell }`
+  - [x] Add unit tests in `crates/ee-cli/src/dispatch.rs` (`#[cfg(test)] mod tests`) asserting `DispatchOutcome::LaunchEditor { open_agent_shell: true }` for `cli.agent = true` with `command: None` and `open_agent_shell: false` for plain file launch
 
-- [ ] Split `crates/ee-cli/src/tests/cli_tree.rs` (1,248 LOC) into `crates/ee-cli/src/tests/cli_tree/` submodules
-  - [ ] Replace `crates/ee-cli/src/tests/cli_tree.rs` with `crates/ee-cli/src/tests/cli_tree/mod.rs` declaring `mod agent; mod editor; mod trust;`
-  - [ ] Move agent, ask, MCP, sessions, memory, and harness parse tests into `crates/ee-cli/src/tests/cli_tree/agent.rs`
-  - [ ] Move trust parse and completion tests into `crates/ee-cli/src/tests/cli_tree/trust.rs`
-  - [ ] Move config, plugins, language, runtime, validate, schema, completions, file, and secrets parse tests into `crates/ee-cli/src/tests/cli_tree/editor.rs`
+- [x] Split `crates/ee-cli/src/tests/cli_tree.rs` (1,248 LOC) into `crates/ee-cli/src/tests/cli_tree/` submodules
+  - [x] Replace `crates/ee-cli/src/tests/cli_tree.rs` with `crates/ee-cli/src/tests/cli_tree/mod.rs` declaring `mod agent; mod editor; mod trust;`
+  - [x] Move agent, ask, MCP, sessions, memory, and harness parse tests into `crates/ee-cli/src/tests/cli_tree/agent.rs`
+  - [x] Move trust parse and completion tests into `crates/ee-cli/src/tests/cli_tree/trust.rs`
+  - [x] Move config, plugins, language, runtime, validate, schema, completions, file, and secrets parse tests into `crates/ee-cli/src/tests/cli_tree/editor.rs`
 
 ### Acceptance Criteria
 - Every `.rs` file under `crates/ee-cli/src/args/`, `crates/ee-cli/src/tests/cli_tree/`, `crates/ee-cli/src/entry.rs`, and `crates/ee-cli/src/dispatch.rs` is strictly under 1,000 LOC.

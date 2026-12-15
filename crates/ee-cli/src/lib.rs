@@ -69,6 +69,7 @@ mod clipboard;
 #[allow(dead_code)]
 mod config;
 mod config_cmd;
+mod dispatch;
 mod doctor;
 #[allow(dead_code)]
 mod effective_authority;
