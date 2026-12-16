@@ -113,6 +113,108 @@
 - add `scripts/language-catalog/sync.sh` + `generate.py` pipeline emitting `references/language-catalog.json` and checked-in Rust catalogs
 - add runtime catalog validation tests for git-pinned grammar sources and detection data
 
+## 0.11.21 - 2026-12-16
+
+### Features
+
+- add trust store changes (`8ea6ee79`)
+- unify agent-mode trust and permission ceremony (`6a090f73`)
+- harden session persistence (`18727732`)
+- unify trust, approval, sandbox, and mode authority (`41e13ba2`)
+- unify trust, approval, sandbox, and mode authority (`ad338bb3`)
+- redesign web frontend around Fitts's Law UX (`75080929`)
+- improve web frontend UI (`8fd9bcb1`)
+- canonicalize workspace trust store and gate repo authority (`27dd761f`)
+- unify permission evaluation, alignment, and mode enforcement (`1aa8ffee`)
+- unify fail-closed sandboxing across terminal, remote, and MCP (`61e9df55`)
+- unify ACP v1/v2 lifecycle and streaming parity (`c1bc8786`)
+- unify MCP runtime, discovery, and external trust UX (`dd0594b6`)
+- consolidate provider runtime and critic configuration (`d9301436`)
+- unify memory lifecycle and knowledge trust boundaries (`74dfd72e`)
+- unify remote host, harness, CLI/TUI parity, and UX polish (`0a88630f`)
+- unify errors (`622afe24`)
+- implement unification of gaps found (`d23c6c9e`)
+- close remaining u8.4 acp, mcp, provider, memory, and serve seams (`5ad85138`)
+- deliver zero-config onboarding and flattened agent CLI (`8eefbf0f`)
+- close phase u10 audit items and split oversized modules (`2742d501`)
+- close phase u10 audit items and split oversized modules (`9ca5bfed`)
+- update doc check errors and store vault agents (`c2da335e`)
+- close phase u11 audit and add annotation-driven mcp trust (`8f5ca71d`)
+- unbounded read-only rubber-duck critique with rich context and resilient parsing (`0e483173`)
+- unify rubber-duck config and critic routing (`ba958079`)
+- add rubber-duck shorthands, live routing, and compact findings (`e17a3414`)
+- make rubber duck fully client-owned over ACP (`cf4de938`)
+- update macos host binding secret (`e14078dd`)
+- mouse text selection with highlight and yank (`aedf40fe`)
+- body-only selection with reflowed copy (`16da90d5`)
+- body-only selection with reflowed copy (`bf064ba4`)
+- rank rubber duck auto models by provider capability and price (`32963db5`)
+- add portable function-key aliases for agent actions (`c4690c09`)
+- render /keys as a grouped, aligned table (`2ddd74ab`)
+- split response groups per agent response (`c9054480`)
+
+
+### Fixes
+
+- render agent thoughts and final responses as markdown (`96d7b21e`)
+- close phase U12 trust, session, and UX gaps (`d88bf693`)
+- resolve workspace store through shared state paths (`59a4174c`)
+- render paragraph gaps and markdown tables (`fc3a407a`)
+- render /status as a sectioned table (`678f6afe`)
+- format expanded tool-call input and output (`3b86b018`)
+- treat /dev/null as a discard sink across every guard (`bfcd21d3`)
+- narrow device-sink grants and gate linux tests (`907288ba`)
+- scroll from the rendered bottom when pinned (`8fdad7dc`)
+- keep reused message ids inside their own turn (`c1c039af`)
+- render rubber-duck findings and progress cleanly (`6f902cd3`)
+- harden rubber-duck critic reliability and add /rubber-duck fix (`7b30b1a5`)
+- organize and highlight ee doctor output (`e9b6b2d0`)
+
+
+### Documentation
+
+- add agent-mode trust unification and minimal-ceremony UX section (`1796f391`)
+- update wiki on unified trust (`954b4b7d`)
+- add agent mode full unification roadmap to ISSUES.md (`4d7785f6`)
+- add Part 2 (Phases U8-U9) unification closure and OOTB UX roadmap (`d016f3d1`)
+- add phase u10 audit closure items and reset part 2.1 criteria (`9f82bd0a`)
+- add phase u11 post-u10 audit closure items (`963cee46`)
+- add u11.4 external mcp hint classification and unrestricted trust (`aceda067`)
+- add phase u12 concrete post-u11 closure checklist (`67f121ff`)
+- add Part 3 unified zero-config rubber duck overhaul plan (`ea6192c3`)
+- enforce single rubber-duck invariant in ISSUES.md Part 3 (`d2a48bec`)
+- enforce single unconstrained rubber-duck plan in ISSUES.md Part 3 (`7bc3157a`)
+- add Phase U16 pure-ACP client rubber-duck plan to ISSUES.md (`94725e8e`)
+- add Phase U16 pure-ACP client rubber-duck plan to ISSUES.md (`9658a38a`)
+- add phased CLI subcommand restructure plan (`54c466a8`)
+
+
+### Tests
+
+- serialize state-dir env override and clarify storage paths (`cdc28fea`)
+- fix failing tests (`217c1a25`)
+
+
+### CI
+
+- update build targets as CI build wasm32 example (`99b0ebc1`)
+
+
+### Maintenance
+
+- cleanup artifacts (`6608d711`)
+- cache the transcript scroll bound (`5619aa43`)
+- split CLI args, dispatch, and cli_tree tests (`caf4f631`)
+- promote root CLI commands and remove do tree (`9978599c`)
+- group root help and finish command-tree migration (`03a4a7c9`)
+- migrate CI, installer, scripts, and docs to root command tree (`66fea1db`)
+
+
+### Other Changes
+
+- update task yaml (`04922291`)
+
+
 ## 0.11.20 - 2026-12-02
 
 ### Features
