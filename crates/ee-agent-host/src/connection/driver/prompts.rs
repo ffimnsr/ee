@@ -297,6 +297,10 @@ async fn run_prompt_task_v2(
                                                 "recoverable": recoverable,
                                             })),
                                         ))
+                                    } else if let Some(error) = end.error {
+                                        Err(AgentError::Rpc(ee_agent_protocol::Error::new(
+                                            -32603, error,
+                                        )))
                                     } else {
                                         // v1 stop reasons and v2 stop reasons
                                         // share their variant set; usage is

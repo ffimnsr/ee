@@ -244,6 +244,9 @@ pub(crate) struct V2TurnEnd {
     pub usage: Option<ee_agent_protocol::Usage>,
     /// Structured `recoverable` payload from the server's `_meta`.
     pub recoverable: Option<serde_json::Value>,
+    /// Diagnostic error message from `_meta.error` when a v2 prompt failed
+    /// after acceptance.
+    pub error: Option<String>,
 }
 
 /// Session update that arrived before `spawn_thread` registered the session

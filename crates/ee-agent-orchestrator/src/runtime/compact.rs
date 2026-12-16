@@ -301,6 +301,10 @@ impl OrchestratorRuntime {
             );
         let session_id = ctx.session_id.to_string();
         let active_model_id = self.selected_model().unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
+        let mut session = self.session_context_snapshot();
+        if session.session_id.is_empty() {
+            session.session_id = session_id.clone();
+        }
         // Provider-native compaction runs first when configured. `Auto` keeps the
         // local path as the fallback, so a route that lacks the capability still
         // compacts instead of failing the turn.
@@ -328,7 +332,8 @@ impl OrchestratorRuntime {
             }
             events.record(OrchestratorEvent::ModelRequested { iteration: 1 });
             let request = ModelRequest::new(messages, Vec::new(), budget_snapshot, task)
-                .with_model_id(Some(active_model_id.clone()));
+                .with_model_id(Some(active_model_id.clone()))
+                .with_session(Some(session.clone()));
             let model = self.model_for_turn()?;
             let call = model.compact(request, cancel.clone());
             let compacted = match if let Some(limit) = self.config.turn_timeout {
@@ -400,10 +405,11 @@ impl OrchestratorRuntime {
                 Err(error) => return Err(error.into()),
             }
         }
-        let transcript = vec![
-            ModelMessage::text(ModelRole::System, system),
-            ModelMessage::text(ModelRole::User, user_prompt),
-        ];
+        let mut system_message = ModelMessage::text(ModelRole::System, system);
+        system_message.metadata.insert(String::from("ee_prompt"), String::from("compaction"));
+        let mut user_message = ModelMessage::text(ModelRole::User, user_prompt);
+        user_message.metadata.insert(String::from("ee_prompt"), String::from("compaction"));
+        let transcript = vec![system_message, user_message];
         // Fail closed before the compaction model call: the durable log must
         // hold the effective request.
         if let Some(store) = &self.session_logs {
@@ -443,15 +449,25 @@ impl OrchestratorRuntime {
             budget.emit(&events);
         }
         events.record(OrchestratorEvent::ModelRequested { iteration: 1 });
-        let request = ModelRequest::new(transcript, Vec::new(), budget_snapshot, task);
-        let call = model.complete(request, cancel.clone());
+        let request = ModelRequest::new(transcript, Vec::new(), budget_snapshot, task)
+            .with_model_id(Some(active_model_id))
+            .with_session(Some(session));
+        // Use the streaming transport path (identical to normal turns) so
+        // providers that require `stream: true` and session affinity headers
+        // (such as OpenCode Go) accept compaction calls cleanly.
+        let call = crate::streaming::run_streaming_response(
+            |stream_sink| model.complete_streaming(request, cancel.clone(), stream_sink),
+            None,
+            &cancel,
+            "compact-stream",
+        );
         let response = match if let Some(limit) = self.config.turn_timeout {
             tokio::time::timeout(limit, call).await
         } else {
             Ok(call.await)
         } {
             Ok(Ok(response)) => response,
-            Ok(Err(error)) => return Err(error.into()),
+            Ok(Err(error)) => return Err(error),
             Err(_) => {
                 return Err(OrchestratorError::Timeout(
                     "compaction model call exceeded the turn timeout".into(),
@@ -532,11 +548,24 @@ impl OrchestratorRuntime {
         }
         let session_id = ctx.session_id.to_string();
         if let Some(store) = &self.session_logs {
-            let _ = store.log_for(&session_id).record_compaction(
+            let log = store.log_for(&session_id);
+            let _ = log.record_compaction(
                 counts.pruned_tool_results,
                 counts.deduped_messages,
                 counts.dropped_messages,
             );
+            // Persist the redacted summary under a tagged message right after
+            // the compaction marker so a durable reload restores
+            // `summary:session` without replaying pre-compaction turns.
+            let mut summary_message =
+                ModelMessage::text(ModelRole::Assistant, redacted_summary.clone());
+            summary_message
+                .metadata
+                .insert(String::from("ee_prompt"), String::from("compaction_summary"));
+            summary_message
+                .metadata
+                .insert(String::from("ee_compaction_summary"), String::from("true"));
+            let _ = log.record_message(&summary_message, None);
         }
         let report = CompactTurnReport {
             merged_duplicates: deterministic.merged_duplicates,
@@ -552,6 +581,13 @@ impl OrchestratorRuntime {
         let report_text = format!("{}\n\n{redacted_summary}", report.to_status_text());
         let _ = sink.agent_message_chunk("compact-report", report_text);
         Ok(prompt_result_with_usage(ee_agent_protocol::StopReason::EndTurn, usage))
+    }
+
+    /// Restores a previously persisted compaction summary into session memory
+    /// during durable `session/load`.
+    pub(crate) fn restore_session_summary(&self, summary: String) {
+        let mut memory = self.memory.lock().expect("memory store poisoned");
+        let _ = memory.insert(MemoryItem::new(SESSION_SUMMARY_KEY, summary));
     }
 
     /// Retains one opaque provider checkpoint for later replay in this session.

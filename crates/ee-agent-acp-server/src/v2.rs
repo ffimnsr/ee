@@ -393,6 +393,18 @@ pub fn state_idle_with(
     usage: Option<&ee_agent_protocol::Usage>,
     recoverable: Option<&serde_json::Value>,
 ) -> v2::SessionUpdate {
+    state_idle_with_error(stop_reason, usage, recoverable, None)
+}
+
+/// `state_idle` with end-turn usage, optional recoverable pause metadata, and
+/// optional error detail when a v2 prompt fails after acceptance.
+#[must_use]
+pub fn state_idle_with_error(
+    stop_reason: Option<v2::StopReason>,
+    usage: Option<&ee_agent_protocol::Usage>,
+    recoverable: Option<&serde_json::Value>,
+    error: Option<&str>,
+) -> v2::SessionUpdate {
     let mut idle = v2::IdleStateUpdate::new().stop_reason(stop_reason);
     if let Some(usage) = usage {
         let converted: Option<v2::Usage> =
@@ -401,9 +413,14 @@ pub fn state_idle_with(
             idle = idle.usage(converted);
         }
     }
+    let mut meta = serde_json::Map::new();
     if let Some(recoverable) = recoverable {
-        let mut meta = serde_json::Map::new();
         meta.insert(String::from("recoverable"), recoverable.clone());
+    }
+    if let Some(error) = error {
+        meta.insert(String::from("error"), serde_json::Value::String(error.to_string()));
+    }
+    if !meta.is_empty() {
         idle = idle.meta(meta);
     }
     v2::SessionUpdate::StateUpdate(v2::StateUpdate::Idle(idle))
@@ -863,5 +880,23 @@ mod tests {
         let group = &value["options"][0];
         assert!(group.get("groupId").is_some(), "group renamed to groupId: {group}");
         assert!(group.get("group").is_none(), "v1 key must not leak: {group}");
+    }
+
+    #[test]
+    fn state_idle_with_error_carries_meta_error() {
+        let update = state_idle_with_error(
+            Some(v2::StopReason::Refusal),
+            None,
+            None,
+            Some("upstream HTTP 400"),
+        );
+        let v2::SessionUpdate::StateUpdate(v2::StateUpdate::Idle(idle)) = update else {
+            panic!("expected idle state update");
+        };
+        assert_eq!(idle.stop_reason, Some(v2::StopReason::Refusal));
+        assert_eq!(
+            idle.meta.as_ref().and_then(|meta| meta.get("error")).and_then(|v| v.as_str()),
+            Some("upstream HTTP 400"),
+        );
     }
 }

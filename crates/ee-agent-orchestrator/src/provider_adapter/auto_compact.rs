@@ -84,28 +84,43 @@ pub(super) fn post_compaction_logged_messages(
     runtime: &OrchestratorRuntime,
     session_id: &str,
 ) -> Vec<ModelMessage> {
-    let Some(log) = runtime.session_log(session_id) else {
-        return Vec::new();
-    };
-    let Ok(records) = log.records() else {
-        return Vec::new();
-    };
-    let pre_compaction_messages = records
+    match post_compaction_log_state(runtime, session_id) {
+        Some((_, messages)) => messages,
+        None => runtime
+            .replay_session_messages(session_id)
+            .map(|records| records.into_iter().map(|(_, message)| message).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// Inspects `session_log` for a compaction boundary. Returns `Some((summary,
+/// post_messages))` when at least one `SessionLogRecord::Compaction` exists,
+/// where `summary` is the latest stored `ee_compaction_summary` body (if any)
+/// and `post_messages` are all messages logged after that marker.
+pub(super) fn post_compaction_log_state(
+    runtime: &OrchestratorRuntime,
+    session_id: &str,
+) -> Option<(Option<String>, Vec<ModelMessage>)> {
+    let log = runtime.session_log(session_id)?;
+    let records = log.records().ok()?;
+    let compaction_pos =
+        records.iter().rposition(|record| matches!(record, SessionLogRecord::Compaction { .. }))?;
+    let pre_compaction_messages = records[..=compaction_pos]
         .iter()
-        .rposition(|record| matches!(record, SessionLogRecord::Compaction { .. }))
-        .map_or(0, |pos| {
-            records[..=pos]
-                .iter()
-                .filter(|record| matches!(record, SessionLogRecord::Message(_)))
-                .count()
-        });
-    let Ok(mut messages) = log.replay_messages() else {
-        return Vec::new();
-    };
+        .filter(|record| matches!(record, SessionLogRecord::Message(_)))
+        .count();
+    let mut messages = log.replay_messages().ok()?;
     if pre_compaction_messages > 0 {
         messages.drain(..pre_compaction_messages.min(messages.len()));
     }
-    messages.into_iter().map(|(_, message)| message).collect()
+    let post: Vec<ModelMessage> = messages.into_iter().map(|(_, message)| message).collect();
+    let summary = post
+        .iter()
+        .rev()
+        .find(|message| message.metadata.contains_key("ee_compaction_summary"))
+        .map(ModelMessage::text_content)
+        .filter(|text| !text.trim().is_empty());
+    Some((summary, post))
 }
 
 /// Estimates current session context tokens from session memory (including any

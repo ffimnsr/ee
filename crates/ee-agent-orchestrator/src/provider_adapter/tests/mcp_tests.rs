@@ -749,6 +749,95 @@ async fn manual_compact_excludes_old_turns_from_next_prompt_and_uses_summary() {
         !turn2_transcript.contains("ancient-marker-12345"),
         "next turn must not resend pre-compaction raw history: {turn2_transcript}"
     );
+    assert!(
+        !turn2_transcript.contains("Compress the session into a continuation summary."),
+        "compaction prompt must never leak into subsequent turns: {turn2_transcript}"
+    );
 
     handle.shutdown(task).await;
+}
+
+#[tokio::test]
+async fn durable_reload_after_compact_restores_summary_without_old_history() {
+    let temp = tempfile::tempdir().expect("temp");
+    let mut config = OrchestratorProviderConfig {
+        session_state_dir: Some(temp.path().join("state")),
+        ..OrchestratorProviderConfig::default()
+    };
+    config.orchestrator.session_log.dir = Some(temp.path().join("logs"));
+    let model = Arc::new(FakeModel::new(vec![
+        ModelResponse::new().text("first reply").completed(),
+        ModelResponse::new().text("## Primary Request and Intent\n- survived-restart").completed(),
+        ModelResponse::new().text("post-reload reply").completed(),
+    ]));
+    let workspace = temp.path().to_str().expect("utf8 workspace").to_string();
+    let provider1 = OrchestratorProvider::new(config.clone(), model.clone());
+    let (handle1, task1) = spawn_server(provider1);
+    handle1.send(request(1, "session/new", session_new_params(&workspace)));
+    let session_id = request_result(handle1.next_frame().await)["sessionId"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let _ = handle1.next_frames(2).await; // commands + initial usage
+
+    handle1.send(request(2, "session/prompt", prompt_params(&session_id, "pre-restart-secret")));
+    drain_mcp_diagnostics(&handle1).await;
+    let _ = handle1.next_frames(4).await;
+
+    handle1.send(request(3, "session/prompt", prompt_params(&session_id, "/compact")));
+    let compact_frames = handle1.next_frames(3).await;
+    assert_eq!(request_result(compact_frames[2].clone())["stopReason"], "end_turn");
+    handle1.shutdown(task1).await;
+
+    // Fresh provider reloads the compacted session from disk.
+    let provider2 = OrchestratorProvider::new(config, model.clone());
+    let (handle2, task2) = spawn_server(provider2);
+    handle2.send(request(
+        1,
+        "session/load",
+        json!({
+            "sessionId": session_id,
+            "cwd": workspace,
+            "additionalDirectories": [],
+            "mcpServers": [],
+        }),
+    ));
+    let mut load_usage: Option<Value> = None;
+    loop {
+        let frame = handle2.next_frame().await;
+        match frame {
+            RawJsonRpcMessage::Response(_) => break,
+            RawJsonRpcMessage::Notification(n) => {
+                let params = raw_params_to_value(n.params);
+                if params["update"]["sessionUpdate"] == "usage_update" {
+                    load_usage = Some(params["update"].clone());
+                }
+            }
+            RawJsonRpcMessage::Request(_) => {}
+        }
+    }
+    let load_usage = load_usage.expect("load emits post-compaction usage_update");
+    assert!(
+        load_usage["used"].as_u64().unwrap_or(u64::MAX) < 500,
+        "reloaded usage reflects compacted summary, not old history: {load_usage}"
+    );
+
+    handle2.send(request(2, "session/prompt", prompt_params(&session_id, "after reload")));
+    drain_mcp_diagnostics(&handle2).await;
+    let _ = handle2.next_frames(4).await;
+
+    let requests = model.requests();
+    let reload_turn = requests[2]
+        .transcript
+        .iter()
+        .map(ModelMessage::text_content)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(reload_turn.contains("survived-restart"), "restored summary present: {reload_turn}");
+    assert!(
+        !reload_turn.contains("pre-restart-secret"),
+        "reloaded turn must not resend pre-compaction messages: {reload_turn}"
+    );
+
+    handle2.shutdown(task2).await;
 }

@@ -233,7 +233,20 @@ pub(super) fn restore_planes_from_log(
         restored.drain(..overflow);
     }
     *conversation.lock().expect("conversation poisoned") = restored;
-    record_model_transcript(model_transcript, messages);
+    // When the session was compacted before shutdown, restore the persisted
+    // `summary:session` into memory and populate `model_transcript` with only
+    // post-compaction messages so reloads stay compacted while UI scrollback
+    // stays intact.
+    if let Some((summary, post_messages)) =
+        super::auto_compact::post_compaction_log_state(runtime, session_id)
+    {
+        if let Some(summary) = summary {
+            runtime.restore_session_summary(summary);
+        }
+        record_model_transcript(model_transcript, normalize_model_messages(post_messages));
+    } else {
+        record_model_transcript(model_transcript, messages);
+    }
 }
 
 fn normalize_model_messages(messages: impl IntoIterator<Item = ModelMessage>) -> Vec<ModelMessage> {

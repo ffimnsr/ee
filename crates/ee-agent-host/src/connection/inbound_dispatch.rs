@@ -222,7 +222,18 @@ pub(super) fn handle_v2_session_notification(
                 .as_ref()
                 .and_then(|usage| serde_json::from_value(serde_json::to_value(usage).ok()?).ok());
             let recoverable = idle.meta.as_ref().and_then(|meta| meta.get("recoverable").cloned());
-            let _ = end_tx.send(crate::connection::V2TurnEnd { stop_reason, usage, recoverable });
+            let error = idle
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("error"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let _ = end_tx.send(crate::connection::V2TurnEnd {
+                stop_reason,
+                usage,
+                recoverable,
+                error,
+            });
         }
         // Idle without a pending turn (background work, or a turn the host
         // already resolved locally) is expected and ignored.

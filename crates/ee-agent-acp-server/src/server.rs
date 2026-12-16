@@ -484,39 +484,50 @@ impl<P: AgentProvider> AcpAgentServer<P> {
                                     if !turn_open {
                                         continue;
                                     }
-                                    let (stop_reason, usage, recoverable) = match result {
-                                        Ok(response) => (
-                                            translate::stop_reason_v2(response.stop_reason),
-                                            response.usage,
-                                            None,
-                                        ),
-                                        Err(ProviderError::Cancellation) => {
-                                            (v2::StopReason::Cancelled, None, None)
-                                        }
-                                        Err(ProviderError::Recoverable(recoverable)) => (
-                                            v2::StopReason::Refusal,
-                                            None,
-                                            serde_json::to_value(&recoverable).ok(),
-                                        ),
-                                        Err(provider_error) => {
-                                            // The acknowledgment is already out;
-                                            // no error response is possible.  The
-                                            // closest spec stop reason for an
-                                            // aborted turn is `refusal`.
-                                            tracing::warn!(
-                                                %provider_error,
-                                                "v2 prompt failed after acceptance; reporting idle refusal"
-                                            );
-                                            (v2::StopReason::Refusal, None, None)
-                                        }
-                                    };
+                                    let (stop_reason, usage, recoverable, error_detail) =
+                                        match result {
+                                            Ok(response) => (
+                                                translate::stop_reason_v2(response.stop_reason),
+                                                response.usage,
+                                                None,
+                                                None,
+                                            ),
+                                            Err(ProviderError::Cancellation) => {
+                                                (v2::StopReason::Cancelled, None, None, None)
+                                            }
+                                            Err(ProviderError::Recoverable(recoverable)) => (
+                                                v2::StopReason::Refusal,
+                                                None,
+                                                serde_json::to_value(&recoverable).ok(),
+                                                None,
+                                            ),
+                                            Err(provider_error) => {
+                                                // The acknowledgment is already out;
+                                                // no JSON-RPC error response is
+                                                // possible. Report `refusal` and
+                                                // carry the diagnostic in `_meta.error`
+                                                // so clients surface the real failure
+                                                // instead of failing silently.
+                                                tracing::warn!(
+                                                    %provider_error,
+                                                    "v2 prompt failed after acceptance; reporting idle refusal"
+                                                );
+                                                (
+                                                    v2::StopReason::Refusal,
+                                                    None,
+                                                    None,
+                                                    Some(provider_error.to_string()),
+                                                )
+                                            }
+                                        };
                                     self.write_v2_update(
                                         &mut transport,
                                         &session_id,
-                                        translate::state_idle_with(
+                                        translate::state_idle_with_error(
                                             Some(stop_reason),
                                             usage.as_ref(),
                                             recoverable.as_ref(),
+                                            error_detail.as_deref(),
                                         ),
                                     )
                                     .await?;
