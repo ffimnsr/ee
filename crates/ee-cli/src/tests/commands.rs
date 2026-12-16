@@ -93,11 +93,23 @@ fn cli_long_version_includes_build_metadata() {
 
 #[test]
 fn cli_allows_utility_names_as_file_paths() {
-    let cli =
-        crate::Cli::try_parse_from(["ee", "--", "doctor", "validate", "completions"]).unwrap();
-
-    assert!(cli.command.is_none());
-    assert_eq!(cli.files, ["doctor", "validate", "completions"].map(PathBuf::from));
+    let root_commands = [
+        "agent",
+        "ask",
+        "trust",
+        "secrets",
+        "config",
+        "runtime",
+        "plugins",
+        "file",
+        "doctor",
+        "completions",
+    ];
+    for name in root_commands {
+        let cli = crate::Cli::try_parse_from(["ee", "--", name]).unwrap();
+        assert!(cli.command.is_none(), "`ee -- {name}` must be a file path");
+        assert_eq!(cli.files, [PathBuf::from(name)]);
+    }
 
     let cli = crate::Cli::try_parse_from(["ee", "doctor"]).unwrap();
     assert!(matches!(cli.command, Some(crate::Commands::Doctor(_))));
@@ -693,7 +705,6 @@ action = "request_hover"
 fn agent_sessions_prune_parses() {
     let cli = crate::Cli::try_parse_from([
         "ee",
-        "do",
         "agent",
         "sessions",
         "prune",
@@ -705,87 +716,72 @@ fn agent_sessions_prune_parses() {
     .unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Agent {
-                command: crate::AgentCommands::Sessions {
-                    command: crate::AgentSessionsCommands::Prune(args)
-                }
-            }
-        }) if args.older_than_days == 7 && args.all && args.dry_run
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Sessions {
+                command: crate::AgentSessionsCommands::Prune(args)
+            }),
+            ..
+        })) if args.older_than_days == 7 && args.all && args.dry_run
     ));
 
-    let cli = crate::Cli::try_parse_from(["ee", "do", "agent", "sessions", "prune"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "sessions", "prune"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Agent {
-                command: crate::AgentCommands::Sessions {
-                    command: crate::AgentSessionsCommands::Prune(args)
-                }
-            }
-        }) if args.older_than_days == 30 && !args.all && !args.dry_run
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Sessions {
+                command: crate::AgentSessionsCommands::Prune(args)
+            }),
+            ..
+        })) if args.older_than_days == 30 && !args.all && !args.dry_run
     ));
 }
 
 #[test]
 fn trust_command_parses_bare_and_status() {
-    let cli = crate::Cli::try_parse_from(["ee", "do", "trust"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(crate::Commands::Do { command: crate::DoCommands::Trust { command: None, json: _ } })
-    ));
+    let cli = crate::Cli::try_parse_from(["ee", "trust"]).unwrap();
+    assert!(matches!(cli.command, Some(crate::Commands::Trust { command: None, json: _ })));
 
-    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "status"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "trust", "status"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Trust {
-                command: Some(crate::args::TrustCommands::Status),
-                json: _
-            }
-        })
+        Some(crate::Commands::Trust { command: Some(crate::args::TrustCommands::Status), json: _ })
     ));
 }
 
 #[test]
 fn trust_terminal_subcommands_parse_and_old_tree_is_removed() {
     let cli =
-        crate::Cli::try_parse_from(["ee", "do", "trust", "terminal", "grant", "--unrestricted"])
-            .unwrap();
+        crate::Cli::try_parse_from(["ee", "trust", "terminal", "grant", "--unrestricted"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Trust {
-                json: _,
-                command: Some(crate::args::TrustCommands::Terminal {
-                    command: crate::args::TerminalTrustCommands::Grant { unrestricted: true }
-                })
-            }
+        Some(crate::Commands::Trust {
+            json: _,
+            command: Some(crate::args::TrustCommands::Terminal {
+                command: crate::args::TerminalTrustCommands::Grant { unrestricted: true }
+            })
         })
     ));
 
-    let cli = crate::Cli::try_parse_from(["ee", "do", "trust", "terminal", "revoke"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "trust", "terminal", "revoke"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Trust {
-                json: _,
-                command: Some(crate::args::TrustCommands::Terminal {
-                    command: crate::args::TerminalTrustCommands::Revoke
-                })
-            }
+        Some(crate::Commands::Trust {
+            json: _,
+            command: Some(crate::args::TrustCommands::Terminal {
+                command: crate::args::TerminalTrustCommands::Revoke
+            })
         })
     ));
 
-    // The whole agent trust tree moved to `ee trust`: the old home fails.
+    // The removed MCP trust tree stays removed under `ee trust`.
     for argv in [
-        vec!["ee", "do", "agent", "trust", "workspace", "grant"],
-        vec!["ee", "do", "agent", "trust", "workspace", "status"],
-        vec!["ee", "do", "agent", "trust", "mcp", "status"],
+        vec!["ee", "trust", "mcp", "grant", "--server", "ee"],
+        vec!["ee", "trust", "mcp", "status"],
+        vec!["ee", "trust", "mcp", "tools", "--server", "atlas"],
     ] {
         assert!(
             crate::Cli::try_parse_from(argv.clone()).is_err(),
-            "the moved agent trust tree must stay removed: {argv:?}"
+            "the removed trust mcp tree must fail: {argv:?}"
         );
     }
 }
@@ -794,13 +790,13 @@ fn trust_terminal_subcommands_parse_and_old_tree_is_removed() {
 fn trust_status_guidance_commands_parse() {
     // Every command the unified status prints under "next:" must parse.
     let guidance = [
-        vec!["ee", "do", "trust", "workspace", "grant"],
-        vec!["ee", "do", "trust", "mcp", "grant", "--server", "ee"],
-        vec!["ee", "do", "trust", "terminal", "grant"],
-        vec!["ee", "do", "trust", "terminal", "revoke"],
-        vec!["ee", "do", "trust", "mcp", "revoke", "--server", "atlas"],
-        vec!["ee", "do", "trust", "workspace", "status"],
-        vec!["ee", "do", "trust", "mcp", "status"],
+        vec!["ee", "trust", "workspace", "grant"],
+        vec!["ee", "agent", "mcp", "trust", "ee"],
+        vec!["ee", "trust", "terminal", "grant"],
+        vec!["ee", "trust", "terminal", "revoke"],
+        vec!["ee", "agent", "mcp", "revoke", "atlas"],
+        vec!["ee", "trust", "workspace", "status"],
+        vec!["ee", "trust", "status"],
     ];
     for argv in guidance {
         assert!(

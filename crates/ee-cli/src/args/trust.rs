@@ -2,8 +2,6 @@
 
 use clap::Subcommand;
 
-use super::mcp::McpTrustCommands;
-
 /// `ee trust` subcommands. Bare `ee trust` prints the unified status.
 #[derive(Debug, Subcommand)]
 pub(crate) enum TrustCommands {
@@ -20,12 +18,6 @@ pub(crate) enum TrustCommands {
     Terminal {
         #[command(subcommand)]
         command: TerminalTrustCommands,
-    },
-    /// Manage host-local MCP server trust grants
-    #[command(hide = true)]
-    Mcp {
-        #[command(subcommand)]
-        command: McpTrustCommands,
     },
 }
 

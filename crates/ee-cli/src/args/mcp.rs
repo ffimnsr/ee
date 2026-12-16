@@ -66,8 +66,10 @@ pub(crate) enum AgentMcpCommands {
     /// Add or replace one MCP server entry
     Add(AgentMcpAddArgs),
     /// List configured MCP servers
+    #[command(visible_alias = "ls")]
     List(AgentMcpListArgs),
     /// Remove one MCP server entry
+    #[command(visible_alias = "delete")]
     Rm(AgentMcpRemoveArgs),
     /// Open the interactive MCP setup wizard
     Setup(AgentMcpSetupArgs),
@@ -160,65 +162,6 @@ pub(crate) struct AgentMcpRemoveArgs {
     /// Remove from the workspace `.ee.toml` layer instead
     #[arg(long)]
     pub(crate) local: bool,
-}
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum McpTrustCommands {
-    /// Discover one configured external MCP server's tools and schema digests
-    Tools {
-        /// MCP server id to inspect; required, no implicit default
-        #[arg(long, value_name = "SERVER")]
-        server: String,
-    },
-    /// Grant trust for one MCP server's pinned tools
-    Grant {
-        /// MCP server id to trust; required, no implicit default
-        #[arg(long, value_name = "SERVER")]
-        server: String,
-        /// Transport to grant; defaults to all. External servers must match
-        /// their configured transport; ACP applies to the built-in ee server.
-        #[arg(long, value_enum, default_value = "all")]
-        transport: McpTrustTransport,
-        /// External server only: pin every advertised tool with
-        /// annotation-derived classes; --read refines exact tools for Ask/Plan
-        #[arg(long = "all-tools")]
-        all_tools: bool,
-        /// External server only: trust the canonical transport without
-        /// per-tool schema pins; live tools are classified from annotations
-        #[arg(long, conflicts_with = "all_tools")]
-        unrestricted: bool,
-        /// External server: pin exact tool names as read (Ask/Plan/Write)
-        #[arg(long = "read", value_name = "TOOL")]
-        read: Vec<String>,
-        /// External server: pin exact tool names as write-create (Write mode)
-        #[arg(long = "create", value_name = "TOOL")]
-        create: Vec<String>,
-        /// External server: pin exact tool names as write-modify (Write mode)
-        #[arg(long = "write", value_name = "TOOL")]
-        write: Vec<String>,
-        /// External server: pin exact tool names as delete (Write mode)
-        #[arg(long = "delete", value_name = "TOOL")]
-        delete: Vec<String>,
-        /// External server: pin exact tool names as execute (Write mode)
-        #[arg(long = "execute-tool", value_name = "TOOL")]
-        execute_tool: Vec<String>,
-    },
-    /// Revoke trust for one MCP server
-    Revoke {
-        /// MCP server id to revoke; required, no implicit default
-        #[arg(long, value_name = "SERVER")]
-        server: String,
-        /// Transport to revoke; defaults to all. External servers filter by
-        /// their stdio or streamable-http fingerprint.
-        #[arg(long, value_enum, default_value = "all")]
-        transport: McpTrustTransport,
-    },
-    /// Print recorded MCP server trust grants
-    Status {
-        /// Restrict output to one server id
-        #[arg(long, value_name = "SERVER")]
-        server: Option<String>,
-    },
 }
 
 /// Transport selector for MCP server trust commands.

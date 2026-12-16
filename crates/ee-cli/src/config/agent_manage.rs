@@ -22,7 +22,7 @@ fn remove_agent_server_with_env(
         ));
     }
     let key = format!("agents.servers.{id}.command");
-    if get_config_value_with_env(scope, &key, env)?.is_none() {
+    if get_config_value_with_env(Some(scope), &key, env)?.is_none() {
         let layer = match scope {
             ConfigScope::Global => "user",
             ConfigScope::Local => "workspace",

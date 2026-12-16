@@ -47,21 +47,21 @@ pub(crate) struct AskArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentCommands {
-    /// Launch the editor directly into the agents TUI
-    Shell,
     /// Discover and configure an installed ACP agent server
     Setup(AgentSetupArgs),
     /// List configured agent servers
+    #[command(visible_alias = "ls")]
     List(AgentListArgs),
     /// Add or replace one agent server without the interactive wizard
     Add(AgentAddArgs),
     /// Remove one configured agent server
+    #[command(visible_alias = "delete")]
     Rm(AgentRemoveArgs),
     /// Connect once and verify the ACP handshake for one server
     Test(AgentTestArgs),
     /// Headless agent host — editor control plane: serves the remote JSON-RPC
-    /// protocol to a web/driver client over stdio or WebSocket. The MCP
-    /// control-plane twin is `serve-mcp`
+    /// protocol to a web/driver client over stdio or WebSocket. `--mcp`
+    /// serves the MCP control plane instead.
     Serve {
         /// Serve the remote JSON-RPC protocol over stdio (default transport)
         #[arg(long, action = clap::ArgAction::SetTrue)]
@@ -103,28 +103,7 @@ pub(crate) enum AgentCommands {
         #[arg(long = "headless-elicitation", value_name = "POLICY")]
         headless_elicitation: Option<String>,
     },
-    /// Headless agent host — MCP control plane: alias of `serve --mcp`
-    #[command(name = "serve-mcp", hide = true)]
-    ServeMcp {
-        /// Workspace root the headless handler may touch; repeat for multiple roots
-        #[arg(long = "allow-root", value_name = "DIR")]
-        allow_roots: Vec<PathBuf>,
-        /// Remote approval posture: ask surfaces to the client, rules uses
-        /// stored rules only, deny fails closed. Session modes still gate
-        /// reads, writes, execute, and delegates
-        #[arg(long = "permission-mode", value_name = "MODE")]
-        permission_mode: Option<String>,
-        /// Append remote decisions to this audit log instead of the state dir
-        #[arg(long = "audit-log", value_name = "FILE")]
-        audit_log: Option<PathBuf>,
-        /// Enable durable per-session history under this directory
-        #[arg(long = "session-log-dir", value_name = "DIR")]
-        session_log_dir: Option<PathBuf>,
-        /// How this headless host answers agent elicitation requests:
-        /// decline (default), cancel, or accept-defaults
-        #[arg(long = "headless-elicitation", value_name = "POLICY")]
-        headless_elicitation: Option<String>,
-    },
+
     /// Manage MCP server entries
     Mcp {
         #[command(subcommand)]
@@ -242,12 +221,14 @@ pub(crate) struct AgentTestArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentSessionsCommands {
     /// List durable sessions across workspaces
+    #[command(visible_alias = "ls")]
     List(AgentSessionsListArgs),
     /// Inspect one durable session by id (or unique prefix)
     Inspect(AgentSessionsTargetArgs),
     /// Export one session transcript as JSON
     Export(AgentSessionsExportArgs),
     /// Delete one durable session transcript
+    #[command(visible_alias = "rm")]
     Delete(AgentSessionsDeleteArgs),
     /// Prune archived transcripts and provider session logs
     Prune(AgentSessionsPruneArgs),

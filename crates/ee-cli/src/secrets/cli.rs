@@ -1,7 +1,7 @@
-//! `ee do secrets` command surface.
+//! `ee secrets` command surface.
 //!
 //! Safe, scriptable commands over the [`SecretStore`]: `set`, `get`, `list`,
-//! `delete`, `reset`, and `status`. Secret values never appear as CLI arguments, in
+//! `rm`, `reset`, and `status`. Secret values never appear as CLI arguments, in
 //! stdout beyond the explicitly permitted raw `get` output, or in any
 //! diagnostic or error text. Interactive values are read with terminal echo
 //! disabled (crossterm raw mode disables echo on Unix and Windows); `--stdin`
@@ -281,7 +281,7 @@ pub(crate) fn run_secrets_list(
     Ok(())
 }
 
-/// `delete <name>`: removes exactly the named secret; prints only an
+/// `rm <name>`: removes exactly the named secret; prints only an
 /// acknowledgement.
 pub(crate) fn run_secrets_delete(
     store: &SecretStore,

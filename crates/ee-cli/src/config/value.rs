@@ -11,7 +11,7 @@
 //! Later layers override earlier ones for any key that is explicitly set.
 
 use super::discovery::{ConfigEnvironment, ConfigScope, config_path_for_scope_with_env};
-use super::init::validate_config_contents;
+use super::init::{resolved_config_with_env, validate_config_contents};
 use super::raw::parse_config_document;
 use std::fs;
 use std::path::PathBuf;
@@ -93,19 +93,35 @@ fn set_value_at_path(root: &mut toml::Value, key: &str, value: toml::Value) -> R
 }
 
 pub(super) fn get_config_value_with_env(
-    scope: ConfigScope,
+    scope: Option<ConfigScope>,
     key: &str,
     env: &ConfigEnvironment,
 ) -> Result<Option<String>, String> {
-    let path = config_path_for_scope_with_env(scope, env)?;
-    let document = parse_config_document(&path)?;
-    get_value_at_path(&document, key)
-        .map(ToString::to_string)
-        .ok_or_else(|| format!("config key `{key}` not found in {}", path.display()))
-        .map(Some)
+    match scope {
+        Some(scope) => {
+            let path = config_path_for_scope_with_env(scope, env)?;
+            let document = parse_config_document(&path)?;
+            get_value_at_path(&document, key)
+                .map(ToString::to_string)
+                .ok_or_else(|| format!("config key `{key}` not found in {}", path.display()))
+                .map(Some)
+        }
+        None => {
+            let document = resolved_config_with_env(None, env);
+            let value = toml::Value::try_from(&document)
+                .map_err(|error| format!("cannot serialize merged config: {error}"))?;
+            get_value_at_path(&value, key)
+                .map(ToString::to_string)
+                .ok_or_else(|| format!("config key `{key}` not found in merged config"))
+                .map(Some)
+        }
+    }
 }
 
-pub(crate) fn get_config_value(scope: ConfigScope, key: &str) -> Result<Option<String>, String> {
+pub(crate) fn get_config_value(
+    scope: Option<ConfigScope>,
+    key: &str,
+) -> Result<Option<String>, String> {
     get_config_value_with_env(scope, key, &ConfigEnvironment::from_process())
 }
 

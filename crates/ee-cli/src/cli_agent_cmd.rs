@@ -12,7 +12,6 @@ pub(crate) enum Outcome {
 
 pub(crate) fn run(command: AgentCommands) -> io::Result<Outcome> {
     match command {
-        AgentCommands::Shell => Ok(Outcome::OpenShell),
         AgentCommands::Setup(args) => {
             crate::config_cmd::cmd_config_setup_agent(args.user_scope(), args.advanced);
             Ok(Outcome::Handled)
@@ -73,29 +72,7 @@ pub(crate) fn run(command: AgentCommands) -> io::Result<Outcome> {
             )?;
             Ok(Outcome::Handled)
         }
-        AgentCommands::ServeMcp {
-            allow_roots,
-            permission_mode,
-            audit_log,
-            session_log_dir,
-            headless_elicitation,
-        } => {
-            run_serve(
-                true,
-                false,
-                None,
-                None,
-                None,
-                None,
-                false,
-                allow_roots,
-                permission_mode,
-                audit_log,
-                session_log_dir,
-                headless_elicitation,
-            )?;
-            Ok(Outcome::Handled)
-        }
+
         AgentCommands::Mcp { command } => {
             #[cfg(feature = "agents")]
             {

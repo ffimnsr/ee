@@ -56,78 +56,56 @@ fn output(out: &[u8]) -> String {
 
 #[test]
 fn secrets_command_subcommands_parse_with_all_flags() {
-    let cli =
-        crate::Cli::try_parse_from(["ee", "do", "secrets", "set", "api-key", "--stdin"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "secrets", "set", "api-key", "--stdin"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Secrets {
-                command: crate::SecretsCommands::Set { stdin: true, .. }
-            }
+        Some(crate::Commands::Secrets { command: crate::SecretsCommands::Set { stdin: true, .. } })
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "secrets", "set", "api-key"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Secrets {
+            command: crate::SecretsCommands::Set { stdin: false, .. }
         })
     ));
 
-    let cli = crate::Cli::try_parse_from(["ee", "do", "secrets", "set", "api-key"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "secrets", "get", "api-key", "--force"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Secrets {
-                command: crate::SecretsCommands::Set { stdin: false, .. }
-            }
+        Some(crate::Commands::Secrets { command: crate::SecretsCommands::Get { force: true, .. } })
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "secrets", "get", "api-key"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Secrets {
+            command: crate::SecretsCommands::Get { force: false, .. }
         })
     ));
 
-    let cli =
-        crate::Cli::try_parse_from(["ee", "do", "secrets", "get", "api-key", "--force"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "secrets", "list"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Secrets {
-                command: crate::SecretsCommands::Get { force: true, .. }
-            }
-        })
+        Some(crate::Commands::Secrets { command: crate::SecretsCommands::List })
     ));
 
-    let cli = crate::Cli::try_parse_from(["ee", "do", "secrets", "get", "api-key"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "secrets", "delete", "api-key"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Secrets {
-                command: crate::SecretsCommands::Get { force: false, .. }
-            }
-        })
+        Some(crate::Commands::Secrets { command: crate::SecretsCommands::Rm { .. } })
     ));
 
-    let cli = crate::Cli::try_parse_from(["ee", "do", "secrets", "list"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "secrets", "reset"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Secrets { command: crate::SecretsCommands::List }
-        })
+        Some(crate::Commands::Secrets { command: crate::SecretsCommands::Reset })
     ));
 
-    let cli = crate::Cli::try_parse_from(["ee", "do", "secrets", "delete", "api-key"]).unwrap();
+    let cli = crate::Cli::try_parse_from(["ee", "secrets", "status"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Secrets { command: crate::SecretsCommands::Delete { .. } }
-        })
-    ));
-
-    let cli = crate::Cli::try_parse_from(["ee", "do", "secrets", "reset"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Secrets { command: crate::SecretsCommands::Reset }
-        })
-    ));
-
-    let cli = crate::Cli::try_parse_from(["ee", "do", "secrets", "status"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(crate::Commands::Do {
-            command: crate::DoCommands::Secrets { command: crate::SecretsCommands::Status }
-        })
+        Some(crate::Commands::Secrets { command: crate::SecretsCommands::Status })
     ));
 }
 
@@ -135,13 +113,12 @@ fn secrets_command_subcommands_parse_with_all_flags() {
 fn secrets_command_rejects_secret_value_as_cli_argument() {
     // No secret value may ever arrive through argument parsing.
     assert!(
-        crate::Cli::try_parse_from(["ee", "do", "secrets", "set", "api-key", "sk-literal-value",])
+        crate::Cli::try_parse_from(["ee", "secrets", "set", "api-key", "sk-literal-value",])
             .is_err()
     );
     assert!(
         crate::Cli::try_parse_from([
             "ee",
-            "do",
             "secrets",
             "get",
             "api-key",
@@ -155,17 +132,15 @@ fn secrets_command_rejects_secret_value_as_cli_argument() {
 #[test]
 fn secrets_command_rejects_invalid_flag_combinations() {
     // `--stdin` belongs to `set` only.
-    assert!(
-        crate::Cli::try_parse_from(["ee", "do", "secrets", "get", "api-key", "--stdin"]).is_err()
-    );
-    assert!(crate::Cli::try_parse_from(["ee", "do", "secrets", "list", "--force"]).is_err());
-    assert!(crate::Cli::try_parse_from(["ee", "do", "secrets", "status", "--stdin"]).is_err());
+    assert!(crate::Cli::try_parse_from(["ee", "secrets", "get", "api-key", "--stdin"]).is_err());
+    assert!(crate::Cli::try_parse_from(["ee", "secrets", "list", "--force"]).is_err());
+    assert!(crate::Cli::try_parse_from(["ee", "secrets", "status", "--stdin"]).is_err());
     // Names are required where commands need them.
-    assert!(crate::Cli::try_parse_from(["ee", "do", "secrets", "set"]).is_err());
-    assert!(crate::Cli::try_parse_from(["ee", "do", "secrets", "get"]).is_err());
-    assert!(crate::Cli::try_parse_from(["ee", "do", "secrets", "delete"]).is_err());
+    assert!(crate::Cli::try_parse_from(["ee", "secrets", "set"]).is_err());
+    assert!(crate::Cli::try_parse_from(["ee", "secrets", "get"]).is_err());
+    assert!(crate::Cli::try_parse_from(["ee", "secrets", "delete"]).is_err());
     // Unknown subcommands fail.
-    assert!(crate::Cli::try_parse_from(["ee", "do", "secrets", "export"]).is_err());
+    assert!(crate::Cli::try_parse_from(["ee", "secrets", "export"]).is_err());
 }
 
 // ── Command behavior ─────────────────────────────────────────────────────────

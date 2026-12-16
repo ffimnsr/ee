@@ -1,12 +1,8 @@
-//! Language-list diagnostics helpers plus `ee do language list`.
-use std::path::Path;
+//! Language-list diagnostics helpers.
 
 use xi_core_lib::runtime_loader::{
     RuntimeGrammarHealth, RuntimeQueryHealth, RuntimeQueryKind, with_default_runtime_loader_mut,
 };
-
-use super::runtime_cmd::{effective_runtime_language_rows, render_runtime_languages_report};
-use super::*;
 
 pub(crate) fn print_language_query_diagnostics() {
     let diagnostics = with_default_runtime_loader_mut(|loader| loader.language_query_diagnostics());
@@ -56,18 +52,4 @@ pub(crate) fn query_kind_label(kind: RuntimeQueryKind) -> &'static str {
         RuntimeQueryKind::Folds => "folds",
         RuntimeQueryKind::Rainbows => "rainbows",
     }
-}
-
-pub(crate) fn cmd_language_list(anchor_path: Option<&Path>) {
-    if let Err(error) = config::configure_runtime_loader_for_file(
-        anchor_path,
-        crate::workspace_trust::runtime_workspace_trusted(anchor_path),
-    ) {
-        eprintln!("{}", render_cli_error_context("language configuration failed", &error));
-        std::process::exit(EXIT_RUNTIME_CONFIG_MERGE);
-    }
-    print!(
-        "{}",
-        render_runtime_languages_report("ee do language list", &effective_runtime_language_rows())
-    );
 }

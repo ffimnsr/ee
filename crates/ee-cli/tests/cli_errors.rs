@@ -10,7 +10,7 @@ fn top_level_failures_render_display_without_debug_wrappers() {
     let output = Command::new(env!("CARGO_BIN_EXE_ee"))
         .arg("--config")
         .arg(&missing)
-        .args(["do", "trust"])
+        .args(["trust"])
         .output()
         .expect("run ee");
 

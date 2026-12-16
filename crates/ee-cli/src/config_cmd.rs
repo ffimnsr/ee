@@ -34,7 +34,7 @@ pub(crate) fn cmd_config_show(json: bool) {
     }
 }
 
-pub(crate) fn cmd_config_get(scope: config::ConfigScope, key: &str) {
+pub(crate) fn cmd_config_get(scope: Option<config::ConfigScope>, key: &str) {
     match config::get_config_value(scope, key) {
         Ok(Some(value)) => println!("{value}"),
         Ok(None) => {
@@ -65,16 +65,4 @@ pub(crate) fn cmd_config_setup_agent(user: bool, advanced: bool) {
 #[cfg(not(feature = "agents"))]
 pub(crate) fn cmd_config_setup_agent(_user: bool, _advanced: bool) {
     exit_cli_message("agent setup unavailable (rebuild ee with `--features agents`)");
-}
-
-#[cfg(feature = "agents")]
-pub(crate) fn cmd_config_setup_mcp(user: bool) {
-    if let Err(error) = mcp_setup::run(user) {
-        exit_cli_error_context("MCP setup failed", &error);
-    }
-}
-
-#[cfg(not(feature = "agents"))]
-pub(crate) fn cmd_config_setup_mcp(_user: bool) {
-    exit_cli_message("MCP setup unavailable (rebuild ee with `--features agents`)");
 }

@@ -58,7 +58,7 @@ pub(crate) fn cmd_secrets(command: SecretsCommands) {
             };
             secrets::cli::run_secrets_list(&store, &mut io::stdout())
         }
-        SecretsCommands::Delete { name } => {
+        SecretsCommands::Rm { name } => {
             let name = parse_secret_name(&name);
             let store = match secrets::SecretStore::default() {
                 Ok(store) => store,

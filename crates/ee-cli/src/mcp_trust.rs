@@ -469,7 +469,7 @@ mod cli;
 mod discovery;
 pub(crate) use cli::{
     ExternalTrustReport, GrantOptions, cmd_mcp_trust_grant, cmd_mcp_trust_revoke,
-    cmd_mcp_trust_status, cmd_mcp_trust_tools, inspect_external_server, trust_external_server,
+    cmd_mcp_trust_tools, inspect_external_server, trust_external_server,
     trust_external_server_unrestricted,
 };
 

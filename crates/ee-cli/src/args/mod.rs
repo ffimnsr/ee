@@ -62,11 +62,6 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Commands {
-    /// Run editor utility commands
-    Do {
-        #[command(subcommand)]
-        command: DoCommands,
-    },
     /// Agent mode: open the TUI, run a one-shot prompt, or manage servers
     Agent(AgentCliArgs),
     /// Run one prompt through the configured agent and print the response
@@ -79,45 +74,15 @@ pub(crate) enum Commands {
         #[arg(long, global = true)]
         json: bool,
     },
-    /// Check for problems; `--json` prints a machine-readable report
-    Doctor(DoctorArgs),
-}
-
-/// `ee doctor` options.
-#[derive(Debug, Args, Default)]
-pub(crate) struct DoctorArgs {
-    /// Print the diagnostics report as JSON
-    #[arg(long)]
-    pub(crate) json: bool,
-}
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum DoCommands {
-    /// Check for problems and show config search precedence
-    Doctor {
-        /// Print the diagnostics report as JSON
-        #[arg(long)]
-        json: bool,
+    /// Manage the host-bound encrypted secrets store
+    Secrets {
+        #[command(subcommand)]
+        command: SecretsCommands,
     },
     /// Inspect and edit ee config files
     Config {
         #[command(subcommand)]
         command: ConfigCommands,
-    },
-    /// Open agent-facing UI entry points
-    Agent {
-        #[command(subcommand)]
-        command: AgentCommands,
-    },
-    /// List installed plugins from configured plugin directories
-    Plugins {
-        #[command(subcommand)]
-        command: PluginCommands,
-    },
-    /// Show effective merged runtime languages
-    Language {
-        #[command(subcommand)]
-        command: LanguageCommands,
     },
     /// Show runtime grammar and query resolution for a file or language
     Runtime {
@@ -133,22 +98,18 @@ pub(crate) enum DoCommands {
         #[command(subcommand)]
         command: Option<RuntimeCommands>,
     },
+    /// List installed plugins from configured plugin directories
+    Plugins {
+        #[command(subcommand)]
+        command: PluginCommands,
+    },
     /// Run file utility commands
     File {
         #[command(subcommand)]
         command: FileCommands,
     },
-    /// Validate config file syntax and values
-    Validate {
-        /// Config file to validate
-        #[arg(long, value_name = "FILE")]
-        config: Option<PathBuf>,
-    },
-    /// Generate or check repository config schema
-    Schema {
-        #[command(subcommand)]
-        command: SchemaCommands,
-    },
+    /// Check for problems; `--json` prints a machine-readable report
+    Doctor(DoctorArgs),
     /// Generate or install shell completion script
     Completions {
         /// Shell to generate completions for
@@ -159,17 +120,12 @@ pub(crate) enum DoCommands {
         #[arg(long)]
         install: bool,
     },
-    /// Manage the host-bound encrypted secrets store
-    Secrets {
-        #[command(subcommand)]
-        command: SecretsCommands,
-    },
-    /// Print the unified agent trust picture for the current workspace
-    Trust {
-        #[command(subcommand)]
-        command: Option<TrustCommands>,
-        /// Print the selected status as JSON
-        #[arg(long, global = true)]
-        json: bool,
-    },
+}
+
+/// `ee doctor` options.
+#[derive(Debug, Args, Default)]
+pub(crate) struct DoctorArgs {
+    /// Print the diagnostics report as JSON
+    #[arg(long)]
+    pub(crate) json: bool,
 }

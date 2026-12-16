@@ -794,40 +794,40 @@ Deletes `DoCommands` cleanly (no compatibility shim or deprecation redirect) and
 
 #### Work Items
 
-- [ ] Replace `Commands` and delete `DoCommands` in `crates/ee-cli/src/args/mod.rs`
-  - [ ] Remove `Commands::Do` and the entire `DoCommands` enum from `crates/ee-cli/src/args/mod.rs`
-  - [ ] Add root variants to `Commands`: `Agent(AgentCliArgs)`, `Ask(AskArgs)`, `Trust { command: Option<TrustCommands>, json: bool }`, `Secrets { command: SecretsCommands }`, `Config { command: ConfigCommands }`, `Runtime { file: Option<PathBuf>, language: Option<String>, injection_language: Option<String>, command: Option<RuntimeCommands> }`, `Plugins { command: PluginCommands }`, `File { command: FileCommands }`, `Doctor(DoctorArgs)`, `Completions { shell: Shell, install: bool }`
-  - [ ] Keep `#[arg(long, global = true)] json: bool` on `Commands::Trust`
+- [x] Replace `Commands` and delete `DoCommands` in `crates/ee-cli/src/args/mod.rs`
+  - [x] Remove `Commands::Do` and the entire `DoCommands` enum from `crates/ee-cli/src/args/mod.rs`
+  - [x] Add root variants to `Commands`: `Agent(AgentCliArgs)`, `Ask(AskArgs)`, `Trust { command: Option<TrustCommands>, json: bool }`, `Secrets { command: SecretsCommands }`, `Config { command: ConfigCommands }`, `Runtime { file: Option<PathBuf>, language: Option<String>, injection_language: Option<String>, command: Option<RuntimeCommands> }`, `Plugins { command: PluginCommands }`, `File { command: FileCommands }`, `Doctor(DoctorArgs)`, `Completions { shell: Shell, install: bool }`
+  - [x] Keep `#[arg(long, global = true)] json: bool` on `Commands::Trust`
 
-- [ ] Consolidate `config`, `runtime`, `plugins`, `secrets`, and `file` definitions in `crates/ee-cli/src/args/editor.rs`
-  - [ ] Remove `ConfigCommands::Setup`, `ConfigSetupCommands`, and `LanguageCommands`
-  - [ ] Add `ConfigCommands::Validate { config: Option<PathBuf> }` and `ConfigCommands::Schema { command: SchemaCommands }` under `ConfigCommands`
-  - [ ] Replace `ConfigScopeArgs` (`required = true`) with optional mutually exclusive `--user` (`visible_alias = "global"`, `conflicts_with = "local"`) and `--local` flags on `ConfigCommands::Get` and `ConfigCommands::Set`
-  - [ ] Extend `RuntimeCommands::Languages` with `#[arg(visible_aliases = ["list", "ls"])]`, `#[arg(long, value_name = "DIR", conflicts_with = "file")] dir: Option<PathBuf>`, and `#[arg(long, value_name = "FILE", conflicts_with = "dir")] file: Option<PathBuf>`
-  - [ ] Add positional `#[arg(value_name = "LANGUAGE")] positional_languages: Vec<String>` alongside existing `#[arg(long = "language", value_name = "LANGUAGE")] languages: Vec<String>` on `RuntimeCommands::Fetch` and `RuntimeCommands::Build`, and merge both vectors in dispatch before calling `cmd_runtime_fetch` / `cmd_runtime_build`
-  - [ ] Add `#[command(visible_alias = "ls")]` to `SecretsCommands::List` and rename `SecretsCommands::Delete` to `SecretsCommands::Rm` with `#[command(visible_alias = "delete")]` to match `agent rm` and `agent mcp rm`
+- [x] Consolidate `config`, `runtime`, `plugins`, `secrets`, and `file` definitions in `crates/ee-cli/src/args/editor.rs`
+  - [x] Remove `ConfigCommands::Setup`, `ConfigSetupCommands`, and `LanguageCommands`
+  - [x] Add `ConfigCommands::Validate { config: Option<PathBuf> }` and `ConfigCommands::Schema { command: SchemaCommands }` under `ConfigCommands`
+  - [x] Replace `ConfigScopeArgs` (`required = true`) with optional mutually exclusive `--user` (`visible_alias = "global"`, `conflicts_with = "local"`) and `--local` flags on `ConfigCommands::Get` and `ConfigCommands::Set`
+  - [x] Extend `RuntimeCommands::Languages` with `#[arg(visible_aliases = ["list", "ls"])]`, `#[arg(long, value_name = "DIR", conflicts_with = "file")] dir: Option<PathBuf>`, and `#[arg(long, value_name = "FILE", conflicts_with = "dir")] file: Option<PathBuf>`
+  - [x] Add positional `#[arg(value_name = "LANGUAGE")] positional_languages: Vec<String>` alongside existing `#[arg(long = "language", value_name = "LANGUAGE")] languages: Vec<String>` on `RuntimeCommands::Fetch` and `RuntimeCommands::Build`, and merge both vectors in dispatch before calling `cmd_runtime_fetch` / `cmd_runtime_build`
+  - [x] Add `#[command(visible_alias = "ls")]` to `SecretsCommands::List` and rename `SecretsCommands::Delete` to `SecretsCommands::Rm` with `#[command(visible_alias = "delete")]` to match `agent rm` and `agent mcp rm`
 
-- [ ] Clean up `agent`, `mcp`, and `trust` definitions in `crates/ee-cli/src/args/{agent,mcp,trust}.rs`
-  - [ ] Remove `AgentCommands::Shell` and `AgentCommands::ServeMcp` from `crates/ee-cli/src/args/agent.rs`
-  - [ ] Add `#[command(visible_alias = "ls")]` on `AgentCommands::List`, `AgentSessionsCommands::List`, `AgentMcpCommands::List` and `#[command(visible_alias = "delete")]` on `AgentCommands::Rm`, `AgentMcpCommands::Rm`, plus `#[command(visible_alias = "rm")]` on `AgentSessionsCommands::Delete`
-  - [ ] Remove `TrustCommands::Mcp` from `crates/ee-cli/src/args/trust.rs` and delete `McpTrustCommands` from `crates/ee-cli/src/args/mcp.rs` (keeping `McpTrustTransport` used by `AgentMcpTrustArgs` and `AgentMcpRevokeArgs`)
+- [x] Clean up `agent`, `mcp`, and `trust` definitions in `crates/ee-cli/src/args/{agent,mcp,trust}.rs`
+  - [x] Remove `AgentCommands::Shell` and `AgentCommands::ServeMcp` from `crates/ee-cli/src/args/agent.rs`
+  - [x] Add `#[command(visible_alias = "ls")]` on `AgentCommands::List`, `AgentSessionsCommands::List`, `AgentMcpCommands::List` and `#[command(visible_alias = "delete")]` on `AgentCommands::Rm`, `AgentMcpCommands::Rm`, plus `#[command(visible_alias = "rm")]` on `AgentSessionsCommands::Delete`
+  - [x] Remove `TrustCommands::Mcp` from `crates/ee-cli/src/args/trust.rs` and delete `McpTrustCommands` from `crates/ee-cli/src/args/mcp.rs` (keeping `McpTrustTransport` used by `AgentMcpTrustArgs` and `AgentMcpRevokeArgs`)
 
-- [ ] Update command dispatch and handlers to match the new root tree
-  - [ ] Update `crates/ee-cli/src/dispatch.rs` to dispatch all 10 root `Commands` variants directly and drop all `DoCommands` / `LanguageCommands` / `ConfigSetupCommands` branches
-  - [ ] Remove `AgentCommands::Shell` and `AgentCommands::ServeMcp` arms from `crates/ee-cli/src/cli_agent_cmd.rs::run`
-  - [ ] Remove `TrustCommands::Mcp` and `run_mcp` from `crates/ee-cli/src/trust_cmd.rs`
-  - [ ] Remove `cmd_config_setup_mcp` from `crates/ee-cli/src/config_cmd.rs` (keeping `cmd_config_setup_agent` called by `cli_agent_cmd.rs`) and update `cmd_config_get` in `crates/ee-cli/src/config_cmd.rs` to take `Option<config::ConfigScope>`
-  - [ ] Update `crates/ee-cli/src/config/value.rs::get_config_value` and `get_config_value_with_env` to accept `Option<ConfigScope>`: when `None`, serialize `resolved_config_with_env(None, env)` via `toml::Value::try_from` and query `get_value_at_path`; when `Some(scope)`, preserve single-layer file lookup
-  - [ ] Remove `cmd_language_list` from `crates/ee-cli/src/language_cmd.rs` (keeping `print_language_query_diagnostics`, `grammar_health_tag`, `query_health_tag`, `query_kind_label`)
-  - [ ] Update `crates/ee-cli/src/secrets_cmd.rs` and `crates/ee-cli/src/secrets/cli.rs` for `SecretsCommands::Rm`
-  - [ ] Ensure `crates/ee-cli/src/args/editor.rs` / `dispatch.rs` route `ConfigCommands::Validate { config }` with fallback `config.as_ref().or(cli.config.as_ref())`
+- [x] Update command dispatch and handlers to match the new root tree
+  - [x] Update `crates/ee-cli/src/dispatch.rs` to dispatch all 10 root `Commands` variants directly and drop all `DoCommands` / `LanguageCommands` / `ConfigSetupCommands` branches
+  - [x] Remove `AgentCommands::Shell` and `AgentCommands::ServeMcp` arms from `crates/ee-cli/src/cli_agent_cmd.rs::run`
+  - [x] Remove `TrustCommands::Mcp` and `run_mcp` from `crates/ee-cli/src/trust_cmd.rs`
+  - [x] Remove `cmd_config_setup_mcp` from `crates/ee-cli/src/config_cmd.rs` (keeping `cmd_config_setup_agent` called by `cli_agent_cmd.rs`) and update `cmd_config_get` in `crates/ee-cli/src/config_cmd.rs` to take `Option<config::ConfigScope>`
+  - [x] Update `crates/ee-cli/src/config/value.rs::get_config_value` and `get_config_value_with_env` to accept `Option<ConfigScope>`: when `None`, serialize `resolved_config_with_env(None, env)` via `toml::Value::try_from` and query `get_value_at_path`; when `Some(scope)`, preserve single-layer file lookup
+  - [x] Remove `cmd_language_list` from `crates/ee-cli/src/language_cmd.rs` (keeping `print_language_query_diagnostics`, `grammar_health_tag`, `query_health_tag`, `query_kind_label`)
+  - [x] Update `crates/ee-cli/src/secrets_cmd.rs` and `crates/ee-cli/src/secrets/cli.rs` for `SecretsCommands::Rm`
+  - [x] Ensure `crates/ee-cli/src/args/editor.rs` / `dispatch.rs` route `ConfigCommands::Validate { config }` with fallback `config.as_ref().or(cli.config.as_ref())`
 
-- [ ] Update and expand CLI parse, config-value, and error-surface tests
-  - [ ] Rewrite `crates/ee-cli/src/tests/cli_tree/{agent,trust,editor}.rs` to assert all 10 root commands, nested subcommands, and aliases (`ls`, `rm`, `delete`, `runtime languages --dir|--file`, `runtime fetch|build` positional + `--language`, `config validate`, `config schema generate|check`, `config get` default/user/local, `config set` default/user/local)
-  - [ ] Add negative parse tests in `crates/ee-cli/src/tests/cli_tree/editor.rs` and `agent.rs` asserting removed trees (`ee do ...` parses as file args not a subcommand, `ee language list` parses as file args, `ee agent shell`, `ee agent serve-mcp`, `ee trust mcp ...`, `ee config setup ...` fail to parse as subcommands)
-  - [ ] Extend `crates/ee-cli/src/tests/commands.rs::cli_allows_utility_names_as_file_paths` to assert `ee --` opens every one of the 10 root command names (`agent`, `ask`, `trust`, `secrets`, `config`, `runtime`, `plugins`, `file`, `doctor`, `completions`) as `cli.files` with `cli.command.is_none()`
-  - [ ] Add unit tests in `crates/ee-cli/src/config/tests/` verifying `get_config_value(None, key)` returns effective merged values across user + workspace layers while `get_config_value(Some(ConfigScope::Global), key)` and `get_config_value(Some(ConfigScope::Local), key)` inspect only the requested layer
-  - [ ] Update `crates/ee-cli/tests/cli_errors.rs` from `.args(["do", "trust"])` to `.args(["trust"])`
+- [x] Update and expand CLI parse, config-value, and error-surface tests
+  - [x] Rewrite `crates/ee-cli/src/tests/cli_tree/{agent,trust,editor}.rs` to assert all 10 root commands, nested subcommands, and aliases (`ls`, `rm`, `delete`, `runtime languages --dir|--file`, `runtime fetch|build` positional + `--language`, `config validate`, `config schema generate|check`, `config get` default/user/local, `config set` default/user/local)
+  - [x] Add negative parse tests in `crates/ee-cli/src/tests/cli_tree/editor.rs` and `agent.rs` asserting removed trees (`ee do ...` parses as file args not a subcommand, `ee language list` parses as file args, `ee agent shell`, `ee agent serve-mcp`, `ee trust mcp ...`, `ee config setup ...` fail to parse as subcommands)
+  - [x] Extend `crates/ee-cli/src/tests/commands.rs::cli_allows_utility_names_as_file_paths` to assert `ee --` opens every one of the 10 root command names (`agent`, `ask`, `trust`, `secrets`, `config`, `runtime`, `plugins`, `file`, `doctor`, `completions`) as `cli.files` with `cli.command.is_none()`
+  - [x] Add unit tests in `crates/ee-cli/src/config/tests/` verifying `get_config_value(None, key)` returns effective merged values across user + workspace layers while `get_config_value(Some(ConfigScope::Global), key)` and `get_config_value(Some(ConfigScope::Local), key)` inspect only the requested layer
+  - [x] Update `crates/ee-cli/tests/cli_errors.rs` from `.args(["do", "trust"])` to `.args(["trust"])`
 
 ### Acceptance Criteria
 - `Cli::command().get_subcommands()` yields exactly the 10 root commands: `agent`, `ask`, `trust`, `secrets`, `config`, `runtime`, `plugins`, `file`, `doctor`, `completions`.

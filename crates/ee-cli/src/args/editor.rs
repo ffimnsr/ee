@@ -2,22 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
-
-use crate::config;
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum LanguageCommands {
-    /// List effective merged runtime languages after layered config merge
-    List {
-        /// Directory whose ancestor `.ee.toml` layers should participate in merge
-        #[arg(long, value_name = "DIR", conflicts_with = "file")]
-        dir: Option<PathBuf>,
-        /// File whose ancestor `.ee.toml` layers should participate in merge
-        #[arg(long, value_name = "FILE", conflicts_with = "dir")]
-        file: Option<PathBuf>,
-    },
-}
+use clap::Subcommand;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum PluginCommands {
@@ -38,31 +23,8 @@ pub(crate) enum PluginCommands {
     },
 }
 
-#[derive(Debug, Args)]
-#[group(required = true, multiple = false)]
-pub(crate) struct ConfigScopeArgs {
-    /// Use user XDG config at ~/.config/ee/config.toml
-    #[arg(long, visible_alias = "user", action = clap::ArgAction::SetTrue)]
-    pub(crate) global: bool,
-    /// Use config in current directory at ./.ee.toml
-    #[arg(long, action = clap::ArgAction::SetTrue)]
-    pub(crate) local: bool,
-}
-
-impl ConfigScopeArgs {
-    pub(crate) fn scope(&self) -> config::ConfigScope {
-        if self.global { config::ConfigScope::Global } else { config::ConfigScope::Local }
-    }
-}
-
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigCommands {
-    /// Run interactive configuration wizards
-    #[command(hide = true)]
-    Setup {
-        #[command(subcommand)]
-        command: ConfigSetupCommands,
-    },
     /// Create a fully commented config template; default target is the user config
     Init {
         /// Create user XDG config at ~/.config/ee/config.toml (default)
@@ -78,63 +40,66 @@ pub(crate) enum ConfigCommands {
         #[arg(long)]
         json: bool,
     },
-    /// Read one key from chosen config file
+    /// Read one key from the effective merged config or a chosen layer
     Get {
-        #[command(flatten)]
-        scope: ConfigScopeArgs,
+        /// Read from user XDG config at ~/.config/ee/config.toml
+        #[arg(long, visible_alias = "global", conflicts_with = "local", action = clap::ArgAction::SetTrue)]
+        user: bool,
+        /// Read from config in current directory at ./.ee.toml
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        local: bool,
         /// Dotted config key path, e.g. lsp.servers.rust.command
         key: String,
     },
     /// Set one key in chosen config file
     Set {
-        #[command(flatten)]
-        scope: ConfigScopeArgs,
+        /// Write to the user XDG config at ~/.config/ee/config.toml (default)
+        #[arg(long, visible_alias = "global", conflicts_with = "local", action = clap::ArgAction::SetTrue)]
+        user: bool,
+        /// Write to the workspace config at ./.ee.toml instead
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        local: bool,
         /// Dotted config key path, e.g. wrap_lines or lsp.servers.rust.command
         key: String,
         /// TOML value literal. Bare words become strings.
         value: String,
     },
-}
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum ConfigSetupCommands {
-    /// Discover and configure an installed ACP agent server
-    #[command(hide = true)]
-    Agent {
-        /// Write agent server configuration to the user config layer (default)
-        #[arg(long, visible_alias = "global", conflicts_with = "local")]
-        user: bool,
-        /// Write to the workspace `.ee.toml` instead of the user config layer
-        #[arg(long)]
-        local: bool,
-        /// Prompt for advanced agent options (timeouts, retries, critic setup)
-        #[arg(long)]
-        advanced: bool,
+    /// Validate config file syntax and values
+    Validate {
+        /// Config file to validate
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
     },
-    /// Add or remove MCP servers interactively
-    #[command(hide = true)]
-    Mcp {
-        /// Write MCP server configuration to the user config layer (default)
-        #[arg(long, visible_alias = "global", conflicts_with = "local")]
-        user: bool,
-        /// Write to the workspace `.ee.toml` instead of the user config layer
-        #[arg(long)]
-        local: bool,
+    /// Generate or check repository config schema
+    Schema {
+        #[command(subcommand)]
+        command: SchemaCommands,
     },
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum RuntimeCommands {
     /// Show effective merged runtime languages after layered merge
-    Languages,
+    #[command(visible_aliases = ["list", "ls"])]
+    Languages {
+        /// Directory whose ancestor `.ee.toml` layers should participate in merge
+        #[arg(long, value_name = "DIR", conflicts_with = "file")]
+        dir: Option<PathBuf>,
+        /// File whose ancestor `.ee.toml` layers should participate in merge
+        #[arg(long, value_name = "FILE", conflicts_with = "dir")]
+        file: Option<PathBuf>,
+    },
     /// Materialize pinned grammar sources from the cargo registry
     Fetch {
         /// Fetch all configured runtime grammars
         #[arg(long, action = clap::ArgAction::SetTrue)]
         all: bool,
         /// Fetch only selected runtime languages
-        #[arg(long = "language", value_name = "LANGUAGE")]
+        #[arg(long = "language", value_name = "LANGUAGE", conflicts_with = "all")]
         languages: Vec<String>,
+        /// Fetch only selected runtime languages
+        #[arg(value_name = "LANGUAGE", conflicts_with = "all")]
+        positional_languages: Vec<String>,
         /// Directory used to stage grammar source trees
         #[arg(long, value_name = "DIR")]
         source_root: Option<PathBuf>,
@@ -154,8 +119,11 @@ pub(crate) enum RuntimeCommands {
         #[arg(long, action = clap::ArgAction::SetTrue)]
         all: bool,
         /// Build only selected runtime languages
-        #[arg(long = "language", value_name = "LANGUAGE")]
+        #[arg(long = "language", value_name = "LANGUAGE", conflicts_with = "all")]
         languages: Vec<String>,
+        /// Build only selected runtime languages
+        #[arg(value_name = "LANGUAGE", conflicts_with = "all")]
+        positional_languages: Vec<String>,
         /// Directory used to stage grammar source trees
         #[arg(long, value_name = "DIR")]
         source_root: Option<PathBuf>,
@@ -266,9 +234,11 @@ pub(crate) enum SecretsCommands {
         force: bool,
     },
     /// List stored secret names
+    #[command(visible_alias = "ls")]
     List,
     /// Delete a stored secret
-    Delete {
+    #[command(visible_alias = "delete")]
+    Rm {
         /// Canonical secret name
         #[arg(value_name = "NAME")]
         name: String,
