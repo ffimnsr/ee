@@ -1,44 +1,60 @@
 //! Language-list diagnostics helpers.
 
+use serde::Serialize;
 use xi_core_lib::runtime_loader::{
-    RuntimeGrammarHealth, RuntimeQueryHealth, RuntimeQueryKind, with_default_runtime_loader_mut,
+    RuntimeGrammarHealth, RuntimeLanguageQuerySummary, RuntimeQueryHealth, RuntimeQueryKind,
+    with_default_runtime_loader_mut,
 };
 
-pub(crate) fn print_language_query_diagnostics() {
+/// One currently available (loaded) tree-sitter grammar and its query state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct AvailableGrammar {
+    pub(crate) language_id: String,
+    pub(crate) display_name: String,
+    pub(crate) loaded_queries: Vec<String>,
+    pub(crate) errored_queries: Vec<String>,
+}
+
+/// Filter runtime language diagnostics down to grammars that are actually
+/// available right now (hiding missing/unresolved entries and missing queries).
+pub(crate) fn collect_available_grammars(
+    diagnostics: &[RuntimeLanguageQuerySummary],
+) -> Vec<AvailableGrammar> {
+    let mut available: Vec<AvailableGrammar> = diagnostics
+        .iter()
+        .filter(|lang| matches!(lang.grammar_status, RuntimeGrammarHealth::Loaded))
+        .map(|lang| {
+            let mut loaded_queries = Vec::new();
+            let mut errored_queries = Vec::new();
+            for qr in &lang.query_reports {
+                let kind = query_kind_label(qr.kind).to_string();
+                match qr.status {
+                    RuntimeQueryHealth::Loaded => loaded_queries.push(kind),
+                    RuntimeQueryHealth::Error(_) => errored_queries.push(kind),
+                    RuntimeQueryHealth::Missing | RuntimeQueryHealth::Unsupported => {}
+                }
+            }
+            AvailableGrammar {
+                language_id: lang.language_name.clone(),
+                display_name: lang.display_name.clone(),
+                loaded_queries,
+                errored_queries,
+            }
+        })
+        .collect();
+    available.sort_by(|left, right| {
+        left.display_name
+            .to_ascii_lowercase()
+            .cmp(&right.display_name.to_ascii_lowercase())
+            .then_with(|| left.language_id.cmp(&right.language_id))
+    });
+    available
+}
+
+/// Inspect the default runtime loader and return only currently loaded grammars.
+pub(crate) fn available_grammars() -> Vec<AvailableGrammar> {
     let diagnostics = with_default_runtime_loader_mut(|loader| loader.language_query_diagnostics());
-    if diagnostics.is_empty() {
-        return;
-    }
-
-    println!("  tree-sitter languages");
-    for lang in &diagnostics {
-        let grammar_tag = grammar_health_tag(&lang.grammar_status);
-        print!("    {:<12} [grammar: {grammar_tag}]", lang.display_name);
-        for qr in &lang.query_reports {
-            let tag = query_health_tag(&qr.status);
-            let kind = query_kind_label(qr.kind);
-            print!("  {kind}: {tag}");
-        }
-        println!();
-    }
-}
-
-pub(crate) fn grammar_health_tag(status: &RuntimeGrammarHealth) -> &'static str {
-    match status {
-        RuntimeGrammarHealth::Loaded => "ok",
-        RuntimeGrammarHealth::Missing => "missing",
-        RuntimeGrammarHealth::Unresolved => "unresolved",
-        RuntimeGrammarHealth::Error(_) => "err",
-    }
-}
-
-pub(crate) fn query_health_tag(status: &RuntimeQueryHealth) -> &'static str {
-    match status {
-        RuntimeQueryHealth::Loaded => "ok",
-        RuntimeQueryHealth::Missing => "-",
-        RuntimeQueryHealth::Unsupported => "unsupported",
-        RuntimeQueryHealth::Error(_) => "err",
-    }
+    collect_available_grammars(&diagnostics)
 }
 
 pub(crate) fn query_kind_label(kind: RuntimeQueryKind) -> &'static str {

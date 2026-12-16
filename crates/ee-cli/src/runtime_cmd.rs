@@ -421,13 +421,30 @@ pub(crate) fn default_runtime_output_root() -> PathBuf {
     with_default_runtime_loader_mut(|loader| loader.runtime_roots().user_root().to_path_buf())
 }
 
-/// Minimal ANSI coloring for CLI output. Colors are only emitted when stdout
-/// or stderr is a terminal, so piped output stays plain.
+/// Minimal ANSI coloring for CLI output. Colors are only emitted when writing
+/// to a terminal and `NO_COLOR` is unset, so piped output stays plain.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct CliColor(bool);
 
 impl CliColor {
     pub(crate) fn new() -> Self {
-        Self(std::io::stdout().is_terminal() || std::io::stderr().is_terminal())
+        Self(
+            std::env::var_os("NO_COLOR").is_none()
+                && (std::io::stdout().is_terminal() || std::io::stderr().is_terminal()),
+        )
+    }
+
+    pub(crate) fn for_stdout() -> Self {
+        Self(std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal())
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn with_enabled(enabled: bool) -> Self {
+        Self(enabled)
+    }
+
+    pub(crate) const fn plain() -> Self {
+        Self(false)
     }
 
     pub(crate) fn bold(&self, text: &str) -> String {
@@ -436,6 +453,14 @@ impl CliColor {
 
     pub(crate) fn dim(&self, text: &str) -> String {
         self.paint("2", text)
+    }
+
+    pub(crate) fn cyan(&self, text: &str) -> String {
+        self.paint("36", text)
+    }
+
+    pub(crate) fn bold_cyan(&self, text: &str) -> String {
+        self.paint("1;36", text)
     }
 
     pub(crate) fn blue(&self, text: &str) -> String {
@@ -450,12 +475,20 @@ impl CliColor {
         self.paint("32", text)
     }
 
+    pub(crate) fn bold_green(&self, text: &str) -> String {
+        self.paint("1;32", text)
+    }
+
     pub(crate) fn yellow(&self, text: &str) -> String {
         self.paint("33", text)
     }
 
     pub(crate) fn red(&self, text: &str) -> String {
         self.paint("31", text)
+    }
+
+    pub(crate) fn bold_red(&self, text: &str) -> String {
+        self.paint("1;31", text)
     }
 
     fn paint(&self, code: &str, text: &str) -> String {

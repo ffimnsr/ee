@@ -12,7 +12,7 @@ use ee_plugin_runtime::manager::{PluginManager, PluginManagerConfig};
 
 use super::*;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct PluginListRow {
     pub(crate) name: String,
     pub(crate) version: String,
@@ -131,6 +131,53 @@ pub(crate) fn plugin_list_rows(manager: &PluginManager) -> Vec<PluginListRow> {
         .collect::<Vec<_>>();
     rows.sort_by(|left, right| left.name.cmp(&right.name));
     rows
+}
+
+fn include_test_plugin_root(path: &Path) -> bool {
+    let test_process = cfg!(test) || std::env::var_os("EE_TEST_DISABLE_USER_PLUGINS").is_some();
+    if !test_process {
+        return true;
+    }
+    path.starts_with(std::env::temp_dir())
+}
+
+/// Discover plugins under `discovery` without executing them and return only
+/// plugins that are currently available (`loaded` or `reloaded`).
+pub(crate) fn available_plugins_with_discovery(
+    discovery: DiscoveryOptions,
+    workspace: &Path,
+) -> Result<Vec<PluginListRow>, String> {
+    let config_dir = config::xi_core_config_dir().unwrap_or_default();
+    let config = PluginManagerConfig::new(HostKind::Editor, config_dir, workspace.to_path_buf())
+        .with_discovery(discovery);
+    let mut manager = PluginManager::new(Arc::new(DiagnosticsAdapter), config);
+    manager.load().map_err(|error| error.to_string())?;
+    Ok(plugin_list_rows(&manager)
+        .into_iter()
+        .filter(|row| matches!(row.health, "loaded" | "reloaded"))
+        .collect())
+}
+
+/// Return currently available plugins for `workspace` (skipping missing dirs,
+/// blocked/untrusted plugins, and real user plugins during isolated tests).
+pub(crate) fn available_plugins_for_workspace(
+    workspace: &Path,
+) -> Result<Vec<PluginListRow>, String> {
+    let mut discovery = DiscoveryOptions::new();
+    for (index, path) in configured_plugin_paths().iter().enumerate() {
+        if !include_test_plugin_root(path) {
+            continue;
+        }
+        let kind = if index == 0 { RootKind::ClientExtra } else { RootKind::User };
+        discovery.push_root(kind, path);
+    }
+    let workspace_plugins = workspace.join(".ee").join("plugins");
+    if workspace_plugins.exists() {
+        discovery.push_root(RootKind::Workspace, workspace_plugins);
+    }
+    let discovery =
+        discovery.trust_workspace(crate::workspace_trust::workspace_path_is_trusted(workspace));
+    available_plugins_with_discovery(discovery, workspace)
 }
 
 fn print_diagnostics(manager: &PluginManager) {
@@ -365,5 +412,27 @@ mod tests {
         let home = TempDir::new().unwrap();
         let _guard = EnvVarGuard::set("XDG_CONFIG_HOME", home.path());
         assert!(configured_plugin_paths().iter().all(|path| path.exists()));
+    }
+
+    #[test]
+    fn available_plugins_hides_blocked_workspace_plugins() {
+        let user_root = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        write_manifest(&user_root.path().join("ready-plugin"), &v2_manifest("ready-plugin"));
+        write_manifest(
+            &workspace.path().join(".ee/plugins/blocked-plugin"),
+            &v2_manifest("blocked-plugin"),
+        );
+
+        let discovery = DiscoveryOptions::new()
+            .with_root(RootKind::User, user_root.path())
+            .with_root(RootKind::Workspace, workspace.path().join(".ee/plugins"))
+            .trust_workspace(false);
+
+        let available = available_plugins_with_discovery(discovery, workspace.path()).unwrap();
+        assert_eq!(
+            available.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            vec!["ready-plugin"]
+        );
     }
 }

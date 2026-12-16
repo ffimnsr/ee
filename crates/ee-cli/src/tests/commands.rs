@@ -177,11 +177,16 @@ fn discover_log_paths_prefers_logical_cwd_paths_when_overrides_live_in_cwd() {
 }
 
 #[test]
-fn doctor_report_adds_blank_line_before_log_files() {
+fn doctor_report_renders_organized_sections_for_explicit_missing_config() {
     let report = crate::doctor_report(Some(&PathBuf::from("custom.toml")));
 
-    assert!(report.contains("[not found]"));
-    assert!(report.contains("\n\n  log files\n"), "{report}");
+    assert!(report.contains("Workspace & Config"), "{report}");
+    assert!(report.contains("custom.toml"), "{report}");
+    assert!(report.contains("(not found)"), "{report}");
+    assert!(report.contains("\nSandbox\n"), "{report}");
+    assert!(report.contains("\nPlugins"), "{report}");
+    assert!(report.contains("\nGrammars"), "{report}");
+    assert!(!report.contains("[grammar: missing]"), "{report}");
 }
 
 #[test]
