@@ -26,8 +26,8 @@
 #   scripts/profile.sh samply --duration 30 -- test_assets/big.yaml
 #   scripts/profile.sh perf --pid 12345 --duration 20     # attach to running ee
 #   scripts/profile.sh flamegraph -- test_assets/big.yaml
-#   scripts/profile.sh callgrind -- do file head test_assets/vbig-10gb.txt
-#   scripts/profile.sh --print-only perf -- do doctor    # show the command only
+#   scripts/profile.sh callgrind -- file head test_assets/vbig-10gb.txt
+#   scripts/profile.sh --print-only perf -- doctor    # show the command only
 #
 # The syntax-span probe runs the same way by pointing `--bin` at the test binary:
 #   cargo test --profile profiling -p ee-xi-core-lib --no-run
@@ -61,10 +61,10 @@ Options:
   -h, --help      show this help
 
 Everything after `--` is passed to the profiled binary, for example:
-  scripts/profile.sh samply -- do file head test_assets/vbig-10gb.txt
+  scripts/profile.sh samply -- file head test_assets/vbig-10gb.txt
 
 Notes:
-  - The live TUI needs a TTY. For unattended runs prefer `ee do ...` paths or
+  - The live TUI needs a TTY. For unattended runs prefer `ee ...` paths or
     the probe test binary, since those are reproducible.
   - callgrind and heaptrack are far too slow for interactive editing; use them
     on headless paths.
@@ -423,7 +423,7 @@ run_callgrind() {
     require_tool valgrind "Install it with your package manager, for example: apt install valgrind"
 
     warn "callgrind is 10-50x slower; the live TUI is unusable under it"
-    warn "prefer headless paths (ee do ...) or the syntax-span probe test binary"
+    warn "prefer headless paths (`ee ...`) or the syntax-span probe test binary"
 
     local out_file="${out_path:-$out_dir/callgrind.out}"
     mkdir -p "$(dirname "$out_file")"

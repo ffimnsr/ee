@@ -119,8 +119,8 @@ On Linux and macOS the installer also places bundled runtime assets under `~/.lo
 `mk install` is the developer bootstrap: it rebuilds only the default runtime
 grammars (`rust`, `toml`, `yaml` from `scripts/runtime-default-languages.txt`)
 and prunes stale full-runtime grammars. Grammars installed with
-`ee do runtime install <language>` are recorded and preserved; reinstall them
-with `ee do runtime install --all` after an `mk install` if the marker is removed.
+`ee runtime install <language>` are recorded and preserved; reinstall them
+with `ee runtime install --all` after an `mk install` if the marker is removed.
 
 If `~/.local/bin` is not on your `PATH`, add it to your shell profile:
 
@@ -183,33 +183,63 @@ cargo run -p ee-cli -- <path/to/file>
 
 ### Canonical command surface
 
-The shallow verbs are canonical; the equivalent `ee do ...` tree remains as a compatibility path.
+The root command surface has 10 commands grouped into three areas:
+
+**Agent & AI**
+
+- `ee agent [PROMPT...]` — open the agents TUI, or run a one-shot prompt when
+  prompt text or piped stdin is present (`ee -a` opens the TUI directly)
+- `ee ask [--agent ID] "..."` — explicit one-shot prompt; pipe stdin to add context
+- `ee trust [status] [--json]` — workspace, terminal, and MCP trust overview
+  (`ee trust workspace|terminal ...` manages those grants)
+- `ee secrets set|get|list|rm|reset|status` — manage the host-bound encrypted
+  secrets store
+
+**Editor & Workspace**
+
+- `ee config init|show|get|set|validate|schema` — manage config layers, validate
+  config files, and generate or check the config schema
+- `ee runtime [--file FILE] [--language LANGUAGE] [--injection-language TEXT]` —
+  show runtime resolution and manage grammar assets (`runtime languages`,
+  `runtime fetch`, `runtime build`, `runtime install`)
+- `ee plugins list|validate|schema` — inspect and validate installed plugins
+- `ee file line-check|head|tail` — fast file inspection utilities
+
+**Diagnostics & Shell**
+
+- `ee doctor [--json]` — diagnostics; JSON exits non-zero on problems
+- `ee completions <SHELL> [--install]` — generate or install shell completions
 
 ```sh
-ee -a                         # open the agents TUI
-ee agent [PROMPT...]          # TUI, or one-shot prompt when text/stdin is present
-ee ask [--agent ID] "..."     # one-shot prompt; pipe stdin to add context
-ee doctor [--json]            # diagnostics; JSON exits non-zero on problems
-ee trust [--json]             # workspace, terminal, and MCP trust overview
-ee trust workspace|terminal|mcp ...
-
+# Agent and MCP management
 ee agent setup [--local] [--advanced]
-ee agent list [--json]
+ee agent list|ls [--json]
 ee agent add ID --command BIN [--arg ...] [--env K=V] [--default] [--local]
 ee agent rm ID [--local]
 ee agent test ID [--json]
 ee agent mcp add ID --command/--url ... [--local]
-ee agent mcp list [--user|--local] [--json]
+ee agent mcp list|ls [--user|--local] [--json]
 ee agent mcp rm ID [--local]
 ee agent mcp setup [--local]
 ee agent mcp trust ID [--transport ...] [--all-tools|--read ...]
 ee agent mcp revoke ID [--transport ...]
 ee agent mcp inspect ID [--json]
 ee agent serve [--mcp]        # remote control plane, or MCP control plane
-ee agent serve-mcp            # hidden compatibility alias of serve --mcp
+
+# Config and runtime
+ee config get lsp.servers.rust.command          # effective merged config
+ee config get --user lsp.servers.rust.command   # user layer only
+ee config set indent_size 4                     # user layer (default)
+ee config validate --config ~/.config/ee/config.toml
+ee config schema check
+ee runtime languages --file path/to/file.rs
+ee runtime install python
+
+ee doctor [--json]
+ee completions bash
 ```
 
-Agent and MCP writes target the user config layer by default; `--local` selects the workspace `.ee.toml` instead. Use `--` before file names that collide with a command, for example `ee -- doctor`.
+Agent and MCP writes target the user config layer by default; `--local` selects the workspace `.ee.toml` instead. `config get` reads the effective merged config unless `--user`/`--global` or `--local` picks one layer, and `config set` defaults to the user layer. Use `--` before file names that collide with a command, for example `ee -- doctor`.
 
 ## Runtime assets
 
@@ -239,8 +269,8 @@ scripts/build-runtime.sh --output-root target/runtime-package
 The lower-level commands stay available when you want to inspect each step explicitly:
 
 ```sh
-ee do runtime fetch --all
-ee do runtime build --all
+ee runtime fetch --all
+ee runtime build --all
 ```
 
 For test-focused local setup, install runtime into user runtime directory
@@ -253,7 +283,7 @@ scripts/install-tree-sitter-runtime.sh
 That installs the default runtime languages (`rust`, `toml`, `yaml`). Pass
 `--all` or `--language <id>` to install more grammars locally; the release
 language pack is the no-toolchain path. `--clean-grammars` prunes stale grammar
-libraries while preserving those recorded by `ee do runtime install`.
+libraries while preserving those recorded by `ee runtime install`.
 
 Install bundled plugins into user config plugin directory
 (`~/.config/ee/plugins` or `XDG_CONFIG_HOME/ee/plugins`) with:
@@ -274,7 +304,7 @@ Then point the editor at that runtime:
 EE_RUNTIME_DIR="$PWD/target/runtime-package" cargo run -p ee-cli -- path/to/file.rs
 ```
 
-`scripts/build-runtime.sh` drives `ee do runtime fetch` and `ee do runtime build` against the merged ee language configuration, fetches grammar crate sources into a staging directory, then writes a runtime tree containing `grammars/` and `queries/`.
+`scripts/build-runtime.sh` drives `ee runtime fetch` and `ee runtime build` against the merged ee language configuration, fetches grammar crate sources into a staging directory, then writes a runtime tree containing `grammars/` and `queries/`.
 
 That packaged query tree includes upstream standard queries plus ee-owned bundled runtime queries such as `runtime/queries/rust/indents.scm`, `runtime/queries/json/indents.scm`, and `runtime/queries/python/indents.scm`. `scripts/install-tree-sitter-runtime.sh` installs same built query assets because it delegates to `scripts/build-runtime.sh`.
 
@@ -310,15 +340,15 @@ complete grammar set is published per target as
 a C compiler, Rust toolchain, cargo registry, or git checkout:
 
 ```sh
-ee do runtime install python
-ee do runtime install --all
+ee runtime install python
+ee runtime install --all
 ```
 
 The CLI verifies the published SHA-256 before unpacking. Cosign signature bundles
 are attached to each pack for manual verification with `cosign verify-blob`.
 For offline or mirrored packs use `--pack <file> --sha256 <hex>`; mirrors can set
 `EE_LANGUAGE_PACK_BASE_URL` (HTTPS only). Building from source remains available
-with `ee do runtime fetch/build --language <language>`. The queries directory
+with `ee runtime fetch/build --language <language>`. The queries directory
 still contains the full bundled query corpus, so installing a grammar does not
 need a query download.
 
@@ -502,7 +532,7 @@ v2 streaming maps onto the same reduced session state: structured diffs become v
 
 The MCP tools route through the same host handlers as the v1 client methods, so workspace containment, write policy, command approval, and safeguards stay shared.
 
-Agent subprocesses are defined under `[agents.servers.<id>]`; `command` is required, while frontend-only `label`, `args`, `env`, `cwd`, `protocol` (case-insensitive `"auto"` default, or explicit `"v1"`/`"v2"`), and `mcp_servers` are optional. Built-in providers also accept typed runtime fields — `model`, `base_url`, `compaction_mode`, `timeout_ms`, `headers_timeout_ms`, `chunk_timeout_ms`, `retry_max_attempts`, `retry_base_delay_ms`, and `retry_max_delay_ms` — which `ee do validate` checks and the launcher passes through the canonical `EE_AGENT_*` contract; provider-prefixed env stays a fallback. The host-global `[agents] worktree_isolation` and `[agents] keep_worktrees` booleans control provider worktree isolation for every launched agent. Legacy `agent-opencode.json`/`agent-openrouter.json` overlays remain readable but are deprecated: `ee doctor` lists them and the agent warns once per changed file. `mcp_servers` is a per-agent allowlist of configured MCP server ids: omitted forwards every configured server, an explicit empty list forwards none, and the built-in `ee` proxy is always attached. Configure any number of server entries and set `agents.default_agent` for unambiguous no-argument startup. MCP servers are shared configuration under `[mcp.servers.<id>]` with a required `transport` of `"stdio"` (requires `command`) or `"streamable_http"` (requires an `http(s)` `url`; optional `headers` and `timeout_ms`, default 30 000) and an optional `enabled` flag. `[agents.servers]` and `[mcp.servers]` are independent namespaces, so the same id may name an agent and an MCP server.
+Agent subprocesses are defined under `[agents.servers.<id>]`; `command` is required, while frontend-only `label`, `args`, `env`, `cwd`, `protocol` (case-insensitive `"auto"` default, or explicit `"v1"`/`"v2"`), and `mcp_servers` are optional. Built-in providers also accept typed runtime fields — `model`, `base_url`, `compaction_mode`, `timeout_ms`, `headers_timeout_ms`, `chunk_timeout_ms`, `retry_max_attempts`, `retry_base_delay_ms`, and `retry_max_delay_ms` — which `ee config validate` checks and the launcher passes through the canonical `EE_AGENT_*` contract; provider-prefixed env stays a fallback. The host-global `[agents] worktree_isolation` and `[agents] keep_worktrees` booleans control provider worktree isolation for every launched agent. Legacy `agent-opencode.json`/`agent-openrouter.json` overlays remain readable but are deprecated: `ee doctor` lists them and the agent warns once per changed file. `mcp_servers` is a per-agent allowlist of configured MCP server ids: omitted forwards every configured server, an explicit empty list forwards none, and the built-in `ee` proxy is always attached. Configure any number of server entries and set `agents.default_agent` for unambiguous no-argument startup. MCP servers are shared configuration under `[mcp.servers.<id>]` with a required `transport` of `"stdio"` (requires `command`) or `"streamable_http"` (requires an `http(s)` `url`; optional `headers` and `timeout_ms`, default 30 000) and an optional `enabled` flag. `[agents.servers]` and `[mcp.servers]` are independent namespaces, so the same id may name an agent and an MCP server.
 
 Standard MCP JSON is also imported from a repository-root `.mcp.json` and `.agents/mcp.json` in workspace directories and from `$XDG_CONFIG_HOME/ee/mcp.json`, using the ecosystem-standard `mcpServers` shape (`command`/`args`/`env` for local servers, `url`/`headers` for remote servers, optional `transport` or `type`). The files are read-only import layers: explicit `[mcp.servers.<id>]` entries win on duplicate ids, `disabled = true` / `enabled = false` marks an entry inactive (a higher layer may re-enable it and `ee agent mcp list` reports it), and HTTP+SSE entries are reported and skipped because ee only implements stdio and streamable HTTP. Stdio `env` and HTTP `headers` values may expand `${ENV_VAR}` from the process environment; workspace-layer templates require a trusted workspace and a missing variable fails that server closed. The MCP client negotiates any standard revision from `2024-11-05` through `2026-07-28` (modern `server/discover` first, legacy `initialize` fallback for older servers). A remote endpoint that only offers the retired HTTP+SSE transport fails with migration guidance instead of silently downgrading; point it at a streamable-HTTP endpoint or a stdio bridge. When an ACP agent advertises `mcp_capabilities.acp`, ee hosts configured external stdio/HTTP MCP servers itself and advertises opaque ACP server ids, so resolved env/header secrets stay in the editor process; granted servers additionally enforce their pinned tool names and schema digests.
 

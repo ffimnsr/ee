@@ -961,25 +961,25 @@ Updates every repository script, CI workflow, installer completion hook, task de
 
 #### Work Items
 
-- [ ] Update CI workflow and task definitions
-  - [ ] Update `.github/workflows/ci.yml:181` from `./target/debug/ee do schema check` to `./target/debug/ee config schema check`
-  - [ ] Update `tasks.yaml` comments (lines 57–58) from `ee do runtime install` to `ee runtime install` while retaining both `sed` cleanup lines in `uninstall` (lines 81–82)
+- [x] Update CI workflow and task definitions
+  - [x] Update `.github/workflows/ci.yml:181` from `./target/debug/ee do schema check` to `./target/debug/ee config schema check`
+  - [x] Update `tasks.yaml` comments (lines 57–58) from `ee do runtime install` to `ee runtime install` while retaining both `sed` cleanup lines in `uninstall` (lines 81–82)
 
-- [ ] Update `install.sh` and its shell test suite
-  - [ ] Update `install.sh:121-160`: call `"${_ee}" completions fish`, print `Run 'ee completions <shell>' manually.`, set `_eval_line="eval \"\$(ee completions ${_shell})\""`, set `_legacy_line="eval \"\$(ee do completions ${_shell})\""`, replace legacy `ee do completions` rc lines with `_eval_line`, and guard idempotency with `grep -qF 'ee completions'`
-  - [ ] Update `scripts/tests/test-install-sh.sh` (lines 160–196) to verify `ee completions fish`, `ee completions <shell>` fallback message, fresh `eval "$(ee completions zsh)"` insertion, idempotent re-run count `== 1`, and replacement of legacy `eval "$(ee do completions bash)"` with `eval "$(ee completions bash)"`
+- [x] Update `install.sh` and its shell test suite
+  - [x] Update `install.sh:121-160`: call `"${_ee}" completions fish`, print `Run 'ee completions <shell>' manually.`, set `_eval_line="eval \"\$(ee completions ${_shell})\""`, set `_legacy_line="eval \"\$(ee do completions ${_shell})\""`, replace legacy `ee do completions` rc lines with `_eval_line`, and guard idempotency with `grep -qF 'ee completions'`
+  - [x] Update `scripts/tests/test-install-sh.sh` (lines 160–196) to verify `ee completions fish`, `ee completions <shell>` fallback message, fresh `eval "$(ee completions zsh)"` insertion, idempotent re-run count `== 1`, and replacement of legacy `eval "$(ee do completions bash)"` with `eval "$(ee completions bash)"`
 
-- [ ] Update helper and benchmark scripts under `scripts/`
-  - [ ] `scripts/build-runtime.sh:142,149`: change `do runtime fetch` / `do runtime build` to `runtime fetch` / `runtime build`
-  - [ ] `scripts/install-tree-sitter-runtime.sh:20`, `scripts/language-pack.py:6`, `scripts/runtime-default-languages.txt:3-4`: update `ee do runtime ...` comments to `ee runtime ...`
-  - [ ] `scripts/compare-head-speed.sh:10`, `scripts/compare-line-check-speed.sh:10`, `scripts/compare-tail-speed.sh:10`: change `ee do file ...` to `ee file ...`
-  - [ ] `scripts/profile.sh`: update usage examples (`file head`, `doctor`) and warning text (drop `do`)
+- [x] Update helper and benchmark scripts under `scripts/`
+  - [x] `scripts/build-runtime.sh:142,149`: change `do runtime fetch` / `do runtime build` to `runtime fetch` / `runtime build`
+  - [x] `scripts/install-tree-sitter-runtime.sh:20`, `scripts/language-pack.py:6`, `scripts/runtime-default-languages.txt:3-4`: update `ee do runtime ...` comments to `ee runtime ...`
+  - [x] `scripts/compare-head-speed.sh:10`, `scripts/compare-line-check-speed.sh:10`, `scripts/compare-tail-speed.sh:10`: change `ee do file ...` to `ee file ...`
+  - [x] `scripts/profile.sh`: update usage examples (`file head`, `doctor`) and warning text (drop `do`)
 
-- [ ] Update contributor & user documentation
-  - [ ] `AGENTS.md`: update Schema Freshness command (`cargo run --quiet -p ee-cli -- config schema generate`)
-  - [ ] `README.md`: update `Canonical command surface` section to present the grouped 10-command root tree (Agent & AI / Editor & Workspace / Diagnostics & Shell), `ee -- <file>` rule, and `ee runtime ...` / `ee config ...` examples with zero `ee do` references
-  - [ ] `wiki/commands.md`: rewrite CLI reference around the 3 root groups (removing `do`, `language list`, `serve-mcp`, `trust mcp`, `agent shell` references and updating `config validate|schema`, `runtime languages`, `file`, `secrets`, `plugins`, `completions`)
-  - [ ] `wiki/completions.md`, `wiki/quickstart.md`, `wiki/config.md`, `wiki/agent-trust.md`, `wiki/file-utilities.md`, `wiki/home.md`, `wiki/opencode-agent.md`, and `docs/MCP_TOOLS.md`: update all `ee do ...` and `serve-mcp` / `trust mcp` command examples to canonical root spellings
+- [x] Update contributor & user documentation
+  - [x] `AGENTS.md`: update Schema Freshness command (`cargo run --quiet -p ee-cli -- config schema generate`)
+  - [x] `README.md`: update `Canonical command surface` section to present the grouped 10-command root tree (Agent & AI / Editor & Workspace / Diagnostics & Shell), `ee -- <file>` rule, and `ee runtime ...` / `ee config ...` examples with zero `ee do` references
+  - [x] `wiki/commands.md`: rewrite CLI reference around the 3 root groups (removing `do`, `language list`, `serve-mcp`, `trust mcp`, `agent shell` references and updating `config validate|schema`, `runtime languages`, `file`, `secrets`, `plugins`, `completions`)
+  - [x] `wiki/completions.md`, `wiki/quickstart.md`, `wiki/config.md`, `wiki/agent-trust.md`, `wiki/file-utilities.md`, `wiki/home.md`, `wiki/opencode-agent.md`, and `docs/MCP_TOOLS.md`: update all `ee do ...` and `serve-mcp` / `trust mcp` command examples to canonical root spellings
 
 ### Acceptance Criteria
 - `bash scripts/tests/test-install-sh.sh` passes cleanly.

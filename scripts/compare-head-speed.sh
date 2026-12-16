@@ -7,4 +7,4 @@ if ! command -v hyperfine >/dev/null 2>&1; then
   exit 1
 fi
 
-hyperfine -N --warmup 2 "head ./test_assets/vbig-10gb.txt" "./target/release/ee do file head ./test_assets/vbig-10gb.txt"
+hyperfine -N --warmup 2 "head ./test_assets/vbig-10gb.txt" "./target/release/ee file head ./test_assets/vbig-10gb.txt"

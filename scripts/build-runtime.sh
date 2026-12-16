@@ -139,14 +139,14 @@ main() {
   fi
 
   local runtime_fetch_cmd=(
-    "${ee_runner[@]}" do runtime fetch "${selection[@]}" --source-root "$source_root"
+    "${ee_runner[@]}" runtime fetch "${selection[@]}" --source-root "$source_root"
   )
   if (( force )); then
     runtime_fetch_cmd+=(--force)
   fi
 
   local runtime_build_cmd=(
-    "${ee_runner[@]}" do runtime build "${selection[@]}" --source-root "$source_root" --output-root "$output_root"
+    "${ee_runner[@]}" runtime build "${selection[@]}" --source-root "$source_root" --output-root "$output_root"
   )
   if (( force )); then
     runtime_build_cmd+=(--force)

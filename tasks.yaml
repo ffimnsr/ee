@@ -54,8 +54,8 @@ tasks:
       # re-clone every git-pinned grammar and recompile every shared library.
       # `mk install` is a developer bootstrap: prune stale full-runtime
       # grammars, then build only scripts/runtime-default-languages.txt.
-      # User-installed language packs recorded by `ee do runtime install` are
-      # preserved. Use `ee do runtime install <language>` for extras.
+      # User-installed language packs recorded by `ee runtime install` are
+      # preserved. Use `ee runtime install <language>` for extras.
       - name: Install default tree-sitter runtime
         command: "./scripts/install-tree-sitter-runtime.sh --ee-bin target/release/ee --clean-grammars --languages \"$(grep -Ev '^[[:space:]]*(#|$)' scripts/runtime-default-languages.txt | paste -sd, -)\""
       - name: Install bundled plugins

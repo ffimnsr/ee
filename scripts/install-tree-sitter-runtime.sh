@@ -17,7 +17,7 @@ Options:
   --language LANG    Add one language id; repeat for several languages.
   --source-root DIR  Directory used to stage grammar source trees.
   --runtime-dir DIR  Directory that will receive installed runtime assets.
-  --clean-grammars   Remove grammar libraries not recorded by `ee do runtime install` before building.
+  --clean-grammars   Remove grammar libraries not recorded by `ee runtime install` before building.
   --force            Replace existing staged sources and runtime outputs.
   --skip-load        Skip host-side dynamic library load validation after compile.
   --release          Run the ee helper with the release profile.

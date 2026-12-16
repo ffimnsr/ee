@@ -270,7 +270,7 @@ Redaction rules are also grouped:
 
 ## ee agent remote-control tools
 
-Served by `ee do agent serve-mcp` over stdio. Effect and approval values are
+Served by `ee agent serve --mcp` over stdio. Effect and approval values are
 descriptive only: this server has no governance manifest. Every successful
 result is a structured JSON object, but it has no manifest-versioned result
 contract. The remote server does not put per-tool approval prompts in front of
@@ -440,7 +440,7 @@ allowed, and an external server is allowed only while its live
 `descriptor.trust` grant is present. Untrusted servers appear in
 `list_mcp_resources`/`list_mcp_prompts` as per-server error entries, and the
 other three tools fail with a message naming
-`ee do trust mcp grant --server <SERVER>`. Resource and prompt access never
+`ee agent mcp trust <SERVER>`. Resource and prompt access never
 bypasses the pinned tool list: the grant must exist and stay current.
 
 Server-advertised tools are namespaced as `mcp_<server>_<tool>` (the built-in

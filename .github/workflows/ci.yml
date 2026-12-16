@@ -178,7 +178,7 @@ jobs:
       - name: Check generated config schema
         # Reuse the binary built above; `cargo run` would resolve a second
         # feature graph and recompile crates sccache already cached.
-        run: ./target/debug/ee do schema check
+        run: ./target/debug/ee config schema check
 
   test:
     name: Test (${{ matrix.os }})

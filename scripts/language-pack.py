@@ -3,7 +3,7 @@
 
 The pack is a deterministic tar.gz containing `manifest.json` followed by the
 grammar shared libraries from a built runtime tree. Release CI attaches one pack
-per target so `ee do runtime install <language>` can install grammars without a
+per target so `ee runtime install <language>` can install grammars without a
 C compiler, Rust toolchain, or grammar source checkout.
 """
 

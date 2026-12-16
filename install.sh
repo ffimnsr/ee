@@ -118,12 +118,12 @@ maybe_install_completions() {
             _comp_dir="${HOME}/.config/fish/completions"
             _comp_file="${_comp_dir}/ee.fish"
             mkdir -p "${_comp_dir}"
-            "${_ee}" do completions fish > "${_comp_file}" 2>/dev/null \
+            "${_ee}" completions fish > "${_comp_file}" 2>/dev/null \
                 || err "failed to generate fish completions"
             echo "Installed fish completions to ${_comp_file}"
             ;;
         *)
-            echo "Unsupported shell '${_shell}'. Run 'ee do completions <shell>' manually."
+            echo "Unsupported shell '${_shell}'. Run 'ee completions <shell>' manually."
             return 0
             ;;
     esac
@@ -132,27 +132,26 @@ maybe_install_completions() {
 }
 
 # Adds the completions eval line to a shell rc file. Completion generation lives
-# under `ee do completions`, so an rc line without `do` runs the editor with
-# `completions` as a file argument; older installers wrote that broken line and
-# it is replaced here instead of being left to fail on every shell start.
+# under `ee completions`; older installers wrote a legacy eval line that is
+# replaced here so existing shells migrate automatically.
 install_rc_completions() {
     local _rc_file _shell _legacy_line _eval_line _tmp_file
     _rc_file="$1"
     _shell="$2"
     need_cmd grep
 
-    _legacy_line="eval \"\$(ee completions ${_shell})\""
-    _eval_line="eval \"\$(ee do completions ${_shell})\""
+    _legacy_line="eval \"\$(ee do completions ${_shell})\""
+    _eval_line="eval \"\$(ee completions ${_shell})\""
 
     if [ -f "${_rc_file}" ] && grep -qxF -- "${_legacy_line}" "${_rc_file}"; then
         _tmp_file="${_rc_file}.ee-completions.$$"
         grep -vxF -- "${_legacy_line}" "${_rc_file}" > "${_tmp_file}"
         cat -- "${_tmp_file}" > "${_rc_file}"
         rm -f -- "${_tmp_file}"
-        echo "Replaced broken completions line in ${_rc_file}"
+        echo "Replaced legacy completions line in ${_rc_file}"
     fi
 
-    if ! grep -qF 'ee do completions' "${_rc_file}" 2>/dev/null; then
+    if ! grep -qF 'ee completions' "${_rc_file}" 2>/dev/null; then
         printf '\n%s\n' "${_eval_line}" >> "${_rc_file}"
         echo "Added completions eval to ${_rc_file}"
     else
@@ -363,7 +362,7 @@ install_runtime_assets() {
     ensure try_sudo cp -R -- "${_runtime_src}/." "${RUNTIME_DIR}/"
     echo "Installed tree-sitter runtime to ${RUNTIME_DIR}"
     echo "Default runtime grammars: rust, toml, yaml"
-    echo "Install more with: ee do runtime install <language> (or --all)"
+    echo "Install more with: ee runtime install <language> (or --all)"
 }
 
 validate_plugin_manifest() {
