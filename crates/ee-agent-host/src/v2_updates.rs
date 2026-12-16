@@ -847,4 +847,24 @@ mod tests {
         };
         assert_eq!(update.config_options[0].id, ee_agent_protocol::SessionConfigId::new("mode"));
     }
+
+    #[test]
+    fn usage_update_translates_to_v1_preserving_used_size_and_cost() {
+        let update: v2::UsageUpdate = serde_json::from_value(serde_json::json!({
+            "used": 12_500,
+            "size": 200_000,
+            "cost": { "amount": 0.0125, "currency": "USD" },
+        }))
+        .expect("v2 usage update parses");
+        let translated =
+            translate_v2_update(&v2::SessionUpdate::UsageUpdate(update)).pop().expect("maps");
+        let V1SessionUpdate::UsageUpdate(usage) = translated else {
+            panic!("expected usage update");
+        };
+        assert_eq!(usage.used, 12_500);
+        assert_eq!(usage.size, 200_000);
+        let cost = usage.cost.expect("cost preserved");
+        assert!((cost.amount - 0.0125).abs() < 1e-9);
+        assert_eq!(cost.currency, "USD");
+    }
 }

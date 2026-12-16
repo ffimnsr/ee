@@ -140,6 +140,9 @@ pub struct ModelInfo {
     pub roles: Vec<String>,
     pub tier: ModelTier,
     pub enabled: bool,
+    /// Declared context window size in tokens, when known for this route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
 }
 
 /// Registration metadata controlling deterministic routes.
@@ -151,6 +154,8 @@ pub struct ModelRegistration {
     pub enabled: bool,
     /// Lower values are advertised first. `0` is reserved for the active root.
     pub advertise_rank: u64,
+    /// Declared context window size in tokens, when known for this route.
+    pub context_window_tokens: Option<u64>,
 }
 
 impl ModelRegistration {
@@ -162,7 +167,14 @@ impl ModelRegistration {
             tier: ModelTier::Cheap,
             enabled: true,
             advertise_rank: 0,
+            context_window_tokens: None,
         }
+    }
+
+    #[must_use]
+    pub fn context_window_tokens(mut self, tokens: Option<u64>) -> Self {
+        self.context_window_tokens = tokens.filter(|&count| count > 0);
+        self
     }
 
     #[must_use]
@@ -528,6 +540,7 @@ fn model_info(id: &str, entry: &RegistryEntry) -> ModelInfo {
         roles: entry.registration.roles.clone(),
         tier: entry.registration.tier,
         enabled: entry.registration.enabled,
+        context_window_tokens: entry.registration.context_window_tokens,
     }
 }
 
@@ -795,6 +808,7 @@ mod tests {
             roles: Vec::new(),
             tier: ModelTier::Strong,
             enabled: true,
+            context_window_tokens: Some(200_000),
         };
         let json = serde_json::to_string(&info).unwrap();
         assert!(!json.contains("api_key"));

@@ -519,6 +519,7 @@ impl AgentConnection {
             workspace_memory,
             process,
             threads,
+            early_updates: Mutex::new(HashMap::new()),
             mcp,
             mcp_sandbox,
             read_only_modes,

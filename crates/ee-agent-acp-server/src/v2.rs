@@ -715,6 +715,18 @@ mod tests {
     }
 
     #[test]
+    fn usage_update_translates_to_v2_usage_update() {
+        let update = ee_agent_protocol::UsageUpdate::new(10_000, 200_000);
+        let translated = translate_update(&SessionUpdate::UsageUpdate(update));
+        assert_eq!(translated.len(), 1, "usage_update must translate to v2");
+        let v2::SessionUpdate::UsageUpdate(v2_usage) = &translated[0] else {
+            panic!("expected v2::SessionUpdate::UsageUpdate, got {:?}", translated[0]);
+        };
+        assert_eq!(v2_usage.used, 10_000);
+        assert_eq!(v2_usage.size, 200_000);
+    }
+
+    #[test]
     fn idle_state_carries_translated_stop_reason() {
         assert!(matches!(
             state_idle(Some(stop_reason_v2(V1StopReason::EndTurn))),

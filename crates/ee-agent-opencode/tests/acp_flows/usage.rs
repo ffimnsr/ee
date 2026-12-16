@@ -25,6 +25,8 @@ async fn usage_command_is_advertised_and_answered_without_a_model_call() {
         .to_string();
     let update = notification_params(harness.next_frame().await);
     assert_eq!(update["update"]["sessionUpdate"], "available_commands_update");
+    let usage = notification_params(harness.next_frame().await);
+    assert_eq!(usage["update"]["sessionUpdate"], "usage_update");
     let commands = update["update"]["availableCommands"]
         .as_array()
         .unwrap_or_else(|| panic!("commands advertised: {update}"));

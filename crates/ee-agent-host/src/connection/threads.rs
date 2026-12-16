@@ -117,6 +117,7 @@ impl AgentConnection {
     /// MCP connection on this agent connection).
     pub(crate) fn deregister_thread(&self, session_id: &SessionId) {
         self.inner.threads.lock().expect("threads poisoned").remove(session_id);
+        let _ = self.inner.take_early_updates(session_id);
         self.inner.mcp.close_all();
     }
 

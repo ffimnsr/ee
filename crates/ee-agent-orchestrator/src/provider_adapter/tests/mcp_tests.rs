@@ -271,7 +271,7 @@ async fn provider_adapter_prompt_exposes_ee_proxy_tools_and_dispatches_calls() {
     let probe = provider.clone();
     let (handle, task) = spawn_server(provider);
     let session_id = mcp_new_session(&handle, 1, ee_proxy_acp_mcp_servers()).await;
-    let _ = handle.next_frame().await; // initial available-commands update
+    let _ = handle.next_frames(2).await; // initial available-commands + usage updates
 
     let mut runner = PromptMcpRunner::standard_ee_answers(json!([ee_tool("ee_workspace_roots")]));
     runner.answer_call(
@@ -347,7 +347,7 @@ async fn provider_adapter_denies_network_gated_ee_web_fetch_before_acp_dispatch(
     let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), model.clone());
     let (handle, task) = spawn_server(provider);
     let session_id = mcp_new_session(&handle, 1, ee_proxy_acp_mcp_servers()).await;
-    let _ = handle.next_frame().await; // initial available-commands update
+    let _ = handle.next_frames(2).await; // initial available-commands + usage updates
 
     let mut runner = PromptMcpRunner::standard_ee_answers(json!([ee_tool("ee_fetch_url")]));
     runner.answer_call(
@@ -417,7 +417,7 @@ async fn provider_adapter_dispatches_ee_write_tool_to_host_approval() {
     let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), model);
     let (handle, task) = spawn_server(provider);
     let session_id = mcp_new_session(&handle, 1, ee_proxy_acp_mcp_servers()).await;
-    let _ = handle.next_frame().await; // initial available-commands update
+    let _ = handle.next_frames(2).await; // initial available-commands + usage updates
 
     let mut runner = PromptMcpRunner::standard_ee_answers(json!([
         ee_tool("ee_workspace_roots"),
@@ -464,7 +464,7 @@ async fn provider_adapter_plan_mode_dispatches_agent_note_write() {
     let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), model);
     let (handle, task) = spawn_server(provider);
     let session_id = mcp_new_session(&handle, 1, ee_proxy_acp_mcp_servers()).await;
-    let _ = handle.next_frame().await; // initial available-commands update
+    let _ = handle.next_frames(2).await; // initial available-commands + usage updates
 
     let mut runner = PromptMcpRunner::standard_ee_answers(json!([ee_tool("ee_save_note")]));
     runner.answer_call(

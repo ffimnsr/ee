@@ -139,6 +139,46 @@ pub(crate) fn format_duration(duration: Duration) -> String {
     format!("{minutes}m {seconds}s")
 }
 
+/// Formats a token count compactly for the status bar (`0`, `512`, `10k`,
+/// `200k`, `1M`, `1.5M`).
+pub(crate) fn format_compact_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        let millions = tokens / 1_000_000;
+        let tenths = (tokens % 1_000_000) / 100_000;
+        if tenths == 0 { format!("{millions}M") } else { format!("{millions}.{tenths}M") }
+    } else if tokens >= 1_000 {
+        format!("{}k", tokens / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// Formats ACP context usage for the agent status bar (`0/200k tokens`,
+/// `10k/100k tokens`, `12k/1M tokens · cost: 0.0125 USD`).
+pub(crate) fn format_usage_info(
+    used: u64,
+    size: u64,
+    cost: Option<&ee_agent_protocol::Cost>,
+) -> String {
+    let mut text = if size > 0 {
+        format!("{}/{} tokens", format_compact_tokens(used), format_compact_tokens(size))
+    } else {
+        format!("{} tokens", format_compact_tokens(used))
+    };
+    if let Some(cost) = cost {
+        text.push_str(&format!(" · cost: {:.4} {}", cost.amount, cost.currency));
+    }
+    text
+}
+
+/// Fallback usage label derived from `PromptResponse.usage` for external ACP
+/// agents that report turn tokens without emitting `usage_update`.
+pub(super) fn format_turn_usage_fallback(metrics: &TurnMetrics) -> Option<String> {
+    let usage = metrics.tokens.as_ref()?;
+    let tokens = if usage.input_tokens > 0 { usage.input_tokens } else { usage.total_tokens };
+    (tokens > 0).then(|| format!("{} tokens", format_compact_tokens(tokens)))
+}
+
 /// Formats a token count with thousands separators (`8,431`).
 pub(crate) fn format_tokens(tokens: u64) -> String {
     let digits = tokens.to_string();

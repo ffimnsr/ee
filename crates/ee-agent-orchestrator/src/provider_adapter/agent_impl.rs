@@ -17,6 +17,7 @@ use super::conversation::replay_conversation;
 use super::conversation::restore_runtime_from_checkpoint;
 use super::conversation::session_compaction_history;
 use super::conversation::session_snapshot;
+use super::conversation::session_usage_update;
 use super::conversation::validate_mcp_servers;
 use super::prompt_bundle::{RuntimePromptInputs, runtime_prompt_bundle};
 use super::session_identity;
@@ -92,6 +93,7 @@ impl AgentProvider for OrchestratorProvider {
                     &session_snapshot(&entry),
                 )
                 .map_err(ProviderError::from)?;
+            let usage = UsageUpdate::new(0, entry.runtime.active_context_window_tokens());
             sessions
                 .lock()
                 .expect("adapter sessions poisoned")
@@ -104,7 +106,8 @@ impl AgentProvider for OrchestratorProvider {
                     &mode,
                     &advertised_models,
                     crate::model_registry::DEFAULT_MODEL_ID,
-                )))
+                ))
+                .usage(usage))
         })
     }
 
@@ -146,6 +149,11 @@ impl AgentProvider for OrchestratorProvider {
                     .runtime
                     .selected_model()
                     .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
+                let live_usage = session_usage_update(
+                    &entry.runtime,
+                    &session_id.to_string(),
+                    &entry.model_transcript,
+                );
                 return Ok(SessionInit::new(session_id)
                     .commands(initial_commands_with(recovery_enabled, &additional_commands))
                     .modes(session_modes(entry.mode.clone()))
@@ -154,7 +162,8 @@ impl AgentProvider for OrchestratorProvider {
                         &entry.mode,
                         &models.advertised(),
                         &live_model,
-                    )));
+                    ))
+                    .usage(live_usage));
             }
             let state = persisted
                 .lock()
@@ -289,6 +298,11 @@ impl AgentProvider for OrchestratorProvider {
                     &entry.conversation.lock().expect("conversation poisoned"),
                 )?;
             }
+            let usage = session_usage_update(
+                &entry.runtime,
+                &session_id.to_string(),
+                &entry.model_transcript,
+            );
             sessions
                 .lock()
                 .expect("adapter sessions poisoned")
@@ -317,7 +331,8 @@ impl AgentProvider for OrchestratorProvider {
                     &mode,
                     &advertised_models,
                     &current_model,
-                )))
+                ))
+                .usage(usage))
         })
     }
 
@@ -410,23 +425,29 @@ impl AgentProvider for OrchestratorProvider {
                 );
                 mode
             };
-            let selected_effort = sessions
-                .lock()
-                .expect("adapter sessions poisoned")
-                .get(&session_id.to_string())
-                .and_then(|session| session.runtime.selected_reasoning_effort());
+            let (selected_effort, current_model, usage) = {
+                let sessions = sessions.lock().expect("adapter sessions poisoned");
+                let session = sessions.get(&session_id.to_string());
+                (
+                    session.and_then(|s| s.runtime.selected_reasoning_effort()),
+                    session
+                        .and_then(|s| s.runtime.selected_model())
+                        .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string()),
+                    session.map(|s| {
+                        session_usage_update(
+                            &s.runtime,
+                            &session_id.to_string(),
+                            &s.model_transcript,
+                        )
+                    }),
+                )
+            };
             let config_options = super::reasoning_config::config_options_for(
                 reasoning_control.as_ref(),
                 selected_effort,
             );
             let advertised_models = models.advertised();
-            let current_model = sessions
-                .lock()
-                .expect("adapter sessions poisoned")
-                .get(&session_id.to_string())
-                .and_then(|session| session.runtime.selected_model())
-                .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
-            Ok(SessionInit::new(session_id)
+            let mut init = SessionInit::new(session_id)
                 .commands(initial_commands_with(recovery_enabled, &additional_commands))
                 .modes(session_modes(mode.clone()))
                 .config_options(super::config_options_with_session(
@@ -434,7 +455,11 @@ impl AgentProvider for OrchestratorProvider {
                     &mode,
                     &advertised_models,
                     &current_model,
-                )))
+                ));
+            if let Some(usage) = usage {
+                init = init.usage(usage);
+            }
+            Ok(init)
         })
     }
 
@@ -651,6 +676,16 @@ impl AgentProvider for OrchestratorProvider {
                 .save(&implementation_name, &runtime.workspace, &session_id.to_string(), &state)
                 .map_err(ProviderError::from)
         })
+    }
+
+    fn session_usage(&self, session_id: &SessionId) -> Option<UsageUpdate> {
+        let sessions = self.sessions.lock().expect("adapter sessions poisoned");
+        let session = sessions.get(&session_id.to_string())?;
+        Some(session_usage_update(
+            &session.runtime,
+            &session_id.to_string(),
+            &session.model_transcript,
+        ))
     }
 }
 

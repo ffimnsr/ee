@@ -8,7 +8,7 @@
 
 use super::conversation::{
     default_model_labels, initial_commands_with, next_session_number, normalize_workspace_roots,
-    restore_planes_from_log, session_snapshot, validate_mcp_servers,
+    restore_planes_from_log, session_snapshot, session_usage_update, validate_mcp_servers,
 };
 use super::*;
 
@@ -145,6 +145,7 @@ pub(super) fn fork_session(
             selected_effort,
         );
         let advertised_models = models.advertised();
+        let usage = session_usage_update(&entry.runtime, &parent_id, &entry.model_transcript);
         sessions.lock().expect("adapter sessions poisoned").insert(session_id.to_string(), entry);
         Ok(SessionInit::new(session_id)
             .commands(initial_commands_with(recovery_enabled, &additional_commands))
@@ -154,7 +155,8 @@ pub(super) fn fork_session(
                 &parent.mode,
                 &advertised_models,
                 &current_model,
-            )))
+            ))
+            .usage(usage))
     })
 }
 

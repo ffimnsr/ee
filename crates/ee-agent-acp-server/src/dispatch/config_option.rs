@@ -64,6 +64,9 @@ async fn session_set_config_option<P: AgentProvider>(
             "reason": "session disappeared before the configuration change completed",
         })));
     }
+    if let Some(usage) = dispatcher.provider.session_usage(&session_id) {
+        dispatcher.emit_usage(&session_id, Some(usage))?;
+    }
     let response = if is_v2 {
         serde_json::to_value(v2::SetSessionConfigOptionResponse::new(
             crate::v2::translate_config_options(&config_options),

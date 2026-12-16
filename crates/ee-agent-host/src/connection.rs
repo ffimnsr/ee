@@ -246,6 +246,17 @@ pub(crate) struct V2TurnEnd {
     pub recoverable: Option<serde_json::Value>,
 }
 
+/// Session update that arrived before `spawn_thread` registered the session
+/// handle (for example, `AvailableCommandsUpdate` or initial `UsageUpdate`
+/// emitted immediately after `session/new` or `session/fork`).
+pub(crate) enum EarlySessionUpdate {
+    V1(ee_agent_protocol::SessionUpdate),
+    V2(v2::SessionUpdate),
+}
+
+const MAX_EARLY_UPDATE_SESSIONS: usize = 16;
+const MAX_EARLY_UPDATES_PER_SESSION: usize = 64;
+
 /// Default read-only mode ids (`agents.read_only_modes` defaults).
 pub(crate) fn default_read_only_modes() -> BTreeSet<String> {
     [ee_agent_protocol::ASK_MODE_ID, ee_agent_protocol::PLAN_MODE_ID]
@@ -267,6 +278,10 @@ pub(crate) struct AgentConnectionInner {
     pub workspace_memory: Arc<WorkspaceMemoryHost>,
     pub process: Arc<Mutex<Option<AgentProcess>>>,
     pub threads: Arc<Mutex<HashMap<SessionId, Arc<ThreadShared>>>>,
+    /// Bounded buffer for `session/update` notifications that arrive between
+    /// the agent creating a session and `spawn_thread` inserting it into
+    /// `threads`. Always locked after `threads`.
+    pub early_updates: Mutex<HashMap<SessionId, Vec<EarlySessionUpdate>>>,
     /// ACP-native MCP-over-ACP hosting for the ee proxy.
     pub mcp: McpOverAcpRegistry,
     /// Workspace-scoped sandbox for host-spawned stdio MCP servers.
@@ -331,11 +346,41 @@ impl AgentConnectionInner {
         self.broker.cancel_all();
         self.cancel_all_client_requests();
         self.mcp.close_all();
+        self.early_updates.lock().expect("early updates poisoned").clear();
         let threads: Vec<Arc<ThreadShared>> =
             self.threads.lock().expect("threads poisoned").values().cloned().collect();
         for thread in threads {
             thread.notify_connection_lost(reason.clone());
         }
+    }
+
+    /// Buffers a `session/update` that arrived before `spawn_thread` registered
+    /// `session_id`. Caller must hold `self.threads` so `spawn_thread` cannot
+    /// drain and insert concurrently.
+    pub(crate) fn buffer_early_update(
+        &self,
+        session_id: SessionId,
+        update: EarlySessionUpdate,
+    ) -> bool {
+        let mut early = self.early_updates.lock().expect("early updates poisoned");
+        if !early.contains_key(&session_id) && early.len() >= MAX_EARLY_UPDATE_SESSIONS {
+            return false;
+        }
+        let queue = early.entry(session_id).or_default();
+        if queue.len() >= MAX_EARLY_UPDATES_PER_SESSION {
+            return false;
+        }
+        queue.push(update);
+        true
+    }
+
+    /// Removes and returns any buffered early updates for `session_id`.
+    pub(crate) fn take_early_updates(&self, session_id: &SessionId) -> Vec<EarlySessionUpdate> {
+        self.early_updates
+            .lock()
+            .expect("early updates poisoned")
+            .remove(session_id)
+            .unwrap_or_default()
     }
 
     fn child_exit_status(&self) -> Option<std::process::ExitStatus> {

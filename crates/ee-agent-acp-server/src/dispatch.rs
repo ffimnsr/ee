@@ -291,10 +291,11 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             config_options: init.config_options.clone().unwrap_or_default(),
             metadata: Value::Null,
         })?;
-        // Advertise the provider's initial commands after the session is
-        // registered; the update travels the FIFO outbound path, so it
-        // reaches the client right after the response.
+        // Advertise the provider's initial commands and context usage after
+        // the session is registered; updates travel the FIFO outbound path, so
+        // they reach the client right after the response.
         self.emit_available_commands(&session_id, init.commands.clone())?;
+        self.emit_usage(&session_id, init.usage.clone())?;
         if self.negotiated.get() == Some(&ProtocolVersion::V2) {
             // v2 responses carry no `modes` (modes became config options).
             let response = v2::NewSessionResponse::new(session_id.0.clone()).config_options(
@@ -343,6 +344,28 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             return Ok(());
         }
         let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands));
+        self.outbound_tx
+            .send(OutboundEvent::Update {
+                session_id: session_id.clone(),
+                update: Box::new(update),
+            })
+            .map_err(|_| {
+                RpcError::internal_error()
+                    .data(serde_json::json!({ "reason": "outbound channel closed" }))
+            })
+    }
+
+    /// Queues a `usage_update` notification when the provider reported a
+    /// context-window snapshot for the session.
+    pub(super) fn emit_usage(
+        &self,
+        session_id: &SessionId,
+        usage: Option<ee_agent_protocol::UsageUpdate>,
+    ) -> Result<(), RpcError> {
+        let Some(usage) = usage else {
+            return Ok(());
+        };
+        let update = SessionUpdate::UsageUpdate(usage);
         self.outbound_tx
             .send(OutboundEvent::Update {
                 session_id: session_id.clone(),

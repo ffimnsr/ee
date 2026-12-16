@@ -21,8 +21,8 @@ use crate::config::AgentAlignmentMode;
 use super::constants::AGENT_DISPLAY_NAME;
 use super::elicitation::{ElicitationPrompt, ElicitationReply};
 use super::format::{
-    client_request_label, content_block_text, plan_entry_marker, plan_entry_priority_label,
-    thread_display_name, tool_call_status_label,
+    client_request_label, content_block_text, format_turn_usage_fallback, format_usage_info,
+    plan_entry_marker, plan_entry_priority_label, thread_display_name, tool_call_status_label,
 };
 use super::state::{AgentPaneLayout, AgentPaneState, PermissionPrompt};
 use super::thread_ui::{MessageRenderKind, PendingRecovery, ThreadUiState, TranscriptItem};
@@ -313,6 +313,11 @@ impl App {
                     self.agents.threads[index].optimistic_message = None;
                     self.agents.threads[index].turn_started_at = None;
                     self.agents.threads[index].stop_reason = Some(format!("{stop_reason:?}"));
+                    if self.agents.threads[index].usage.is_none()
+                        && let Some(fallback) = format_turn_usage_fallback(&metrics)
+                    {
+                        self.agents.threads[index].usage = Some(fallback);
+                    }
                     self.agents.threads[index].record_turn_metrics(metrics);
                     self.agents.threads[index].pending_recovery = None;
                     self.agents.threads[index].last_prompt = None;
@@ -584,11 +589,8 @@ impl App {
                 self.agents.threads[thread_index].replace_plan(entries);
             }
             SessionUpdate::UsageUpdate(usage) => {
-                let mut text = format!("{}k/{}k tokens", usage.used / 1000, usage.size / 1000);
-                if let Some(cost) = &usage.cost {
-                    text.push_str(&format!(" · cost: {:.4} {}", cost.amount, cost.currency));
-                }
-                self.agents.threads[thread_index].usage = Some(text);
+                self.agents.threads[thread_index].usage =
+                    Some(format_usage_info(usage.used, usage.size, usage.cost.as_ref()));
             }
             SessionUpdate::CurrentModeUpdate(mode) => {
                 self.sync_thread_snapshot_fields(thread_index);
@@ -983,6 +985,9 @@ impl App {
         };
         let snapshot = thread.host.snapshot();
         thread.available_commands = snapshot.available_commands;
+        if let Some(usage) = snapshot.usage.as_ref() {
+            thread.usage = Some(format_usage_info(usage.used, usage.size, usage.cost.as_ref()));
+        }
         let title = match snapshot.session_info.as_ref() {
             Some(info) => match info.title.as_opt_ref() {
                 Some(Some(title)) => Some(title.clone()),

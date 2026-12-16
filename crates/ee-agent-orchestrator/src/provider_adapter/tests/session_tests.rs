@@ -1121,7 +1121,7 @@ async fn provider_adapter_new_session_avoids_durable_checkpoint_collision() {
     let result = request_result(handle_b.next_frame().await);
     assert_eq!(result["sessionId"], "session-2", "fresh id skips durable ids: {result}");
     // Subsequent allocations stay monotonic past the durable base (drain
-    // the first session's command advertisement first).
+    // the first session's command and usage advertisements first).
     let frame = handle_b.next_frame().await;
     let RawJsonRpcMessage::Notification(update) = &frame else {
         panic!("expected the available_commands_update, got {frame:?}");
@@ -1129,6 +1129,14 @@ async fn provider_adapter_new_session_avoids_durable_checkpoint_collision() {
     assert_eq!(
         raw_params_to_value(update.params.clone())["update"]["sessionUpdate"],
         "available_commands_update"
+    );
+    let usage_frame = handle_b.next_frame().await;
+    let RawJsonRpcMessage::Notification(usage_update) = &usage_frame else {
+        panic!("expected the initial usage_update, got {usage_frame:?}");
+    };
+    assert_eq!(
+        raw_params_to_value(usage_update.params.clone())["update"]["sessionUpdate"],
+        "usage_update"
     );
     handle_b.send(request(2, "session/new", session_new_params("/work")));
     let result = request_result(handle_b.next_frame().await);

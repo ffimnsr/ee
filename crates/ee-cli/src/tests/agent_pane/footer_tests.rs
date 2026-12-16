@@ -528,3 +528,43 @@ fn footer_is_compact_and_hover_activates_floating_status_bar() {
         "hover bar must close when pointer leaves status bar"
     );
 }
+
+#[test]
+fn initial_usage_update_on_session_new_renders_context_limit_before_first_turn() {
+    let script = base_script().emit(wire::session_update(
+        "s1",
+        json!({ "sessionUpdate": "usage_update", "used": 0, "size": 200_000 }),
+    ));
+    let (mut app, _temp, _fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+    wait_until(&mut app, "initial usage recorded", |app| app.agents.threads[0].usage.is_some());
+    assert_eq!(app.agents.threads[0].usage.as_deref(), Some("0/200k tokens"));
+
+    let backend = TestBackend::new(120, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| ui(frame, &app)).unwrap();
+    let rows = terminal.backend().buffer();
+    let rendered: Vec<String> = (0..24)
+        .map(|y| (0..120).map(|x| rows.cell((x, y)).unwrap().symbol()).collect::<String>())
+        .collect();
+    let composer_row =
+        rendered.iter().position(|row| row.contains("prompt>")).expect("composer row");
+    let footer_row = &rendered[composer_row - 1];
+    assert!(
+        footer_row.contains("0/200k tokens"),
+        "context limit must render right-aligned on session open: {footer_row}"
+    );
+}
+
+#[test]
+fn usage_formatting_handles_small_k_and_million_token_windows() {
+    use crate::app::agent_pane::format_usage_info;
+
+    assert_eq!(format_usage_info(0, 200_000, None), "0/200k tokens");
+    assert_eq!(format_usage_info(512, 200_000, None), "512/200k tokens");
+    assert_eq!(format_usage_info(10_000, 100_000, None), "10k/100k tokens");
+    assert_eq!(format_usage_info(0, 1_000_000, None), "0/1M tokens");
+    assert_eq!(format_usage_info(0, 1_048_576, None), "0/1M tokens");
+    assert_eq!(format_usage_info(250_000, 1_500_000, None), "250k/1.5M tokens");
+    assert_eq!(format_usage_info(4_200, 0, None), "4k tokens");
+}

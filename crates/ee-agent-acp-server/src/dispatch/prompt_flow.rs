@@ -192,12 +192,16 @@ impl<P: AgentProvider> RequestDispatcher<P> {
                 "reason": "cannot switch models while a turn is running; wait for the turn to settle or cancel it",
             })));
         }
+        let session_id = request.session_id;
         self.with_provider_timeout(self.provider.set_model(SetModelContext {
-            session_id: request.session_id,
+            session_id: session_id.clone(),
             model_id: request.model_id,
             metadata: request.meta,
         }))
         .await?;
+        if let Some(usage) = self.provider.session_usage(&session_id) {
+            self.emit_usage(&session_id, Some(usage))?;
+        }
         to_value(SetSessionModelResponse::new())
     }
 

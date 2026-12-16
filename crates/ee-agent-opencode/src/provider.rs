@@ -39,7 +39,14 @@ pub fn opencode_provider(
         if route.model_id == config.route.model_id {
             continue;
         }
-        let route_config = Config { route, ..config.clone() };
+        let route_config = Config {
+            route,
+            context_window: route
+                .limits()
+                .map(|limits| limits.context)
+                .unwrap_or(config.context_window),
+            ..config.clone()
+        };
         match OpenCodeModelAdapter::new(&route_config) {
             Ok(adapter) => routes.push((route, Arc::new(adapter) as Arc<dyn ModelAdapter>)),
             Err(_) => continue,
@@ -106,7 +113,7 @@ fn provider_from_adapters(
     additional: Vec<(OpenCodeRoute, Arc<dyn ModelAdapter>)>,
     reporter: Arc<dyn UsageReporter>,
 ) -> Result<ee_agent_acp_server::CommandProvider<OrchestratorProvider>, String> {
-    let registry = registry_with_root(root, config.route, additional)?;
+    let registry = registry_with_root(root, config.route, config.context_window, additional)?;
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let plugins = Arc::new(
         ee_agent_orchestrator::plugin_runtime::AgentPluginHost::new(
@@ -132,6 +139,7 @@ fn provider_from_adapters(
 fn registry_with_root(
     root: Arc<dyn ModelAdapter>,
     root_route: OpenCodeRoute,
+    root_context_window: u64,
     additional: Vec<(OpenCodeRoute, Arc<dyn ModelAdapter>)>,
 ) -> Result<ModelRegistry, String> {
     let mut registry = ModelRegistry::new();
@@ -139,7 +147,9 @@ fn registry_with_root(
         .register_model(
             DEFAULT_MODEL_ID,
             root,
-            ModelRegistration::new(route_identity(&root_route)?).tier(ModelTier::Strong),
+            ModelRegistration::new(route_identity(&root_route)?)
+                .tier(ModelTier::Strong)
+                .context_window_tokens(Some(root_context_window)),
         )
         .map_err(|error| format!("invalid root model registration: {error}"))?;
     for (route, adapter) in additional {
@@ -149,6 +159,7 @@ fn registry_with_root(
                 adapter,
                 ModelRegistration::new(route_identity(&route)?)
                     .tier(ModelTier::Strong)
+                    .context_window_tokens(route.limits().map(|limits| limits.context))
                     .advertise_rank(critic_advertise_rank(
                         route.entry.status.is_empty() && !route.entry.legacy,
                         route.entry.tools_supported,
@@ -189,11 +200,15 @@ mod tests {
     #[test]
     fn critic_rank_orders_the_advertised_go_catalog() {
         let root = route("deepseek-v4.1-flash");
+        let root_limit = root.limits().expect("root route limits").context;
+        let claude = route("claude-haiku-5-5");
+        let claude_limit = claude.limits().expect("claude route limits").context;
         let registry = registry_with_root(
             fake(),
             root,
+            root_limit,
             vec![
-                (route("claude-haiku-5-5"), fake()),
+                (claude, fake()),
                 (route("glm-5.3"), fake()),
                 (route("kimi-k3"), fake()),
                 (route("beam-free"), fake()),
@@ -208,5 +223,57 @@ mod tests {
             ids,
             ["default", "kimi-k3", "glm-5.3", "claude-haiku-5-5", "beam-free", "cat-jam-free"]
         );
+        assert_eq!(
+            registry.info(DEFAULT_MODEL_ID).and_then(|info| info.context_window_tokens),
+            Some(root_limit),
+        );
+        assert_eq!(
+            registry.info("claude-haiku-5-5").and_then(|info| info.context_window_tokens),
+            Some(claude_limit),
+        );
+    }
+
+    #[tokio::test]
+    async fn session_usage_tracks_root_and_switched_catalog_context_limits() {
+        use ee_agent_acp_server::{AgentProvider, NewSessionContext, SetConfigOptionContext};
+        use ee_agent_protocol::SessionConfigOptionValue;
+
+        let root = route("deepseek-v4.1-flash");
+        let alt = route("kimi-k3");
+        let root_limit = root.limits().expect("root limits").context;
+        let alt_limit = alt.limits().expect("alt limits").context;
+        assert_ne!(root_limit, alt_limit, "test needs two models with distinct context windows");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config =
+            crate::adapter::test_support::test_config(OpenCodeSurface::Go, root.model_id);
+        config.context_window = root_limit;
+        let provider = provider_from_adapters(
+            &config,
+            dir.path().to_path_buf(),
+            fake(),
+            vec![(alt, fake())],
+            Arc::new(DisabledUsageReporter),
+        )
+        .expect("provider builds");
+
+        let init =
+            provider.new_session(NewSessionContext::new(dir.path())).await.expect("new_session");
+        let usage = init.usage.expect("new_session populates initial usage");
+        assert_eq!(usage.used, 0);
+        assert_eq!(usage.size, root_limit);
+
+        provider
+            .set_config_option(SetConfigOptionContext::new(
+                init.session_id.clone(),
+                "model",
+                SessionConfigOptionValue::ValueId { value: alt.model_id.into() },
+            ))
+            .await
+            .expect("switch model");
+        let switched =
+            provider.session_usage(&init.session_id).expect("session_usage after model switch");
+        assert_eq!(switched.used, 0);
+        assert_eq!(switched.size, alt_limit);
     }
 }

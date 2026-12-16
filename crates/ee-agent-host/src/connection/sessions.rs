@@ -508,15 +508,24 @@ impl AgentConnection {
             self.clone(),
             proxy_mode,
         );
-        self.inner
-            .threads
-            .lock()
-            .expect("threads poisoned")
-            .insert(session_id.clone(), thread.shared.clone());
+        let early = {
+            let mut threads = self.inner.threads.lock().expect("threads poisoned");
+            let early = self.inner.take_early_updates(&session_id);
+            threads.insert(session_id.clone(), thread.shared.clone());
+            early
+        };
         let _ = self
             .inner
             .events
             .send(AgentEvent::ThreadCreated { agent_id: self.agent_id.clone(), session_id });
+        for update in early {
+            match update {
+                EarlySessionUpdate::V1(update) => thread.shared.apply_update(update),
+                EarlySessionUpdate::V2(update) => {
+                    crate::v2_updates::apply_v2_update(&thread.shared, &update);
+                }
+            }
+        }
         thread
     }
 }

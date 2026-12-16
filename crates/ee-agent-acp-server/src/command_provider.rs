@@ -121,6 +121,10 @@ impl<P: AgentProvider> AgentProvider for CommandProvider<P> {
         self.inner.set_config_option(ctx)
     }
 
+    fn session_usage(&self, session_id: &SessionId) -> Option<ee_agent_protocol::UsageUpdate> {
+        self.inner.session_usage(session_id)
+    }
+
     fn auth_methods(&self) -> Vec<ee_agent_protocol::v2::AuthMethod> {
         self.inner.auth_methods()
     }

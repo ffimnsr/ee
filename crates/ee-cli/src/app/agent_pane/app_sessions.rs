@@ -15,7 +15,8 @@ use crate::app::agent_export::{
 
 use super::constants::{AGENT_DISPLAY_NAME, AGENT_PROMPT_HISTORY_MAX};
 use super::format::{
-    agent_connection_state_label, fork_seed, parse_fork_args, thread_display_name,
+    agent_connection_state_label, fork_seed, format_usage_info, parse_fork_args,
+    thread_display_name,
 };
 use super::state::{
     AgentPaneLayout, PendingFork, PersistedAgentSession, SessionDeletionConfirmation,
@@ -256,6 +257,10 @@ impl App {
             snapshot.session_info.as_ref().and_then(|info| info.title.value().cloned());
         let session_updated_at =
             snapshot.session_info.as_ref().and_then(|info| info.updated_at.value().cloned());
+        let usage = snapshot
+            .usage
+            .as_ref()
+            .map(|usage| format_usage_info(usage.used, usage.size, usage.cost.as_ref()));
         let persisted = self.load_persisted_agent_workspace().and_then(|workspace| {
             workspace.sessions.into_iter().find(|record| record.session_id == session_id)
         });
@@ -353,7 +358,7 @@ impl App {
             scroll: 0,
             stick_to_bottom: true,
             last_scroll_max: std::cell::Cell::new(None),
-            usage: None,
+            usage,
             current_model: None,
             stop_reason: None,
             turn_started_at: None,

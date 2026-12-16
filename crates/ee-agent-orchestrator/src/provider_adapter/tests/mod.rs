@@ -290,8 +290,8 @@ async fn new_session(handle: &Harness, id: i64) -> String {
     handle.send(request(id, "session/new", session_new_params("/work")));
     let result = request_result(handle.next_frame().await);
     let session_id = result["sessionId"].as_str().expect("session id").to_string();
-    // The provider advertises its initial slash commands after the
-    // session/new response; drain the update before prompt flows.
+    // The provider advertises its initial slash commands and context usage
+    // after the session/new response; drain both updates before prompt flows.
     let frame = handle.next_frame().await;
     let RawJsonRpcMessage::Notification(update) = &frame else {
         panic!("expected the available_commands_update, got {frame:?}");
@@ -300,6 +300,14 @@ async fn new_session(handle: &Harness, id: i64) -> String {
         raw_params_to_value(update.params.clone())["update"]["sessionUpdate"],
         "available_commands_update"
     );
+    let usage_frame = handle.next_frame().await;
+    let RawJsonRpcMessage::Notification(usage_update) = &usage_frame else {
+        panic!("expected the initial usage_update, got {usage_frame:?}");
+    };
+    let usage_params = raw_params_to_value(usage_update.params.clone());
+    assert_eq!(usage_params["update"]["sessionUpdate"], "usage_update");
+    assert_eq!(usage_params["update"]["used"], 0);
+    assert!(usage_params["update"]["size"].as_u64().unwrap_or(0) > 0);
     session_id
 }
 async fn drain_mcp_diagnostics(handle: &Harness) {

@@ -16,7 +16,7 @@ use std::pin::Pin;
 use ee_agent_protocol::{
     AgentCapabilities, AvailableCommand, ContentBlock, Implementation, McpServer, Meta,
     SessionConfigId, SessionConfigOption, SessionConfigOptionValue, SessionId, SessionModeId,
-    SessionModeState,
+    SessionModeState, UsageUpdate,
 };
 use tokio::sync::watch;
 
@@ -293,6 +293,9 @@ pub struct SessionInit {
     pub modes: Option<SessionModeState>,
     /// Initial session configuration options, when the SDK advertises them.
     pub config_options: Option<Vec<SessionConfigOption>>,
+    /// Initial context-window usage snapshot, emitted as a `usage_update`
+    /// notification once the session is registered.
+    pub usage: Option<UsageUpdate>,
 }
 
 impl SessionInit {
@@ -305,6 +308,7 @@ impl SessionInit {
             commands: Vec::new(),
             modes: None,
             config_options: None,
+            usage: None,
         }
     }
 
@@ -337,6 +341,14 @@ impl SessionInit {
         config_options: impl Into<Option<Vec<SessionConfigOption>>>,
     ) -> Self {
         self.config_options = config_options.into();
+        self
+    }
+
+    /// Sets the initial context-window usage snapshot (emitted as a
+    /// `usage_update` once the session is registered).
+    #[must_use]
+    pub fn usage(mut self, usage: impl Into<Option<UsageUpdate>>) -> Self {
+        self.usage = usage.into();
         self
     }
 }
@@ -442,6 +454,12 @@ pub trait AgentProvider: Send + Sync + 'static {
                 "session/set_config_option is not supported by this provider".to_string(),
             ))
         })
+    }
+
+    /// Current context-window usage snapshot for a live session, used to
+    /// re-emit `usage_update` after model switches.
+    fn session_usage(&self, _session_id: &SessionId) -> Option<UsageUpdate> {
+        None
     }
 
     /// Authentication methods advertised in the v2 `initialize` response.

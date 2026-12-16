@@ -547,7 +547,7 @@ macro_rules! prompt_method {
                 if transcript_at_capacity
                     || super::auto_compact::should_compact(
                         estimated,
-                        runtime.config().context_window_tokens,
+                        runtime.active_context_window_tokens(),
                         runtime.config().compaction.auto_threshold_percent,
                     )
                 {

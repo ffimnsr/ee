@@ -81,7 +81,7 @@ pub(crate) use constants::{
     AGENT_DISPLAY_NAME, AGENTS_NICK_COL_WIDTH, AGENTS_PANE_BOTTOM_HEIGHT, AGENTS_PANE_RIGHT_WIDTH,
 };
 #[allow(unused_imports)]
-pub(crate) use format::{format_duration, turn_metrics_label};
+pub(crate) use format::{format_duration, format_usage_info, turn_metrics_label};
 #[allow(unused_imports)]
 pub(crate) use rubber_duck_route::RubberDuckRoute;
 #[allow(unused_imports)]

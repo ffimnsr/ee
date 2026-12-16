@@ -7,14 +7,22 @@ pub(super) fn handle_session_notification(
     notification: SessionNotification,
     inner: &AgentConnectionInner,
 ) {
-    let Some(thread) =
-        inner.threads.lock().expect("threads poisoned").get(&notification.session_id).cloned()
-    else {
-        tracing::warn!(
-            session_id = %notification.session_id.0,
-            "session/update for unknown session"
-        );
-        return;
+    let thread = {
+        let threads = inner.threads.lock().expect("threads poisoned");
+        let Some(thread) = threads.get(&notification.session_id).cloned() else {
+            let buffered = inner.buffer_early_update(
+                notification.session_id.clone(),
+                EarlySessionUpdate::V1(notification.update),
+            );
+            if !buffered {
+                tracing::warn!(
+                    session_id = %notification.session_id.0,
+                    "session/update for unknown session dropped (early buffer full)"
+                );
+            }
+            return;
+        };
+        thread
     };
     thread.apply_update(notification.update);
 }
@@ -220,13 +228,22 @@ pub(super) fn handle_v2_session_notification(
         // already resolved locally) is expected and ignored.
         return;
     }
-    let Some(thread) = inner.threads.lock().expect("threads poisoned").get(&session_id).cloned()
-    else {
-        tracing::debug!(
-            session_id = %session_id.0,
-            "v2 session/update for unknown session"
-        );
-        return;
+    let thread = {
+        let threads = inner.threads.lock().expect("threads poisoned");
+        let Some(thread) = threads.get(&session_id).cloned() else {
+            let buffered = inner.buffer_early_update(
+                session_id.clone(),
+                EarlySessionUpdate::V2(notification.update),
+            );
+            if !buffered {
+                tracing::debug!(
+                    session_id = %session_id.0,
+                    "v2 session/update for unknown session dropped (early buffer full)"
+                );
+            }
+            return;
+        };
+        thread
     };
     crate::v2_updates::apply_v2_update(&thread, &notification.update);
 }

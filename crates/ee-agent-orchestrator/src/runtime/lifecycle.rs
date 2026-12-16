@@ -480,10 +480,25 @@ impl OrchestratorRuntime {
         result
     }
 
-    /// Root-turn config with an active agent's `steps` budget applied.
+    /// Context window size (in tokens) for the session's active model, falling
+    /// back to `config.context_window_tokens` when the model declares none.
+    #[must_use]
+    pub fn active_context_window_tokens(&self) -> u64 {
+        let model_id = self
+            .selected_model()
+            .unwrap_or_else(|| crate::model_registry::DEFAULT_MODEL_ID.to_string());
+        self.models
+            .info(&model_id)
+            .and_then(|info| info.context_window_tokens)
+            .unwrap_or(self.config.context_window_tokens)
+    }
+
+    /// Root-turn config with an active agent's `steps` budget and the active
+    /// model's context window applied.
     #[must_use]
     pub(crate) fn config_for_turn(&self) -> OrchestratorConfig {
         let mut config = self.config.clone();
+        config.context_window_tokens = self.active_context_window_tokens();
         if let Some(steps) = self.active_user_agent().and_then(|agent| agent.steps) {
             config.max_loop_iterations =
                 Some(config.max_loop_iterations.map_or(steps, |cap| cap.min(steps)));

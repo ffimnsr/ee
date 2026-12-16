@@ -122,6 +122,12 @@ impl<P: AgentProvider> RequestDispatcher<P> {
                         update: Box::new(update),
                     });
                 }
+                if let Some(usage) = init.usage {
+                    let _ = outbound_tx.send(OutboundEvent::Update {
+                        session_id: session_id.clone(),
+                        update: Box::new(SessionUpdate::UsageUpdate(usage)),
+                    });
+                }
                 to_value(
                     LoadSessionResponse::new()
                         .modes(init.modes)
@@ -180,8 +186,9 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             })?;
         }
         // Same command advertisement as `session/new`/`session/load`: the
-        // resumed session re-advertises its available commands.
+        // resumed session re-advertises its available commands and usage.
         self.emit_available_commands(&init.session_id, init.commands.clone())?;
+        self.emit_usage(&init.session_id, init.usage.clone())?;
         if is_v2 {
             let response = v2::ResumeSessionResponse::new().config_options(
                 translate::translate_config_options(&init.config_options.unwrap_or_default()),
@@ -292,6 +299,12 @@ impl<P: AgentProvider> RequestDispatcher<P> {
                         update: Box::new(update),
                     });
                 }
+                if let Some(usage) = init.usage {
+                    let _ = outbound_tx.send(OutboundEvent::Update {
+                        session_id: session_id.clone(),
+                        update: Box::new(SessionUpdate::UsageUpdate(usage)),
+                    });
+                }
                 to_value(v2::ResumeSessionResponse::new().config_options(
                     translate::translate_config_options(&init.config_options.unwrap_or_default()),
                 ))
@@ -355,6 +368,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             metadata: Value::Null,
         })?;
         self.emit_available_commands(&init.session_id, init.commands)?;
+        self.emit_usage(&init.session_id, init.usage)?;
         if is_v2 {
             to_value(
                 v2::ForkSessionResponse::new(v2::SessionId::new(init.session_id.0.to_string()))

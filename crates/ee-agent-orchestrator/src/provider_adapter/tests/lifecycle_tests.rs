@@ -307,8 +307,8 @@ async fn provider_adapter_prompt_includes_runtime_context() {
         .as_str()
         .expect("session id")
         .to_string();
-    // The provider advertises its initial slash commands after the
-    // session/new response; drain the update before the prompt flows.
+    // The provider advertises its initial slash commands and context usage
+    // after the session/new response; drain both updates before prompt flows.
     let frame = handle.next_frame().await;
     let RawJsonRpcMessage::Notification(update) = &frame else {
         panic!("expected the available_commands_update, got {frame:?}");
@@ -316,6 +316,14 @@ async fn provider_adapter_prompt_includes_runtime_context() {
     assert_eq!(
         raw_params_to_value(update.params.clone())["update"]["sessionUpdate"],
         "available_commands_update"
+    );
+    let usage_frame = handle.next_frame().await;
+    let RawJsonRpcMessage::Notification(usage_update) = &usage_frame else {
+        panic!("expected the initial usage_update, got {usage_frame:?}");
+    };
+    assert_eq!(
+        raw_params_to_value(usage_update.params.clone())["update"]["sessionUpdate"],
+        "usage_update"
     );
     handle.send(request(
         2,
@@ -580,7 +588,7 @@ async fn provider_adapter_load_session_restores_persisted_state() {
             "mcpServers": [],
         }),
     ));
-    let frames = handle.next_frames(2).await;
+    let frames = handle.next_frames(3).await;
     let RawJsonRpcMessage::Notification(commands) = &frames[0] else {
         panic!("expected available commands update, got {:?}", frames[0]);
     };
@@ -588,7 +596,14 @@ async fn provider_adapter_load_session_restores_persisted_state() {
         raw_params_to_value(commands.params.clone())["update"]["sessionUpdate"],
         "available_commands_update"
     );
-    let result = request_result(frames[1].clone());
+    let RawJsonRpcMessage::Notification(usage) = &frames[1] else {
+        panic!("expected usage update, got {:?}", frames[1]);
+    };
+    assert_eq!(
+        raw_params_to_value(usage.params.clone())["update"]["sessionUpdate"],
+        "usage_update"
+    );
+    let result = request_result(frames[2].clone());
     assert_eq!(result["modes"]["currentModeId"], ASK_MODE_ID);
     assert_eq!(probe.session_state(&session_id).expect("restored state").0.len(), 0);
 
@@ -635,9 +650,9 @@ async fn durable_session_load_replays_the_logged_transcript() {
             "mcpServers": [],
         }),
     ));
-    // Durable log replay emits at least the commands update, replayed
-    // user/assistant chunks, and the load response.
-    let frames = handle.next_frames(4).await;
+    // Durable log replay emits the replayed user/assistant chunks, commands
+    // update, initial usage update, and the load response.
+    let frames = handle.next_frames(5).await;
     assert!(
         frames.iter().any(|frame| {
             matches!(frame, RawJsonRpcMessage::Notification(notification)

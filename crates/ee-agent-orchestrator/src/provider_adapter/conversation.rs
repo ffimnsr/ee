@@ -159,6 +159,41 @@ pub(super) fn session_compaction_history(
     if logged.is_empty() { model_history(transcript) } else { logged }
 }
 
+/// Best-known context usage (in tokens) for a session from its durable usage
+/// log, falling back to a transcript byte estimate when no model usage record
+/// has been logged yet.
+pub(super) fn last_session_context_tokens(
+    runtime: &OrchestratorRuntime,
+    session_id: &str,
+    model_transcript: &Arc<Mutex<Vec<ModelMessage>>>,
+) -> u64 {
+    if let Some(log) = runtime.session_log(session_id)
+        && let Ok(records) = log.records()
+        && let Some(used) = records.iter().rev().find_map(|record| match record {
+            crate::session_log::SessionLogRecord::Usage(usage) => {
+                usage.usage.context_tokens.or(usage.usage.input_tokens)
+            }
+            _ => None,
+        })
+    {
+        return used as u64;
+    }
+    let messages = model_transcript.lock().expect("model transcript poisoned");
+    if messages.is_empty() { 0 } else { super::auto_compact::estimated_tokens(&messages) as u64 }
+}
+
+/// Builds the current ACP [`UsageUpdate`] snapshot for a session.
+pub(super) fn session_usage_update(
+    runtime: &OrchestratorRuntime,
+    session_id: &str,
+    model_transcript: &Arc<Mutex<Vec<ModelMessage>>>,
+) -> UsageUpdate {
+    UsageUpdate::new(
+        last_session_context_tokens(runtime, session_id, model_transcript),
+        runtime.active_context_window_tokens(),
+    )
+}
+
 /// Restores the replay conversation and normalized model transcript from the
 /// durable session log. Used by `session/load` when no in-memory session
 /// survived (crash/restart or an imported session), so the loaded session can

@@ -294,6 +294,8 @@ async fn new_session(harness: &Harness, id: i64) -> String {
         .to_string();
     let update = notification_params(harness.next_frame().await);
     assert_eq!(update["update"]["sessionUpdate"], "available_commands_update");
+    let usage = notification_params(harness.next_frame().await);
+    assert_eq!(usage["update"]["sessionUpdate"], "usage_update");
     session_id
 }
 

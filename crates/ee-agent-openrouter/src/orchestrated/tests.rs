@@ -476,13 +476,21 @@ async fn new_session(handle: &Harness, id: i64) -> String {
     ));
     let result = request_result(handle.next_frames(1).await.remove(0));
     let session_id = result["sessionId"].as_str().expect("session id").to_string();
-    // The provider advertises its initial slash commands after the
-    // session/new response; drain the update before the prompt flows.
+    // The provider advertises its initial slash commands and context usage
+    // after the session/new response; drain both updates before prompt flows.
     let frame = handle.next_frames(1).await.remove(0);
     let RawJsonRpcMessage::Notification(update) = &frame else {
         panic!("expected the available_commands_update, got {frame:?}");
     };
     assert_no_rubber_duck_command(&raw_params_to_value(update.params.clone()));
+    let usage_frame = handle.next_frames(1).await.remove(0);
+    let RawJsonRpcMessage::Notification(usage_update) = &usage_frame else {
+        panic!("expected the initial usage_update, got {usage_frame:?}");
+    };
+    assert_eq!(
+        raw_params_to_value(usage_update.params.clone())["update"]["sessionUpdate"],
+        "usage_update"
+    );
     session_id
 }
 
@@ -513,6 +521,14 @@ async fn new_session_with_mcp(handle: &Harness, id: i64, mcp_servers: Value) -> 
         panic!("expected the available_commands_update, got {frame:?}");
     };
     assert_no_rubber_duck_command(&raw_params_to_value(update.params.clone()));
+    let usage_frame = handle.next_frames(1).await.remove(0);
+    let RawJsonRpcMessage::Notification(usage_update) = &usage_frame else {
+        panic!("expected the initial usage_update, got {usage_frame:?}");
+    };
+    assert_eq!(
+        raw_params_to_value(usage_update.params.clone())["update"]["sessionUpdate"],
+        "usage_update"
+    );
     session_id
 }
 

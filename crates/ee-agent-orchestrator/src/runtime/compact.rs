@@ -353,7 +353,7 @@ impl OrchestratorRuntime {
                     if let Some(input_tokens) = outcome.usage.input_tokens {
                         let _ = sink.raw_update(SessionUpdate::UsageUpdate(UsageUpdate::new(
                             input_tokens as u64,
-                            self.config.context_window_tokens,
+                            self.active_context_window_tokens(),
                         )));
                     }
                     if *cancel.borrow() {
@@ -474,7 +474,7 @@ impl OrchestratorRuntime {
         if let Some(input_tokens) = response.usage.input_tokens {
             let _ = sink.raw_update(SessionUpdate::UsageUpdate(UsageUpdate::new(
                 input_tokens as u64,
-                self.config.context_window_tokens,
+                self.active_context_window_tokens(),
             )));
         }
         if *cancel.borrow() {
