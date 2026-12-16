@@ -362,6 +362,8 @@ fn fmt_hhmm(at: std::time::SystemTime) -> String {
     format!("{:02}:{:02}", day_secs / 3600, (day_secs / 60) % 60)
 }
 
+#[cfg(feature = "agents")]
+mod agent_status;
 pub(crate) mod agents_pane;
 #[cfg(feature = "agents")]
 mod agents_selection;
@@ -376,6 +378,8 @@ mod render_agents;
 mod spans;
 mod toast;
 
+#[cfg(feature = "agents")]
+use agent_status::*;
 use agents_pane::*;
 use annotations::*;
 use composer::*;

@@ -292,6 +292,9 @@ pub(crate) struct AgentPaneState {
     pub(crate) next_thread_index: usize,
     /// Whether streamed `agent_thought_chunk` messages are shown in transcript.
     pub(crate) show_thoughts: bool,
+    /// Whether the mouse pointer is currently hovering over the agent status bar
+    /// (activates the floating detailed status overlay).
+    pub(crate) status_bar_hovered: bool,
     /// In-flight create/load/resume operations keyed by connection, session,
     /// and stable local operation id.
     pub(crate) pending_sessions: BTreeMap<SessionLifecycleKey, PendingSession>,
@@ -486,6 +489,7 @@ impl Default for AgentPaneState {
             active_thread: None,
             next_thread_index: 0,
             show_thoughts: true,
+            status_bar_hovered: false,
             pending_sessions: BTreeMap::new(),
             next_lifecycle_operation_id: 0,
             workspace_restore: None,

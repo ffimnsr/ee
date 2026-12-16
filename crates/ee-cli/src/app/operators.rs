@@ -105,28 +105,42 @@ impl App {
     }
     pub(crate) fn handle_mouse_event_in_area(&mut self, m: MouseEvent, area: Rect) {
         #[cfg(feature = "agents")]
-        if let Some(pane) = crate::ui::agents_pane_rect_for(area, self)
-            && pane.contains(ratatui::layout::Position { x: m.column, y: m.row })
-        {
-            match m.kind {
-                MouseEventKind::ScrollUp => {
-                    self.agents_scroll(-1);
+        if let Some(pane) = crate::ui::agents_pane_rect_for(area, self) {
+            let pos = ratatui::layout::Position { x: m.column, y: m.row };
+            let over_footer = crate::ui::agents_pane::agents_pane_rows(self, pane)[1].contains(pos);
+            if pane.contains(pos) {
+                match m.kind {
+                    MouseEventKind::Moved => {
+                        self.agents.status_bar_hovered = over_footer;
+                    }
+                    MouseEventKind::ScrollUp => {
+                        self.agents.status_bar_hovered = false;
+                        self.agents_scroll(-1);
+                    }
+                    MouseEventKind::ScrollDown => {
+                        self.agents.status_bar_hovered = false;
+                        self.agents_scroll(1);
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        if !over_footer {
+                            self.agents.status_bar_hovered = false;
+                        }
+                        self.agents_selection_begin(pane, m.column, m.row);
+                    }
+                    MouseEventKind::Drag(MouseButton::Left) => {
+                        self.agents.status_bar_hovered = false;
+                        self.agents_selection_drag(pane, m.column, m.row);
+                    }
+                    MouseEventKind::Up(MouseButton::Left) => {
+                        self.agents_selection_finish(pane, m.column, m.row);
+                    }
+                    _ => {}
                 }
-                MouseEventKind::ScrollDown => {
-                    self.agents_scroll(1);
-                }
-                MouseEventKind::Down(MouseButton::Left) => {
-                    self.agents_selection_begin(pane, m.column, m.row);
-                }
-                MouseEventKind::Drag(MouseButton::Left) => {
-                    self.agents_selection_drag(pane, m.column, m.row);
-                }
-                MouseEventKind::Up(MouseButton::Left) => {
-                    self.agents_selection_finish(pane, m.column, m.row);
-                }
-                _ => {}
+                return;
             }
-            return;
+            if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Down(_)) {
+                self.agents.status_bar_hovered = false;
+            }
         }
         match m.kind {
             MouseEventKind::ScrollUp => {

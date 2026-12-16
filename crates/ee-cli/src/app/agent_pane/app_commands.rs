@@ -186,6 +186,7 @@ impl App {
             return;
         }
         self.agents.layout = AgentPaneLayout::Closed;
+        self.agents.status_bar_hovered = false;
         // Restore focus even when the command ran from the pane's `:`
         // command line (mode is `CommandLine` at that point, not `Agent`).
         if let Some(previous) = self.agents.previous_editor_mode.take() {

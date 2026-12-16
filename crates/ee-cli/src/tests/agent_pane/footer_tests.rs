@@ -155,8 +155,27 @@ fn footer_renders_model_and_effort_when_space_allows() {
     let composer_row =
         rendered.iter().position(|row| row.contains("prompt>")).expect("composer row");
     let footer_row = &rendered[composer_row - 1];
-    assert!(footer_row.contains("model:model-b"), "footer carries model: {footer_row}");
     assert!(footer_row.contains("effort:high"), "footer carries effort: {footer_row}");
+    assert!(!footer_row.contains("model:"), "long model id stays in hover bar: {footer_row}");
+
+    // Hovering the footer surfaces model + effort in the floating status bar.
+    app.handle_mouse_event_in_area(
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Moved,
+            column: 5,
+            row: (composer_row - 1) as u16,
+            modifiers: KeyModifiers::NONE,
+        },
+        ratatui::layout::Rect { x: 0, y: 0, width: 200, height: 24 },
+    );
+    terminal.draw(|frame| ui(frame, &app)).unwrap();
+    let hovered_rows = terminal.backend().buffer();
+    let hovered_joined: String = (0..24)
+        .map(|y| (0..200).map(|x| hovered_rows.cell((x, y)).unwrap().symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(hovered_joined.contains("model:model-b"), "hover bar carries model: {hovered_joined}");
+    assert!(hovered_joined.contains("effort:high"), "hover bar carries effort: {hovered_joined}");
 
     type_text(&mut app, "/status");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -197,12 +216,12 @@ fn narrow_footer_omits_model_and_effort() {
     let (mut app, _temp, _fake) = fake_agents_app(script);
     open_pane_and_wait_ready(&mut app);
 
-    let backend = TestBackend::new(40, 24);
+    let backend = TestBackend::new(36, 24);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| ui(frame, &app)).unwrap();
     let rows = terminal.backend().buffer();
     let rendered: Vec<String> = (0..24)
-        .map(|y| (0..40).map(|x| rows.cell((x, y)).unwrap().symbol()).collect::<String>())
+        .map(|y| (0..36).map(|x| rows.cell((x, y)).unwrap().symbol()).collect::<String>())
         .collect();
     let composer_row =
         rendered.iter().position(|row| row.contains("prompt>")).expect("composer row");
@@ -258,9 +277,31 @@ fn turn_completed_records_metrics_and_renders_tokens() {
         joined.contains("8,431 tokens (6,120 in / 2,311 out)"),
         "response header must render turn metrics: {rendered:#?}"
     );
+    let composer_row =
+        rendered.iter().position(|row| row.contains("prompt>")).expect("composer row");
     assert!(
-        joined.contains("last:0.0s · 8,431 tokens"),
-        "footer must render latest turn metrics: {rendered:#?}"
+        !rendered[composer_row - 1].contains("last:"),
+        "primary footer omits last-turn metrics: {}",
+        rendered[composer_row - 1]
+    );
+    app.handle_mouse_event_in_area(
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Moved,
+            column: 5,
+            row: (composer_row - 1) as u16,
+            modifiers: KeyModifiers::NONE,
+        },
+        ratatui::layout::Rect { x: 0, y: 0, width: 120, height: 40 },
+    );
+    terminal.draw(|frame| ui(frame, &app)).unwrap();
+    let hover_rows = terminal.backend().buffer();
+    let hover_joined = (0..40)
+        .map(|y| (0..120).map(|x| hover_rows.cell((x, y)).unwrap().symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        hover_joined.contains("last:0.0s · 8,431 tokens"),
+        "hover floating bar must render latest turn metrics: {hover_joined}"
     );
 }
 
@@ -411,4 +452,79 @@ fn turn_metrics_label_formats_duration_and_tokens() {
         "3m 12s · 8,431 tokens (6,120 in / 2,311 out)"
     );
     assert_eq!(crate::app::format_duration(Duration::from_millis(500)), "0.5s");
+}
+
+#[test]
+fn footer_is_compact_and_hover_activates_floating_status_bar() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    let script = two_session_script();
+    let (mut app, _temp, _fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+    open_second_thread(&mut app);
+
+    let area = Rect { x: 0, y: 0, width: 120, height: 24 };
+    let draw_rows = |app: &App| -> Vec<String> {
+        let backend = TestBackend::new(area.width, area.height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| ui(frame, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..area.height)
+            .map(|y| {
+                (0..area.width).map(|x| buf.cell((x, y)).unwrap().symbol()).collect::<String>()
+            })
+            .collect()
+    };
+
+    // Default (not hovered): minimal primary bar (`agent`, `[state]`, `mode`); no secondary clutter.
+    let rendered = draw_rows(&app);
+    let composer_row =
+        rendered.iter().position(|row| row.contains("prompt>")).expect("composer row");
+    let footer_y = (composer_row - 1) as u16;
+    let footer_row = &rendered[composer_row - 1];
+    assert!(footer_row.contains("agent:fake [ready] | mode:ask"), "{footer_row}");
+    assert!(!footer_row.contains("session:"), "session moved to hover bar: {footer_row}");
+    assert!(!footer_row.contains("thoughts:"), "thoughts moved to hover bar: {footer_row}");
+    assert!(!footer_row.contains("unread:"), "unread moved to hover bar: {footer_row}");
+    assert!(!footer_row.contains("conn:"), "idle conn moved to hover bar: {footer_row}");
+    assert!(!rendered.iter().any(|row| row.contains("thoughts:on")), "hover bar hidden initially");
+
+    // Hover over footer row -> floating status bar appears above footer with compact `session:2/2` & details.
+    app.handle_mouse_event_in_area(
+        MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 5,
+            row: footer_y,
+            modifiers: KeyModifiers::NONE,
+        },
+        area,
+    );
+    assert!(app.agents.status_bar_hovered);
+    let hovered = draw_rows(&app);
+    let hovered_joined = hovered.join("\n");
+    assert!(hovered_joined.contains("status"), "floating bar title rendered: {hovered_joined}");
+    assert!(hovered_joined.contains("session:2/2"), "hover bar shows compact session");
+    assert!(!hovered_joined.contains("session:2 / 2"), "no spaces around slash");
+    assert!(hovered_joined.contains("conn:0/"), "hover bar shows idle conn: {hovered_joined}");
+    assert!(hovered_joined.contains("thoughts:on"), "hover bar shows thoughts: {hovered_joined}");
+    assert!(hovered_joined.contains("unread:0"), "hover bar shows unread: {hovered_joined}");
+    assert!(hovered_joined.contains("last:—"), "hover bar shows last: {hovered_joined}");
+
+    // Move mouse away into transcript -> floating status bar disappears.
+    app.handle_mouse_event_in_area(
+        MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 5,
+            row: footer_y.saturating_sub(4),
+            modifiers: KeyModifiers::NONE,
+        },
+        area,
+    );
+    assert!(!app.agents.status_bar_hovered);
+    let unhovered = draw_rows(&app);
+    assert!(
+        !unhovered.iter().any(|row| row.contains("thoughts:on")),
+        "hover bar must close when pointer leaves status bar"
+    );
 }

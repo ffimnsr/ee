@@ -1,11 +1,7 @@
 //! UI: render_agents rendering.
 use super::*;
 
-use crate::app::agent_pane::{current_effort, current_model_id};
-
 pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
-    use crate::app::ThreadUiState;
-
     let inner = area;
     frame.render_widget(Paragraph::new("").style(Style::default().bg(theme::BG_CHROME)), inner);
 
@@ -90,155 +86,20 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
             );
         }
 
-        // Footer: nick, state, current mode, unread, stop reason (left), and
-        // the session's ACP context-window usage (used/size tokens) right-aligned
-        // — this is the row directly above the composer. The stop reason is omitted
-        // because the evidence audit log records `turn completed (stop: …)`.
-        let state_label = match thread.state {
-            ThreadUiState::Starting => "starting".into(),
-            ThreadUiState::Ready => "ready".into(),
-            ThreadUiState::Queued => "queued".into(),
-            ThreadUiState::Running => "running".into(),
-            ThreadUiState::AwaitingPermission => "awaiting permission".into(),
-            ThreadUiState::AwaitingElicitation => "awaiting elicitation".into(),
-            ThreadUiState::Cancelling => "cancelling".into(),
-            ThreadUiState::PausedRecoverable => thread.pending_recovery.as_ref().map_or_else(
-                || std::borrow::Cow::Borrowed("paused (recoverable)"),
-                |pending| {
-                    std::borrow::Cow::Owned(format!("paused (recoverable: {})", pending.info.fault))
-                },
-            ),
-            ThreadUiState::Closed => "closed".into(),
-            ThreadUiState::Failed => "failed".into(),
-        };
-        let snapshot = thread.host.snapshot();
-        let current_mode =
-            snapshot.current_mode.map_or_else(|| String::from("unset"), |mode| mode.0.to_string());
-        let agent_config =
-            app.agents.host.as_ref().and_then(|host| host.manager.agent_config(&thread.agent_id));
-        let model = current_model_id(
-            &snapshot.config_options,
-            thread.current_model.as_deref(),
-            agent_config.as_ref(),
-        );
-        let effort = current_effort(&snapshot.config_options, agent_config.as_ref());
-        let connection_active = app
-            .agents
-            .threads
-            .iter()
-            .filter(|candidate| {
-                candidate.agent_id == thread.agent_id
-                    && matches!(
-                        candidate.state,
-                        ThreadUiState::Running
-                            | ThreadUiState::AwaitingPermission
-                            | ThreadUiState::AwaitingElicitation
-                            | ThreadUiState::Cancelling
-                    )
-            })
-            .count();
-        let connection_queued = app
-            .agents
-            .threads
-            .iter()
-            .filter(|candidate| {
-                candidate.agent_id == thread.agent_id && candidate.state == ThreadUiState::Queued
-            })
-            .count();
-        let connection = if connection_queued == 0 {
-            format!("{connection_active}/{}", app.config.agents.max_concurrent_prompts)
-        } else {
-            format!(
-                "{connection_active}/{} +{connection_queued} queued",
-                app.config.agents.max_concurrent_prompts
-            )
-        };
-        let last_label = thread
-            .last_turn_metrics
-            .as_ref()
-            .map(crate::app::turn_metrics_label)
-            .unwrap_or_else(|| String::from("—"));
-        let footer_style = if matches!(
-            thread.state,
-            ThreadUiState::Queued
-                | ThreadUiState::Running
-                | ThreadUiState::AwaitingPermission
-                | ThreadUiState::AwaitingElicitation
-                | ThreadUiState::Cancelling
-        ) {
-            Style::default().fg(theme::FG_WARNING).bg(theme::BG_AGENT_STATUS)
-        } else {
-            Style::default().fg(theme::FG_AGENT_STATUS).bg(theme::BG_AGENT_STATUS)
-        };
-        let usage_label = thread.usage.as_deref().unwrap_or_default();
-        let usage_width = usage_label.width().min(footer_area.width as usize) as u16;
-        let footer_available = footer_area.width.saturating_sub(usage_width) as usize;
-        let make_footer = |model: Option<&str>, effort: Option<&str>| {
-            let extra = match (model, effort) {
-                (Some(model), Some(effort)) => {
-                    format!(" model:{model} | effort:{effort} |")
-                }
-                (Some(model), None) => format!(" model:{model} |"),
-                (None, Some(effort)) => format!(" effort:{effort} |"),
-                (None, None) => String::new(),
-            };
-            format!(
-                "{} [{}] | agent:{} | conn:{} | mode:{} |{} session:{} / {} | thoughts:{} | unread:{} | last:{}",
-                thread.nick,
-                state_label,
-                thread.agent_id,
-                connection,
-                current_mode,
-                extra,
-                active_index + 1,
-                app.agents.threads.len(),
-                if app.agents.show_thoughts { "on" } else { "off" },
-                thread.unread,
-                last_label,
-            )
-        };
-        let mut candidates = vec![(model.as_deref(), effort.as_deref())];
-        if effort.is_some() {
-            candidates.push((None, effort.as_deref()));
-        }
-        if model.is_some() {
-            candidates.push((model.as_deref(), None));
-        }
-        candidates.push((None, None));
-        // Keep the existing footer when the pane is narrow; otherwise add
-        // model/effort, preferring effort when only one extra fits.
-        let footer_text = candidates
-            .into_iter()
-            .map(|(model, effort)| make_footer(model, effort))
-            .find(|text| text.width() <= footer_available)
-            .unwrap_or_else(|| make_footer(None, None));
-        let footer_line = Line::from(Span::styled(footer_text, footer_style));
-        frame.render_widget(
-            Block::default().style(Style::default().bg(theme::BG_AGENT_STATUS)),
-            footer_area,
-        );
-        if usage_width == 0 {
-            frame.render_widget(
-                Paragraph::new(footer_line).style(Style::default().bg(theme::BG_AGENT_STATUS)),
-                footer_area,
-            );
-        } else {
-            // Split the row: the left footer truncates independently so the
-            // context usage always stays visible at the rightmost edge, even
-            // in narrow panes where the left text overflows.
-            let cols = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Min(0), Constraint::Length(usage_width)])
-                .split(footer_area);
-            frame.render_widget(Paragraph::new(footer_line), cols[0]);
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    usage_label.to_string(),
-                    Style::default().fg(theme::FG_AGENT_STATUS).bg(theme::BG_AGENT_STATUS),
-                )))
-                .style(Style::default().bg(theme::BG_AGENT_STATUS)),
-                cols[1],
-            );
+        // Footer: compact high-signal essentials on the primary row, with
+        // context-window usage right-aligned. Secondary details (`thoughts`,
+        // idle `conn`, `session:1/1`, `unread:0`, full token breakdown) surface
+        // in the hover-activated floating status bar above the footer.
+        let status = AgentStatusData::collect(app, active_index);
+        render_agent_status_bar(frame, footer_area, &status);
+        let trust_banner_active = app.agents.setup_trust_pending.is_some()
+            || app.agents.pending_workspace_trust.is_some();
+        if app.agents.status_bar_hovered
+            && !trust_banner_active
+            && app.picker.is_none()
+            && app.hover_popup.is_none()
+        {
+            render_agent_status_hover_bar(frame, transcript_area, footer_area, &status);
         }
         agents_composer_line(app, thread, composer_area.width as usize)
     } else {
