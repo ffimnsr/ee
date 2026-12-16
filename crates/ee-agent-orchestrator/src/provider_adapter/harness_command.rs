@@ -1,7 +1,7 @@
 //! `/harness` runs the recursive harness improvement loop for the last task.
 //!
 //! The provider adapter owns the session, not the rollout host. This command
-//! delegates to the checked-in CLI (`ee do agent harness improve`) with a
+//! delegates to the checked-in CLI (`ee agent harness improve`) with a
 //! bounded child process, fixed arguments, no shell, and a wall-clock timeout.
 //! The child reuses the same configured agent host and the same driver the
 //! manual CLI path uses, so there is one implementation of the loop.
@@ -464,7 +464,6 @@ fn child_args(
 ) -> Vec<OsString> {
     let mut argv: Vec<OsString> = [
         executable.as_os_str(),
-        std::ffi::OsStr::new("do"),
         std::ffi::OsStr::new("agent"),
         std::ffi::OsStr::new("harness"),
         std::ffi::OsStr::new("improve"),
@@ -922,7 +921,6 @@ mod tests {
             rendered,
             vec![
                 "/usr/bin/ee",
-                "do",
                 "agent",
                 "harness",
                 "improve",

@@ -1,4 +1,4 @@
-//! `ee do validate`, `schema`, and shell-completion commands.
+//! `ee config validate`, `config schema`, and shell-completion commands.
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::io::Write as _;
@@ -83,7 +83,11 @@ pub(crate) fn cmd_completions(shell: Shell, install: bool) {
 
 /// Marker that identifies ee-managed blocks in append-style targets so
 /// repeated installs stay idempotent.
-const MANAGED_MARKER: &str = "# ee: managed shell completions (`ee do completions --install`)\n";
+const MANAGED_MARKER: &str = "# ee: managed shell completions (`ee completions --install`)\n";
+
+/// Previous marker emitted before the root command tree removed `do`.
+const LEGACY_MANAGED_MARKER: &str =
+    "# ee: managed shell completions (`ee do completions --install`)\n";
 
 /// Whether a target is a standalone completion file or an init script that
 /// must be appended to.
@@ -167,7 +171,22 @@ fn install_completion(
                     .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
             }
             let existing = fs::read_to_string(&path).unwrap_or_default();
-            if !existing.contains(MANAGED_MARKER) {
+            let current_marker = existing.find(MANAGED_MARKER);
+            let legacy_marker = existing.find(LEGACY_MANAGED_MARKER);
+            if let Some(start) = match (current_marker, legacy_marker) {
+                (Some(current), Some(legacy)) => Some(current.min(legacy)),
+                (Some(current), None) => Some(current),
+                (None, Some(legacy)) => Some(legacy),
+                (None, None) => None,
+            } {
+                if legacy_marker.is_some() {
+                    let mut updated = existing[..start].to_string();
+                    updated.push_str(MANAGED_MARKER);
+                    updated.push_str(&script);
+                    fs::write(&path, updated)
+                        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+                }
+            } else {
                 let mut file = OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -250,5 +269,27 @@ mod tests {
         let content = fs::read_to_string(&rc).expect("read rc.elv");
         assert!(content.starts_with("set edit:prompt = '> '\n"), "user content first: {content}");
         assert_eq!(content.matches(MANAGED_MARKER).count(), 1, "single managed block: {content}");
+    }
+
+    #[test]
+    fn install_upgrades_legacy_do_completion_marker_idempotently() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().to_path_buf();
+        let rc = home.join(".config/elvish/rc.elv");
+        fs::create_dir_all(rc.parent().unwrap()).unwrap();
+        fs::write(&rc, format!("set edit:prompt = '> '\n\n{LEGACY_MANAGED_MARKER}old script"))
+            .unwrap();
+
+        let mut cmd = super::super::args::Cli::command();
+        install_completion(Shell::Elvish, &mut cmd, &home).expect("upgrade legacy block");
+        let first = fs::read_to_string(&rc).expect("read upgraded rc.elv");
+        assert!(first.starts_with("set edit:prompt = '> '\n"), "user content first: {first}");
+        assert!(!first.contains(LEGACY_MANAGED_MARKER), "legacy marker remains: {first}");
+        assert_eq!(first.matches(MANAGED_MARKER).count(), 1, "single current block: {first}");
+        assert!(!first.contains("old script"), "legacy script remains: {first}");
+
+        install_completion(Shell::Elvish, &mut cmd, &home).expect("idempotent reinstall");
+        let second = fs::read_to_string(&rc).expect("read reinstalled rc.elv");
+        assert_eq!(second, first, "second install must not duplicate the block");
     }
 }

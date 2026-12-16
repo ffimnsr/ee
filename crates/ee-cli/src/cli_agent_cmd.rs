@@ -1,4 +1,4 @@
-//! Canonical agent command dispatch shared by `ee agent` and `ee do agent`.
+//! Canonical agent command dispatch for `ee agent`.
 
 use std::io;
 

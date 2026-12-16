@@ -53,7 +53,7 @@ pub(crate) struct McpSettings {
     /// disabled ids are removed from `servers` at the end of config load.
     pub(crate) disabled: BTreeSet<String>,
     /// Path of the last config source that supplied each effective server id,
-    /// for `ee do agent mcp list` and diagnostics.
+    /// for `ee agent mcp list` and diagnostics.
     pub(crate) origins: BTreeMap<String, PathBuf>,
 }
 

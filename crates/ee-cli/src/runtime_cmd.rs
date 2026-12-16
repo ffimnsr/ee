@@ -1,4 +1,4 @@
-//! `ee do runtime` report/fetch/build commands.
+//! `ee runtime` report/fetch/build commands.
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -106,7 +106,7 @@ pub(crate) fn report_runtime_failures(failures: &[RuntimeGrammarFailure]) {
 }
 
 pub(crate) fn render_runtime_report(report: &RuntimeHealthReport) -> String {
-    let mut out = String::from("ee do runtime\n────────────\n");
+    let mut out = String::from("ee runtime\n──────────\n");
     if let Some(requested_language) = &report.requested_language {
         out.push_str(&format!(
             "requested language: {}\n",
@@ -165,7 +165,7 @@ pub(crate) fn render_runtime_report(report: &RuntimeHealthReport) -> String {
     if matches!(report.grammar_status, RuntimeGrammarHealth::Missing)
         && let Some(language_id) = &report.language_id
     {
-        out.push_str(&format!("install with: ee do runtime install {language_id}\n"));
+        out.push_str(&format!("install with: ee runtime install {language_id}\n"));
     }
     out.push_str("queries:\n");
     for query_report in &report.query_reports {
@@ -409,10 +409,7 @@ pub(crate) fn cmd_runtime_languages(file_path: Option<&Path>) {
     }
     print!(
         "{}",
-        render_runtime_languages_report(
-            "ee do runtime languages",
-            &effective_runtime_language_rows(),
-        )
+        render_runtime_languages_report("ee runtime languages", &effective_runtime_language_rows(),)
     );
 }
 

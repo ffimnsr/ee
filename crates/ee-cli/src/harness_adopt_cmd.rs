@@ -1,4 +1,4 @@
-//! `ee do agent harness adopt`: validated, backed-up application of a chosen
+//! `ee agent harness adopt`: validated, backed-up application of a chosen
 //! harness tree to the workspace `.agents` managed surface.
 //!
 //! Complete-tree semantics: managed files absent from the adopted tree are

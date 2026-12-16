@@ -1,7 +1,8 @@
+use std::ffi::OsString;
 #[cfg(feature = "agents")]
 use std::fs::{self, OpenOptions};
 use std::io::{self, Stdout, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(feature = "agents")]
 use std::process::Command;
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use clap::Parser;
+use clap::error::ErrorKind;
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
@@ -140,8 +142,54 @@ pub fn run_cli_checked() -> std::process::ExitCode {
     }
 }
 
+/// Parse CLI arguments, returning clap's error and an optional CWD collision tip.
+///
+/// The tip only fires after clap has already rejected a bare subcommand that
+/// requires nested arguments, never during normal argument resolution.
+pub(crate) fn parse_cli_with_collision_tip(
+    args: &[OsString],
+    cwd: &Path,
+) -> Result<Cli, (clap::Error, Option<String>)> {
+    match Cli::try_parse_from(args) {
+        Ok(cli) => Ok(cli),
+        Err(error) => {
+            let tip = collision_tip(&error, args, cwd);
+            Err((error, tip))
+        }
+    }
+}
+
+fn collision_tip(error: &clap::Error, args: &[OsString], cwd: &Path) -> Option<String> {
+    if !matches!(
+        error.kind(),
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::MissingSubcommand
+    ) {
+        return None;
+    }
+    if args.len() != 2 {
+        return None;
+    }
+    let name = args[1].to_string_lossy();
+    if !cwd.join(Path::new(&args[1])).exists() {
+        return None;
+    }
+    Some(format!(
+        "tip: './{name}' exists here — open it in the editor with 'ee ./{name}' or 'ee -- {name}'"
+    ))
+}
+
 pub fn run_cli() -> io::Result<()> {
-    let mut cli = Cli::parse();
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut cli = match parse_cli_with_collision_tip(&args, &cwd) {
+        Ok(cli) => cli,
+        Err((error, Some(tip))) => {
+            let _ = error.print();
+            eprintln!("{tip}");
+            std::process::exit(error.exit_code());
+        }
+        Err((error, None)) => error.exit(),
+    };
     let command = cli.command.take();
 
     // Apply --working-dir before any file or utility command resolution.

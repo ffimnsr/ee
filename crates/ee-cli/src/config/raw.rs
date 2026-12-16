@@ -522,7 +522,7 @@ pub(crate) struct AgentServerToml {
     pub args: Option<Vec<String>>,
     /// Environment variables for the agent subprocess. An exact
     /// `secret://<name>` value is resolved from the host-bound encrypted
-    /// secrets store (`ee do secrets`) only when the agent launches.
+    /// secrets store (`ee secrets`) only when the agent launches.
     /// User-layer values resolve unconditionally; workspace (`Ancestor`)
     /// values resolve only when the host-local workspace trust decision
     /// allows it (`ee trust workspace`), and system-layer references are rejected.

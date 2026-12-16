@@ -60,7 +60,7 @@ pub(crate) struct AgentMcpInspectArgs {
     pub(crate) json: bool,
 }
 
-/// `ee do agent mcp` subcommands for server config management.
+/// `ee agent mcp` subcommands for server config management.
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentMcpCommands {
     /// Add or replace one MCP server entry
@@ -81,7 +81,7 @@ pub(crate) enum AgentMcpCommands {
     Inspect(AgentMcpInspectArgs),
 }
 
-/// `ee do agent mcp setup` options.
+/// `ee agent mcp setup` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMcpSetupArgs {
     /// Manage the user config layer (default)
@@ -98,7 +98,7 @@ impl AgentMcpSetupArgs {
     }
 }
 
-/// `ee do agent mcp add` options.
+/// `ee agent mcp add` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMcpAddArgs {
     /// MCP server id
@@ -136,7 +136,7 @@ pub(crate) struct AgentMcpAddArgs {
     pub(crate) local: bool,
 }
 
-/// `ee do agent mcp list` options.
+/// `ee agent mcp list` options.
 #[derive(Debug, Args, Default)]
 pub(crate) struct AgentMcpListArgs {
     /// List only the user config layer instead of the merged effective config
@@ -150,7 +150,7 @@ pub(crate) struct AgentMcpListArgs {
     pub(crate) json: bool,
 }
 
-/// `ee do agent mcp rm` options.
+/// `ee agent mcp rm` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMcpRemoveArgs {
     /// MCP server id to remove

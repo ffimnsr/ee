@@ -1,4 +1,4 @@
-//! `ee do agent memory` — unified inspection and lifecycle for the durable
+//! `ee agent memory` — unified inspection and lifecycle for the durable
 //! workspace store plus the adjacent notes, curated-memory, and experience
 //! stores the agent prompt uses.
 

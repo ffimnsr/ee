@@ -1,4 +1,4 @@
-//! `ee do agent harness`: the recursive harness improvement driver.
+//! `ee agent harness`: the recursive harness improvement driver.
 //!
 //! Rollouts and improver sessions run through the configured headless agent
 //! host. Each session gets an isolated workspace under the run root; the user's
@@ -107,7 +107,7 @@ fn config_option_params(
     .map_err(|error| error.to_string())
 }
 
-/// Runs one `ee do agent harness` subcommand.
+/// Runs one `ee agent harness` subcommand.
 pub(crate) fn run(command: HarnessCommands) -> io::Result<()> {
     match command {
         HarnessCommands::Improve(options) => {

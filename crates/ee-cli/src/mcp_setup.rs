@@ -436,7 +436,7 @@ fn remove_server(scope: ConfigScope, configured: &[McpConfigEntry]) -> Result<()
 
 /// Prints the vault entries this wizard created for `server_id` when no config
 /// layer defines the server anymore. Never deletes: removing stored values
-/// stays an explicit `ee do secrets delete <name>`. Best-effort: store or
+/// stays an explicit `ee secrets rm <name>`. Best-effort: store or
 /// config errors stay silent because the config removal already succeeded.
 fn report_orphaned_secrets(server_id: &str) {
     let still_configured = [ConfigScope::Local, ConfigScope::Global].iter().any(|scope| {
@@ -457,7 +457,7 @@ fn report_orphaned_secrets(server_id: &str) {
     }
     println!("Stored secret(s) for `{server_id}` are no longer referenced by any config layer:");
     for name in names {
-        println!("  ee do secrets delete {name}");
+        println!("  ee secrets rm {name}");
     }
 }
 

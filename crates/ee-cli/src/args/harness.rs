@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-/// `ee do agent harness` subcommands.
+/// `ee agent harness` subcommands.
 #[derive(Debug, Subcommand)]
 pub(crate) enum HarnessCommands {
     /// Run one task through Propose -> Probe -> Compose -> Select
@@ -21,7 +21,7 @@ pub(crate) enum HarnessCommands {
     },
 }
 
-/// `ee do agent harness adopt` options.
+/// `ee agent harness adopt` options.
 #[derive(Debug, Args)]
 pub(crate) struct HarnessAdoptArgs {
     /// Run root whose `adopted/.agents` tree is applied
@@ -47,7 +47,7 @@ pub(crate) struct HarnessAdoptArgs {
     pub(crate) include_memories: bool,
 }
 
-/// `ee do agent harness sweep` options.
+/// `ee agent harness sweep` options.
 #[derive(Debug, Args)]
 pub(crate) struct HarnessSweepArgs {
     /// JSON task manifest: {"tasks":[{"id","prompt","domain","workspace"}]}
@@ -95,7 +95,7 @@ pub(crate) struct HarnessSweepArgs {
     pub(crate) session_timeout_secs: u64,
 }
 
-/// `ee do agent harness improve` options.
+/// `ee agent harness improve` options.
 #[derive(Debug, Args)]
 pub(crate) struct HarnessImproveArgs {
     /// Workspace whose `.agents` tree is the base harness and whose files are the task source

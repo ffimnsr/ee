@@ -169,12 +169,12 @@ fn resolve_install_targets(
 ) -> Result<Vec<InstallTarget>, RuntimePackError> {
     if !all && requested.is_empty() {
         return Err(RuntimePackError::new(
-            "pass --all or at least one --language to `ee do runtime install`",
+            "pass --all or at least one --language to `ee runtime install`",
         ));
     }
     if all && !requested.is_empty() {
         return Err(RuntimePackError::new(
-            "--all cannot be combined with --language for `ee do runtime install`",
+            "--all cannot be combined with --language for `ee runtime install`",
         ));
     }
 
@@ -190,7 +190,7 @@ fn resolve_install_targets(
             for name in requested {
                 let language = loader.language_for_name(name).ok_or_else(|| {
                     RuntimePackError::new(format!(
-                        "unknown runtime language `{name}`; run `ee do runtime languages`"
+                        "unknown runtime language `{name}`; run `ee runtime languages`"
                     ))
                 })?;
                 let library = language.grammar_library_name().ok_or_else(|| {
@@ -285,7 +285,7 @@ fn fetch_pack(expected_sha256: Option<&str>, force: bool) -> Result<PathBuf, Run
     download_to(&client, &url, &archive_path).map_err(|error| {
         error.with_hint(format!(
             "no prebuilt language pack for target `{BUILD_TARGET}` in ee `{PACKAGE_VERSION}`. \
-             Build from source with `ee do runtime fetch/build --language <language>`, or pass \
+             Build from source with `ee runtime fetch/build --language <language>`, or pass \
              `--pack <file>` for an offline pack."
         ))
     })?;

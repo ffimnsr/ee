@@ -499,7 +499,7 @@ fn path_size(path: &Path) -> u64 {
 }
 
 /// Lists every readable session metadata record under the archive root,
-/// across workspaces, newest first. Used by `ee do agent sessions`.
+/// across workspaces, newest first. Used by `ee agent sessions`.
 pub(crate) fn list_all_sessions(root: &Path) -> Result<Vec<SessionArchiveMeta>, String> {
     let mut records = Vec::new();
     let transcripts = root.join(TRANSCRIPTS_DIR);

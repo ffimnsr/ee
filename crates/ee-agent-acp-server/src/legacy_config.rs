@@ -36,7 +36,7 @@ pub fn deprecation_warning(
 fn warning_text(path: &Path, replacement: &str) -> String {
     format!(
         "{} is deprecated; move model, base_url, compaction_mode, timeouts, and retry settings \
-         into [agents.servers.<id>] in ee.toml ({replacement}); run `ee do doctor` for details",
+         into [agents.servers.<id>] in ee.toml ({replacement}); run `ee doctor` for details",
         path.display()
     )
 }

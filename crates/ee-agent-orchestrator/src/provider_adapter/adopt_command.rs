@@ -259,7 +259,6 @@ fn child_args(
 ) -> Vec<OsString> {
     let mut argv: Vec<OsString> = [
         executable.as_os_str(),
-        OsStr::new("do"),
         OsStr::new("agent"),
         OsStr::new("harness"),
         OsStr::new("adopt"),
@@ -330,7 +329,6 @@ mod tests {
             rendered,
             vec![
                 "/usr/bin/ee",
-                "do",
                 "agent",
                 "harness",
                 "adopt",

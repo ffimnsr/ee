@@ -1,6 +1,6 @@
 //! Bounded, stable diagnostics for every loader phase.
 //!
-//! Diagnostics are the user-facing contract for `ee do plugins list/validate`
+//! Diagnostics are the user-facing contract for `ee plugins list/validate`
 //! and for the editor status surface. Messages are truncated on a character
 //! boundary so an untrusted plugin cannot flood logs with unbounded payloads.
 

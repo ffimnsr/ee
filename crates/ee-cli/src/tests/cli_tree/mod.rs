@@ -4,6 +4,7 @@ use clap::CommandFactory;
 
 mod agent;
 mod editor;
+mod help;
 mod trust;
 
 #[test]

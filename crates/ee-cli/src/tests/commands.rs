@@ -352,11 +352,9 @@ fn runtime_languages_report_renders_effective_rows() {
         match_priority: 10,
     };
 
-    let runtime_rendered = crate::render_runtime_languages_report(
-        "ee do runtime languages",
-        std::slice::from_ref(&row),
-    );
-    assert!(runtime_rendered.contains("ee do runtime languages"));
+    let runtime_rendered =
+        crate::render_runtime_languages_report("ee runtime languages", std::slice::from_ref(&row));
+    assert!(runtime_rendered.contains("ee runtime languages"));
     assert!(runtime_rendered.contains("csharp [csharp]"));
     assert!(runtime_rendered.contains("fetch status: bundled"));
     assert!(runtime_rendered.contains("grammar status: loaded"));
@@ -365,8 +363,8 @@ fn runtime_languages_report_renders_effective_rows() {
     assert!(runtime_rendered.contains("grammar source: crate tree-sitter-rust@0.23.0"));
     assert!(runtime_rendered.contains("injection regex: ^(rust|rs)$"));
 
-    let language_rendered = crate::render_runtime_languages_report("ee do language list", &[row]);
-    assert!(language_rendered.contains("ee do language list"));
+    let language_rendered = crate::render_runtime_languages_report("ee runtime languages", &[row]);
+    assert!(language_rendered.contains("ee runtime languages"));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! `ee do file` line-check/head/tail commands.
+//! `ee file` line-check/head/tail commands.
 use std::io;
 use std::io::Write as _;
 use std::path::Path;

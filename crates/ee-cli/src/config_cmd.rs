@@ -1,4 +1,4 @@
-//! `ee do config` commands.
+//! `ee config` commands.
 use super::*;
 
 pub(crate) fn cmd_config_init(scope: config::ConfigScope) {

@@ -291,7 +291,7 @@ fn read_dotenv() -> BTreeMap<String, String> {
             if read.ignored_untrusted {
                 eprintln!(
                     "ee-agent-opencode: warning: ignoring .env: workspace is not trusted \
-                     (`ee do trust workspace grant`)"
+                     (`ee trust workspace grant`)"
                 );
             }
             read.values

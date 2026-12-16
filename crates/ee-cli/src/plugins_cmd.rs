@@ -1,4 +1,4 @@
-//! `ee do plugins` command: list, validate, and schema.
+//! `ee plugins` command: list, validate, and schema.
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -166,8 +166,8 @@ pub(crate) fn cmd_plugins_list() {
         exit_cli_error_context("plugin discovery failed", &error);
     }
 
-    println!("ee do plugins list");
-    println!("──────────────────");
+    println!("ee plugins list");
+    println!("───────────────");
 
     let plugin_paths = configured_plugin_paths();
     if plugin_paths.is_empty() {

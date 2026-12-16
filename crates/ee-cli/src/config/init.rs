@@ -207,7 +207,7 @@ pub(crate) fn check_config_schema(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "Config schema drift detected at {}. Run `cargo run -p ee-cli -- do schema generate`.",
+        "Config schema drift detected at {}. Run `cargo run -p ee-cli -- config schema generate`.",
         path.display()
     ))
 }

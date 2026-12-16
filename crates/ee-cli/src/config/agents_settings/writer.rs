@@ -360,7 +360,7 @@ pub(crate) fn configure_agent_server_with_env(
         servers.insert(agent_id.to_owned(), toml::Value::Table(server));
         // The approval classifier is a host-global policy even though setup
         // reaches it through one server's manifest. Mirror the collected value
-        // into `[agents.approval]` so `ee do config` and the launcher share one
+        // into `[agents.approval]` so `ee config` and the launcher share one
         // typed source; keep the server env as the capability marker.
         if let Some(value) = env_values.get("EE_APPROVAL_CLASSIFIER").map(String::as_str) {
             let approval = ensure_named_table(agents, "approval", "agents.approval")?;
@@ -413,7 +413,7 @@ fn insert_optional_integer(
 /// Setup inputs that predate typed runtime settings arrive as provider-prefixed
 /// environment variables. For built-in providers, move the shared runtime knobs
 /// into the typed server table and drop them from `env` so the configuration is
-/// visible to `ee do config|validate|doctor` and to the canonical `EE_AGENT_*`
+/// visible to `ee config`, `ee config validate`, and `ee doctor` and to the canonical `EE_AGENT_*`
 /// launch contract. External agents keep their environment untouched.
 fn split_provider_env(command: &str, env: &BTreeMap<String, String>) -> ProviderEnvSplit {
     let file = Path::new(command).file_name().and_then(|name| name.to_str()).unwrap_or("");

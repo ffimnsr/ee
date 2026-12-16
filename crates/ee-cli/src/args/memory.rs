@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
-/// `ee do agent memory` subcommands.
+/// `ee agent memory` subcommands.
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentMemoryCommands {
     /// Show the unified memory architecture and store counts
@@ -37,7 +37,7 @@ pub(crate) enum AgentMemoryCommands {
     Experience(AgentMemoryExperienceArgs),
 }
 
-/// `ee do agent memory notes` subcommands.
+/// `ee agent memory notes` subcommands.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryNotesArgs {
     #[command(subcommand)]
@@ -71,7 +71,7 @@ pub(crate) enum AgentMemoryNotesAction {
     },
 }
 
-/// `ee do agent memory curated` subcommands.
+/// `ee agent memory curated` subcommands.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryCuratedArgs {
     #[command(subcommand)]
@@ -99,7 +99,7 @@ pub(crate) enum AgentMemoryCuratedAction {
     },
 }
 
-/// `ee do agent memory experience` subcommands.
+/// `ee agent memory experience` subcommands.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryExperienceArgs {
     #[command(subcommand)]
@@ -129,7 +129,7 @@ pub(crate) enum AgentMemoryExperienceAction {
     },
 }
 
-/// `ee do agent memory list` options.
+/// `ee agent memory list` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryListArgs {
     /// Maximum facts to print
@@ -143,7 +143,7 @@ pub(crate) struct AgentMemoryListArgs {
     pub(crate) json: bool,
 }
 
-/// `ee do agent memory clear` options.
+/// `ee agent memory clear` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryClearArgs {
     /// Confirm deletion of every stored fact
@@ -151,7 +151,7 @@ pub(crate) struct AgentMemoryClearArgs {
     pub(crate) yes: bool,
 }
 
-/// `ee do agent memory show` options.
+/// `ee agent memory show` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryShowArgs {
     /// Exact fact key
@@ -162,7 +162,7 @@ pub(crate) struct AgentMemoryShowArgs {
     pub(crate) json: bool,
 }
 
-/// `ee do agent memory forget|retract` options.
+/// `ee agent memory forget|retract` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryForgetArgs {
     /// Exact fact key
@@ -173,7 +173,7 @@ pub(crate) struct AgentMemoryForgetArgs {
     pub(crate) yes: bool,
 }
 
-/// `ee do agent memory export` options.
+/// `ee agent memory export` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryExportArgs {
     /// Write JSON to this file instead of stdout
@@ -184,7 +184,7 @@ pub(crate) struct AgentMemoryExportArgs {
     pub(crate) with_values: bool,
 }
 
-/// `ee do agent memory import` options.
+/// `ee agent memory import` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentMemoryImportArgs {
     /// Versioned export JSON file

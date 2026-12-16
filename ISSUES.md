@@ -863,36 +863,36 @@ Makes `ee --help` immediately intuitive for both editor and agent users by group
 
 #### Work Items
 
-- [ ] Implement grouped root `--help` and quick-start usage in `crates/ee-cli/src/args/mod.rs`
-  - [ ] Update `Cli` `about` to `"Terminal editor & AI agent workspace"` and provide concise top-of-help usage lines covering `ee [OPTIONS] [FILE]...`, `ee -a | ee agent`, `ee ask [PROMPT...]`, `ee <COMMAND> [ARGS...]`, and `ee -- <FILE>...`
-  - [ ] Render the 10 root commands grouped under `Agent & AI:` (`agent`, `ask`, `trust`, `secrets`), `Editor & Workspace:` (`config`, `runtime`, `plugins`, `file`), and `Diagnostics & Shell:` (`doctor`, `completions`) on root `ee --help` / `ee -h`, while preserving standard clap help on every subcommand (`ee agent --help`, `ee config --help`, etc.) and full `clap_complete` generation
-  - [ ] Add `crates/ee-cli/src/tests/cli_tree/help.rs` asserting:
-    - [ ] Root `ee --help` contains `"Agent & AI"`, `"Editor & Workspace"`, `"Diagnostics & Shell"`, `"ee -- <FILE>"`, and all 10 root command names
-    - [ ] Root `ee --help` contains zero occurrences of `ee do` or a `do` subcommand row
-    - [ ] `clap_complete::generate` for Bash, Zsh, and Fish contains all 10 root command names and zero `do` subcommand entries
+- [x] Implement grouped root `--help` and quick-start usage in `crates/ee-cli/src/args/mod.rs`
+  - [x] Update `Cli` `about` to `"Terminal editor & AI agent workspace"` and provide concise top-of-help usage lines covering `ee [OPTIONS] [FILE]...`, `ee -a | ee agent`, `ee ask [PROMPT...]`, `ee <COMMAND> [ARGS...]`, and `ee -- <FILE>...`
+  - [x] Render the 10 root commands grouped under `Agent & AI:` (`agent`, `ask`, `trust`, `secrets`), `Editor & Workspace:` (`config`, `runtime`, `plugins`, `file`), and `Diagnostics & Shell:` (`doctor`, `completions`) on root `ee --help` / `ee -h`, while preserving standard clap help on every subcommand (`ee agent --help`, `ee config --help`, etc.) and full `clap_complete` generation
+  - [x] Add `crates/ee-cli/src/tests/cli_tree/help.rs` asserting:
+    - [x] Root `ee --help` contains `"Agent & AI"`, `"Editor & Workspace"`, `"Diagnostics & Shell"`, `"ee -- <FILE>"`, and all 10 root command names
+    - [x] Root `ee --help` contains zero occurrences of `ee do` or a `do` subcommand row
+    - [x] `clap_complete::generate` for Bash, Zsh, and Fish contains all 10 root command names and zero `do` subcommand entries
 
-- [ ] Add deterministic bare-subcommand CWD collision tip in `crates/ee-cli/src/entry.rs`
-  - [ ] Replace `Cli::parse()` in `run_cli` with a helper `parse_cli_with_collision_tip(args, cwd)` backed by `Cli::try_parse_from`
-  - [ ] When clap returns `ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand` and `args.len() == 2` and `cwd.join(&args[1]).exists()`, print clap's error followed by `tip: './{name}' exists here — open it in the editor with 'ee ./{name}' or 'ee -- {name}'` on stderr and exit with clap's status code
-  - [ ] Add unit tests in `crates/ee-cli/src/tests/cli_tree/help.rs` verifying the tip is returned when `./config` or `./file` exists in a `TempDir` and omitted when no matching path exists or when extra args are passed
+- [x] Add deterministic bare-subcommand CWD collision tip in `crates/ee-cli/src/entry.rs`
+  - [x] Replace `Cli::parse()` in `run_cli` with a helper `parse_cli_with_collision_tip(args, cwd)` backed by `Cli::try_parse_from`
+  - [x] When clap returns `ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand` and `args.len() == 2` and `cwd.join(&args[1]).exists()`, print clap's error followed by `tip: './{name}' exists here — open it in the editor with 'ee ./{name}' or 'ee -- {name}'` on stderr and exit with clap's status code
+  - [x] Add unit tests in `crates/ee-cli/src/tests/cli_tree/help.rs` verifying the tip is returned when `./config` or `./file` exists in a `TempDir` and omitted when no matching path exists or when extra args are passed
 
-- [ ] Update runtime user-facing command strings, headers, and completion marker across crates
-  - [ ] `crates/ee-cli/src/runtime_cmd.rs`: update headers/hints (`ee runtime`, `ee runtime languages`, `install with: ee runtime install {language_id}`)
-  - [ ] `crates/ee-cli/src/runtime_pack.rs`: update error/guidance strings to `ee runtime install`, `ee runtime languages`, and `ee runtime fetch/build --language <language>`
-  - [ ] `crates/ee-cli/src/plugins_cmd.rs`: update output header to `ee plugins list`
-  - [ ] `crates/ee-cli/src/mcp_manage_cmd.rs` and `crates/ee-cli/src/mcp_setup.rs`: update secret hints to `ee secrets set <name>` and `ee secrets rm <name>`
-  - [ ] `crates/ee-cli/src/config/init.rs:210`: update schema-drift error to `Run \`cargo run -p ee-cli -- config schema generate\`.`
-  - [ ] `crates/ee-cli/src/schema_cmd.rs`: update `MANAGED_MARKER` to `# ee: managed shell completions (\`ee completions --install\`)\n`, keep `LEGACY_MANAGED_MARKER` constant for detection, and replace legacy managed blocks idempotently in `install_completion`; add unit test `install_upgrades_legacy_do_completion_marker_idempotently` in `schema_cmd::tests`
-  - [ ] `crates/ee-agent-acp-server/src/legacy_config.rs:39`: update hint to `run \`ee doctor\` for details`
-  - [ ] `crates/ee-agent-opencode/src/main.rs:294` and `crates/ee-agent-openrouter/src/main.rs:55`: update hints to `(\`ee trust workspace grant\`)`
-  - [ ] Update stale `ee do ...` module/doc comments in `crates/ee-cli/src/`, `crates/ee-plugin-api/src/error.rs`, and `crates/ee-plugin-runtime/src/diagnostics.rs`
-  - [ ] Update `crates/ee-cli/src/tests/commands.rs` assertions referencing `ee do runtime languages` / `ee do language list` to `ee runtime languages`
-  - [ ] Add a contract test in `crates/ee-cli/src/tests/cli_tree/help.rs` asserting every backticked `ee ...` command emitted by `trust_status_cmd` and `runtime_cmd` guidance lines parses cleanly via `Cli::try_parse_from`
+- [x] Update runtime user-facing command strings, headers, and completion marker across crates
+  - [x] `crates/ee-cli/src/runtime_cmd.rs`: update headers/hints (`ee runtime`, `ee runtime languages`, `install with: ee runtime install {language_id}`)
+  - [x] `crates/ee-cli/src/runtime_pack.rs`: update error/guidance strings to `ee runtime install`, `ee runtime languages`, and `ee runtime fetch/build --language <language>`
+  - [x] `crates/ee-cli/src/plugins_cmd.rs`: update output header to `ee plugins list`
+  - [x] `crates/ee-cli/src/mcp_manage_cmd.rs` and `crates/ee-cli/src/mcp_setup.rs`: update secret hints to `ee secrets set <name>` and `ee secrets rm <name>`
+  - [x] `crates/ee-cli/src/config/init.rs:210`: update schema-drift error to `Run \`cargo run -p ee-cli -- config schema generate\`.`
+  - [x] `crates/ee-cli/src/schema_cmd.rs`: update `MANAGED_MARKER` to `# ee: managed shell completions (\`ee completions --install\`)\n`, keep `LEGACY_MANAGED_MARKER` constant for detection, and replace legacy managed blocks idempotently in `install_completion`; add unit test `install_upgrades_legacy_do_completion_marker_idempotently` in `schema_cmd::tests`
+  - [x] `crates/ee-agent-acp-server/src/legacy_config.rs:39`: update hint to `run \`ee doctor\` for details`
+  - [x] `crates/ee-agent-opencode/src/main.rs:294` and `crates/ee-agent-openrouter/src/main.rs:55`: update hints to `(\`ee trust workspace grant\`)`
+  - [x] Update stale `ee do ...` module/doc comments in `crates/ee-cli/src/`, `crates/ee-plugin-api/src/error.rs`, and `crates/ee-plugin-runtime/src/diagnostics.rs`
+  - [x] Update `crates/ee-cli/src/tests/commands.rs` assertions referencing `ee do runtime languages` / `ee do language list` to `ee runtime languages`
+  - [x] Add a contract test in `crates/ee-cli/src/tests/cli_tree/help.rs` asserting every backticked `ee ...` command emitted by `trust_status_cmd` and `runtime_cmd` guidance lines parses cleanly via `Cli::try_parse_from`
 
-- [ ] Update `EeToml` doc comments and regenerate `schemas/ee-config.schema.json`
-  - [ ] Update `crates/ee-cli/src/config/raw.rs:525` (`ee do secrets` -> `ee secrets`) and audit all other doc comments in `crates/ee-cli/src/config/` for `ee do`
-  - [ ] Run `cargo run --quiet -p ee-cli -- config schema generate` to update `schemas/ee-config.schema.json`
-  - [ ] Verify `cargo test --quiet -p ee-cli --lib config::tests::init::checked_in_config_schema_is_current` passes
+- [x] Update `EeToml` doc comments and regenerate `schemas/ee-config.schema.json`
+  - [x] Update `crates/ee-cli/src/config/raw.rs:525` (`ee do secrets` -> `ee secrets`) and audit all other doc comments in `crates/ee-cli/src/config/` for `ee do`
+  - [x] Run `cargo run --quiet -p ee-cli -- config schema generate` to update `schemas/ee-config.schema.json`
+  - [x] Verify `cargo test --quiet -p ee-cli --lib config::tests::init::checked_in_config_schema_is_current` passes
 
 ### Acceptance Criteria
 - `ee --help` displays the 3 grouped sections (`Agent & AI`, `Editor & Workspace`, `Diagnostics & Shell`), top usage lines, and zero `ee do` references.
@@ -924,13 +924,13 @@ Updates the two internal subprocess invocations in `ee-agent-orchestrator` that 
 
 #### Work Items
 
-- [ ] Update `/adopt` subprocess argv in `crates/ee-agent-orchestrator/src/provider_adapter/adopt_command.rs`
-  - [ ] Remove `OsStr::new("do")` from `child_args` (line 262) so argv starts with `[executable, "agent", "harness", "adopt", "--run-root", ...]`
-  - [ ] Update `tests::child_arguments_are_fixed_and_carry_no_model_text` (line 333) to assert the updated fixed argv without `"do"`
+- [x] Update `/adopt` subprocess argv in `crates/ee-agent-orchestrator/src/provider_adapter/adopt_command.rs`
+  - [x] Remove `OsStr::new("do")` from `child_args` (line 262) so argv starts with `[executable, "agent", "harness", "adopt", "--run-root", ...]`
+  - [x] Update `tests::child_arguments_are_fixed_and_carry_no_model_text` (line 333) to assert the updated fixed argv without `"do"`
 
-- [ ] Update `/harness` subprocess argv in `crates/ee-agent-orchestrator/src/provider_adapter/harness_command.rs`
-  - [ ] Update doc comment (line 4) and remove `std::ffi::OsStr::new("do")` from `child_args` (line 467) so argv starts with `[executable, "agent", "harness", "improve", "--workspace", ...]`
-  - [ ] Update unit test assertion (line 925) to assert the updated fixed argv without `"do"`
+- [x] Update `/harness` subprocess argv in `crates/ee-agent-orchestrator/src/provider_adapter/harness_command.rs`
+  - [x] Update doc comment (line 4) and remove `std::ffi::OsStr::new("do")` from `child_args` (line 467) so argv starts with `[executable, "agent", "harness", "improve", "--workspace", ...]`
+  - [x] Update unit test assertion (line 925) to assert the updated fixed argv without `"do"`
 
 ### Acceptance Criteria
 - `cargo test --quiet -p ee-agent-orchestrator provider_adapter::adopt_command` and `cargo test --quiet -p ee-agent-orchestrator provider_adapter::harness_command` pass cleanly.

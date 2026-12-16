@@ -1,4 +1,4 @@
-//! `ee do agent harness sweep`: a JSON task manifest driven through the
+//! `ee agent harness sweep`: a JSON task manifest driven through the
 //! existing per-domain stream scheduler.
 //!
 //! The manifest is validated before any host or model call. The library root is

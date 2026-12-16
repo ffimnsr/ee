@@ -222,7 +222,7 @@ fn granted_label(granted: bool) -> &'static str {
 }
 
 /// The commands that change each status line, in the order the lines print.
-fn guidance_lines(overview: &EffectiveAuthority) -> Vec<String> {
+pub(crate) fn guidance_lines(overview: &EffectiveAuthority) -> Vec<String> {
     let mut next = Vec::new();
     if !overview.trusted {
         next.push("trust the workspace first: `ee trust workspace grant`".to_string());
@@ -483,7 +483,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(!text.contains("ee do trust mcp grant --server ee"), "{text}");
+        assert!(!text.contains("ee agent mcp trust"), "{text}");
         assert!(!text.contains("ee trust mcp grant"), "{text}");
     }
 

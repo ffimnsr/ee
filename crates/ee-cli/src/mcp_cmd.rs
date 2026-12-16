@@ -1,7 +1,7 @@
-//! `ee do agent serve-mcp`: MCP stdio server for agent drivers.
+//! MCP stdio server for agent drivers.
 //!
 //! One process owns one host and its own agent connections. Shares config and
-//! secret resolution with `ee do agent serve` through
+//! secret resolution with `ee agent serve` through
 //! [`crate::serve_cmd::build_host_inputs`].
 
 use std::io;

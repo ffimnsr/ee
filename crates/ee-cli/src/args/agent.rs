@@ -217,7 +217,7 @@ pub(crate) struct AgentTestArgs {
     pub(crate) json: bool,
 }
 
-/// `ee do agent sessions` subcommands.
+/// `ee agent sessions` subcommands.
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentSessionsCommands {
     /// List durable sessions across workspaces
@@ -234,7 +234,7 @@ pub(crate) enum AgentSessionsCommands {
     Prune(AgentSessionsPruneArgs),
 }
 
-/// `ee do agent sessions list` options.
+/// `ee agent sessions list` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentSessionsListArgs {
     /// Only show sessions whose id, agent, or name contains this text
@@ -245,7 +245,7 @@ pub(crate) struct AgentSessionsListArgs {
     pub(crate) json: bool,
 }
 
-/// `ee do agent sessions inspect` options.
+/// `ee agent sessions inspect` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentSessionsTargetArgs {
     /// Session id or unique id prefix
@@ -256,7 +256,7 @@ pub(crate) struct AgentSessionsTargetArgs {
     pub(crate) json: bool,
 }
 
-/// `ee do agent sessions export` options.
+/// `ee agent sessions export` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentSessionsExportArgs {
     /// Session id or unique id prefix
@@ -267,7 +267,7 @@ pub(crate) struct AgentSessionsExportArgs {
     pub(crate) output: Option<PathBuf>,
 }
 
-/// `ee do agent sessions delete` options.
+/// `ee agent sessions delete` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentSessionsDeleteArgs {
     /// Session id or unique id prefix
@@ -278,7 +278,7 @@ pub(crate) struct AgentSessionsDeleteArgs {
     pub(crate) yes: bool,
 }
 
-/// `ee do agent sessions prune` options.
+/// `ee agent sessions prune` options.
 #[derive(Debug, Args)]
 pub(crate) struct AgentSessionsPruneArgs {
     /// Remove entries not updated in this many days (default 30)

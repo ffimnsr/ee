@@ -1,4 +1,4 @@
-//! `ee do agent serve`: headless remote-control host.
+//! `ee agent serve`: headless remote-control host.
 //!
 //! This entrypoint never builds the editor: it resolves the same merged config
 //! layers and `secret://` references as the editor, builds the shared launch
@@ -116,7 +116,7 @@ fn serve_secret_values(
     values
 }
 
-/// Resolved `ee do agent serve` options.
+/// Resolved `ee agent serve` options.
 #[derive(Debug, Clone)]
 pub(crate) struct ServeOptions {
     pub(crate) stdio: bool,

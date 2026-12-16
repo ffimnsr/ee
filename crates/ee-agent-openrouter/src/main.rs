@@ -52,7 +52,7 @@ async fn main() {
             if read.ignored_untrusted {
                 eprintln!(
                     "ee-agent-openrouter: warning: ignoring .env: workspace is not trusted \
-                     (`ee do trust workspace grant`)"
+                     (`ee trust workspace grant`)"
                 );
             }
             read.values

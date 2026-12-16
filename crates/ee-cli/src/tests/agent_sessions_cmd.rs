@@ -1,4 +1,4 @@
-//! `ee do agent sessions prune` command tests.
+//! `ee agent sessions prune` command tests.
 
 use std::fs;
 

@@ -22,13 +22,46 @@ pub(crate) use trust::*;
 
 // ── CLI definition ────────────────────────────────────────────────────────────
 
+const ROOT_HELP_TEMPLATE: &str = "\
+{about-with-newline}
+Usage:
+  ee [OPTIONS] [FILE]...
+  ee -a | ee agent
+  ee ask [PROMPT...]
+  ee <COMMAND> [ARGS...]
+  ee -- <FILE>...
+
+Agent & AI:
+  agent        Agent mode: open the TUI, run a one-shot prompt, or manage servers
+  ask          Run one prompt through the configured agent and print the response
+  trust        Inspect or manage workspace, terminal, and MCP trust
+  secrets      Manage the host-bound encrypted secrets store
+
+Editor & Workspace:
+  config       Inspect and edit ee config files
+  runtime      Show runtime grammar and query resolution for a file or language
+  plugins      List installed plugins from configured plugin directories
+  file         Run file utility commands
+
+Diagnostics & Shell:
+  doctor       Check for problems; `--json` prints a machine-readable report
+  completions  Generate or install shell completion script
+
+Arguments:
+{positionals}
+
+Options:
+{options}
+";
+
 #[derive(Debug, Parser)]
 #[command(
     name = "ee",
     version,
     long_version = LONG_VERSION,
-    about = "A terminal editor",
+    about = "Terminal editor & AI agent workspace",
     long_about = None,
+    help_template = ROOT_HELP_TEMPLATE,
 )]
 pub(crate) struct Cli {
     /// Files to open (multiple allowed)

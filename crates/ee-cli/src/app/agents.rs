@@ -1,8 +1,8 @@
 use super::*;
 
 impl App {
-    /// Opens the agents pane from non-command-line entry points such as
-    /// `ee do agent shell`, preserving the same enabled/disabled behavior as
+    /// Opens the agents pane from command-line entry points such as
+    /// `ee -a` or `ee agent`, preserving the same enabled/disabled behavior as
     /// `:agents`.
     pub(crate) fn open_agents_shell(&mut self) -> bool {
         self.dispatch_agents_command("agents", "")

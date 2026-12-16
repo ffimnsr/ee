@@ -9,7 +9,7 @@ use crate::ids::IdError;
 use crate::manifest::ManifestError;
 use crate::service::ServiceError;
 
-/// Stable diagnostic class reported by the host and `ee do plugins` commands.
+/// Stable diagnostic class reported by the host and `ee plugins` commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorClass {

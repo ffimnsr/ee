@@ -1,4 +1,4 @@
-//! `ee do agent mcp add|list|rm`: non-interactive `[mcp.servers]`
+//! `ee agent mcp add|list|rm`: non-interactive `[mcp.servers]`
 //! management.
 //!
 //! Entries are written to one config scope at a time. Secret-looking values
@@ -353,7 +353,7 @@ fn parse_pairs(
         }
         if ee_agent_host::redact::is_secret_key(name) && !value.contains("secret://") {
             return Err(invalid(format!(
-                "{kind} {name:?} looks secret; store it with `ee do secrets set <name>` and pass secret://<name>"
+                "{kind} {name:?} looks secret; store it with `ee secrets set <name>` and pass secret://<name>"
             )));
         }
         pairs.insert(name.to_owned(), value.to_owned());

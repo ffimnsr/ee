@@ -1,4 +1,4 @@
-//! `ee do secrets` command.
+//! `ee secrets` command.
 use std::io;
 use std::io::IsTerminal as _;
 
