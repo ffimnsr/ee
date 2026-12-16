@@ -12,8 +12,7 @@ pub(crate) use std::sync::{Arc, Mutex, RwLock};
 
 pub(crate) use ee_agent_acp_server::{ClientBridge, PromptContext, PromptResult, UpdateSink};
 pub(crate) use ee_agent_protocol::{
-    COMPACT_COMMAND_NAME, ContentBlock, RecoverableFault, SessionUpdate, UsageUpdate,
-    parse_slash_command,
+    COMPACT_COMMAND_NAME, ContentBlock, RecoverableFault, parse_slash_command,
 };
 pub(crate) use tokio::sync::watch;
 

@@ -144,24 +144,24 @@ pub(super) fn record_model_transcript(
     *transcript.lock().expect("model transcript poisoned") = normalized;
 }
 
-/// History used for compaction: the append-only session log carries every
-/// model-visible message, including turns that already aged out of the bounded
-/// transcript. Falls back to the retained transcript when the log is empty.
+/// History used for compaction: replays only messages logged *after* the most
+/// recent compaction marker (prior history is already folded into
+/// `summary:session` in session memory). Falls back to the retained transcript
+/// when no post-compaction messages are logged yet.
 pub(super) fn session_compaction_history(
     runtime: &OrchestratorRuntime,
     session_id: &str,
     transcript: &Arc<Mutex<Vec<ModelMessage>>>,
 ) -> Vec<ModelMessage> {
-    let logged = runtime
-        .replay_session_messages(session_id)
-        .map(|records| normalize_model_messages(records.into_iter().map(|(_, message)| message)))
-        .unwrap_or_default();
+    let logged = normalize_model_messages(super::auto_compact::post_compaction_logged_messages(
+        runtime, session_id,
+    ));
     if logged.is_empty() { model_history(transcript) } else { logged }
 }
 
 /// Best-known context usage (in tokens) for a session from its durable usage
-/// log, falling back to a transcript byte estimate when no model usage record
-/// has been logged yet.
+/// log, stopping at the latest compaction boundary so pre-compaction usage
+/// never shadows the compacted context estimate.
 pub(super) fn last_session_context_tokens(
     runtime: &OrchestratorRuntime,
     session_id: &str,
@@ -169,17 +169,20 @@ pub(super) fn last_session_context_tokens(
 ) -> u64 {
     if let Some(log) = runtime.session_log(session_id)
         && let Ok(records) = log.records()
-        && let Some(used) = records.iter().rev().find_map(|record| match record {
-            crate::session_log::SessionLogRecord::Usage(usage) => {
-                usage.usage.context_tokens.or(usage.usage.input_tokens)
-            }
-            _ => None,
-        })
     {
-        return used as u64;
+        for record in records.iter().rev() {
+            match record {
+                crate::session_log::SessionLogRecord::Usage(usage) => {
+                    if let Some(used) = usage.usage.context_tokens.or(usage.usage.input_tokens) {
+                        return used as u64;
+                    }
+                }
+                crate::session_log::SessionLogRecord::Compaction { .. } => break,
+                _ => {}
+            }
+        }
     }
-    let messages = model_transcript.lock().expect("model transcript poisoned");
-    if messages.is_empty() { 0 } else { super::auto_compact::estimated_tokens(&messages) as u64 }
+    super::auto_compact::estimated_session_context_tokens(runtime, model_transcript)
 }
 
 /// Builds the current ACP [`UsageUpdate`] snapshot for a session.

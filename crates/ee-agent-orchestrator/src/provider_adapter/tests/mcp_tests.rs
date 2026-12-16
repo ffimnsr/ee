@@ -649,24 +649,31 @@ async fn provider_adapter_compact_prompt_skips_mcp_discovery_and_tools() {
 
     handle.send(request(2, "session/prompt", prompt_params(&session_id, "/compact")));
     // No MCP diagnostics and no plan update: the compaction path bypasses
-    // server discovery and the model–tool loop entirely.
-    let frames = handle.next_frames(2).await;
+    // server discovery and the model–tool loop entirely, emitting the report,
+    // a post-compaction usage update, and the turn response.
+    let frames = handle.next_frames(3).await;
     let RawJsonRpcMessage::Notification(report) = &frames[0] else {
         panic!("expected the compaction report update, got {:?}", frames[0]);
     };
     let params = raw_params_to_value(report.params.clone());
     assert_eq!(params["sessionId"], session_id);
     assert_eq!(params["update"]["sessionUpdate"], "agent_message_chunk");
-    assert!(
-        params["update"]["content"]["text"].as_str().unwrap().contains("Session compacted:"),
-        "{params}"
-    );
-    let result = request_result(frames[1].clone());
+    let report_text = params["update"]["content"]["text"].as_str().unwrap();
+    assert!(report_text.contains("Session compacted:"), "{params}");
+    assert!(report_text.contains("SUMMARY TEXT"), "summary visible in compact report: {params}");
+    let RawJsonRpcMessage::Notification(usage) = &frames[1] else {
+        panic!("expected post-compaction usage_update, got {:?}", frames[1]);
+    };
+    let usage_params = raw_params_to_value(usage.params.clone());
+    assert_eq!(usage_params["update"]["sessionUpdate"], "usage_update");
+    assert!(usage_params["update"]["used"].as_u64().unwrap_or(0) > 0);
+    let result = request_result(frames[2].clone());
     assert_eq!(result["stopReason"], "end_turn");
     assert!(handle.outbound().is_empty(), "no further frames: {:?}", handle.outbound());
 
     // The model saw exactly one request with no tools; the summary is
-    // stored as session memory and no task was created.
+    // stored as session memory, `model_transcript` is cleared so subsequent
+    // turns start from the summary, and no task was created.
     let requests = model.requests();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].tools.is_empty(), "no tools exposed during compaction");
@@ -674,6 +681,15 @@ async fn provider_adapter_compact_prompt_skips_mcp_discovery_and_tools() {
     assert!(compaction_system.contains("Recent conversation:"), "{compaction_system}");
     assert!(compaction_system.contains("recent user goal"), "{compaction_system}");
     assert!(compaction_system.contains("recent agent result"), "{compaction_system}");
+    assert!(
+        transcript.lock().expect("transcript").is_empty(),
+        "manual /compact must clear model_transcript after summarizing"
+    );
+    assert_eq!(
+        conversation.lock().expect("conversation").len(),
+        2,
+        "manual /compact preserves user-visible conversation scrollback"
+    );
     let (tasks, memory) = probe.session_state(&session_id).expect("session state");
     assert_eq!(tasks.len(), 0, "no task graph entry for compaction");
     assert_eq!(memory.query("summary:session").expect("stored").value, "SUMMARY TEXT");
@@ -681,6 +697,58 @@ async fn provider_adapter_compact_prompt_skips_mcp_discovery_and_tools() {
     let record: Value =
         serde_json::from_str(telemetry.lines().next().expect("record")).expect("telemetry json");
     assert_eq!(record["summary"]["modelCalls"], 1);
+
+    handle.shutdown(task).await;
+}
+
+#[tokio::test]
+async fn manual_compact_excludes_old_turns_from_next_prompt_and_uses_summary() {
+    let model = Arc::new(FakeModel::new(vec![
+        ModelResponse::new().text("first reply").completed(),
+        ModelResponse::new().text("## Primary Request and Intent\n- keep-me").completed(),
+        ModelResponse::new().text("after compact reply").completed(),
+    ]));
+    let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), model.clone());
+    let (handle, task) = spawn_server(provider);
+    let session_id = new_session(&handle, 1).await;
+
+    // Turn 1 populates model_transcript + session log with a distinct marker.
+    handle.send(request(2, "session/prompt", prompt_params(&session_id, "ancient-marker-12345")));
+    drain_mcp_diagnostics(&handle).await;
+    let _ = handle.next_frames(4).await;
+
+    // Manual /compact summarizes Turn 1 and clears model_transcript.
+    handle.send(request(3, "session/prompt", prompt_params(&session_id, "/compact")));
+    let compact_frames = handle.next_frames(3).await;
+    assert_eq!(request_result(compact_frames[2].clone())["stopReason"], "end_turn");
+
+    // Turn 2 must carry the stored summary in system memory, NOT the raw old
+    // user message in conversation history.
+    handle.send(request(4, "session/prompt", prompt_params(&session_id, "next question")));
+    drain_mcp_diagnostics(&handle).await;
+    let _ = handle.next_frames(4).await;
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3, "turn 1, compact call, turn 2");
+    let compact_prompt = requests[1].transcript[0].text_content();
+    assert!(
+        compact_prompt.contains("ancient-marker-12345"),
+        "compaction summarizes prior turn: {compact_prompt}"
+    );
+    let turn2_transcript = requests[2]
+        .transcript
+        .iter()
+        .map(ModelMessage::text_content)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        turn2_transcript.contains("keep-me"),
+        "next turn sees compacted summary: {turn2_transcript}"
+    );
+    assert!(
+        !turn2_transcript.contains("ancient-marker-12345"),
+        "next turn must not resend pre-compaction raw history: {turn2_transcript}"
+    );
 
     handle.shutdown(task).await;
 }

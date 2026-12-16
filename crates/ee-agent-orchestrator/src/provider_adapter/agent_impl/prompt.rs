@@ -188,7 +188,7 @@ macro_rules! prompt_method {
                 let result = runtime
                     .run_compact_turn_with_history(
                         ctx,
-                        sink,
+                        sink.clone(),
                         cancel,
                         command.instructions,
                         Some(bundle.clone()),
@@ -196,6 +196,20 @@ macro_rules! prompt_method {
                     )
                     .await
                     .map_err(ProviderError::from);
+                if result.is_ok() {
+                    // Folded entire history into `summary:session`; clear the
+                    // model transcript so the next turn actually starts with a
+                    // compacted context while keeping user-visible scrollback.
+                    super::auto_compact::clear_model_transcript(&model_transcript);
+                    let used = super::auto_compact::estimated_session_context_tokens(
+                        &runtime,
+                        &model_transcript,
+                    );
+                    let _ = sink.raw_update(SessionUpdate::UsageUpdate(UsageUpdate::new(
+                        used,
+                        runtime.active_context_window_tokens(),
+                    )));
+                }
                 let events = runtime.event_snapshot();
                 finish_provider_telemetry(
                     &telemetry,
@@ -567,6 +581,14 @@ macro_rules! prompt_method {
                         let retained = runtime.config().compaction.auto_retained_messages;
                         super::auto_compact::trim_conversation(&conversation, retained);
                         super::auto_compact::trim_model_transcript(&model_transcript, retained);
+                        let used = super::auto_compact::estimated_session_context_tokens(
+                            &runtime,
+                            &model_transcript,
+                        );
+                        let _ = sink.raw_update(SessionUpdate::UsageUpdate(UsageUpdate::new(
+                            used,
+                            runtime.active_context_window_tokens(),
+                        )));
                     }
                 }
             }

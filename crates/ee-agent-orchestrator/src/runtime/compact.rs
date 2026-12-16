@@ -256,6 +256,10 @@ impl OrchestratorRuntime {
         let budget_snapshot = self.budget.lock().expect("budget tracker poisoned").snapshot();
         let recent_events = events.events();
         let strategy = self.config.compaction.select()?;
+        let max_input_bytes = crate::compaction::effective_compact_max_input_bytes(
+            self.config.compaction.max_input_bytes,
+            self.active_context_window_tokens(),
+        );
         let plan = strategy.plan(&crate::compaction::CompactionInput {
             tasks: &tasks,
             memory: &original_memory,
@@ -263,7 +267,7 @@ impl OrchestratorRuntime {
             recent_messages: &recent_messages,
             recent_events: &recent_events,
             budget: &budget_snapshot,
-            max_input_bytes: self.config.compaction.max_input_bytes,
+            max_input_bytes,
             instructions: instructions.as_deref(),
             keep_recent_multimodal_turns: self.config.compaction.keep_recent_multimodal_turns,
         });
@@ -296,6 +300,7 @@ impl OrchestratorRuntime {
                 str::to_string,
             );
         let session_id = ctx.session_id.to_string();
+        let active_model_id = self.selected_model().unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
         // Provider-native compaction runs first when configured. `Auto` keeps the
         // local path as the fallback, so a route that lacks the capability still
         // compacts instead of failing the turn.
@@ -323,7 +328,7 @@ impl OrchestratorRuntime {
             }
             events.record(OrchestratorEvent::ModelRequested { iteration: 1 });
             let request = ModelRequest::new(messages, Vec::new(), budget_snapshot, task)
-                .with_model_id(Some(DEFAULT_MODEL_ID.to_string()));
+                .with_model_id(Some(active_model_id.clone()));
             let model = self.model_for_turn()?;
             let call = model.compact(request, cancel.clone());
             let compacted = match if let Some(limit) = self.config.turn_timeout {
@@ -349,12 +354,6 @@ impl OrchestratorRuntime {
                             outcome.usage.output_tokens,
                         )?;
                         budget.emit(&events);
-                    }
-                    if let Some(input_tokens) = outcome.usage.input_tokens {
-                        let _ = sink.raw_update(SessionUpdate::UsageUpdate(UsageUpdate::new(
-                            input_tokens as u64,
-                            self.active_context_window_tokens(),
-                        )));
                     }
                     if *cancel.borrow() {
                         return Err(OrchestratorError::Cancellation);
@@ -420,7 +419,7 @@ impl OrchestratorRuntime {
                     &[],
                     crate::session_log::projection_hash(&transcript),
                     &budget_snapshot,
-                    Some(DEFAULT_MODEL_ID),
+                    Some(&active_model_id),
                 )?;
             }
         }
@@ -469,14 +468,6 @@ impl OrchestratorRuntime {
             )?;
             budget.emit(&events);
         }
-        // Context-window usage after the compaction model call; unknown
-        // usage emits nothing.
-        if let Some(input_tokens) = response.usage.input_tokens {
-            let _ = sink.raw_update(SessionUpdate::UsageUpdate(UsageUpdate::new(
-                input_tokens as u64,
-                self.active_context_window_tokens(),
-            )));
-        }
         if *cancel.borrow() {
             return Err(OrchestratorError::Cancellation);
         }
@@ -523,7 +514,8 @@ impl OrchestratorRuntime {
         //    insertion is additive and never touches protected keys.
         let mut staged_memory = staged_memory;
         let guard = SensitiveDataGuard::new();
-        let item = MemoryItem::new(SESSION_SUMMARY_KEY, guard.redact(summary));
+        let redacted_summary = guard.redact(summary);
+        let item = MemoryItem::new(SESSION_SUMMARY_KEY, redacted_summary.clone());
         let summary_bytes = item.byte_size();
         staged_memory.insert(item).map_err(|error| {
             OrchestratorError::InvalidState(format!("failed to store compaction summary: {error}"))
@@ -557,7 +549,8 @@ impl OrchestratorRuntime {
             offloaded_multimodal: counts.offloaded_multimodal,
             dropped_messages: counts.dropped_messages,
         };
-        let _ = sink.agent_message_chunk("compact-report", report.to_status_text());
+        let report_text = format!("{}\n\n{redacted_summary}", report.to_status_text());
+        let _ = sink.agent_message_chunk("compact-report", report_text);
         Ok(prompt_result_with_usage(ee_agent_protocol::StopReason::EndTurn, usage))
     }
 

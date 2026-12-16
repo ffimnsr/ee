@@ -5,23 +5,46 @@
 //! byte-based because the provider does not receive token usage until after a
 //! model call. `auto_threshold_percent == 0` disables the trigger.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use crate::model::ModelMessage;
+use crate::model::{ModelContent, ModelMessage, ModelRole};
+use crate::runtime::OrchestratorRuntime;
+use crate::session_log::SessionLogRecord;
 
 use super::ConversationMessage;
 
 /// Rough token estimate for a conversation tail. Uses four bytes per token,
-/// which intentionally over-estimates for code-heavy sessions.
+/// counting text, tool calls, tool results, references, resources, and
+/// reasoning summaries.
 #[must_use]
 pub(super) fn estimated_tokens(messages: &[ModelMessage]) -> usize {
-    let bytes: usize = messages
+    let bytes: usize = messages.iter().map(estimated_message_bytes).sum();
+    bytes.div_ceil(4)
+}
+
+fn estimated_message_bytes(message: &ModelMessage) -> usize {
+    let content_bytes: usize = message
+        .content
         .iter()
-        .map(|message| {
-            message.text_content().len() + message.reasoning_summary.as_deref().map_or(0, str::len)
+        .map(|block| match block {
+            ModelContent::Text(text) => text.len(),
+            ModelContent::ToolCall { name, arguments, .. } => {
+                name.len() + serde_json::to_string(arguments).map_or(0, |s| s.len())
+            }
+            ModelContent::ToolResult { result, .. } => result.summary_text().len(),
+            ModelContent::FileReference { path } => path.len(),
+            ModelContent::TerminalReference { terminal_id } => terminal_id.len(),
+            ModelContent::Image { mime_type, uri, .. } => {
+                mime_type.len() + uri.as_deref().map_or(0, str::len) + 64
+            }
+            ModelContent::Audio { mime_type, .. } => mime_type.len() + 64,
+            ModelContent::EmbeddedResource { uri, text, .. } => {
+                uri.len() + text.as_deref().map_or(0, str::len)
+            }
+            _ => 0,
         })
         .sum();
-    bytes.div_ceil(4)
+    content_bytes + message.reasoning_summary.as_deref().map_or(0, str::len)
 }
 
 /// Whether the estimated context use crosses the configured threshold.
@@ -53,14 +76,70 @@ pub(super) fn trim_conversation(conversation: &Mutex<Vec<ConversationMessage>>, 
     }
 }
 
-/// Keeps only the newest `retained` normalized model messages, matching the
-/// conversation tail trimmed after a successful compaction.
+/// Replays logged messages appended *after* the most recent compaction marker,
+/// so prior turns already folded into `summary:session` are never re-measured
+/// or re-summarized on later turns. Returns an empty vector when logging is
+/// disabled or no messages exist after the last compaction.
+pub(super) fn post_compaction_logged_messages(
+    runtime: &OrchestratorRuntime,
+    session_id: &str,
+) -> Vec<ModelMessage> {
+    let Some(log) = runtime.session_log(session_id) else {
+        return Vec::new();
+    };
+    let Ok(records) = log.records() else {
+        return Vec::new();
+    };
+    let pre_compaction_messages = records
+        .iter()
+        .rposition(|record| matches!(record, SessionLogRecord::Compaction { .. }))
+        .map_or(0, |pos| {
+            records[..=pos]
+                .iter()
+                .filter(|record| matches!(record, SessionLogRecord::Message(_)))
+                .count()
+        });
+    let Ok(mut messages) = log.replay_messages() else {
+        return Vec::new();
+    };
+    if pre_compaction_messages > 0 {
+        messages.drain(..pre_compaction_messages.min(messages.len()));
+    }
+    messages.into_iter().map(|(_, message)| message).collect()
+}
+
+/// Estimates current session context tokens from session memory (including any
+/// stored compaction summary) plus the retained model transcript.
+#[must_use]
+pub(super) fn estimated_session_context_tokens(
+    runtime: &OrchestratorRuntime,
+    model_transcript: &Arc<Mutex<Vec<ModelMessage>>>,
+) -> u64 {
+    let memory_tokens = runtime.memory().compact_context().map_or(0, |text| text.len().div_ceil(4));
+    let messages = model_transcript.lock().expect("model transcript poisoned");
+    (memory_tokens + estimated_tokens(&messages)) as u64
+}
+
+/// Clears the normalized model transcript after a manual `/compact` has
+/// folded the entire conversation into session memory (`summary:session`).
+pub(super) fn clear_model_transcript(transcript: &Mutex<Vec<ModelMessage>>) {
+    transcript.lock().expect("model transcript poisoned").clear();
+}
+
+/// Keeps only the newest `retained` normalized model messages, advancing past
+/// any leading tool results so a tool call/result pair is never split across
+/// the compaction boundary.
 pub(super) fn trim_model_transcript(transcript: &Mutex<Vec<ModelMessage>>, retained: usize) {
     let retained = retained.max(1);
     let mut transcript = transcript.lock().expect("model transcript poisoned");
     let excess = transcript.len().saturating_sub(retained);
     if excess > 0 {
         transcript.drain(..excess);
+    }
+    let leading_orphan_tools =
+        transcript.iter().take_while(|message| message.role == ModelRole::Tool).count();
+    if leading_orphan_tools > 0 {
+        transcript.drain(..leading_orphan_tools);
     }
 }
 
@@ -92,5 +171,60 @@ mod tests {
     fn estimate_uses_text_bytes() {
         assert_eq!(estimated_tokens(&[message("1234")]), 1);
         assert_eq!(estimated_tokens(&[message("12345")]), 2);
+    }
+
+    #[test]
+    fn estimate_counts_tool_calls_and_tool_results() {
+        use crate::tools::ToolResult;
+
+        let tool_result = ModelMessage::tool_result("call_1", ToolResult::success("a".repeat(400)));
+        assert!(estimated_tokens(&[tool_result]) >= 100);
+    }
+
+    #[test]
+    fn trim_model_transcript_drops_leading_orphan_tool_results() {
+        use crate::tools::ToolResult;
+
+        let transcript = Mutex::new(vec![
+            message("u1"),
+            ModelMessage::tool_result("c1", ToolResult::success("out1")),
+            ModelMessage::tool_result("c2", ToolResult::success("out2")),
+            message("u2"),
+            ModelMessage::text(ModelRole::Assistant, "a2"),
+        ]);
+        trim_model_transcript(&transcript, 4);
+        let kept = transcript.lock().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].role, ModelRole::User);
+        assert_eq!(kept[0].text_content(), "u2");
+    }
+
+    #[test]
+    fn clear_model_transcript_empties_history() {
+        let transcript = Mutex::new(vec![message("u1"), message("u2")]);
+        clear_model_transcript(&transcript);
+        assert!(transcript.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn post_compaction_logged_messages_excludes_pre_compaction_turns() {
+        use crate::config::OrchestratorConfig;
+        use crate::test_support::FakeModel;
+
+        let runtime = OrchestratorRuntime::new(
+            OrchestratorConfig::default(),
+            Arc::new(FakeModel::new(vec![])),
+        );
+        let log = runtime.session_log("s-compact").expect("session log enabled");
+        log.begin_turn();
+        log.record_message(&message("old-turn"), None).expect("record old");
+        log.record_compaction(0, 0, 1).expect("record compaction");
+        log.begin_turn();
+        log.record_message(&message("new-turn"), None).expect("record new");
+
+        let post = post_compaction_logged_messages(&runtime, "s-compact");
+        assert_eq!(post.len(), 1);
+        assert_eq!(post[0].text_content(), "new-turn");
+        assert_eq!(log.replay_messages().expect("full audit log").len(), 2);
     }
 }

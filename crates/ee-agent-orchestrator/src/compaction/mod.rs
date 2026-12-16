@@ -17,7 +17,7 @@ use crate::error::OrchestratorError;
 use crate::events::OrchestratorEvent;
 use crate::memory::MemoryStore;
 use crate::memory_compaction::{MemoryCompactionConfig, is_protected_key};
-use crate::model::ModelMessage;
+use crate::model::{ModelContent, ModelMessage, TOOL_NAME_METADATA_KEY};
 use crate::sensitive_data::SensitiveDataGuard;
 use crate::tasks::{TaskGraph, TaskStatus};
 
@@ -35,6 +35,101 @@ static DEFAULT_STRATEGY: DefaultCompactionStrategy = DefaultCompactionStrategy;
 
 /// Default bound on the serialized compaction context sent to the model.
 pub const DEFAULT_COMPACT_MAX_INPUT_BYTES: usize = 64 * 1024;
+/// Upper bound when scaling the default compaction context with the active
+/// model's context window (512 KiB ≈ 128k tokens).
+const SCALED_COMPACT_MAX_INPUT_BYTES_CAP: usize = 512 * 1024;
+/// Maximum serialized bytes kept for one tool-call argument payload in the
+/// compaction context.
+const COMPACT_TOOL_ARGS_MAX_BYTES: usize = 2 * 1024;
+/// Maximum serialized bytes kept for one tool-result body in the compaction
+/// context.
+const COMPACT_TOOL_RESULT_MAX_BYTES: usize = 4 * 1024;
+
+/// Effective byte cap for the compaction evidence context.
+///
+/// When `configured` stays at [`DEFAULT_COMPACT_MAX_INPUT_BYTES`], the cap
+/// scales to ~50% of the active model's context window (at 4 bytes/token,
+/// clamped between [`DEFAULT_COMPACT_MAX_INPUT_BYTES`] and 512 KiB) so large
+/// context windows summarize real session history instead of dropping most of
+/// it. Explicit overrides (smaller or larger) are honored verbatim.
+#[must_use]
+pub(crate) fn effective_compact_max_input_bytes(
+    configured: usize,
+    context_window_tokens: u64,
+) -> usize {
+    if configured != DEFAULT_COMPACT_MAX_INPUT_BYTES {
+        return configured;
+    }
+    let scaled = usize::try_from(context_window_tokens).unwrap_or(usize::MAX).saturating_mul(2);
+    scaled.clamp(DEFAULT_COMPACT_MAX_INPUT_BYTES, SCALED_COMPACT_MAX_INPUT_BYTES_CAP)
+}
+
+fn truncate_utf8_with_ellipsis(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...[truncated]", &text[..end])
+}
+
+/// Renders one normalized model message — including text, tool calls, tool
+/// results, file/terminal references, and resources — into redacted text for
+/// the compaction prompt.
+#[must_use]
+pub(crate) fn format_message_for_compaction(
+    message: &ModelMessage,
+    guard: &SensitiveDataGuard,
+) -> String {
+    let tool_name_hint = message.metadata.get(TOOL_NAME_METADATA_KEY).map(String::as_str);
+    let mut parts = Vec::new();
+    for block in &message.content {
+        match block {
+            ModelContent::Text(text) if !text.trim().is_empty() => {
+                parts.push(guard.redact(text));
+            }
+            ModelContent::ToolCall { name, arguments, .. } => {
+                let raw = serde_json::to_string(arguments).unwrap_or_default();
+                let redacted = guard.redact(&raw);
+                let bounded = truncate_utf8_with_ellipsis(&redacted, COMPACT_TOOL_ARGS_MAX_BYTES);
+                parts.push(format!("[tool_call {name}: {bounded}]"));
+            }
+            ModelContent::ToolResult { tool_call_id, result } => {
+                let label = tool_name_hint.unwrap_or(tool_call_id.as_str());
+                let status = if result.success { "ok" } else { "error" };
+                let redacted = guard.redact(&result.summary_text());
+                let bounded = truncate_utf8_with_ellipsis(&redacted, COMPACT_TOOL_RESULT_MAX_BYTES);
+                parts.push(format!("[tool_result {label} ({status}): {bounded}]"));
+            }
+            ModelContent::FileReference { path } => {
+                parts.push(format!("[file: {}]", guard.redact(path)));
+            }
+            ModelContent::TerminalReference { terminal_id } => {
+                parts.push(format!("[terminal: {}]", guard.redact(terminal_id)));
+            }
+            ModelContent::Image { mime_type, uri, .. } => match uri {
+                Some(uri) => parts.push(format!("[image {mime_type}: {}]", guard.redact(uri))),
+                None => parts.push(format!("[image: {mime_type}]")),
+            },
+            ModelContent::Audio { mime_type, .. } => {
+                parts.push(format!("[audio: {mime_type}]"));
+            }
+            ModelContent::EmbeddedResource { uri, text, .. } => match text {
+                Some(body) if !body.trim().is_empty() => {
+                    let redacted = guard.redact(body);
+                    let bounded =
+                        truncate_utf8_with_ellipsis(&redacted, COMPACT_TOOL_RESULT_MAX_BYTES);
+                    parts.push(format!("[resource {}: {bounded}]", guard.redact(uri)));
+                }
+                _ => parts.push(format!("[resource: {}]", guard.redact(uri))),
+            },
+            _ => {}
+        }
+    }
+    parts.join("\n")
+}
 
 /// The memory key under which the model-derived summary is stored.
 pub const SESSION_SUMMARY_KEY: &str = "summary:session";
@@ -337,7 +432,10 @@ pub fn build_compaction_context(
     let guard = SensitiveDataGuard::new();
     let mut message_lines = recent_messages
         .iter()
-        .map(|message| format!("- {:?}: {}", message.role, guard.redact(&message.text_content())))
+        .filter_map(|message| {
+            let rendered = format_message_for_compaction(message, &guard);
+            (!rendered.trim().is_empty()).then(|| format!("- {:?}: {rendered}", message.role))
+        })
         .collect::<Vec<_>>();
     if message_lines.is_empty() {
         message_lines.push(String::from("- (none)"));
@@ -620,5 +718,54 @@ mod tests {
         assert!(store.query("constraint:no-network").is_some(), "constraint preserved");
         assert!(store.query("validation:tests").is_some(), "validation preserved");
         assert!(store.query("obs:file").is_some(), "newest observation kept");
+    }
+
+    #[test]
+    fn compaction_context_preserves_tool_calls_and_tool_results() {
+        use crate::model::ModelRole;
+        use crate::tools::ToolResult;
+
+        let mut assistant_call = ModelMessage::new(ModelRole::Assistant);
+        assistant_call.content.push(ModelContent::ToolCall {
+            tool_call_id: "call_1".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({ "path": "src/main.rs" }),
+        });
+        let mut tool_result = ModelMessage::tool_result(
+            "call_1",
+            ToolResult::success("fn main() { println!(\"hi\"); }"),
+        );
+        tool_result.metadata.insert(TOOL_NAME_METADATA_KEY.into(), "read_file".into());
+
+        let context = build_compaction_context(
+            &TaskGraph::new(),
+            &MemoryStore::new(4_096),
+            &[assistant_call, tool_result],
+            &[],
+            &budget_snapshot(),
+            DEFAULT_COMPACT_MAX_INPUT_BYTES,
+        );
+        assert!(context.contains("[tool_call read_file:"), "{context}");
+        assert!(context.contains("src/main.rs"), "{context}");
+        assert!(context.contains("[tool_result read_file (ok):"), "{context}");
+        assert!(context.contains("fn main()"), "{context}");
+    }
+
+    #[test]
+    fn effective_compact_max_input_bytes_scales_default_and_honors_overrides() {
+        assert_eq!(
+            effective_compact_max_input_bytes(DEFAULT_COMPACT_MAX_INPUT_BYTES, 200_000),
+            400_000
+        );
+        assert_eq!(
+            effective_compact_max_input_bytes(DEFAULT_COMPACT_MAX_INPUT_BYTES, 1_000_000),
+            512 * 1024
+        );
+        assert_eq!(
+            effective_compact_max_input_bytes(DEFAULT_COMPACT_MAX_INPUT_BYTES, 16_000),
+            DEFAULT_COMPACT_MAX_INPUT_BYTES
+        );
+        assert_eq!(effective_compact_max_input_bytes(300, 200_000), 300);
+        assert_eq!(effective_compact_max_input_bytes(128 * 1024, 200_000), 128 * 1024);
     }
 }
