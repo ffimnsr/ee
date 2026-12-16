@@ -149,7 +149,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # Scoped to this job on purpose: a workflow-level RUSTFLAGS overrides
       # `.cargo/config.toml` target rustflags, which would silently drop the
-      # mold `-fuse-ld` flag for every other job in this workflow.
+      # mold `-fuse-ld` flag for every other job in this workflow. The macOS
+      # linker-warning allowance is restored here for the same reason.
       RUSTFLAGS: >-
         --remap-path-prefix=${{ github.workspace }}=/workspace
         ${{ matrix.linker_warnings }}
@@ -163,6 +164,12 @@ jobs:
             archive_ext: tar.gz
             binary_name: ee
             linker_warnings: ""
+          # Pinned Apple Silicon (arm64) runner instead of floating `macos-latest`.
+          - os: macos-15
+            target: aarch64-apple-darwin
+            archive_ext: tar.gz
+            binary_name: ee
+            linker_warnings: -A linker-messages
 
     steps:
       - name: Checkout
