@@ -113,6 +113,25 @@
 - add `scripts/language-catalog/sync.sh` + `generate.py` pipeline emitting `references/language-catalog.json` and checked-in Rust catalogs
 - add runtime catalog validation tests for git-pinned grammar sources and detection data
 
+## 0.11.22 - 2026-12-16
+
+### Features
+
+- compact agent status bar with hover floating details (`a8137a57`)
+
+
+### Fixes
+
+- report OpenCode model context limit and session usage (`b79ce899`)
+- make session compaction preserve tool evidence and actually shrink model context (`7e0d9d83`)
+- use streaming/session headers for compaction, persist summary across reload, and surface v2 errors (`d36970ae`)
+
+
+### CI
+
+- re-enable pinned macos-15 aarch64 release builder (`53901b30`)
+
+
 ## 0.11.21 - 2026-12-16
 
 ### Features
