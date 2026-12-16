@@ -69,8 +69,9 @@ fn explicit_args_resolve_the_route_and_keep_the_knobs() {
     args.system_prompt = String::from("custom");
     args.checkpoint_dir = Some(PathBuf::from("/tmp/ee-checkpoints"));
 
-    let config = Config::from_args_and_dotenv(args, &dotenv(&[(API_KEY_ENV, "sk-secret")]))
-        .expect("configured");
+    let config =
+        Config::from_args_and_dotenv_isolated(args, &dotenv(&[(API_KEY_ENV, "sk-secret")]))
+            .expect("configured");
 
     assert_eq!(config.route.model_id, "kimi-k3");
     assert_eq!(config.route.surface, OpenCodeSurface::Go);
@@ -85,7 +86,7 @@ fn explicit_args_resolve_the_route_and_keep_the_knobs() {
 
 #[test]
 fn dotenv_supplies_selectors_and_key_when_args_do_not() {
-    let config = Config::from_args_and_dotenv(
+    let config = Config::from_args_and_dotenv_isolated(
         args(None, None),
         &dotenv(&[(SURFACE_ENV, " zen "), (MODEL_ENV, "gpt-5.5"), (API_KEY_ENV, "sk-from-file")]),
     )
@@ -98,7 +99,7 @@ fn dotenv_supplies_selectors_and_key_when_args_do_not() {
 
 #[test]
 fn args_win_over_dotenv_and_empty_values_count_as_unset() {
-    let config = Config::from_args_and_dotenv(
+    let config = Config::from_args_and_dotenv_isolated(
         args(Some("go"), Some("kimi-k3")),
         &dotenv(&[(SURFACE_ENV, "zen"), (MODEL_ENV, "gpt-5.5"), (API_KEY_ENV, "")]),
     )
@@ -113,7 +114,7 @@ fn args_win_over_dotenv_and_empty_values_count_as_unset() {
 #[test]
 fn missing_and_unknown_selectors_fail_before_any_request() {
     assert_eq!(
-        Config::from_args_and_dotenv(args(None, Some("kimi-k3")), &BTreeMap::new())
+        Config::from_args_and_dotenv_isolated(args(None, Some("kimi-k3")), &BTreeMap::new())
             .expect_err("missing surface"),
         ConfigError::MissingSurface
     );
@@ -123,11 +124,11 @@ fn missing_and_unknown_selectors_fail_before_any_request() {
         .first()
         .copied()
         .expect("the go surface has active chat models");
-    let config = Config::from_args_and_dotenv(args(Some("go"), None), &BTreeMap::new())
+    let config = Config::from_args_and_dotenv_isolated(args(Some("go"), None), &BTreeMap::new())
         .expect("deterministic default model");
     assert_eq!(config.route.model_id, default);
     assert_eq!(
-        Config::from_args_and_dotenv(
+        Config::from_args_and_dotenv_isolated(
             args(Some("zen"), Some("kimi-k4")),
             &dotenv(&[(API_KEY_ENV, "sk-secret")]),
         )
@@ -141,7 +142,7 @@ fn missing_and_unknown_selectors_fail_before_any_request() {
 
 #[test]
 fn config_debug_redacts_the_api_key() {
-    let config = Config::from_args_and_dotenv(
+    let config = Config::from_args_and_dotenv_isolated(
         args(Some("zen"), Some("gpt-5.5")),
         &dotenv(&[(API_KEY_ENV, "sk-secret-value")]),
     )
@@ -313,11 +314,12 @@ fn every_catalog_route_has_a_trusted_profile() {
 
 #[test]
 fn token_source_reports_the_missing_key_without_exposing_a_key() {
-    let missing = Config::from_args_and_dotenv(args(Some("go"), Some("kimi-k3")), &BTreeMap::new())
-        .expect("configured");
+    let missing =
+        Config::from_args_and_dotenv_isolated(args(Some("go"), Some("kimi-k3")), &BTreeMap::new())
+            .expect("configured");
     assert_eq!(missing.token_source()().expect_err("no key"), MISSING_API_KEY);
 
-    let present = Config::from_args_and_dotenv(
+    let present = Config::from_args_and_dotenv_isolated(
         args(Some("go"), Some("kimi-k3")),
         &dotenv(&[(API_KEY_ENV, "sk-secret")]),
     )
@@ -719,7 +721,8 @@ fn args_parse_the_effort_selector() {
     ])
     .expect("arguments parse");
 
-    let config = Config::from_args_and_dotenv(parsed, &BTreeMap::new()).expect("config resolves");
+    let config =
+        Config::from_args_and_dotenv_isolated(parsed, &BTreeMap::new()).expect("config resolves");
 
     assert_eq!(config.reasoning_effort, Some(ReasoningEffort::High));
 }
@@ -728,7 +731,7 @@ fn args_parse_the_effort_selector() {
 fn unsupported_effort_values_fail_before_any_request() {
     let mut with_effort = args(Some("zen"), Some("gpt-5.5"));
     with_effort.reasoning_effort = Some(String::from("ultra"));
-    let error = Config::from_args_and_dotenv(with_effort, &BTreeMap::new())
+    let error = Config::from_args_and_dotenv_isolated(with_effort, &BTreeMap::new())
         .expect_err("unsupported effort is rejected at startup");
     assert!(error.to_string().contains("expected \"none\", \"minimal\", \"low\""), "{error}");
     assert!(!error.to_string().contains("sk-"), "{error}");
@@ -736,7 +739,7 @@ fn unsupported_effort_values_fail_before_any_request() {
 
 #[test]
 fn blank_effort_values_count_as_unset() {
-    let config = Config::from_args_and_dotenv(
+    let config = Config::from_args_and_dotenv_isolated(
         args(Some("zen"), Some("gpt-5.5")),
         &dotenv(&[(REASONING_EFFORT_ENV, "  ")]),
     )
@@ -748,7 +751,7 @@ fn blank_effort_values_count_as_unset() {
 
 #[test]
 fn variant_suffix_reaches_the_request_extensions() {
-    let config = Config::from_args_and_dotenv(
+    let config = Config::from_args_and_dotenv_isolated(
         args(Some("zen"), Some("claude-opus-4-5#high")),
         &BTreeMap::new(),
     )
@@ -771,7 +774,8 @@ fn variant_suffix_reaches_the_request_extensions() {
 fn effort_shorthand_maps_to_the_matching_catalog_variant() {
     let mut with_effort = args(Some("zen"), Some("claude-opus-4-5"));
     with_effort.reasoning_effort = Some(String::from("max"));
-    let config = Config::from_args_and_dotenv(with_effort, &BTreeMap::new()).expect("resolves");
+    let config =
+        Config::from_args_and_dotenv_isolated(with_effort, &BTreeMap::new()).expect("resolves");
 
     let profile = config.profile().expect("profile builds");
     let budget = profile.extensions.as_ref().expect("extensions")["thinking"]["budget_tokens"]
@@ -788,15 +792,16 @@ fn effort_on_a_model_without_reasoning_support_fails_at_startup() {
     let mut with_effort = args(Some("zen"), Some("claude-3-5-haiku"));
     with_effort.reasoning_effort = Some(String::from("high"));
 
-    let error = Config::from_args_and_dotenv(with_effort, &BTreeMap::new())
+    let error = Config::from_args_and_dotenv_isolated(with_effort, &BTreeMap::new())
         .expect_err("a model without reasoning support rejects the variant");
     assert!(error.to_string().contains("no reasoning variant"), "{error}");
 }
 
 #[test]
 fn catalog_limits_drive_context_and_output_bounds() {
-    let config = Config::from_args_and_dotenv(args(Some("zen"), Some("gpt-5.5")), &BTreeMap::new())
-        .expect("config resolves");
+    let config =
+        Config::from_args_and_dotenv_isolated(args(Some("zen"), Some("gpt-5.5")), &BTreeMap::new())
+            .expect("config resolves");
     let limits = config.route.limits().expect("catalog limits");
     assert_eq!(config.context_window, limits.context);
 
@@ -808,23 +813,25 @@ fn catalog_limits_drive_context_and_output_bounds() {
     let mut overridden = args(Some("zen"), Some("gpt-5.5"));
     overridden.context_window = Some(32_768);
     overridden.max_output_tokens = Some(4_096);
-    let config = Config::from_args_and_dotenv(overridden, &BTreeMap::new())
+    let config = Config::from_args_and_dotenv_isolated(overridden, &BTreeMap::new())
         .expect("explicit override validates");
     assert_eq!(config.context_window, 32_768);
     assert_eq!(config.max_output_tokens, Some(4_096));
 
     let mut too_large = args(Some("zen"), Some("gpt-5.5"));
     too_large.max_output_tokens = Some(limits.output + 1);
-    let error = Config::from_args_and_dotenv(too_large, &BTreeMap::new())
+    let error = Config::from_args_and_dotenv_isolated(too_large, &BTreeMap::new())
         .expect_err("override above the catalog ceiling is rejected");
     assert!(matches!(error, ConfigError::OutputLimitExceeded { .. }), "{error:?}");
 }
 
 #[test]
 fn legacy_routes_fall_back_to_the_configured_context_window() {
-    let config =
-        Config::from_args_and_dotenv(args(Some("go"), Some("qwen3.7-max")), &BTreeMap::new())
-            .expect("legacy route resolves");
+    let config = Config::from_args_and_dotenv_isolated(
+        args(Some("go"), Some("qwen3.7-max")),
+        &BTreeMap::new(),
+    )
+    .expect("legacy route resolves");
     assert!(config.route.limits().is_none());
     assert_eq!(config.context_window, DEFAULT_CONTEXT_WINDOW_TOKENS);
 }
@@ -911,7 +918,7 @@ fn config_file_disabled_model_fails_before_routing_by_flag() {
         "models": { "gpt-5.5": { "disabled": true } }
     }))
     .expect("file parses");
-    let error = Config::from_args_and_dotenv_with_file(
+    let error = Config::from_args_and_dotenv_with_file_isolated(
         args(Some("zen"), Some("gpt-5.5")),
         &BTreeMap::new(),
         file,
@@ -928,8 +935,9 @@ fn config_file_default_model_selects_when_no_selector_is_given() {
         "default_model": "gpt-5.5"
     }))
     .expect("file parses");
-    let config = Config::from_args_and_dotenv_with_file(args(None, None), &BTreeMap::new(), file)
-        .expect("default model resolves");
+    let config =
+        Config::from_args_and_dotenv_with_file_isolated(args(None, None), &BTreeMap::new(), file)
+            .expect("default model resolves");
     assert_eq!(config.route.model_id, "gpt-5.5");
     assert_eq!(config.route.surface, OpenCodeSurface::Zen);
 }
@@ -940,7 +948,7 @@ fn config_file_variant_fills_when_the_selector_has_none() {
         "models": { "gpt-5.5": { "variant": "high" } }
     }))
     .expect("file parses");
-    let config = Config::from_args_and_dotenv_with_file(
+    let config = Config::from_args_and_dotenv_with_file_isolated(
         args(Some("zen"), Some("gpt-5.5")),
         &BTreeMap::new(),
         file,
@@ -951,7 +959,7 @@ fn config_file_variant_fills_when_the_selector_has_none() {
 
 #[test]
 fn native_compaction_on_an_unsupported_route_fails_at_startup() {
-    let error = Config::from_args_and_dotenv_with_file(
+    let error = Config::from_args_and_dotenv_with_file_isolated(
         args(Some("zen"), Some("claude-sonnet-5")),
         &dotenv(&[(COMPACTION_MODE_ENV, "native")]),
         crate::config_file::FileConfig::default(),
@@ -963,7 +971,7 @@ fn native_compaction_on_an_unsupported_route_fails_at_startup() {
 
 #[test]
 fn auto_compaction_stays_available_on_a_supported_route() {
-    let config = Config::from_args_and_dotenv_with_file(
+    let config = Config::from_args_and_dotenv_with_file_isolated(
         args(Some("zen"), Some("gpt-5.5")),
         &dotenv(&[(COMPACTION_MODE_ENV, "auto")]),
         crate::config_file::FileConfig::default(),
@@ -975,7 +983,7 @@ fn auto_compaction_stays_available_on_a_supported_route() {
 
 #[test]
 fn free_models_are_refused_when_the_switch_is_on() {
-    let error = Config::from_args_and_dotenv_with_file(
+    let error = Config::from_args_and_dotenv_with_file_isolated(
         args(Some("zen"), Some("beam-free")),
         &dotenv(&[(DISABLE_FREE_MODELS_ENV, "1")]),
         crate::config_file::FileConfig::default(),
@@ -990,7 +998,7 @@ fn config_file_headers_reach_the_profile_but_credentials_do_not() {
         "provider": { "headers": { "x-request-source": "ee" } }
     }))
     .expect("file parses");
-    let config = Config::from_args_and_dotenv_with_file(
+    let config = Config::from_args_and_dotenv_with_file_isolated(
         args(Some("zen"), Some("gpt-5.5")),
         &BTreeMap::new(),
         file,
@@ -1008,7 +1016,7 @@ fn config_file_headers_reach_the_profile_but_credentials_do_not() {
         "provider": { "headers": { "authorization": "Bearer override" } }
     }))
     .expect("file parses");
-    let config = Config::from_args_and_dotenv_with_file(
+    let config = Config::from_args_and_dotenv_with_file_isolated(
         args(Some("zen"), Some("gpt-5.5")),
         &BTreeMap::new(),
         file,
@@ -1021,16 +1029,17 @@ fn config_file_headers_reach_the_profile_but_credentials_do_not() {
 fn catalog_rows_drive_the_cache_directive_per_dialect() {
     let key = dotenv(&[(API_KEY_ENV, "sk-secret")]);
 
-    let messages = Config::from_args_and_dotenv(args(Some("zen"), Some("claude-sonnet-5")), &key)
-        .expect("messages route");
+    let messages =
+        Config::from_args_and_dotenv_isolated(args(Some("zen"), Some("claude-sonnet-5")), &key)
+            .expect("messages route");
     let directive = messages.cache_directive();
     assert!(directive.places_markers(), "explicit-cache row places markers");
     assert_eq!(directive.format, ee_chat_completions::CacheFormat::Anthropic);
     assert!(directive.support.explicit);
     assert_eq!(directive.support.max_breakpoints, 4);
 
-    let responses =
-        Config::from_args_and_dotenv(args(Some("zen"), Some("gpt-5.5")), &key).expect("responses");
+    let responses = Config::from_args_and_dotenv_isolated(args(Some("zen"), Some("gpt-5.5")), &key)
+        .expect("responses");
     let directive = responses.cache_directive();
     assert!(!directive.places_markers(), "implicit-only row carries no markers");
     assert!(directive.support.implicit);
@@ -1061,14 +1070,15 @@ fn session_log_disable_env_opts_out() {
     let _restore = Restore;
     let mut parsed = args(Some("zen"), Some("gpt-5.5"));
     parsed.session_log_durable = true;
-    let config = Config::from_args_and_dotenv(parsed, &dotenv(&[(API_KEY_ENV, "sk-test")]))
-        .expect("configured");
+    let config =
+        Config::from_args_and_dotenv_isolated(parsed, &dotenv(&[(API_KEY_ENV, "sk-test")]))
+            .expect("configured");
     assert!(config.session_log_root(std::path::Path::new("/tmp/session-state")).is_none());
 }
 
 #[test]
 fn typed_runtime_settings_supply_model_compaction_timeouts_and_retry() {
-    let config = Config::from_args_and_dotenv(
+    let config = Config::from_args_and_dotenv_isolated(
         args(None, None),
         &dotenv(&[
             (SURFACE_ENV, "zen"),
@@ -1097,7 +1107,7 @@ fn typed_runtime_settings_supply_model_compaction_timeouts_and_retry() {
 
 #[test]
 fn typed_base_url_fails_closed_for_catalog_endpoints() {
-    let error = Config::from_args_and_dotenv(
+    let error = Config::from_args_and_dotenv_isolated(
         args(Some("zen"), Some("gpt-5.5")),
         &dotenv(&[
             (API_KEY_ENV, "sk-test"),
@@ -1110,7 +1120,7 @@ fn typed_base_url_fails_closed_for_catalog_endpoints() {
 
 #[test]
 fn typed_runtime_settings_reject_malformed_values() {
-    let error = Config::from_args_and_dotenv(
+    let error = Config::from_args_and_dotenv_isolated(
         args(Some("zen"), Some("gpt-5.5")),
         &dotenv(&[(API_KEY_ENV, "sk-test"), ("EE_AGENT_TIMEOUT_TOTAL_MS", "0")]),
     )

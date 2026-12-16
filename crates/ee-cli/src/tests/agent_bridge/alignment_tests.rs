@@ -560,10 +560,9 @@ fn permission_prompt_renders_ee_verified_write_facts() {
         rendered.iter().any(|row| row.contains("ee verified: write")),
         "verified write line must render: {rendered:#?}"
     );
-    assert!(
-        rendered.iter().any(|row| row.contains("verified.txt")),
-        "verified path must render: {rendered:#?}"
-    );
+    let compact: String =
+        rendered.iter().flat_map(|row| row.chars()).filter(|ch| !ch.is_whitespace()).collect();
+    assert!(compact.contains("verified.txt"), "verified path must render: {rendered:#?}");
     assert!(
         rendered.iter().any(|row| row.contains("sha256:")),
         "content digest must render: {rendered:#?}"

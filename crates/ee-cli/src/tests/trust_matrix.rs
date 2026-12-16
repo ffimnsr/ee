@@ -1047,10 +1047,16 @@ mod e2e {
         )
         .unwrap();
         let _cwd_lock = crate::config::test_cwd_lock().lock().unwrap();
-        let _cwd_restore = crate::tests::helpers::CurrentDirGuard::capture();
+        let isolated_config = tempfile::tempdir().unwrap();
+        fs::create_dir_all(isolated_config.path().join("ee")).unwrap();
+        fs::write(isolated_config.path().join("ee").join("config.toml"), "").unwrap();
+        let xdg_guard =
+            crate::config::TestEnvVarGuard::set("XDG_CONFIG_HOME", isolated_config.path());
+        let cwd_restore = crate::tests::helpers::CurrentDirGuard::capture();
         std::env::set_current_dir(temp.path()).unwrap();
         let mut app = App::from_path(None).unwrap();
-        drop(_cwd_restore);
+        drop(cwd_restore);
+        drop(xdg_guard);
         drop(_cwd_lock);
         let state_dir = temp.path().join("state");
         fs::create_dir_all(&state_dir).unwrap();

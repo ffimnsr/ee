@@ -403,14 +403,30 @@ impl Config {
     pub fn from_args_and_dotenv_with_file(
         args: Args,
         dotenv: &BTreeMap<String, String>,
-        mut file: crate::config_file::FileConfig,
+        file: crate::config_file::FileConfig,
     ) -> Result<Self, ConfigError> {
+        Self::from_args_and_lookup(args, dotenv, file, |name| env_or_dotenv(name, dotenv))
+    }
+
+    /// Resolves a configuration using an explicit variable lookup.
+    ///
+    /// Production callers pass [`env_or_dotenv`]; unit tests pass a
+    /// dotenv-only lookup so the developer's process environment cannot alter
+    /// fixture expectations.
+    fn from_args_and_lookup<F>(
+        args: Args,
+        dotenv: &BTreeMap<String, String>,
+        mut file: crate::config_file::FileConfig,
+        lookup: F,
+    ) -> Result<Self, ConfigError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         // Typed `[agents.servers.<id>]` settings arrive through the canonical
         // `EE_AGENT_*` variables. They are authoritative for an ee-launched
         // subprocess; direct CLI flags stay available for standalone runs.
-        let runtime =
-            ee_agent_protocol::RuntimeOverrides::from_lookup(|name| env_or_dotenv(name, dotenv))
-                .map_err(|detail| ConfigError::InvalidRuntimeSetting { detail })?;
+        let runtime = ee_agent_protocol::RuntimeOverrides::from_lookup(|name| lookup(name))
+            .map_err(|detail| ConfigError::InvalidRuntimeSetting { detail })?;
         // Typed per-model overrides are a higher-precedence layer over the
         // deprecated provider JSON file.
         file.apply_runtime_overrides(&runtime.model_overrides);
@@ -419,12 +435,12 @@ impl Config {
         }
         let disable_free_models = runtime.disable_free_models.unwrap_or(false)
             || file.disable_free_models
-            || env_or_dotenv(DISABLE_FREE_MODELS_ENV, dotenv).is_some_and(|value| {
+            || lookup(DISABLE_FREE_MODELS_ENV).is_some_and(|value| {
                 matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
             });
         let surface = match args
             .surface
-            .or_else(|| env_or_dotenv(SURFACE_ENV, dotenv))
+            .or_else(|| lookup(SURFACE_ENV))
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .or_else(|| file.default_surface.clone())
@@ -435,7 +451,7 @@ impl Config {
         let model = match args
             .model
             .or(runtime.model.clone())
-            .or_else(|| env_or_dotenv(MODEL_ENV, dotenv))
+            .or_else(|| lookup(MODEL_ENV))
             .filter(|value| !value.trim().is_empty())
             .or_else(|| file.default_model.clone())
         {
@@ -460,7 +476,7 @@ impl Config {
         let compaction_mode = match args
             .compaction_mode
             .or(runtime.compaction_mode.clone())
-            .or_else(|| env_or_dotenv(COMPACTION_MODE_ENV, dotenv))
+            .or_else(|| lookup(COMPACTION_MODE_ENV))
             .filter(|value| !value.trim().is_empty())
         {
             Some(value) => {
@@ -486,7 +502,7 @@ impl Config {
         }
         let reasoning_effort = match args
             .reasoning_effort
-            .or_else(|| env_or_dotenv(REASONING_EFFORT_ENV, dotenv))
+            .or_else(|| lookup(REASONING_EFFORT_ENV))
             .filter(|value| !value.trim().is_empty())
         {
             Some(value) => Some(ReasoningEffort::parse(&value).map_err(|detail| {
@@ -520,28 +536,28 @@ impl Config {
         }
         Ok(Self {
             route,
-            api_key: env_or_dotenv(API_KEY_ENV, dotenv),
+            api_key: lookup(API_KEY_ENV),
             org_id: runtime.org_id.clone().or_else(|| file.org_id.clone()),
             reasoning_effort,
             system_prompt: args.system_prompt,
             timeouts: options::timeouts_from(
-                |name| env_or_dotenv(name, dotenv),
+                |name| lookup(name),
                 args.timeout_total_ms.or(args.timeout_ms).or(runtime.timeout_ms),
                 args.timeout_headers_ms.or(runtime.headers_timeout_ms),
                 args.timeout_chunk_ms.or(runtime.chunk_timeout_ms),
             )?,
             generation: {
-                let generation = options::generation_from(|name| env_or_dotenv(name, dotenv))?;
+                let generation = options::generation_from(|name| lookup(name))?;
                 options::validate_generation(route.model_id, route.entry.sampling, &generation)?;
                 generation
             },
-            provider_options: options::provider_options_from(|name| env_or_dotenv(name, dotenv))?,
-            encoding: options::encoding_from(|name| env_or_dotenv(name, dotenv))?,
-            query: options::query_from(|name| env_or_dotenv(name, dotenv))?,
+            provider_options: options::provider_options_from(|name| lookup(name))?,
+            encoding: options::encoding_from(|name| lookup(name))?,
+            query: options::query_from(|name| lookup(name))?,
             max_iterations: args.max_iterations,
             context_window,
             max_output_tokens: args.max_output_tokens,
-            cache_policy: env_or_dotenv(CACHE_POLICY_ENV, dotenv)
+            cache_policy: lookup(CACHE_POLICY_ENV)
                 .filter(|value| !value.trim().is_empty())
                 .map(|value| {
                     ee_chat_completions::parse_policy(&value).map_err(|detail| {
@@ -549,7 +565,7 @@ impl Config {
                     })
                 })
                 .transpose()?,
-            cache_ttl: env_or_dotenv(CACHE_TTL_ENV, dotenv)
+            cache_ttl: lookup(CACHE_TTL_ENV)
                 .filter(|value| !value.trim().is_empty())
                 .map(|value| {
                     ee_chat_completions::parse_ttl(&value).map_err(|detail| {
@@ -558,7 +574,7 @@ impl Config {
                 })
                 .transpose()?,
             retry: options::retry_from(
-                |name| env_or_dotenv(name, dotenv),
+                |name| lookup(name),
                 args.retry_max_attempts.or(runtime.retry_max_attempts),
                 args.retry_base_delay_ms.or(runtime.retry_base_delay_ms),
                 args.retry_max_delay_ms.or(runtime.retry_max_delay_ms),
@@ -571,6 +587,27 @@ impl Config {
             file: file.resolve(route.model_id),
             dotenv: dotenv.clone(),
         })
+    }
+
+    #[cfg(test)]
+    fn from_args_and_dotenv_isolated(
+        args: Args,
+        dotenv: &BTreeMap<String, String>,
+    ) -> Result<Self, ConfigError> {
+        let lookup = |name: &str| dotenv_only_lookup(dotenv, name);
+        let file = crate::config_file::load(&mut |name| lookup(name))
+            .map_err(|detail| ConfigError::ConfigFile { detail })?;
+        Self::from_args_and_lookup(args, dotenv, file, lookup)
+    }
+
+    #[cfg(test)]
+    fn from_args_and_dotenv_with_file_isolated(
+        args: Args,
+        dotenv: &BTreeMap<String, String>,
+        file: crate::config_file::FileConfig,
+    ) -> Result<Self, ConfigError> {
+        let lookup = |name: &str| dotenv_only_lookup(dotenv, name);
+        Self::from_args_and_lookup(args, dotenv, file, lookup)
     }
 
     /// Resolves the durable session-log root for `session_state_dir`.
@@ -829,6 +866,11 @@ where
         .filter(|value| !value.trim().is_empty())
         .ok_or(ConfigError::MissingModel)?;
     routes::resolve_route(surface, &model_id)
+}
+
+#[cfg(test)]
+fn dotenv_only_lookup(dotenv: &BTreeMap<String, String>, name: &str) -> Option<String> {
+    dotenv.get(name).filter(|value| !value.is_empty()).cloned()
 }
 
 /// `EE_SESSION_LOG_DISABLE` is an explicit opt-out for deployments that must
