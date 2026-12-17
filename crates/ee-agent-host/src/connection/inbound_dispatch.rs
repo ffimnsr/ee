@@ -31,17 +31,34 @@ pub(super) fn handle_elicitation_complete(
     notification: CompleteElicitationNotification,
     inner: &AgentConnectionInner,
 ) {
-    let elicitation_id = notification.elicitation_id.0.to_string();
-    if let Some(session_id) = inner.complete_url_elicitation(&elicitation_id) {
+    complete_elicitation(notification.elicitation_id, inner);
+}
+
+pub(super) fn handle_elicitation_complete_v2(
+    notification: v2::CompleteElicitationNotification,
+    inner: &AgentConnectionInner,
+) {
+    complete_elicitation(
+        ee_agent_protocol::elicitation_id_from_v2(&notification.elicitation_id),
+        inner,
+    );
+}
+
+fn complete_elicitation(
+    elicitation_id: ee_agent_protocol::ElicitationId,
+    inner: &AgentConnectionInner,
+) {
+    let id = elicitation_id.0.to_string();
+    if let Some(session_id) = inner.complete_url_elicitation(&id) {
         let _ = inner.events.send(AgentEvent::ElicitationCompleted {
             agent_id: inner.agent_id.clone(),
             session_id,
-            elicitation_id: notification.elicitation_id,
+            elicitation_id,
         });
     } else {
         tracing::debug!(
             agent_id = %inner.agent_id,
-            elicitation_id,
+            elicitation_id = %id,
             "ignored stale or unknown elicitation completion"
         );
     }
@@ -257,6 +274,45 @@ pub(super) fn handle_v2_session_notification(
         thread
     };
     crate::v2_updates::apply_v2_update(&thread, &notification.update);
+}
+
+/// Routes one v2 `elicitation/create` request through the same capability
+/// gate and UI bridge as v1.
+///
+/// ACP v2 keeps elicitation as a capability-gated client surface.  A client
+/// that advertised no elicitation capability answers `method not found`
+/// (`-32601`); a client that advertised some mode but not the requested one
+/// answers `invalid params` (`-32602`).  The official v2 request type is
+/// translated to the v1-shaped bridge value before dispatch, and the response
+/// is validated back against the v2 schema by the typed responder.
+pub(super) fn handle_elicitation_request_v2(
+    request: v2::CreateElicitationRequest,
+    responder: ee_agent_protocol::Responder<v2::CreateElicitationResponse>,
+    cx: &ConnectionTo<AgentRole>,
+    inner: &Arc<AgentConnectionInner>,
+) -> Result<(), RpcError> {
+    if !inner.handler_capabilities.elicitation_form && !inner.handler_capabilities.elicitation_url {
+        return responder.respond_with_error(
+            AgentError::CapabilityUnsupported {
+                method: String::from(ee_agent_protocol::ELICITATION_CREATE_METHOD_NAME),
+            }
+            .into_rpc(),
+        );
+    }
+    let request = match ee_agent_protocol::elicitation_request_from_v2(request) {
+        Ok(request) => request,
+        Err(reason) => {
+            return responder.respond_with_error(
+                RpcError::invalid_params().data(serde_json::json!({ "reason": reason })),
+            );
+        }
+    };
+    dispatch_client_request(
+        inner,
+        ClientRequest::CreateElicitation(request),
+        responder.erase_to_json(),
+        cx,
+    )
 }
 
 pub(super) fn dispatch_client_request(

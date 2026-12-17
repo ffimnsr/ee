@@ -14,13 +14,14 @@ pub use ee_agent_acp_server::{
     UpdateSink,
 };
 use ee_agent_protocol::{
-    AgentCapabilities, AvailableCommand, ContentBlock, ContentChunk, CreateTerminalRequest,
-    Error as RpcError, Implementation, McpCapabilities, MessageId, MessageMcpRequest, PlanEntry,
-    PlanEntryPriority, PlanEntryStatus, RawJsonRpcMessage, RawJsonRpcParams, ReadTextFileRequest,
-    RequestId, Response, SessionCapabilities, SessionCloseCapabilities, SessionConfigKind,
-    SessionConfigOption, SessionConfigOptionValue, SessionForkCapabilities, SessionId,
-    SessionListCapabilities, SessionModeState, SessionUpdate, StopReason, TextContent,
-    ToolCallContent, ToolKind,
+    AgentCapabilities, AvailableCommand, ContentBlock, ContentChunk, CreateElicitationRequest,
+    CreateTerminalRequest, ElicitationFormMode, ElicitationMode, ElicitationSchema,
+    ElicitationScope, ElicitationSessionScope, ElicitationUrlMode, Error as RpcError,
+    Implementation, McpCapabilities, MessageId, MessageMcpRequest, PlanEntry, PlanEntryPriority,
+    PlanEntryStatus, RawJsonRpcMessage, RawJsonRpcParams, ReadTextFileRequest, RequestId, Response,
+    SessionCapabilities, SessionCloseCapabilities, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionValue, SessionForkCapabilities, SessionId, SessionListCapabilities,
+    SessionModeState, SessionUpdate, StopReason, TextContent, ToolCallContent, ToolKind,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -72,6 +73,14 @@ pub enum PromptBehavior {
     /// pending agent → client request); records the outcome as
     /// `client:mcp_message:ok`/`err:<error>`, and always returns `EndTurn`.
     McpMessageAndContinue { connection_id: String },
+    /// Calls `client.create_elicitation` with a form-mode request; records the
+    /// outcome as `client:elicitation:ok:<response>`/`err:<error>`, and always
+    /// returns `EndTurn`.
+    ElicitationFormAndContinue,
+    /// Calls `client.create_elicitation` with a URL-mode request; records the
+    /// outcome as `client:elicitation:ok:<response>`/`err:<error>`, and always
+    /// returns `EndTurn`.
+    ElicitationUrlAndContinue,
 }
 
 /// Ordered call record for the fake provider.
@@ -567,6 +576,37 @@ impl AgentProvider for FakeProvider {
                         Err(error) => format!("err:{error}"),
                     };
                     log.record(format!("client:mcp_message:{outcome}"));
+                    Ok(PromptResult::new(StopReason::EndTurn))
+                }
+                PromptBehavior::ElicitationFormAndContinue => {
+                    let mode = ElicitationMode::Form(ElicitationFormMode::new(
+                        ElicitationScope::Session(ElicitationSessionScope::new(session_id.clone())),
+                        ElicitationSchema::new().string("name", true),
+                    ));
+                    let request = CreateElicitationRequest::new(mode, "Please enter your name");
+                    let outcome = match client.create_elicitation(request).await {
+                        Ok(response) => {
+                            format!("ok:{}", serde_json::to_value(&response).unwrap_or_default())
+                        }
+                        Err(error) => format!("err:{error}"),
+                    };
+                    log.record(format!("client:elicitation:{outcome}"));
+                    Ok(PromptResult::new(StopReason::EndTurn))
+                }
+                PromptBehavior::ElicitationUrlAndContinue => {
+                    let mode = ElicitationMode::Url(ElicitationUrlMode::new(
+                        ElicitationScope::Session(ElicitationSessionScope::new(session_id.clone())),
+                        "el-1",
+                        "https://example.com/authorize",
+                    ));
+                    let request = CreateElicitationRequest::new(mode, "Please authorize");
+                    let outcome = match client.create_elicitation(request).await {
+                        Ok(response) => {
+                            format!("ok:{}", serde_json::to_value(&response).unwrap_or_default())
+                        }
+                        Err(error) => format!("err:{error}"),
+                    };
+                    log.record(format!("client:elicitation:{outcome}"));
                     Ok(PromptResult::new(StopReason::EndTurn))
                 }
             }

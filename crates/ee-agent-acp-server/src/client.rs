@@ -46,12 +46,14 @@ use ee_agent_protocol::{
     ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse, RequestId, Response,
     SessionId, TerminalOutputRequest, TerminalOutputResponse, WaitForTerminalExitRequest,
     WaitForTerminalExitResponse, WriteTextFileRequest, WriteTextFileResponse,
+    elicitation_request_to_v2, elicitation_response_from_v2, v2,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::elicitation::ClientElicitationSupport;
 use crate::error::{CODE_PERMISSION_DENIED, CODE_REQUEST_CANCELLED, ProviderError};
 use crate::ids::RequestIdGenerator;
 use crate::server::OutboundEvent;
@@ -213,6 +215,8 @@ struct ClientBridgeInner {
     /// The connection's negotiated protocol version (pinned after
     /// `initialize`); fs/terminal client requests fail closed on v2.
     negotiated: Arc<OnceLock<ProtocolVersion>>,
+    /// Elicitation modes advertised by the client during `initialize`.
+    client_elicitation: Arc<OnceLock<ClientElicitationSupport>>,
 }
 
 /// RAII cleanup: removes a prompt's pending requests when the bridge handle
@@ -282,6 +286,7 @@ impl ClientBridge {
                 request_timeout,
                 // Unset means the connection never negotiated: v1 behavior.
                 negotiated: Arc::new(OnceLock::new()),
+                client_elicitation: Arc::new(OnceLock::new()),
             }),
             owner: 1,
             session_id: SessionId::new("test-session"),
@@ -428,10 +433,39 @@ impl ClientBridge {
     }
 
     /// Creates an elicitation through the client (`elicitation/create`).
+    ///
+    /// The client must have advertised the requested mode during `initialize`;
+    /// on v2 the request and response are encoded with the official v2 schema
+    /// types while providers keep the v1-shaped contract.
     pub async fn create_elicitation(
         &self,
         request: CreateElicitationRequest,
     ) -> Result<CreateElicitationResponse, ProviderError> {
+        let mode_label = ClientElicitationSupport::mode_label(&request.mode);
+        if self.inner.negotiated.get() == Some(&ProtocolVersion::V2) {
+            let support = self.inner.client_elicitation.get().copied().unwrap_or_default();
+            if !support.supports_v1_mode(&request.mode) {
+                return Err(ProviderError::InvalidRequest(format!(
+                    "elicitation mode {mode_label:?} was not advertised by the client"
+                )));
+            }
+            let request =
+                elicitation_request_to_v2(request).map_err(ProviderError::InvalidRequest)?;
+            let response: v2::CreateElicitationResponse =
+                self.send_typed(ELICITATION_CREATE_METHOD_NAME, &request).await?;
+            return elicitation_response_from_v2(response).map_err(|reason| {
+                ProviderError::ClientRequestFailure(format!(
+                    "invalid elicitation response: {reason}"
+                ))
+            });
+        }
+        if let Some(support) = self.inner.client_elicitation.get().copied()
+            && !support.supports_v1_mode(&request.mode)
+        {
+            return Err(ProviderError::InvalidRequest(format!(
+                "elicitation mode {mode_label:?} was not advertised by the client"
+            )));
+        }
         self.send_typed(ELICITATION_CREATE_METHOD_NAME, &request).await
     }
 
@@ -540,9 +574,15 @@ impl ClientBridgeFactory {
                 outbound_tx,
                 request_timeout,
                 negotiated,
+                client_elicitation: Arc::new(OnceLock::new()),
             }),
             next_owner: Arc::new(Mutex::new(1)),
         }
+    }
+
+    /// Records the elicitation modes the client advertised at `initialize`.
+    pub(crate) fn record_client_elicitation(&self, support: ClientElicitationSupport) {
+        let _ = self.inner.client_elicitation.set(support);
     }
 
     /// Creates the bridge for one prompt turn serving `session_id`.  Every
@@ -588,6 +628,7 @@ mod tests {
             outbound_tx,
             request_timeout,
             negotiated: Arc::new(OnceLock::new()),
+            client_elicitation: Arc::new(OnceLock::new()),
         });
         (
             ClientBridge {

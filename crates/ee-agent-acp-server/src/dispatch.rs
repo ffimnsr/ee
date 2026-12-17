@@ -37,6 +37,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::client::ClientBridgeFactory;
 use crate::config::AcpAgentServerConfig;
+use crate::elicitation::ClientElicitationSupport;
 use crate::error::{AcpServerError, ProviderError};
 use crate::ids::MessageIdGenerator;
 use crate::inbox::{DeliveryOutcome, PromptInbox, SteerInbox};
@@ -85,6 +86,9 @@ pub(crate) struct RequestDispatcher<P> {
     outbound_tx: mpsc::UnboundedSender<OutboundEvent>,
     /// The protocol version pinned by `initialize` (one per connection).
     negotiated: Arc<OnceLock<ProtocolVersion>>,
+    /// Shared bridge factory carrying the client's advertised elicitation
+    /// modes recorded during `initialize`.
+    client_factory: ClientBridgeFactory,
     /// Agent-owned user message ids for v2 prompt acknowledgments.
     message_ids: Arc<Mutex<MessageIdGenerator>>,
     request_id: RequestId,
@@ -124,6 +128,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             runner,
             outbound_tx,
             negotiated,
+            client_factory,
             message_ids,
             request_id,
         }
@@ -224,7 +229,10 @@ impl<P: AgentProvider> RequestDispatcher<P> {
     async fn initialize_v1(&self, params: Value) -> Result<Value, RpcError> {
         // Version was already validated and pinned; the typed parse both
         // confirms the shape and is required by conformance.
-        let _request: InitializeRequest = parse_params(params)?;
+        let request: InitializeRequest = parse_params(params)?;
+        self.client_factory.record_client_elicitation(ClientElicitationSupport::from_v1(
+            request.client_capabilities.elicitation.as_ref(),
+        ));
 
         let mut response = InitializeResponse::new(ProtocolVersion::V1)
             .agent_info(self.provider.info())
@@ -248,7 +256,10 @@ impl<P: AgentProvider> RequestDispatcher<P> {
     /// `capabilities`, translated from the provider's v1 capabilities.  No
     /// `authMethods` are advertised, so v2 clients must not call `auth/*`.
     async fn initialize_v2(&self, params: Value) -> Result<Value, RpcError> {
-        let _request: v2::InitializeRequest = parse_params(params)?;
+        let request: v2::InitializeRequest = parse_params(params)?;
+        self.client_factory.record_client_elicitation(ClientElicitationSupport::from_v2(
+            request.capabilities.elicitation.as_ref(),
+        ));
 
         let info = self.provider.info();
         let framework = serde_json::to_value(&self.config.implementation)

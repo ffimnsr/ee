@@ -2,6 +2,8 @@ use super::*;
 
 use super::inbound_dispatch::dispatch_client_request;
 use super::inbound_dispatch::handle_elicitation_complete;
+use super::inbound_dispatch::handle_elicitation_complete_v2;
+use super::inbound_dispatch::handle_elicitation_request_v2;
 use super::inbound_dispatch::handle_permission_request;
 use super::inbound_dispatch::handle_permission_request_v2;
 use super::inbound_dispatch::handle_session_notification;
@@ -226,11 +228,11 @@ pub(super) fn build_client_builder(
 
 /// Builds the SDK client for a v2 connection.
 ///
-/// v2 removes the client fs/terminal/elicitation request surface, so none of
-/// those handlers are registered (a conforming v2 agent never sends them; a
-/// non-conforming one gets a method-not-found response).  Only the v2-typed
-/// session surface is handled: updates (including the turn-ending idle
-/// `state_update`), permission requests, and `$/cancel_request`.
+/// v2 removes the client fs/terminal request surface, while elicitation stays
+/// a capability-gated client surface.  Registered handlers are therefore the
+/// v2-typed session surface (updates including the turn-ending idle
+/// `state_update`, permission requests, `$/cancel_request`), elicitation
+/// (`elicitation/create` and `elicitation/complete`), and ACP-native MCP.
 pub(super) fn build_client_builder_v2(
     inner: Arc<AgentConnectionInner>,
 ) -> ee_agent_protocol::Builder<
@@ -260,6 +262,16 @@ pub(super) fn build_client_builder_v2(
         .on_receive_notification(
             {
                 let inner = inner.clone();
+                async move |notification: v2::CompleteElicitationNotification, _cx| {
+                    handle_elicitation_complete_v2(notification, &inner);
+                    Ok(())
+                }
+            },
+            on_receive_notification!(),
+        )
+        .on_receive_notification(
+            {
+                let inner = inner.clone();
                 async move |notification: v2::CancelRequestNotification, _cx| {
                     let cancelled = inner.cancel_client_request(&notification.request_id);
                     tracing::debug!(
@@ -278,6 +290,15 @@ pub(super) fn build_client_builder_v2(
                 let inner = inner.clone();
                 async move |request: v2::RequestPermissionRequest, responder, cx| {
                     handle_permission_request_v2(request, responder, &cx, &inner)
+                }
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let inner = inner.clone();
+                async move |request: v2::CreateElicitationRequest, responder, cx| {
+                    handle_elicitation_request_v2(request, responder, &cx, &inner)
                 }
             },
             on_receive_request!(),
@@ -328,16 +349,28 @@ pub(super) fn build_client_builder_v2(
 
 /// The v2 client-side capabilities advertised during `initialize`.
 ///
-/// ACP v2 removed the client filesystem, terminal, and elicitation request
-/// surfaces, so nothing is advertised there (a conforming v2 agent never sends
-/// those requests; a non-conforming one gets method-not-found).
+/// ACP v2 removed the client filesystem and terminal request surfaces, while
+/// elicitation remains and requires explicit mode advertisement (`form` and/or
+/// `url`).  Only modes the registered handler actually implements are
+/// advertised; an omitted `elicitation` field means no mode is supported.
 ///
 /// A non-empty `authMethods` list on the agent side is what advertises logout
 /// support in v2; the client has no auth capability field to send.
 pub(super) fn client_capabilities_v2(
-    _handler_capabilities: &HandlerCapabilities,
+    handler_capabilities: &HandlerCapabilities,
 ) -> v2::ClientCapabilities {
-    v2::ClientCapabilities::new()
+    let mut capabilities = v2::ClientCapabilities::new();
+    if handler_capabilities.elicitation_form || handler_capabilities.elicitation_url {
+        let mut elicitation = v2::ElicitationCapabilities::new();
+        if handler_capabilities.elicitation_form {
+            elicitation = elicitation.form(v2::ElicitationFormCapabilities::new());
+        }
+        if handler_capabilities.elicitation_url {
+            elicitation = elicitation.url(v2::ElicitationUrlCapabilities::new());
+        }
+        capabilities = capabilities.elicitation(elicitation);
+    }
+    capabilities
 }
 
 /// The client-side capabilities advertised during `initialize`, derived from

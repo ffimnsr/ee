@@ -167,6 +167,7 @@ pub mod command_provider;
 pub mod config;
 pub mod dispatch;
 pub mod dotenv;
+mod elicitation;
 pub mod error;
 pub mod ids;
 mod inbox;
