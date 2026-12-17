@@ -161,7 +161,7 @@ fn agent_transcript_keeps_paragraph_gap_and_trims_trailing_blanks() {
         "paragraph gap row must be blank: {rendered:#?}"
     );
     assert!(
-        rendered[second_row + 1].contains("agent [ready]"),
+        rendered[second_row + 1].contains("agent:fake [ready]"),
         "trailing blank source lines must not add visual rows: {rendered:#?}"
     );
 }

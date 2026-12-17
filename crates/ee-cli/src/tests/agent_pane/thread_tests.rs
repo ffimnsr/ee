@@ -4,13 +4,16 @@ use super::*;
 #[test]
 fn agents_stop_cancels_running_turn_and_updates_status() {
     let script = base_script().wait_for("session/prompt").wait_for("session/cancel");
-    let (mut app, _temp, _fake) = fake_agents_app(script);
+    let (mut app, _temp, fake) = fake_agents_app(script);
     open_pane_and_wait_ready(&mut app);
 
     type_text(&mut app, "long task");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     wait_until(&mut app, "turn running", |app| {
         app.agents.threads[0].state == ThreadUiState::Running
+    });
+    wait_until(&mut app, "prompt dispatched", |_| {
+        fake.agent().requests_by_method("session/prompt").len() == 1
     });
 
     run_agent_slash(&mut app, "/stop");
