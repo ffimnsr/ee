@@ -113,6 +113,25 @@
 - add `scripts/language-catalog/sync.sh` + `generate.py` pipeline emitting `references/language-catalog.json` and checked-in Rust catalogs
 - add runtime catalog validation tests for git-pinned grammar sources and detection data
 
+## 0.11.23 - 2026-12-17
+
+### Features
+
+- add default keyless web search pool (`ffcaf513`)
+
+
+### Fixes
+
+- eliminate transcript render freezes on huge tool output (`f2fd33f0`)
+- eliminate transcript render freezes on huge tool output (`edab2707`)
+- bound structured tool output and preserve prompt context on truncation (`a7f19aba`)
+
+
+### Tests
+
+- update existing test failure (`24c76373`)
+
+
 ## 0.11.22 - 2026-12-16
 
 ### Features
