@@ -38,13 +38,15 @@ const V2_REMOVED_CLIENT_METHODS: &[&str] = &[
     TERMINAL_WAIT_FOR_EXIT_METHOD_NAME,
     TERMINAL_KILL_METHOD_NAME,
 ];
+#[cfg(any(test, feature = "test-utils"))]
+use ee_agent_protocol::Response;
 use ee_agent_protocol::{
     ConnectMcpRequest, ConnectMcpResponse, CreateElicitationRequest, CreateElicitationResponse,
     CreateTerminalRequest, CreateTerminalResponse, DisconnectMcpRequest, DisconnectMcpResponse,
     Error as RpcError, KillTerminalRequest, KillTerminalResponse, MessageMcpNotification,
     MessageMcpRequest, MessageMcpResponse, ProtocolVersion, RawJsonRpcMessage, ReadTextFileRequest,
-    ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse, RequestId, Response,
-    SessionId, TerminalOutputRequest, TerminalOutputResponse, WaitForTerminalExitRequest,
+    ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse, SessionId,
+    TerminalOutputRequest, TerminalOutputResponse, WaitForTerminalExitRequest,
     WaitForTerminalExitResponse, WriteTextFileRequest, WriteTextFileResponse,
     elicitation_request_to_v2, elicitation_response_from_v2, v2,
 };
@@ -56,136 +58,13 @@ use tokio::sync::{mpsc, oneshot};
 use crate::elicitation::ClientElicitationSupport;
 use crate::error::{CODE_PERMISSION_DENIED, CODE_REQUEST_CANCELLED, ProviderError};
 use crate::ids::RequestIdGenerator;
+pub(crate) use crate::pending_requests::PendingRequests;
 use crate::server::OutboundEvent;
-
-/// One in-flight agent → client request.
-struct PendingRequest {
-    /// The session the request belongs to (v2 foreground-state reporting).
-    session_id: SessionId,
-    /// The prompt that issued the request; entries are cleaned up when the
-    /// owning prompt ends.
-    owner: u64,
-    /// Resolved by [`PendingRequests::handle_response`], a timeout, or
-    /// [`PendingRequests::fail_all`].
-    sender: oneshot::Sender<Result<Value, ProviderError>>,
-}
-
-/// Invoked when a pending agent → client request starts (`true`) or stops
-/// (`false`) for a session.  The server uses it to report v2 `state_update`
-/// foreground transitions (`requires_action` while blocked, `running` when the
-/// client answers) on v2 connections.
-type PendingToggle = Arc<dyn Fn(&SessionId, bool) + Send + Sync>;
-
-/// Registry of in-flight agent → client requests, keyed by request id.
-///
-/// Shared by the server run loop (which routes inbound responses here) and
-/// every [`ClientBridge`] (which inserts and awaits requests).
-#[derive(Default)]
-pub(crate) struct PendingRequests {
-    inner: Mutex<std::collections::HashMap<RequestId, PendingRequest>>,
-    toggle: Option<PendingToggle>,
-}
-
-impl PendingRequests {
-    #[cfg(any(test, feature = "test-utils"))]
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Creates the registry with a foreground-state toggle; the callback
-    /// fires for every pending request start/stop (see [`PendingToggle`]).
-    pub(crate) fn with_toggle(toggle: PendingToggle) -> Self {
-        Self { inner: Mutex::new(std::collections::HashMap::new()), toggle: Some(toggle) }
-    }
-
-    /// Registers a pending request before it is written to the transport.
-    pub(crate) fn insert(
-        &self,
-        id: RequestId,
-        owner: u64,
-        session_id: SessionId,
-        sender: oneshot::Sender<Result<Value, ProviderError>>,
-    ) {
-        self.notify(&session_id, true);
-        self.inner
-            .lock()
-            .expect("pending requests poisoned")
-            .insert(id, PendingRequest { session_id, owner, sender });
-    }
-
-    /// Routes one inbound JSON-RPC response envelope to its pending request.
-    ///
-    /// Matching requests are resolved with the result or a mapped provider
-    /// error; unknown ids (late responses, unsolicited frames) are ignored
-    /// with tracing debug.
-    pub(crate) fn handle_response(&self, response: Response<Value>) {
-        match response {
-            Response::Result { id, result } => self.resolve(id, Ok(result)),
-            Response::Error { id, error } => self.resolve(id, Err(client_error_to_provider(error))),
-        }
-    }
-
-    /// Removes the pending request with the given id, if present.
-    pub(crate) fn remove(&self, id: &RequestId) {
-        let entry = self.inner.lock().expect("pending requests poisoned").remove(id);
-        if let Some(entry) = entry {
-            self.notify(&entry.session_id, false);
-        }
-    }
-
-    /// Number of pending requests (unit tests assert cleanup).
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.inner.lock().expect("pending requests poisoned").len()
-    }
-
-    /// Resolves every pending request with the given failure — used when the
-    /// transport closes so blocked providers can finish.
-    pub(crate) fn fail_all(&self, reason: ProviderError) {
-        let entries = std::mem::take(&mut *self.inner.lock().expect("pending requests poisoned"));
-        tracing::debug!(count = entries.len(), "failing pending client requests on close");
-        for (_, entry) in entries {
-            self.notify(&entry.session_id, false);
-            let _ = entry.sender.send(Err(reason.clone()));
-        }
-    }
-
-    /// Removes every pending request owned by one prompt (its bridge handle
-    /// was dropped: prompt finished, was cancelled, or was aborted).
-    pub(crate) fn remove_owner(&self, owner: u64) {
-        let mut entries = self.inner.lock().expect("pending requests poisoned");
-        let removed = entries
-            .extract_if(|_, entry| entry.owner == owner)
-            .map(|(_, entry)| entry.session_id)
-            .collect::<Vec<_>>();
-        drop(entries);
-        for session_id in removed {
-            self.notify(&session_id, false);
-        }
-    }
-
-    fn resolve(&self, id: RequestId, result: Result<Value, ProviderError>) {
-        let Some(entry) = self.inner.lock().expect("pending requests poisoned").remove(&id) else {
-            tracing::debug!(%id, "ignoring response for unknown request id");
-            return;
-        };
-        self.notify(&entry.session_id, false);
-        let _ = entry.sender.send(result);
-    }
-
-    /// Reports a foreground-state transition (v2-only on the wire; the
-    /// callback decides what to emit).
-    fn notify(&self, session_id: &SessionId, pending: bool) {
-        if let Some(toggle) = &self.toggle {
-            toggle(session_id, pending);
-        }
-    }
-}
 
 /// Maps a client's JSON-RPC error onto the provider-visible error: permission
 /// denials and cancellations keep their meaning; everything else is a
 /// client-request failure carrying the client's message, safe reason, and code.
-fn client_error_to_provider(error: RpcError) -> ProviderError {
+pub(crate) fn client_error_to_provider(error: RpcError) -> ProviderError {
     let code = i32::from(error.code);
     let reason = error
         .data
@@ -352,7 +231,7 @@ impl ClientBridge {
                 Err(ProviderError::ClientRequestFailure("client request abandoned".into()))
             }
             Err(_) => {
-                self.inner.pending.remove(&id);
+                self.inner.pending.cancel_and_remove(&id);
                 Err(ProviderError::ClientRequestFailure(format!(
                     "client request timed out after {:?}",
                     self.inner.request_timeout
@@ -585,6 +464,12 @@ impl ClientBridgeFactory {
         let _ = self.inner.client_elicitation.set(support);
     }
 
+    /// Cancels every pending agent → client request for one session and
+    /// notifies the client with `$/cancel_request` (v2 `session/cancel`).
+    pub(crate) fn cancel_session_requests(&self, session_id: &SessionId) {
+        self.inner.pending.cancel_session(session_id);
+    }
+
     /// Creates the bridge for one prompt turn serving `session_id`.  Every
     /// prompt gets a fresh owner id so its requests die with it.
     pub(crate) fn bridge_for(&self, session_id: &SessionId) -> ClientBridge {
@@ -614,7 +499,7 @@ fn validate_absolute_path(path: &std::path::Path, what: &str) -> Result<(), Prov
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ee_agent_protocol::{McpConnectionId, RawJsonRpcParams};
+    use ee_agent_protocol::{McpConnectionId, RawJsonRpcParams, RequestId};
     use serde_json::json;
 
     fn test_bridge(

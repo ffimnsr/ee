@@ -81,6 +81,10 @@ pub enum PromptBehavior {
     /// outcome as `client:elicitation:ok:<response>`/`err:<error>`, and always
     /// returns `EndTurn`.
     ElicitationUrlAndContinue,
+    /// Calls `client.create_elicitation` with a form-mode request and blocks
+    /// until either the session cancellation flips or the client request is
+    /// cancelled; records the outcome and returns `ProviderError::Cancellation`.
+    ElicitationFormAndAwaitCancel,
 }
 
 /// Ordered call record for the fake provider.
@@ -127,6 +131,9 @@ pub struct FakeProvider {
     /// When set, `session/load`/`session/resume` fail with this message
     /// (simulates "no persisted state").
     load_error: Arc<Mutex<Option<String>>>,
+    /// When set, `session/load`/`session/resume` delay before returning
+    /// (simulates slow replay for cancellation tests).
+    load_delay: Arc<Mutex<Option<Duration>>>,
     /// v2 authentication methods advertised at `initialize` (empty by
     /// default).
     auth_methods: Arc<Mutex<Vec<ee_agent_protocol::v2::AuthMethod>>>,
@@ -148,6 +155,7 @@ impl FakeProvider {
             set_mode_error: Arc::new(Mutex::new(None)),
             replay: Arc::new(Mutex::new(Vec::new())),
             load_error: Arc::new(Mutex::new(None)),
+            load_delay: Arc::new(Mutex::new(None)),
             auth_methods: Arc::new(Mutex::new(Vec::new())),
             mcp_http: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mcp_acp: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -195,6 +203,13 @@ impl FakeProvider {
     pub fn with_load_error(self, message: &str) -> Self {
         *self.load_error.lock().expect("fake provider load error poisoned") =
             Some(message.to_string());
+        self
+    }
+
+    /// Delays `session/load`/`session/resume` before they respond (used to
+    /// keep a deferred resume in flight for `$/cancel_request` tests).
+    pub fn with_load_delay(self, delay: Duration) -> Self {
+        *self.load_delay.lock().expect("fake provider load delay poisoned") = Some(delay);
         self
     }
 
@@ -306,6 +321,7 @@ impl AgentProvider for FakeProvider {
             self.config_options.lock().expect("fake provider config options poisoned").clone();
         let replay = self.replay.lock().expect("fake provider replay poisoned").clone();
         let load_error = self.load_error.lock().expect("fake provider load error poisoned").clone();
+        let load_delay = *self.load_delay.lock().expect("fake provider load delay poisoned");
         let mcp_names = ctx
             .mcp_servers
             .iter()
@@ -325,6 +341,9 @@ impl AgentProvider for FakeProvider {
             }
             if let Some(message) = load_error {
                 return Err(ProviderError::BackendFailure(message));
+            }
+            if let Some(delay) = load_delay {
+                tokio::time::sleep(delay).await;
             }
             if let Some(sink) = sink {
                 for (index, (role, text)) in replay.iter().enumerate() {
@@ -608,6 +627,30 @@ impl AgentProvider for FakeProvider {
                     };
                     log.record(format!("client:elicitation:{outcome}"));
                     Ok(PromptResult::new(StopReason::EndTurn))
+                }
+                PromptBehavior::ElicitationFormAndAwaitCancel => {
+                    let mode = ElicitationMode::Form(ElicitationFormMode::new(
+                        ElicitationScope::Session(ElicitationSessionScope::new(session_id.clone())),
+                        ElicitationSchema::new().string("name", true),
+                    ));
+                    let request = CreateElicitationRequest::new(mode, "Please enter your name");
+                    tokio::select! {
+                        _ = cancel.changed() => {
+                            log.record(format!("prompt:{session_id}:cancel-observed"));
+                            Err(ProviderError::Cancellation)
+                        }
+                        result = client.create_elicitation(request) => {
+                            let outcome = match result {
+                                Ok(response) => format!(
+                                    "ok:{}",
+                                    serde_json::to_value(&response).unwrap_or_default()
+                                ),
+                                Err(error) => format!("err:{error}"),
+                            };
+                            log.record(format!("client:elicitation:{outcome}"));
+                            Err(ProviderError::Cancellation)
+                        }
+                    }
                 }
             }
         })

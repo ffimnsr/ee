@@ -305,7 +305,7 @@ async fn v2_pending_elicitation_is_cancelled_by_cancel_request() {
     });
 
     let response = await_response(&fake, 108).await;
-    assert_eq!(response["error"]["code"], -32800, "response: {response}");
+    assert_eq!(response["result"]["action"], "cancel", "response: {response}");
     prompt.await.expect("prompt task joins").expect("turn completes");
 
     host.close().await;

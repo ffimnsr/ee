@@ -45,6 +45,7 @@ use crate::provider::{
     AgentProvider, LoadSessionContext, LoginContext, NewSessionContext, PromptContext,
     ProviderFuture, SetModeContext, SetModelContext,
 };
+use crate::request_cancel::PendingRequestCancellations;
 use crate::runner::PromptRunner;
 use crate::server::{ActivePromptError, ActivePrompts, OutboundEvent};
 use crate::session::{ServerSession, SessionStore, SessionStoreError};
@@ -89,6 +90,9 @@ pub(crate) struct RequestDispatcher<P> {
     /// Shared bridge factory carrying the client's advertised elicitation
     /// modes recorded during `initialize`.
     client_factory: ClientBridgeFactory,
+    /// Deferred client → agent requests that can be cancelled with
+    /// `$/cancel_request`.
+    request_cancels: Arc<PendingRequestCancellations>,
     /// Agent-owned user message ids for v2 prompt acknowledgments.
     message_ids: Arc<Mutex<MessageIdGenerator>>,
     request_id: RequestId,
@@ -106,6 +110,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         inbox: Arc<PromptInbox>,
         outbound_tx: mpsc::UnboundedSender<OutboundEvent>,
         client_factory: ClientBridgeFactory,
+        request_cancels: Arc<PendingRequestCancellations>,
         negotiated: Arc<OnceLock<ProtocolVersion>>,
         message_ids: Arc<Mutex<MessageIdGenerator>>,
         request_id: RequestId,
@@ -129,6 +134,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             outbound_tx,
             negotiated,
             client_factory,
+            request_cancels,
             message_ids,
             request_id,
         }
@@ -187,9 +193,26 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         }
     }
 
-    /// Routes one notification; only `session/cancel` is handled, everything
-    /// else is ignored with tracing debug.
+    /// Routes one notification; `session/cancel` cancels active session work
+    /// and `$/cancel_request` cancels a deferred request id.  Everything else
+    /// is ignored with tracing debug.
     pub(crate) async fn dispatch_notification(&self, method: &str, params: Value) {
+        if method == v2::PROTOCOL_LEVEL_METHOD_NAMES.cancel_request {
+            match serde_json::from_value::<v2::CancelRequestNotification>(params) {
+                Ok(notification) => {
+                    let cancelled = self.request_cancels.cancel(&notification.request_id);
+                    tracing::debug!(
+                        request_id = ?notification.request_id,
+                        cancelled,
+                        "handled $/cancel_request"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "ignoring invalid $/cancel_request notification");
+                }
+            }
+            return;
+        }
         match method {
             SESSION_CANCEL_NOTIFICATION => {
                 if let Err(error) = self.session_cancel(params).await {
@@ -641,6 +664,7 @@ mod tests {
             Arc::new(PromptInbox::new(true, 16, 256 * 1024)),
             outbound_tx,
             client_factory,
+            Arc::new(crate::request_cancel::PendingRequestCancellations::new()),
             Arc::new(OnceLock::new()),
             Arc::new(std::sync::Mutex::new(MessageIdGenerator::new("msg_user"))),
             RequestId::Number(1),

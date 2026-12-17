@@ -245,6 +245,7 @@ mod prompt_tests;
 mod request_tests;
 mod session_tests;
 mod snapshot_tests;
+mod v2_cancellation_tests;
 mod v2_elicitation_tests;
 mod v2_flows;
 mod v2_session_continuity;

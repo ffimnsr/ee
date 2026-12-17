@@ -216,6 +216,12 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             // `Cancelled` result, and removes its own state.
             drop(join);
         }
+        if self.negotiated.get() == Some(&ProtocolVersion::V2) {
+            // ACP v2: pending agent → client requests for the cancelled
+            // foreground work are abandoned with `$/cancel_request` so the
+            // client can dismiss prompts and answer with `cancelled`/`cancel`.
+            self.client_factory.cancel_session_requests(&notification.session_id);
+        }
         // Not-yet-promoted prompts have no cancellation receiver of their
         // own; answer them here so clients never wait for a dead queue.
         self.cancel_queued_prompts(&notification.session_id);

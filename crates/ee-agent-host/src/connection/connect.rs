@@ -526,6 +526,7 @@ impl AgentConnection {
             active_url_elicitations: Mutex::new(HashMap::new()),
             completed_url_elicitations: Mutex::new(HashSet::new()),
             pending_client_requests: Mutex::new(HashMap::new()),
+            pending_permission_requests: Mutex::new(HashMap::new()),
             shutdown: shutdown_tx,
             closed_once: AtomicBool::new(false),
             negotiated_protocol_version: Mutex::new(None),

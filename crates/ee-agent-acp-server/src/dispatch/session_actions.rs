@@ -222,7 +222,7 @@ impl<P: AgentProvider> RequestDispatcher<P> {
         validate_absolute_paths(&cwd, &additional_directories)
             .map_err(|error| error.into_rpc_error())?;
 
-        let (cancel_tx, _cancel_rx) = watch::channel(false);
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
         let generation = self.active_prompts.start(&session_id, cancel_tx.clone()).map_err(
             |error| match error {
                 ActivePromptError::AlreadyActive(session_id) => {
@@ -230,7 +230,6 @@ impl<P: AgentProvider> RequestDispatcher<P> {
                 }
             },
         )?;
-        drop(cancel_tx);
         // Provisional registration so replayed updates reach the client; a
         // failed resume removes it again.  An already registered session
         // (same-process reconnect) stays and is refreshed on success.
@@ -254,62 +253,82 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             metadata: request.meta.clone(),
             replay_sink: Some(UpdateSink::new(session_id.clone(), self.outbound_tx.clone())),
         };
+        // Deferred resume replay is cancellable by client `$/cancel_request`;
+        // the same watch sender also wakes on shutdown/session cancel via
+        // `ActivePrompts`.
+        self.request_cancels.track(self.request_id.clone(), cancel_tx.clone());
+        drop(cancel_tx);
         let provider = self.provider.clone();
         let sessions = self.sessions.clone();
         let active_prompts = self.active_prompts.clone();
+        let request_cancels = self.request_cancels.clone();
         let outbound_tx = self.outbound_tx.clone();
         let request_id = self.request_id.clone();
         let request_timeout = self.config.request_timeout;
         let join_session_id = session_id.clone();
         let attach_session_id = session_id.clone();
         let join_request_id = request_id.clone();
+        let cancel_key = request_id.clone();
         let join = tokio::spawn(async move {
-            let result: Result<Value, RpcError> = async {
-                let init = match tokio::time::timeout(request_timeout, provider.resume_session(ctx))
-                    .await
-                {
-                    Ok(Ok(init)) => init,
-                    Ok(Err(provider_error)) => {
-                        sessions.remove(&session_id);
-                        return Err(AcpServerError::Provider(provider_error).into_rpc_error());
-                    }
-                    Err(_) => {
-                        sessions.remove(&session_id);
-                        return Err(AcpServerError::RequestTimeout { request_id: join_request_id }
-                            .into_rpc_error());
-                    }
-                };
-                if let Err(error) = reject_invalid_provider_session_id(&init.session_id) {
+            let result: Result<Value, RpcError> = tokio::select! {
+                biased;
+                () = crate::request_cancel::wait_until_cancelled(&mut cancel_rx) => {
                     sessions.remove(&session_id);
-                    return Err(error);
+                    Err(RpcError::request_cancelled())
                 }
-                if let Some(mut resolved) = sessions.remove(&session_id) {
-                    resolved.title = init.title.clone();
-                    resolved.modes = init.modes.clone();
-                    resolved.config_options = init.config_options.clone().unwrap_or_default();
-                    resolved.metadata = Value::Null;
-                    let _ = sessions.insert_new(resolved);
-                }
-                if !init.commands.is_empty() {
-                    let update = SessionUpdate::AvailableCommandsUpdate(
-                        AvailableCommandsUpdate::new(init.commands),
-                    );
-                    let _ = outbound_tx.send(OutboundEvent::Update {
-                        session_id: session_id.clone(),
-                        update: Box::new(update),
-                    });
-                }
-                if let Some(usage) = init.usage {
-                    let _ = outbound_tx.send(OutboundEvent::Update {
-                        session_id: session_id.clone(),
-                        update: Box::new(SessionUpdate::UsageUpdate(usage)),
-                    });
-                }
-                to_value(v2::ResumeSessionResponse::new().config_options(
-                    translate::translate_config_options(&init.config_options.unwrap_or_default()),
-                ))
-            }
-            .await;
+                result = async {
+                    let init =
+                        match tokio::time::timeout(request_timeout, provider.resume_session(ctx))
+                            .await
+                        {
+                            Ok(Ok(init)) => init,
+                            Ok(Err(provider_error)) => {
+                                sessions.remove(&session_id);
+                                return Err(AcpServerError::Provider(provider_error)
+                                    .into_rpc_error());
+                            }
+                            Err(_) => {
+                                sessions.remove(&session_id);
+                                return Err(AcpServerError::RequestTimeout {
+                                    request_id: join_request_id,
+                                }
+                                .into_rpc_error());
+                            }
+                        };
+                    if let Err(error) = reject_invalid_provider_session_id(&init.session_id) {
+                        sessions.remove(&session_id);
+                        return Err(error);
+                    }
+                    if let Some(mut resolved) = sessions.remove(&session_id) {
+                        resolved.title = init.title.clone();
+                        resolved.modes = init.modes.clone();
+                        resolved.config_options = init.config_options.clone().unwrap_or_default();
+                        resolved.metadata = Value::Null;
+                        let _ = sessions.insert_new(resolved);
+                    }
+                    if !init.commands.is_empty() {
+                        let update = SessionUpdate::AvailableCommandsUpdate(
+                            AvailableCommandsUpdate::new(init.commands),
+                        );
+                        let _ = outbound_tx.send(OutboundEvent::Update {
+                            session_id: session_id.clone(),
+                            update: Box::new(update),
+                        });
+                    }
+                    if let Some(usage) = init.usage {
+                        let _ = outbound_tx.send(OutboundEvent::Update {
+                            session_id: session_id.clone(),
+                            update: Box::new(SessionUpdate::UsageUpdate(usage)),
+                        });
+                    }
+                    to_value(v2::ResumeSessionResponse::new().config_options(
+                        translate::translate_config_options(
+                            &init.config_options.unwrap_or_default(),
+                        ),
+                    ))
+                } => result,
+            };
+            request_cancels.finish(&cancel_key);
             let _ = outbound_tx.send(OutboundEvent::DeferredResponse { request_id, result });
             active_prompts.remove(&join_session_id);
         });

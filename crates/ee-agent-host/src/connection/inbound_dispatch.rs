@@ -94,11 +94,15 @@ pub(super) fn handle_permission_request(
     }
     let (request_id, info, rx) =
         inner.broker.request(session_id.clone(), request.tool_call, request.options);
+    let wire_request_id = responder.id().clone();
+    inner.register_permission_request(&wire_request_id, request_id);
     let _ = inner.events.send(AgentEvent::PermissionRequested {
         session_id: session_id.clone(),
         request: Box::new(info),
     });
     let events = inner.events.clone();
+    let inner_for_cleanup = inner.clone();
+    let cleanup_request_id = wire_request_id.clone();
     let spawned = cx.spawn(async move {
         let outcome = match rx.await {
             Ok(outcome) => outcome,
@@ -111,9 +115,12 @@ pub(super) fn handle_permission_request(
             request_id,
             outcome: outcome.clone(),
         });
-        responder.respond(RequestPermissionResponse::new(outcome))
+        let result = responder.respond(RequestPermissionResponse::new(outcome));
+        inner_for_cleanup.finish_permission_request(&cleanup_request_id);
+        result
     });
     if spawned.is_err() {
+        inner.finish_permission_request(&wire_request_id);
         // Connection is shutting down; the responder is dropped with the
         // task and the agent is gone anyway.
         tracing::debug!(agent_id = %inner.agent_id, "permission request dropped: connection closing");
@@ -186,11 +193,15 @@ pub(super) fn handle_permission_request_v2(
     }
     let (request_id, info, rx) =
         inner.broker.request_with_command(session_id.clone(), tool_call, options, command);
+    let wire_request_id = responder.id().clone();
+    inner.register_permission_request(&wire_request_id, request_id);
     let _ = inner.events.send(AgentEvent::PermissionRequested {
         session_id: session_id.clone(),
         request: Box::new(info),
     });
     let events = inner.events.clone();
+    let inner_for_cleanup = inner.clone();
+    let cleanup_request_id = wire_request_id.clone();
     let spawned = cx.spawn(async move {
         let outcome = match rx.await {
             Ok(outcome) => serde_json::to_value(&outcome)
@@ -211,9 +222,12 @@ pub(super) fn handle_permission_request_v2(
             .ok()
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or(v2::RequestPermissionOutcome::Cancelled);
-        responder.respond(v2::RequestPermissionResponse::new(v2_outcome))
+        let result = responder.respond(v2::RequestPermissionResponse::new(v2_outcome));
+        inner_for_cleanup.finish_permission_request(&cleanup_request_id);
+        result
     });
     if spawned.is_err() {
+        inner.finish_permission_request(&wire_request_id);
         tracing::debug!(agent_id = %inner.agent_id, "v2 permission request dropped: connection closing");
     }
     Ok(())
@@ -349,6 +363,15 @@ pub(super) fn dispatch_client_request(
     let handler = inner.handler.clone();
     let cancellation = responder.cancellation();
     let mut cancel_rx = inner.register_client_request(&request_id);
+    let elicitation_cancel = match &request {
+        ClientRequest::CreateElicitation(_) => {
+            serde_json::to_value(ee_agent_protocol::CreateElicitationResponse::new(
+                ee_agent_protocol::ElicitationAction::Cancel,
+            ))
+            .ok()
+        }
+        _ => None,
+    };
     let inner_for_spawn = inner.clone();
     let spawned = cx.spawn(async move {
         let url_elicitation_id = match &request {
@@ -361,10 +384,10 @@ pub(super) fn dispatch_client_request(
             _ => None,
         };
         let result = tokio::select! {
-            _ = cancellation.cancelled() => responder.respond_with_error(RpcError::request_cancelled()),
+            _ = cancellation.cancelled() => respond_cancelled(responder, elicitation_cancel),
             changed = cancel_rx.changed() => match changed {
-                Ok(()) if *cancel_rx.borrow() => responder.respond_with_error(RpcError::request_cancelled()),
-                Ok(()) | Err(_) => responder.respond_with_error(RpcError::request_cancelled()),
+                Ok(()) if *cancel_rx.borrow() => respond_cancelled(responder, elicitation_cancel),
+                Ok(()) | Err(_) => respond_cancelled(responder, elicitation_cancel),
             },
             result = handler.handle(request) => match result {
                 Ok(response) => {
@@ -391,4 +414,17 @@ pub(super) fn dispatch_client_request(
         tracing::debug!(agent_id = %inner.agent_id, "client request dropped: connection closing");
     }
     Ok(())
+}
+
+/// Answers a cancelled client request with the method-defined cancellation
+/// result when one exists: ACP v2 `elicitation/create` uses the `cancel`
+/// action rather than a JSON-RPC error.  Other requests fall back to `-32800`.
+fn respond_cancelled(
+    responder: ee_agent_protocol::Responder<serde_json::Value>,
+    elicitation_cancel: Option<serde_json::Value>,
+) -> Result<(), RpcError> {
+    match elicitation_cancel {
+        Some(payload) => responder.respond_with_result(Ok(payload)),
+        None => responder.respond_with_error(RpcError::request_cancelled()),
+    }
 }

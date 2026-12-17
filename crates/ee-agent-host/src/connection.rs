@@ -304,6 +304,7 @@ pub(crate) struct AgentConnectionInner {
     active_url_elicitations: Mutex<HashMap<String, Option<SessionId>>>,
     completed_url_elicitations: Mutex<HashSet<String>>,
     pending_client_requests: Mutex<HashMap<String, watch::Sender<bool>>>,
+    pending_permission_requests: Mutex<HashMap<String, PermissionRequestId>>,
     shutdown: watch::Sender<bool>,
     closed_once: AtomicBool,
 }
@@ -352,6 +353,10 @@ impl AgentConnectionInner {
         }
         self.broker.cancel_all();
         self.cancel_all_client_requests();
+        self.pending_permission_requests
+            .lock()
+            .expect("pending permission requests poisoned")
+            .clear();
         self.mcp.close_all();
         self.early_updates.lock().expect("early updates poisoned").clear();
         let threads: Vec<Arc<ThreadShared>> =
@@ -439,13 +444,48 @@ impl AgentConnectionInner {
         rx
     }
 
+    fn register_permission_request(
+        &self,
+        request_id: &RequestId,
+        permission_id: PermissionRequestId,
+    ) {
+        let key = request_id_key(request_id);
+        self.pending_permission_requests
+            .lock()
+            .expect("pending permission requests poisoned")
+            .insert(key, permission_id);
+    }
+
+    fn finish_permission_request(&self, request_id: &RequestId) {
+        let key = request_id_key(request_id);
+        self.pending_permission_requests
+            .lock()
+            .expect("pending permission requests poisoned")
+            .remove(&key);
+    }
+
     fn cancel_client_request(&self, request_id: &RequestId) -> bool {
         let key = request_id_key(request_id);
-        self.pending_client_requests
+        if let Some(cancel) = self
+            .pending_client_requests
             .lock()
             .expect("pending client requests poisoned")
             .remove(&key)
-            .is_some_and(|cancel| cancel.send(true).is_ok())
+        {
+            return cancel.send(true).is_ok();
+        }
+        let Some(permission_id) = self
+            .pending_permission_requests
+            .lock()
+            .expect("pending permission requests poisoned")
+            .remove(&key)
+        else {
+            return false;
+        };
+        // Pending permission is answered with the spec's `cancelled` outcome
+        // instead of an error; the spawned task sends the response and emits
+        // `PermissionResolved` so the prompt is dismissed.
+        self.broker.respond(permission_id, RequestPermissionOutcome::Cancelled)
     }
 
     fn finish_client_request(&self, request_id: &RequestId) {

@@ -33,6 +33,7 @@ use crate::error::{AcpServerError, ProviderError};
 use crate::ids::{MessageIdGenerator, RequestIdGenerator};
 use crate::inbox::PromptInbox;
 use crate::provider::AgentProvider;
+use crate::request_cancel::PendingRequestCancellations;
 use crate::session::SessionStore;
 use crate::transport::{AcpTransport, JsonRpcFrame, StdioTransport};
 use crate::v2 as translate;
@@ -239,6 +240,9 @@ pub struct AcpAgentServer<P> {
     /// Builds per-prompt [`ClientBridge`](crate::client::ClientBridge)
     /// handles sharing this server's id space and pending registry.
     client_factory: ClientBridgeFactory,
+    /// Deferred client → agent requests that can be cancelled with
+    /// `$/cancel_request` (v2 `session/resume` replay).
+    request_cancels: Arc<PendingRequestCancellations>,
     /// Generates agent-owned user message ids for v2 prompt acknowledgments.
     message_ids: Arc<Mutex<MessageIdGenerator>>,
     /// Sessions with an open v2 foreground turn (`running` emitted, `idle`
@@ -263,24 +267,51 @@ impl<P: AgentProvider> AcpAgentServer<P> {
         // v2 foreground-state reporting: while an agent → client request is
         // pending the turn is blocked on the user (`requires_action`); once it
         // resolves, foreground work runs again.  v1 connections emit nothing.
+        // When the agent abandons a pending request on v2 it also notifies the
+        // client with `$/cancel_request` so any pending UI prompt is dismissed.
         let notify_tx = outbound_tx.clone();
         let notify_negotiated = negotiated.clone();
-        #[allow(clippy::type_complexity)]
-        let toggle: Arc<dyn Fn(&SessionId, bool) + Send + Sync> =
-            Arc::new(move |session_id, pending| {
-                if notify_negotiated.get() == Some(&ProtocolVersion::V2) {
-                    let update = if pending {
-                        crate::v2::state_requires_action()
-                    } else {
-                        crate::v2::state_running()
-                    };
-                    let _ = notify_tx.send(OutboundEvent::UpdateV2 {
-                        session_id: session_id.clone(),
-                        update: Box::new(update),
-                    });
+        let toggle = move |session_id: &SessionId, pending: bool| {
+            if notify_negotiated.get() == Some(&ProtocolVersion::V2) {
+                let update = if pending {
+                    crate::v2::state_requires_action()
+                } else {
+                    crate::v2::state_running()
+                };
+                let _ = notify_tx.send(OutboundEvent::UpdateV2 {
+                    session_id: session_id.clone(),
+                    update: Box::new(update),
+                });
+            }
+        };
+        let cancel_tx = outbound_tx.clone();
+        let cancel_negotiated = negotiated.clone();
+        let cancel_notifier = move |request_id: &RequestId| {
+            if cancel_negotiated.get() != Some(&ProtocolVersion::V2) {
+                return;
+            }
+            let params = match serde_json::to_value(v2::CancelRequestNotification::new(
+                request_id.clone(),
+            )) {
+                Ok(params) => params,
+                Err(error) => {
+                    tracing::warn!(%error, "failed to serialize $/cancel_request");
+                    return;
                 }
-            });
-        let pending = std::sync::Arc::new(PendingRequests::with_toggle(toggle));
+            };
+            let frame = match RawJsonRpcMessage::notification(
+                v2::PROTOCOL_LEVEL_METHOD_NAMES.cancel_request.to_string(),
+                params,
+            ) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    tracing::warn!(%error, "failed to build $/cancel_request notification");
+                    return;
+                }
+            };
+            let _ = cancel_tx.send(OutboundEvent::ClientRequest { frame });
+        };
+        let pending = std::sync::Arc::new(PendingRequests::with_callbacks(toggle, cancel_notifier));
         let client_factory = ClientBridgeFactory::new(
             Mutex::new(RequestIdGenerator::new()),
             pending.clone(),
@@ -298,6 +329,7 @@ impl<P: AgentProvider> AcpAgentServer<P> {
             outbound_rx: Some(outbound_rx),
             pending,
             client_factory,
+            request_cancels: Arc::new(PendingRequestCancellations::new()),
             message_ids: Arc::new(Mutex::new(MessageIdGenerator::new("msg_user"))),
             v2_running: Arc::new(Mutex::new(HashSet::new())),
             negotiated,
@@ -612,6 +644,7 @@ impl<P: AgentProvider> AcpAgentServer<P> {
             self.inbox.clone(),
             self.outbound_tx.as_ref().expect("server is running").clone(),
             self.client_factory.clone(),
+            self.request_cancels.clone(),
             self.negotiated.clone(),
             self.message_ids.clone(),
             request_id,
