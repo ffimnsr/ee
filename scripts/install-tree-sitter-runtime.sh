@@ -6,10 +6,12 @@ usage() {
   cat <<'EOF'
 Usage: scripts/install-tree-sitter-runtime.sh [options] [-- command...]
 
-Build tree-sitter runtime assets into user bundled-runtime directory for local
+Build tree-sitter runtime assets into the user runtime directory for local
 testing and optionally run command with EE_RUNTIME_DIR pointed at installed
 runtime. The default install contains only
 `scripts/runtime-default-languages.txt`; pass `--all` or `--language` for more.
+The default directory is `$XDG_DATA_HOME/ee`, else
+`~/Library/Application Support/ee` on macOS or `~/.local/share/ee` elsewhere.
 
 Options:
   --all              Build every configured runtime language.
@@ -31,11 +33,22 @@ Examples:
 EOF
 }
 
+resolve_data_home() {
+  if [[ -n "${XDG_DATA_HOME:-}" ]]; then
+    printf '%s\n' "$XDG_DATA_HOME"
+  elif [[ "$(uname -s)" == "Darwin" ]]; then
+    printf '%s\n' "$HOME/Library/Application Support"
+  else
+    printf '%s\n' "$HOME/.local/share"
+  fi
+}
+
 main() {
   local repo_root
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   local build_script="${EE_TREE_SITTER_BUILD_SCRIPT:-$repo_root/scripts/build-runtime.sh}"
-  local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local data_home
+  data_home="$(resolve_data_home)"
   local source_root="$repo_root/target/test-runtime-sources"
   local runtime_dir="$data_home/ee"
   local force=0
@@ -162,7 +175,6 @@ main() {
 
   if ((${#command[@]} == 0)); then
     printf 'tree-sitter runtime installed at %s\n' "$runtime_dir"
-    printf 'runtime path matches user runtime lookup\n'
     return 0
   fi
 

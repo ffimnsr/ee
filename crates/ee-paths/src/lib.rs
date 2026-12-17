@@ -1,11 +1,31 @@
-//! Cross-platform resolution of the `ee` user state directory.
+//! Cross-platform resolution of the `ee` user state and data directories.
 //!
 //! Shared by the editor core and the agent backend so logs, sessions, trust
-//! stores, and durable workspace memory resolve to the same location. Keeping
-//! this in one crate prevents platform fallbacks from drifting between
-//! frontends.
+//! stores, durable workspace memory, and runtime assets resolve to the same
+//! location. Keeping this in one crate prevents platform fallbacks from
+//! drifting between frontends.
 
 use std::path::PathBuf;
+
+/// Returns the platform user data base directory.
+///
+/// Resolution order:
+/// 1. `XDG_DATA_HOME` when set and non-empty.
+/// 2. [`dirs::data_dir`] — `~/.local/share` on Linux; `~/Library/Application Support` on macOS.
+///
+pub fn user_data_dir() -> Option<PathBuf> {
+    user_data_dir_from(
+        std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()).map(PathBuf::from),
+        dirs::data_dir(),
+    )
+}
+
+fn user_data_dir_from(
+    xdg_data_home: Option<PathBuf>,
+    platform_data_dir: Option<PathBuf>,
+) -> Option<PathBuf> {
+    xdg_data_home.or(platform_data_dir)
+}
 
 /// Returns the platform "ee" state directory: `<state base>/ee`.
 ///
@@ -48,10 +68,27 @@ fn user_state_dir_from(state_base: Option<PathBuf>) -> Option<PathBuf> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{state_base_dir_from, user_state_dir_from};
+    use super::{state_base_dir_from, user_data_dir_from, user_state_dir_from};
 
     fn path(value: &str) -> Option<PathBuf> {
         Some(PathBuf::from(value))
+    }
+
+    #[test]
+    fn xdg_data_home_takes_priority_over_platform_data_dir() {
+        assert_eq!(
+            user_data_dir_from(path("/xdg-data"), path("/application-support")),
+            path("/xdg-data")
+        );
+    }
+
+    #[test]
+    fn platform_data_dir_is_used_when_xdg_data_home_is_missing() {
+        assert_eq!(
+            user_data_dir_from(None, path("/application-support")),
+            path("/application-support")
+        );
+        assert_eq!(user_data_dir_from(None, None), None);
     }
 
     #[test]

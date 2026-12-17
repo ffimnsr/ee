@@ -98,11 +98,16 @@ curl -fsSL -o install.sh https://raw.githubusercontent.com/ffimnsr/ee/main/insta
 sh install.sh
 ```
 
-Default install targets:
+Default install targets on Linux:
 
 - binary: `~/.local/bin/ee`
 - tree-sitter runtime: `~/.local/share/ee`
 - bundled plugins: `~/.config/ee/plugins`
+
+On macOS the runtime and plugin targets use the platform application-support
+directory: `~/Library/Application Support/ee` and
+`~/Library/Application Support/ee/plugins`. A non-empty `XDG_DATA_HOME` or
+`XDG_CONFIG_HOME` overrides those bases on every platform.
 
 Override paths with `--bin-dir`, `--runtime-dir`, and `--plugin-dir`.
 
@@ -114,7 +119,7 @@ sh install.sh --without-openrouter-agent
 
 The installer supports `bash`, `zsh`, and `fish` completions and installs the binary into `~/.local/bin` by default.
 
-On Linux and macOS the installer also places bundled runtime assets under `~/.local/share/ee`, which matches the release runtime layout resolved relative to `~/.local/bin/ee`.
+The runtime directory uses the same platform data root as `ee` itself, so installed grammars are visible immediately after installation.
 
 `mk install` is the developer bootstrap: it rebuilds only the default runtime
 grammars (`rust`, `toml`, `yaml` from `scripts/runtime-default-languages.txt`)
@@ -247,7 +252,7 @@ Runtime grammar lookup uses this precedence:
 
 - `EE_RUNTIME_DIR` for explicit bundled-runtime override
 - bundled release layout relative to the executable: `<prefix>/share/ee/` on Linux/macOS, `<install_dir>/runtime/` on Windows
-- user overlay at `dirs::data_dir()/ee/`
+- user overlay at `$XDG_DATA_HOME/ee/` when set, else `dirs::data_dir()/ee/` (`~/.local/share/ee` on Linux, `~/Library/Application Support/ee` on macOS)
 - optional workspace overlay at `<workspace>/.ee/` when caller explicitly enables trusted workspace runtime roots
 
 Bundled runtime is treated as read-only. Bundled and user/workspace overlays all use the same on-disk contract:
@@ -273,8 +278,9 @@ ee runtime fetch --all
 ee runtime build --all
 ```
 
-For test-focused local setup, install runtime into user runtime directory
-(`~/.local/share/ee` or `XDG_DATA_HOME/ee`) with:
+For test-focused local setup, install runtime into the user runtime directory
+(`$XDG_DATA_HOME/ee`, else `~/.local/share/ee` on Linux or
+`~/Library/Application Support/ee` on macOS) with:
 
 ```sh
 scripts/install-tree-sitter-runtime.sh
@@ -285,8 +291,9 @@ That installs the default runtime languages (`rust`, `toml`, `yaml`). Pass
 language pack is the no-toolchain path. `--clean-grammars` prunes stale grammar
 libraries while preserving those recorded by `ee runtime install`.
 
-Install bundled plugins into user config plugin directory
-(`~/.config/ee/plugins` or `XDG_CONFIG_HOME/ee/plugins`) with:
+Install bundled plugins into the user config plugin directory
+(`$XDG_CONFIG_HOME/ee/plugins`, else `~/.config/ee/plugins` on Linux or
+`~/Library/Application Support/ee/plugins` on macOS) with:
 
 ```sh
 scripts/install-plugins.sh

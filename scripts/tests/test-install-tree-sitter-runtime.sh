@@ -88,7 +88,6 @@ mapfile -t build_args <"$runtime_dir/build-args.txt"
 [[ "${build_args[2]}" == "1" ]]
 [[ "${build_args[3]}" == "1" ]]
 [[ "$output" == *"tree-sitter runtime installed at $runtime_dir"* ]]
-[[ "$output" == *"runtime path matches user runtime lookup"* ]]
 
 command_output="$(
   EE_TREE_SITTER_BUILD_SCRIPT="$fake_build_script" \
@@ -105,6 +104,24 @@ default_output="$(
 mapfile -t default_build_args <"$default_runtime_dir/build-args.txt"
 [[ "${default_build_args[1]}" == "$default_runtime_dir" ]]
 [[ "$default_output" == *"tree-sitter runtime installed at $default_runtime_dir"* ]]
+
+platform_home="$tmpdir/home"
+mkdir -p "$platform_home"
+platform_output="$(
+  unset XDG_DATA_HOME
+  HOME="$platform_home" \
+    EE_TREE_SITTER_BUILD_SCRIPT="$fake_build_script" \
+    bash "$script_path" --source-root "$source_root"
+)"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  platform_runtime_dir="$platform_home/Library/Application Support/ee"
+else
+  platform_runtime_dir="$platform_home/.local/share/ee"
+fi
+[[ -f "$platform_runtime_dir/build-args.txt" ]]
+mapfile -t platform_build_args <"$platform_runtime_dir/build-args.txt"
+[[ "${platform_build_args[1]}" == "$platform_runtime_dir" ]]
+[[ "$platform_output" == *"tree-sitter runtime installed at $platform_runtime_dir"* ]]
 
 release_output="$(
   EE_TREE_SITTER_BUILD_SCRIPT="$fake_build_script" \

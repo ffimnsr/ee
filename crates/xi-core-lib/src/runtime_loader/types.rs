@@ -243,7 +243,7 @@ impl RuntimeRoots {
     ) -> Option<Self> {
         let data_dir = match data_dir {
             Some(data_dir) => data_dir,
-            None => dirs::data_dir()?,
+            None => ee_paths::user_data_dir()?,
         };
         Some(Self::new(bundled_root, Self::user_root_for_data_dir(&data_dir), workspace_root))
     }

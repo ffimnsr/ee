@@ -87,6 +87,31 @@ output="$({
 [[ "$output" == *"Installed tree-sitter runtime to $runtime_dir"* ]]
 [[ "$output" == *"Installed bundled plugins to $plugin_dir"* ]]
 
+platform_home="$tmpdir/platform-home"
+mkdir -p "$platform_home"
+platform_output="$({
+  unset XDG_DATA_HOME XDG_CONFIG_HOME
+  HOME="$platform_home" \
+    EE_INSTALL_LOCAL_PACKAGE="$tarball" \
+    sh "$script_path" \
+      --arch x86_64-unknown-linux-musl \
+      --bin-dir "$bin_dir" \
+      --sudo true
+})"
+if [ "$(uname -s)" = "Darwin" ]; then
+  platform_data_home="$platform_home/Library/Application Support"
+  platform_config_home="$platform_home/Library/Application Support"
+else
+  platform_data_home="$platform_home/.local/share"
+  platform_config_home="$platform_home/.config"
+fi
+[[ -f "$platform_data_home/ee/queries/rust/indents.scm" ]]
+[[ -f "$platform_config_home/ee/plugins/xi-lsp-plugin/manifest.toml" ]]
+[[ -f "$platform_data_home/doc/ee/README.md" ]]
+[[ -f "$platform_data_home/licenses/ee/LICENSE" ]]
+[[ "$platform_output" == *"Installed tree-sitter runtime to $platform_data_home/ee"* ]]
+[[ "$platform_output" == *"Installed bundled plugins to $platform_config_home/ee/plugins"* ]]
+
 EE_INSTALL_LOCAL_PACKAGE="$tarball" \
   sh "$script_path" \
     --arch x86_64-unknown-linux-musl \

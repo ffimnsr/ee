@@ -74,10 +74,10 @@ tasks:
       - cargo uninstall --root "$HOME/.local" ee-agent-openrouter 2>/dev/null || true
       - cargo uninstall --root "$HOME/.local" ee-agent-opencode 2>/dev/null || true
       - rm -f "$HOME/.local/bin/ee" "$HOME/.local/bin/ee-agent-openrouter" "$HOME/.local/bin/ee-agent-opencode" "$HOME/.cargo/bin/ee" "$HOME/.cargo/bin/ee-agent-openrouter" "$HOME/.cargo/bin/ee-agent-opencode"
-      - rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/ee"
+      - rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/ee" "$HOME/Library/Application Support/ee"
       - rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/ee"
       - rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/ee"
-      - rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/doc/ee" "${XDG_DATA_HOME:-$HOME/.local/share}/licenses/ee"
+      - rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/doc/ee" "${XDG_DATA_HOME:-$HOME/.local/share}/licenses/ee" "$HOME/Library/Application Support/doc/ee" "$HOME/Library/Application Support/licenses/ee"
       - sed -i '\|eval "$(ee do completions |d' "$HOME/.bashrc" "$HOME/.zshrc" 2>/dev/null || true
       - sed -i '\|eval "$(ee completions |d' "$HOME/.bashrc" "$HOME/.zshrc" 2>/dev/null || true
       - rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/ee.fish"

@@ -6,8 +6,11 @@ usage() {
   cat <<'EOF'
 Usage: scripts/install-plugins.sh [options]
 
-Install bundled plugins into user config plugin directory so cargo-installed
-or locally-built `ee` can discover them without bundled release layout.
+Install bundled plugins into the user config plugin directory so cargo-installed
+or locally-built `ee` can discover them without bundled release layout. The
+default directory is `$XDG_CONFIG_HOME/ee/plugins`, else
+`~/Library/Application Support/ee/plugins` on macOS or `~/.config/ee/plugins`
+elsewhere.
 
 Options:
   --plugin-dir DIR     Directory that will receive installed plugins.
@@ -23,7 +26,7 @@ Examples:
   scripts/install-plugins.sh
   scripts/install-plugins.sh --debug
   scripts/install-plugins.sh --force
-  scripts/install-plugins.sh --plugin-dir "$HOME/.config/ee/plugins"
+  scripts/install-plugins.sh --plugin-dir /custom/ee/plugins
 EOF
 }
 
@@ -78,10 +81,21 @@ validate_plugin_paths() {
   fi
 }
 
+resolve_config_home() {
+  if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+    printf '%s\n' "$XDG_CONFIG_HOME"
+  elif [[ "$(uname -s)" == "Darwin" ]]; then
+    printf '%s\n' "$HOME/Library/Application Support"
+  else
+    printf '%s\n' "$HOME/.config"
+  fi
+}
+
 main() {
   local repo_root
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+  local config_home
+  config_home="$(resolve_config_home)"
   local plugin_dir="$config_home/ee/plugins"
   local manifest_path="$repo_root/crates/xi-lsp-lib/manifest.toml"
   local binary_path=""

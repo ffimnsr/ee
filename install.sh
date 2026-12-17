@@ -159,10 +159,30 @@ install_rc_completions() {
     fi
 }
 
+resolve_data_home() {
+    if [ -n "${XDG_DATA_HOME:-}" ]; then
+        printf '%s\n' "${XDG_DATA_HOME}"
+    elif [ "$(uname -s)" = "Darwin" ]; then
+        printf '%s\n' "${HOME}/Library/Application Support"
+    else
+        printf '%s\n' "${HOME}/.local/share"
+    fi
+}
+
+resolve_config_home() {
+    if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+        printf '%s\n' "${XDG_CONFIG_HOME}"
+    elif [ "$(uname -s)" = "Darwin" ]; then
+        printf '%s\n' "${HOME}/Library/Application Support"
+    else
+        printf '%s\n' "${HOME}/.config"
+    fi
+}
+
 parse_args() {
     BIN_DIR_DEFAULT="${HOME}/.local/bin"
-    DATA_HOME_DEFAULT="${XDG_DATA_HOME:-${HOME}/.local/share}"
-    CONFIG_HOME_DEFAULT="${XDG_CONFIG_HOME:-${HOME}/.config}"
+    DATA_HOME_DEFAULT="$(resolve_data_home)"
+    CONFIG_HOME_DEFAULT="$(resolve_config_home)"
     DOC_DIR_DEFAULT="${DATA_HOME_DEFAULT}/doc"
     LIC_DIR_DEFAULT="${DATA_HOME_DEFAULT}/licenses"
     RUNTIME_DIR_DEFAULT="${DATA_HOME_DEFAULT}/${PACKAGE_NAME}"

@@ -50,6 +50,23 @@ cmp "$binary_path" "$installed_binary"
 [[ "$output" == *"bundled plugins installed at $plugin_root"* ]]
 [[ "$output" == *"installed plugin: xi-lsp-plugin"* ]]
 
+platform_home="$tmpdir/platform-home"
+mkdir -p "$platform_home"
+platform_output="$(
+  unset XDG_CONFIG_HOME
+  HOME="$platform_home" bash "$script_path" \
+    --manifest-path "$manifest_path" \
+    --binary-path "$binary_path"
+)"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  platform_plugin_root="$platform_home/Library/Application Support/ee/plugins"
+else
+  platform_plugin_root="$platform_home/.config/ee/plugins"
+fi
+[[ -f "$platform_plugin_root/xi-lsp-plugin/manifest.toml" ]]
+[[ -f "$platform_plugin_root/xi-lsp-plugin/bin/xi-lsp-plugin" ]]
+[[ "$platform_output" == *"bundled plugins installed at $platform_plugin_root"* ]]
+
 running_binary_source="$tmpdir/running-plugin"
 replacement_binary_source="$tmpdir/replacement-plugin"
 cp "$(type -P sleep)" "$running_binary_source"
