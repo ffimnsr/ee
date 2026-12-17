@@ -60,6 +60,7 @@ impl App {
 
         self.pump_cancel_reply();
         self.pump_thread_action_reply();
+        self.pump_turn_changes();
         self.pump_session_list_reply();
         self.pump_session_delete_reply();
         self.pump_auth_reply();

@@ -75,6 +75,7 @@ mod thread_ui;
 mod thread_ui_tests;
 mod tool_detail;
 mod transcript_index;
+mod turn_changes;
 
 // Re-exports consumed by `crate::app` (see `app/mod.rs`) and by `state.rs`
 // (`crate::app::agent_pane::AgentPaneState`).  `unused_imports` is allowed
@@ -101,4 +102,7 @@ pub(crate) use state::{
 pub(crate) use thread_ui::{
     AgentThreadUi, MessageRenderKind, ResponseGroupId, ThreadUiState, TranscriptChange,
     TranscriptItem,
+};
+pub(crate) use turn_changes::{
+    TurnChangesCache, TurnChangesDialog, TurnDiffLine, TurnDiffLineKind, TurnDiffOverlay,
 };

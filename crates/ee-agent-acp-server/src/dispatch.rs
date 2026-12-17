@@ -60,6 +60,7 @@ mod auth;
 mod config_option;
 mod prompt_flow;
 mod session_actions;
+mod turn_diff;
 
 /// Outcome of dispatching one request.
 pub(crate) enum DispatchOutcome {
@@ -154,6 +155,9 @@ impl<P: AgentProvider> RequestDispatcher<P> {
             }
             SESSION_SET_MODEL_METHOD_NAME => {
                 DispatchOutcome::Immediate(self.session_set_model(params).await)
+            }
+            ee_agent_protocol::SESSION_TURN_DIFF_METHOD_NAME => {
+                DispatchOutcome::Immediate(turn_diff::dispatch(self, params).await)
             }
             SESSION_SET_CONFIG_OPTION_METHOD_NAME => config_option::dispatch(self, params).await,
             SESSION_PROMPT_METHOD_NAME => match self.session_prompt(params).await {
@@ -543,8 +547,9 @@ mod tests {
     use super::*;
     use crate::client::ClientBridge;
     use crate::ids::RequestIdGenerator;
-    use crate::provider::{PromptResult, ProviderFuture, SessionInit};
+    use crate::provider::{PromptResult, ProviderFuture, SessionInit, SessionTurnDiffContext};
     use crate::updates::UpdateSinkError;
+    use ee_agent_protocol::{SessionTurnDiffChange, SessionTurnDiffFile, SessionTurnDiffResponse};
 
     struct StubProvider;
 
@@ -593,6 +598,17 @@ mod tests {
             _session_id: SessionId,
         ) -> ProviderFuture<Result<(), ProviderError>> {
             Box::pin(async { unimplemented!("stub provider") })
+        }
+
+        fn session_turn_diff(
+            &self,
+            ctx: SessionTurnDiffContext,
+        ) -> ProviderFuture<Result<SessionTurnDiffResponse, ProviderError>> {
+            Box::pin(async move {
+                Ok(SessionTurnDiffResponse::new(ctx.session_id, 5).files(vec![
+                    SessionTurnDiffFile::new("src/a.rs", SessionTurnDiffChange::Modified, 2, 1),
+                ]))
+            })
         }
     }
 
@@ -667,5 +683,39 @@ mod tests {
             "message_id must not be empty"
         );
         assert_eq!(UpdateSinkError::Closed.to_string(), "update sink is closed");
+    }
+
+    #[tokio::test]
+    async fn turn_diff_dispatch_validates_session_and_returns_bounded_rows() {
+        let dispatcher = dispatcher(known_session_store());
+        match dispatcher
+            .dispatch(
+                ee_agent_protocol::SESSION_TURN_DIFF_METHOD_NAME,
+                serde_json::json!({ "sessionId": "known" }),
+            )
+            .await
+        {
+            DispatchOutcome::Immediate(Ok(value)) => {
+                assert_eq!(value["sessionId"], "known");
+                assert_eq!(value["turn"], 5);
+                assert_eq!(value["files"][0]["path"], "src/a.rs");
+                assert_eq!(value["files"][0]["additions"], 2);
+                assert_eq!(value["files"][0]["deletions"], 1);
+            }
+            _ => panic!("expected immediate turn_diff response"),
+        }
+
+        match dispatcher
+            .dispatch(
+                ee_agent_protocol::SESSION_TURN_DIFF_METHOD_NAME,
+                serde_json::json!({ "sessionId": "ghost" }),
+            )
+            .await
+        {
+            DispatchOutcome::Immediate(Err(error)) => {
+                assert_eq!(error.code, ee_agent_protocol::ErrorCode::InvalidParams);
+            }
+            _ => panic!("expected unknown-session rejection"),
+        }
     }
 }

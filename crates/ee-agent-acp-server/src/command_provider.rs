@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ee_agent_protocol::{
     AgentCapabilities, AvailableCommand, ContentBlock, EmbeddedResourceResource, Implementation,
-    PromptResponse, SessionId, StopReason, parse_slash_command,
+    PromptResponse, SessionId, SessionTurnDiffResponse, StopReason, parse_slash_command,
 };
 use tokio::sync::watch;
 
@@ -18,8 +18,8 @@ use crate::client::ClientBridge;
 use crate::error::ProviderError;
 use crate::provider::{
     AgentProvider, LoadSessionContext, LoginContext, NewSessionContext, PromptContext,
-    PromptResult, ProviderFuture, SessionInit, SetConfigOptionContext, SetModeContext,
-    SetModelContext,
+    PromptResult, ProviderFuture, SessionInit, SessionTurnDiffContext, SetConfigOptionContext,
+    SetModeContext, SetModelContext,
 };
 use crate::updates::UpdateSink;
 
@@ -112,6 +112,13 @@ impl<P: AgentProvider> AgentProvider for CommandProvider<P> {
 
     fn set_model(&self, ctx: SetModelContext) -> ProviderFuture<Result<(), ProviderError>> {
         self.inner.set_model(ctx)
+    }
+
+    fn session_turn_diff(
+        &self,
+        ctx: SessionTurnDiffContext,
+    ) -> ProviderFuture<Result<SessionTurnDiffResponse, ProviderError>> {
+        self.inner.session_turn_diff(ctx)
     }
 
     fn set_config_option(
@@ -265,6 +272,16 @@ mod tests {
         ) -> ProviderFuture<Result<(), ProviderError>> {
             Box::pin(async { Ok(()) })
         }
+
+        fn session_turn_diff(
+            &self,
+            ctx: SessionTurnDiffContext,
+        ) -> ProviderFuture<Result<ee_agent_protocol::SessionTurnDiffResponse, ProviderError>>
+        {
+            Box::pin(async move {
+                Ok(ee_agent_protocol::SessionTurnDiffResponse::new(ctx.session_id, 9))
+            })
+        }
     }
 
     struct Fixed(&'static str);
@@ -297,6 +314,18 @@ mod tests {
                 .expect("session");
         let command = init.commands.iter().find(|command| command.name == "probe").unwrap();
         assert_eq!(command.description, "probe command");
+    }
+
+    #[test]
+    fn turn_diff_query_forwards_to_the_inner_provider() {
+        let provider =
+            CommandProvider::new(Stub { prompts: Mutex::new(0) }, Arc::new(Fixed("hello")));
+        let response = futures::executor::block_on(
+            provider.session_turn_diff(SessionTurnDiffContext::new(SessionId::new("s-1"))),
+        )
+        .expect("turn diff forwards");
+        assert_eq!(response.turn, 9);
+        assert_eq!(response.session_id, SessionId::new("s-1"));
     }
 
     #[test]

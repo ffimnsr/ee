@@ -194,8 +194,8 @@ pub use ids::{RequestIdGenerator, SessionIdGenerator};
 pub use inbox::{SteerInbox, SteerSendError, SteerSender};
 pub use provider::{
     AgentProvider, ForkSessionContext, LoadSessionContext, LoginContext, NewSessionContext,
-    PromptContext, PromptResult, ProviderFuture, SessionInit, SetConfigOptionContext,
-    SetModeContext, SetModelContext,
+    PromptContext, PromptResult, ProviderFuture, SessionInit, SessionTurnDiffContext,
+    SetConfigOptionContext, SetModeContext, SetModelContext,
 };
 pub use server::AcpAgentServer;
 pub use session::{ServerSession, SessionStore, SessionStoreError};

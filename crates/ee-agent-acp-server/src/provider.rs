@@ -16,7 +16,7 @@ use std::pin::Pin;
 use ee_agent_protocol::{
     AgentCapabilities, AvailableCommand, ContentBlock, Implementation, McpServer, Meta,
     SessionConfigId, SessionConfigOption, SessionConfigOptionValue, SessionId, SessionModeId,
-    SessionModeState, UsageUpdate,
+    SessionModeState, SessionTurnDiffResponse, UsageUpdate,
 };
 use tokio::sync::watch;
 
@@ -220,6 +220,36 @@ impl SetModelContext {
     #[must_use]
     pub fn new(session_id: impl Into<SessionId>, model_id: impl Into<String>) -> Self {
         Self { session_id: session_id.into(), model_id: model_id.into(), metadata: None }
+    }
+}
+
+/// Validated input for [`AgentProvider::session_turn_diff`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SessionTurnDiffContext {
+    /// Session whose captured turn is queried.
+    pub session_id: SessionId,
+    /// Turn sequence; `None` selects the latest captured turn.
+    pub turn: Option<u64>,
+    /// Whether the provider should include unified patches.
+    pub include_patches: bool,
+    /// Optional display-path filter for one changed file.
+    pub path: Option<String>,
+    /// Raw `_meta` from the `session/turn_diff` request, if present.
+    pub metadata: Option<Meta>,
+}
+
+impl SessionTurnDiffContext {
+    /// Creates a summary request for the latest settled turn.
+    #[must_use]
+    pub fn new(session_id: impl Into<SessionId>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            turn: None,
+            include_patches: false,
+            path: None,
+            metadata: None,
+        }
     }
 }
 
@@ -438,6 +468,20 @@ pub trait AgentProvider: Send + Sync + 'static {
         Box::pin(async {
             Err(ProviderError::InvalidRequest(
                 "session/set_model is not supported by this provider".to_string(),
+            ))
+        })
+    }
+
+    /// Reports changed files and bounded diffs for one settled workspace
+    /// snapshot turn. Providers without per-turn snapshots keep the default
+    /// rejection.
+    fn session_turn_diff(
+        &self,
+        _ctx: SessionTurnDiffContext,
+    ) -> ProviderFuture<Result<SessionTurnDiffResponse, ProviderError>> {
+        Box::pin(async {
+            Err(ProviderError::InvalidRequest(
+                "per-turn workspace changes are not supported by this provider".to_string(),
             ))
         })
     }

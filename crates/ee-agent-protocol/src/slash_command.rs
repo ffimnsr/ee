@@ -26,6 +26,7 @@ pub const TUI_LOCAL_COMMAND_NAMES: &[&str] = &[
     "review",
     "security-review",
     "diff",
+    "changes",
     "copy",
     "rename",
     "new",

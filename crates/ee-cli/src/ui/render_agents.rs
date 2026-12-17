@@ -110,6 +110,7 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
             && !trust_banner_active
             && app.picker.is_none()
             && app.hover_popup.is_none()
+            && !app.agents.turn_changes.modal_open()
         {
             render_agent_status_hover_bar(frame, transcript_area, footer_area, &status);
         }
@@ -229,4 +230,5 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
             crate::ui::composer::render_prompt_editor(frame, inner, thread);
         }
     }
+    super::turn_changes::render_turn_changes_overlay(frame, inner, app);
 }

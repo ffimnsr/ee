@@ -718,6 +718,7 @@ mod slash_tests;
 mod thread_tests;
 mod transcript_tests;
 mod trust_command_tests;
+mod turn_changes_tests;
 
 fn two_session_script() -> FakeAgentScript {
     FakeAgentScript::new()

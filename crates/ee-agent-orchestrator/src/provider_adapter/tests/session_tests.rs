@@ -1295,6 +1295,23 @@ async fn provider_turn_diff_reports_exactly_the_files_the_turn_changed() {
             .iter()
             .all(|file| file.change == crate::workspace_snapshot::DiffChange::Modified)
     );
+
+    let summary = provider
+        .session_turn_diff(ee_agent_acp_server::SessionTurnDiffContext::new(session_id.clone()))
+        .await
+        .expect("turn diff summary");
+    assert_eq!(summary.turn, 1);
+    assert_eq!(summary.files.len(), 3);
+    assert!(summary.files.iter().all(|file| file.patch.is_none()));
+    assert!(summary.files.iter().all(|file| file.additions == 1 && file.deletions == 1));
+
+    let mut patch_ctx = ee_agent_acp_server::SessionTurnDiffContext::new(session_id.clone());
+    patch_ctx.include_patches = true;
+    patch_ctx.path = Some(String::from("b.rs"));
+    let patch = provider.session_turn_diff(patch_ctx).await.expect("file patch");
+    assert_eq!(patch.files.len(), 1);
+    assert_eq!(patch.files[0].path, "b.rs");
+    assert!(patch.files[0].patch.as_deref().is_some_and(|patch| patch.contains("changed-b.rs")));
 }
 
 #[tokio::test]

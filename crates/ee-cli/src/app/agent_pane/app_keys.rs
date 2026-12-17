@@ -246,6 +246,9 @@ impl App {
 
     /// Key handling while `Mode::Agent` is active.
     pub(crate) fn handle_agent_key(&mut self, key: KeyEvent) {
+        if self.handle_turn_changes_key(key) {
+            return;
+        }
         // MCP browse picker: ↑/↓ move, Enter inserts, Esc closes.  A bare
         // pending prompt fetch has no picker rows yet and must not swallow
         // subsequent slash commands.

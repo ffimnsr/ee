@@ -416,6 +416,20 @@ pub(super) async fn driver_loop(
                         };
                         let _ = tx.send(result);
                     }
+                    ConnectionCommand::TurnDiff { request, tx } => {
+                        // Read-only provider extension; valid on both ACP
+                        // surfaces. External agents without snapshot support
+                        // answer method-not-found, which the UI reports as
+                        // unavailable.
+                        let result = request_with_timeout(
+                            &connection,
+                            request,
+                            request_timeout,
+                            ee_agent_protocol::SESSION_TURN_DIFF_METHOD_NAME,
+                        )
+                        .await;
+                        let _ = tx.send(result);
+                    }
                     ConnectionCommand::Authenticate { request, tx } => {
                         let result = if is_v2 {
                             let v2_request = v2::LoginAuthRequest::new(v2::AuthMethodId::new(
@@ -600,6 +614,9 @@ fn reject_command_after_shutdown(command: ConnectionCommand, agent_id: &str) {
             let _ = tx.send(Err(error()));
         }
         ConnectionCommand::SetModel { tx, .. } => {
+            let _ = tx.send(Err(error()));
+        }
+        ConnectionCommand::TurnDiff { tx, .. } => {
             let _ = tx.send(Err(error()));
         }
         ConnectionCommand::Authenticate { tx, .. } => {

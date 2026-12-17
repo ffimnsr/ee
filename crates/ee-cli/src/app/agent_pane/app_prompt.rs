@@ -61,6 +61,14 @@ impl App {
                 self.open_workspace_git_diff();
                 true
             }
+            "changes" if args.is_empty() => {
+                self.agents_open_turn_changes();
+                true
+            }
+            "changes" => {
+                self.backend.status_message = Some(String::from("usage: /changes"));
+                true
+            }
             "copy" => {
                 self.agents_copy_assistant_response(args);
                 true

@@ -372,6 +372,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/review [target]", "send bounded EE evidence for agent-generated review"),
     ("/security-review [target]", "send bounded EE evidence for security review"),
     ("/diff", "open bounded workspace diff"),
+    ("/changes", "show files changed by the latest settled turn"),
     (
         "/copy [range|N]",
         "copy the mouse selection, selected/latest, or Nth completed assistant response",

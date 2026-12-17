@@ -381,6 +381,7 @@ mod spans;
 mod toast;
 #[cfg(feature = "agents")]
 mod transcript_cache;
+mod turn_changes;
 
 #[cfg(feature = "agents")]
 use agent_status::*;

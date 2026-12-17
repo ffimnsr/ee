@@ -107,7 +107,20 @@ impl App {
         #[cfg(feature = "agents")]
         if let Some(pane) = crate::ui::agents_pane_rect_for(area, self) {
             let pos = ratatui::layout::Position { x: m.column, y: m.row };
-            let over_footer = crate::ui::agents_pane::agents_pane_rows(self, pane)[1].contains(pos);
+            if self.agents.turn_changes.modal_open() {
+                match m.kind {
+                    MouseEventKind::ScrollUp => {
+                        self.handle_turn_changes_wheel(-1);
+                    }
+                    MouseEventKind::ScrollDown => {
+                        self.handle_turn_changes_wheel(1);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            let rows = crate::ui::agents_pane::agents_pane_rows(self, pane);
+            let over_footer = rows[1].contains(pos) || rows[2].contains(pos);
             if pane.contains(pos) {
                 match m.kind {
                     MouseEventKind::Moved => {

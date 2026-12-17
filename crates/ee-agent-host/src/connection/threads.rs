@@ -64,6 +64,14 @@ impl AgentConnection {
         self.send_command(|tx| ConnectionCommand::SetModel { request, tx }).await
     }
 
+    /// Sends the read-only `session/turn_diff` query for a settled turn.
+    pub(crate) async fn session_turn_diff(
+        &self,
+        request: ee_agent_protocol::SessionTurnDiffRequest,
+    ) -> Result<ee_agent_protocol::SessionTurnDiffResponse, AgentError> {
+        self.send_command(|tx| ConnectionCommand::TurnDiff { request, tx }).await
+    }
+
     /// Replaces the unified ACP permission policy on this live connection.
     pub fn set_acp_permission_decider(
         &self,

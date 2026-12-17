@@ -510,6 +510,13 @@ impl AgentProvider for OrchestratorProvider {
         )
     }
 
+    fn session_turn_diff(
+        &self,
+        ctx: ee_agent_acp_server::SessionTurnDiffContext,
+    ) -> ProviderFuture<Result<ee_agent_protocol::SessionTurnDiffResponse, ProviderError>> {
+        super::turn_diff_query::session_turn_diff(self, ctx)
+    }
+
     fn set_config_option(
         &self,
         ctx: SetConfigOptionContext,

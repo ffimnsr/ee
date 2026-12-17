@@ -24,6 +24,8 @@ pub(super) struct AgentStatusData<'a> {
     pub(super) unread: usize,
     pub(super) last_turn_full: Option<String>,
     pub(super) usage: Option<&'a str>,
+    pub(super) changes: Option<&'a crate::app::agent_pane::TurnChangesCache>,
+    pub(super) changes_unavailable: bool,
 }
 
 impl<'a> AgentStatusData<'a> {
@@ -101,6 +103,8 @@ impl<'a> AgentStatusData<'a> {
             unread: thread.unread,
             last_turn_full: thread.last_turn_metrics.as_ref().map(crate::app::turn_metrics_label),
             usage: thread.usage.as_deref(),
+            changes: app.agents.turn_changes.cached(&thread.session_id),
+            changes_unavailable: app.agents.turn_changes.is_unavailable(&thread.session_id),
         }
     }
 
@@ -246,6 +250,13 @@ pub(super) fn status_hover_lines(status: &AgentStatusData<'_>) -> Vec<Line<'stat
     if let Some(usage) = status.usage {
         push_pair(&mut row2, "context", usage.to_string(), accent_style);
     }
+    if let Some(changes) = status.changes {
+        push_pair(&mut row2, "changes", changes.hover_label(), accent_style);
+    } else if status.changes_unavailable {
+        push_pair(&mut row2, "changes", String::from("unavailable"), warn_style);
+    } else {
+        push_pair(&mut row2, "changes", String::from("—"), val_style);
+    }
 
     vec![Line::from(row1), Line::from(row2)]
 }
@@ -336,6 +347,8 @@ mod tests {
             unread: 0,
             last_turn_full: None,
             usage: Some("10k/100k tokens"),
+            changes: None,
+            changes_unavailable: false,
         }
     }
 
@@ -396,5 +409,42 @@ mod tests {
         assert!(text.contains("unread:0"), "{text}");
         assert!(text.contains("last:3.2s · 8,431 tokens (6,120 in / 2,311 out)"), "{text}");
         assert!(text.contains("context:10k/100k tokens"), "{text}");
+        assert!(text.contains("changes:—"), "{text}");
+    }
+
+    #[test]
+    fn hover_lines_show_cached_turn_change_stats_and_unavailable_state() {
+        let response = ee_agent_protocol::SessionTurnDiffResponse::new("s-1", 4).files(vec![
+            ee_agent_protocol::SessionTurnDiffFile::new(
+                "a.rs",
+                ee_agent_protocol::SessionTurnDiffChange::Modified,
+                3,
+                1,
+            ),
+            ee_agent_protocol::SessionTurnDiffFile::new(
+                "new.rs",
+                ee_agent_protocol::SessionTurnDiffChange::Added,
+                5,
+                0,
+            ),
+        ]);
+        let cache = crate::app::agent_pane::TurnChangesCache::from_response_for_test(response);
+        let mut status = sample_status();
+        status.changes = Some(&cache);
+        let text: String = status_hover_lines(&status)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("changes:2 files +8 -1"), "{text}");
+
+        status.changes = None;
+        status.changes_unavailable = true;
+        let text: String = status_hover_lines(&status)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("changes:unavailable"), "{text}");
     }
 }

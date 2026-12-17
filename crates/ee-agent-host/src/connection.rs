@@ -212,6 +212,10 @@ pub(crate) enum ConnectionCommand {
         request: ee_agent_protocol::SetSessionModelRequest,
         tx: oneshot::Sender<Result<ee_agent_protocol::SetSessionModelResponse, AgentError>>,
     },
+    TurnDiff {
+        request: ee_agent_protocol::SessionTurnDiffRequest,
+        tx: oneshot::Sender<Result<ee_agent_protocol::SessionTurnDiffResponse, AgentError>>,
+    },
     Authenticate {
         request: AuthenticateRequest,
         tx: oneshot::Sender<Result<AuthenticateResponse, AgentError>>,

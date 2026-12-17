@@ -47,6 +47,7 @@ pub mod rubber_duck_config;
 pub mod session_model;
 pub mod setup;
 pub mod slash_command;
+pub mod turn_diff;
 pub mod validate;
 pub mod version;
 pub mod workspace_instructions;
@@ -67,6 +68,10 @@ pub use session_model::{
     SESSION_SET_MODEL_METHOD_NAME, SetSessionModelRequest, SetSessionModelResponse,
 };
 pub use slash_command::*;
+pub use turn_diff::{
+    SESSION_TURN_DIFF_METHOD_NAME, SessionTurnDiffChange, SessionTurnDiffFile,
+    SessionTurnDiffRequest, SessionTurnDiffResponse,
+};
 pub use validate::*;
 pub use version::*;
 pub use workspace_instructions::{

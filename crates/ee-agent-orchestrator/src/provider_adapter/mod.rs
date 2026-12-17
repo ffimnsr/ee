@@ -38,6 +38,7 @@ mod session_fork;
 mod session_identity;
 mod session_mcp;
 mod session_transfer_command;
+mod turn_diff_query;
 
 pub use reasoning_config::ReasoningEffortControl;
 

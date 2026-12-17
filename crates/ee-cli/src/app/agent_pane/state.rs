@@ -307,6 +307,8 @@ pub(crate) struct AgentPaneState {
     /// Whether the mouse pointer is currently hovering over the agent status bar
     /// (activates the floating detailed status overlay).
     pub(crate) status_bar_hovered: bool,
+    /// Per-session turn change summaries, `/changes` dialog, and diff overlay.
+    pub(crate) turn_changes: super::turn_changes::TurnChangesState,
     /// Memoized rendered transcript for the active thread, keyed by content,
     /// width, and view state so redraws and scrolling never re-parse every row.
     pub(crate) transcript_render_cache: crate::ui::TranscriptRenderCache,
@@ -512,6 +514,7 @@ impl Default for AgentPaneState {
             next_thread_index: 0,
             show_thoughts: true,
             status_bar_hovered: false,
+            turn_changes: super::turn_changes::TurnChangesState::default(),
             transcript_render_cache: crate::ui::TranscriptRenderCache::default(),
             pending_sessions: BTreeMap::new(),
             next_lifecycle_operation_id: 0,

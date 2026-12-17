@@ -116,6 +116,13 @@ pub(super) enum HostCommand {
         model_id: String,
         reply: std_mpsc::Sender<Result<String, String>>,
     },
+    TurnDiff {
+        thread: AgentThread,
+        turn: Option<u64>,
+        include_patches: bool,
+        path: Option<String>,
+        reply: std_mpsc::Sender<Result<ee_agent_protocol::SessionTurnDiffResponse, String>>,
+    },
     Cancel {
         thread: AgentThread,
         reply: std_mpsc::Sender<Result<(), String>>,
@@ -398,6 +405,15 @@ pub(super) fn host_worker(
                         let _ = reply.send(result.map_err(|error| error.to_string()));
                     });
                 }
+                HostCommand::TurnDiff { thread, turn, include_patches, path, reply } => {
+                    detached_tasks.spawn(async move {
+                        let result = thread
+                            .session_turn_diff(turn, include_patches, path)
+                            .await
+                            .map_err(|error| error.to_string());
+                        let _ = reply.send(result);
+                    });
+                }
                 HostCommand::Cancel { thread, reply } => {
                     detached_tasks.spawn(async move {
                         let result = thread.cancel().await;
@@ -661,6 +677,25 @@ impl AgentHostBridge {
     ) -> std_mpsc::Receiver<Result<String, String>> {
         let (reply_tx, reply_rx) = std_mpsc::channel();
         let _ = self.commands.send(HostCommand::SetModel { thread, model_id, reply: reply_tx });
+        reply_rx
+    }
+
+    /// Enqueues a read-only per-turn workspace diff query.
+    pub(super) fn request_turn_diff(
+        &self,
+        thread: AgentThread,
+        turn: Option<u64>,
+        include_patches: bool,
+        path: Option<String>,
+    ) -> std_mpsc::Receiver<Result<ee_agent_protocol::SessionTurnDiffResponse, String>> {
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        let _ = self.commands.send(HostCommand::TurnDiff {
+            thread,
+            turn,
+            include_patches,
+            path,
+            reply: reply_tx,
+        });
         reply_rx
     }
 

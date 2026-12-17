@@ -166,6 +166,7 @@ impl App {
                 }
             }
             AgentEvent::TurnStarted { session_id, turn } => {
+                self.turn_changes_begin_turn(session_id.0.as_ref());
                 if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
                     self.agents.threads[index].state =
                         pump::state_after_turn_activity(self.agents.threads[index].state);
@@ -310,6 +311,7 @@ impl App {
             }
             AgentEvent::ForegroundStateChanged { .. } => {}
             AgentEvent::TurnCompleted { session_id, stop_reason, metrics } => {
+                self.turn_changes_turn_completed(session_id.0.as_ref());
                 if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
                     self.agents.threads[index].state = ThreadUiState::Ready;
                     self.agents.threads[index].optimistic_message = None;

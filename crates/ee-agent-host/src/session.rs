@@ -863,6 +863,33 @@ impl AgentThread {
         self.connection.set_model(self.session_id.clone(), model_id).await.map(|_| ())
     }
 
+    /// Queries changed files and bounded patches for one settled snapshot turn.
+    ///
+    /// `None` selects the latest captured turn.  The query is read-only and
+    /// does not allocate a host turn or alter the transcript.  Providers
+    /// without workspace snapshots reject it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the agent rejects or does not support `session/turn_diff`,
+    /// or when the turn is missing/in progress.
+    pub async fn session_turn_diff(
+        &self,
+        turn: Option<u64>,
+        include_patches: bool,
+        path: Option<String>,
+    ) -> Result<ee_agent_protocol::SessionTurnDiffResponse, AgentError> {
+        let mut request = ee_agent_protocol::SessionTurnDiffRequest::new(self.session_id.clone())
+            .with_patches(include_patches);
+        if let Some(turn) = turn {
+            request = request.with_turn(turn);
+        }
+        if let Some(path) = path {
+            request = request.with_path(path);
+        }
+        self.connection.session_turn_diff(request).await
+    }
+
     /// Sets one session config option through `session/set_config_option`.
     pub async fn set_config_option(
         &self,

@@ -142,12 +142,13 @@ pub enum ClientRequestMethod {
     SessionSetMode,
     SessionSetConfigOption,
     SessionSetModel,
+    SessionTurnDiff,
     SessionPrompt,
 }
 
 impl ClientRequestMethod {
     /// All client→agent request methods, in registry order.
-    pub const ALL: [ClientRequestMethod; 13] = [
+    pub const ALL: [ClientRequestMethod; 14] = [
         ClientRequestMethod::Initialize,
         ClientRequestMethod::Authenticate,
         ClientRequestMethod::Logout,
@@ -160,6 +161,7 @@ impl ClientRequestMethod {
         ClientRequestMethod::SessionSetMode,
         ClientRequestMethod::SessionSetConfigOption,
         ClientRequestMethod::SessionSetModel,
+        ClientRequestMethod::SessionTurnDiff,
         ClientRequestMethod::SessionPrompt,
     ];
 
@@ -179,6 +181,7 @@ impl ClientRequestMethod {
             Self::SessionSetMode => SESSION_SET_MODE_METHOD_NAME,
             Self::SessionSetConfigOption => SESSION_SET_CONFIG_OPTION_METHOD_NAME,
             Self::SessionSetModel => crate::session_model::SESSION_SET_MODEL_METHOD_NAME,
+            Self::SessionTurnDiff => crate::turn_diff::SESSION_TURN_DIFF_METHOD_NAME,
             Self::SessionPrompt => SESSION_PROMPT_METHOD_NAME,
         }
     }
@@ -199,6 +202,7 @@ impl ClientRequestMethod {
             Self::SessionSetMode => "SetSessionModeRequest",
             Self::SessionSetConfigOption => "SetSessionConfigOptionRequest",
             Self::SessionSetModel => "SetSessionModelRequest",
+            Self::SessionTurnDiff => "SessionTurnDiffRequest",
             Self::SessionPrompt => "PromptRequest",
         }
     }
@@ -219,6 +223,7 @@ impl ClientRequestMethod {
             Self::SessionSetMode => "SetSessionModeResponse",
             Self::SessionSetConfigOption => "SetSessionConfigOptionResponse",
             Self::SessionSetModel => "SetSessionModelResponse",
+            Self::SessionTurnDiff => "SessionTurnDiffResponse",
             Self::SessionPrompt => "PromptResponse",
         }
     }
@@ -271,6 +276,9 @@ impl ClientRequestMethod {
             }
             Self::SessionSetModel => {
                 serde_json::from_value::<crate::SetSessionModelRequest>(params.clone()).map(|_| ())
+            }
+            Self::SessionTurnDiff => {
+                serde_json::from_value::<crate::SessionTurnDiffRequest>(params.clone()).map(|_| ())
             }
             Self::SessionPrompt => {
                 serde_json::from_value::<PromptRequest>(params.clone()).map(|_| ())
@@ -574,6 +582,8 @@ mod tests {
             "session/set_config_option",
             // ee extension: mid-session model switch.
             "session/set_model",
+            // ee extension: read-only per-turn workspace diff query.
+            "session/turn_diff",
             "session/prompt",
         ];
         let actual: Vec<_> = ClientRequestMethod::ALL.iter().map(|m| m.name()).collect();
