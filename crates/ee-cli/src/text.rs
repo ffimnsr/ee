@@ -82,18 +82,24 @@ fn wrap_text_paragraph(text: &str, width: usize) -> Vec<String> {
                 lines.push(std::mem::take(&mut current));
                 current_width = 0;
             }
-            let mut rest = word;
-            while UnicodeWidthStr::width(rest) > width {
-                let mut cut = width;
-                while !rest.is_char_boundary(cut) {
-                    cut -= 1;
+            // Split one overlong word once from left to right. Re-measuring
+            // the whole remaining suffix each iteration was quadratic on a
+            // single very long token.
+            let mut start = 0usize;
+            let mut chunk_width = 0usize;
+            for (byte_index, ch) in word.char_indices() {
+                let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+                if chunk_width > 0 && chunk_width + ch_width > width {
+                    lines.push(word[start..byte_index].to_string());
+                    start = byte_index;
+                    chunk_width = 0;
                 }
-                lines.push(rest[..cut].to_string());
-                rest = &rest[cut..];
+                chunk_width += ch_width;
             }
+            let rest = &word[start..];
             if !rest.is_empty() {
                 current = rest.to_string();
-                current_width = UnicodeWidthStr::width(rest);
+                current_width = chunk_width;
             }
             continue;
         }

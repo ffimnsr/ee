@@ -632,7 +632,7 @@ impl App {
             .or_else(|| {
                 self.agents.active_thread_index().and_then(|index| self.agents.threads.get(index))
             })?;
-        thread.host.snapshot().current_mode.map(|mode| mode.0.to_string())
+        thread.host.current_mode().map(|mode| mode.0.to_string())
     }
 
     /// Normalized native write operation: canonical in-workspace target,

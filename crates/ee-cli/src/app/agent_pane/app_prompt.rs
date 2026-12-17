@@ -95,8 +95,7 @@ impl App {
             }
             "branch" => {
                 // Provider-owned checkpoint branching. The local seeded fork is
-                // `/fork`; shadowing the native command here forced users onto
-                // `:agents_branch`.
+                // `/fork`.
                 self.agents_require_advertised_provider_command("branch")
             }
             "delete" if args.is_empty() => {

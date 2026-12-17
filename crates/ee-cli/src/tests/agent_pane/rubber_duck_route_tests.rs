@@ -4,7 +4,7 @@ use super::*;
 use crate::app::agent_pane::RubberDuckRoute;
 
 fn start_alpha(app: &mut App) {
-    run_ex(app, "agents_new alpha");
+    app.agents_new_session_or_setup("alpha");
     wait_until(app, "alpha thread ready", |app| {
         app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
     });

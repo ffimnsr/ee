@@ -300,3 +300,201 @@ fn scrollback_pins_to_bottom_until_user_scrolls_up() {
     press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
     assert!(app.agents.threads[0].stick_to_bottom, "scrolling to the end re-pins");
 }
+
+#[test]
+fn transcript_render_cache_reuses_unchanged_items_and_invalidates_changes() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    app.agents.threads[0].transcript.push(TranscriptItem::Message {
+        nick: String::from("think"),
+        text: String::from("alpha"),
+        kind: MessageRenderKind::Thought,
+        message_id: Some(String::from("th-1")),
+        response_group: Some(1),
+        at: SystemTime::UNIX_EPOCH,
+    });
+
+    let lines = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80);
+    assert!(lines.iter().any(|line| line.to_string().contains("alpha")));
+    let (renders_initial, items_initial) = app.agents.transcript_render_cache.debug_counts();
+    assert!(renders_initial >= 1 && items_initial >= 1);
+
+    // An identical redraw is a full cache hit: no transcript or item reprocessing.
+    let _ = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80);
+    assert_eq!(app.agents.transcript_render_cache.debug_counts(), (renders_initial, items_initial));
+
+    // Appending one item renders the full transcript once but parses only the new row.
+    app.agents.threads[0].transcript.push(TranscriptItem::Message {
+        nick: String::from("think"),
+        text: String::from("beta"),
+        kind: MessageRenderKind::Thought,
+        message_id: Some(String::from("th-2")),
+        response_group: Some(1),
+        at: SystemTime::UNIX_EPOCH,
+    });
+    let lines = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80);
+    assert!(lines.iter().any(|line| line.to_string().contains("beta")));
+    let (renders_after_append, items_after_append) =
+        app.agents.transcript_render_cache.debug_counts();
+    // One full rebuild happened for the changed transcript; only the new item was parsed.
+    assert_eq!(
+        renders_after_append,
+        renders_initial + 1,
+        "changed transcript invalidates the flattened cache"
+    );
+    assert_eq!(items_after_append, items_initial + 1, "only the appended item is newly parsed");
+
+    // In-place same-length mutation must still invalidate the cached item.
+    app.agents.threads[0].sync_whole_message(
+        "think",
+        MessageRenderKind::Thought,
+        "th-1",
+        Some(String::from("omega")),
+        Some(1),
+    );
+    let lines = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80);
+    assert!(lines.iter().any(|line| line.to_string().contains("omega")));
+    assert!(!lines.iter().any(|line| line.to_string().contains("alpha")));
+    let (renders_after_mutation, item_misses_after_mutation) =
+        app.agents.transcript_render_cache.debug_counts();
+    assert_eq!(renders_after_mutation, renders_after_append + 1);
+    assert_eq!(
+        item_misses_after_mutation,
+        items_after_append + 1,
+        "in-place content change re-parses only that item"
+    );
+
+    // View-state changes rebuild headers/visibility without reparsing items.
+    app.agents.threads[0].collapsed_response_groups.insert(1);
+    let collapsed =
+        crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80);
+    assert!(collapsed.iter().any(|line| line.to_string().contains("[+] response:")));
+    assert_eq!(
+        app.agents.transcript_render_cache.debug_counts(),
+        (renders_after_mutation + 1, item_misses_after_mutation)
+    );
+}
+
+#[test]
+fn oversized_legacy_tool_detail_renders_bounded_and_cached() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    run_ex(&mut app, "agents_layout full");
+    app.agents.threads[0].transcript.push(TranscriptItem::ToolCall {
+        id: String::from("call_huge"),
+        title: String::from("huge"),
+        status: String::from("completed"),
+        detail: "x".repeat(500_000),
+        response_group: 1,
+        at: SystemTime::UNIX_EPOCH,
+    });
+    app.agents.threads[0].expanded_tool_details.insert(1);
+
+    let lines = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 79);
+    let rendered: String = lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+    assert!(rendered.contains("[truncated]"), "oversized legacy detail is clipped");
+    assert!(
+        rendered.len() < 100_000,
+        "rendered legacy detail stays bounded, len={}",
+        rendered.len()
+    );
+    let counts = app.agents.transcript_render_cache.debug_counts();
+
+    // The fixed-size terminal draw uses the same cache and only clones the viewport.
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal.draw(|frame| ui(frame, &app)).unwrap();
+    assert_eq!(app.agents.transcript_render_cache.debug_counts(), counts);
+}
+
+#[test]
+fn transcript_cache_metadata_tracks_incremental_group_changes() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    app.agents.threads[0].transcript.push(TranscriptItem::Message {
+        nick: String::from("think"),
+        text: String::from("plan"),
+        kind: MessageRenderKind::Thought,
+        message_id: Some(String::from("th-meta")),
+        response_group: Some(7),
+        at: SystemTime::UNIX_EPOCH,
+    });
+    app.agents.threads[0].transcript.push(TranscriptItem::ToolCall {
+        id: String::from("call_meta"),
+        title: String::from("edit"),
+        status: String::from("completed"),
+        detail: String::from("kind: edit · content: diff: src/old.rs"),
+        response_group: 7,
+        at: SystemTime::UNIX_EPOCH,
+    });
+
+    let rendered = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("response: 1 reasoning, 1 tools"), "{rendered}");
+    assert!(rendered.contains("changes: src/old.rs"), "{rendered}");
+    let (_, items_before) = app.agents.transcript_render_cache.debug_counts();
+
+    let tool_index = app.agents.threads[0]
+        .transcript
+        .iter()
+        .position(|item| matches!(item, TranscriptItem::ToolCall { id, .. } if id == "call_meta"))
+        .expect("tool call item");
+    if let TranscriptItem::ToolCall { detail, .. } =
+        &mut app.agents.threads[0].transcript[tool_index]
+    {
+        *detail = String::from("kind: edit · content: diff: src/new.rs");
+    }
+    app.agents.threads[0].mark_transcript_item_changed(tool_index);
+
+    let rendered = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("response: 1 reasoning, 1 tools"), "{rendered}");
+    assert!(rendered.contains("changes: src/new.rs"), "{rendered}");
+    assert!(!rendered.contains("src/old.rs"), "{rendered}");
+    let (_, items_after) = app.agents.transcript_render_cache.debug_counts();
+    assert_eq!(items_after, items_before + 1, "only the edited tool call re-renders");
+}
+
+#[test]
+fn scrolled_viewport_applies_range_highlight_at_absolute_row_offset() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    for index in 0..30 {
+        app.agents.threads[0].transcript.push(TranscriptItem::Message {
+            nick: String::from("agent"),
+            text: format!("message {index}"),
+            kind: MessageRenderKind::Assistant,
+            message_id: None,
+            response_group: None,
+            at: SystemTime::UNIX_EPOCH,
+        });
+    }
+    let width = 80;
+    let lines = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], width);
+    let target_line = lines
+        .iter()
+        .position(|line| line.to_string().contains("message 20"))
+        .expect("target message row");
+    let scroll = target_line.saturating_sub(2);
+    app.agents.threads[0].scroll = scroll;
+    app.agents.threads[0].stick_to_bottom = false;
+    app.agents.threads[0].selection = Some(crate::app::TranscriptSelection::Range {
+        anchor: crate::app::Cell { line: target_line, col: 0 },
+        cursor: crate::app::Cell { line: target_line, col: 79 },
+    });
+
+    let (window, _) =
+        crate::ui::agents_pane::agent_transcript_viewport(&app, &app.agents.threads[0], width, 6);
+    let local_row = target_line - scroll;
+    let row = window.get(local_row).expect("target visible in window");
+    assert!(row.to_string().contains("message 20"), "{row:?}");
+    assert!(
+        row.spans.iter().any(|span| span.style.bg == Some(crate::ui::theme::BG_SELECTION)),
+        "viewport selection must highlight the target row: {row:?}"
+    );
+}

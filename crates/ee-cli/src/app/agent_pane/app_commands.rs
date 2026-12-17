@@ -21,76 +21,8 @@ impl App {
                 self.close_agents_pane();
                 true
             }
-            "agents_stop" => {
-                self.agents_stop_turn();
-                true
-            }
-            "agents_resume" => {
-                self.resume_paused_turn();
-                true
-            }
-            "agents_discard" => {
-                self.discard_paused_turn();
-                true
-            }
-            "agents_branch" => {
-                self.agents_branch_checkpoint(tail);
-                true
-            }
-            "agents_reconnect" => {
-                self.agents_reconnect();
-                true
-            }
-            "agents_new" => {
-                self.agents_new_session_or_setup(tail);
-                true
-            }
-            "agents_threads" => {
-                self.open_agents_thread_picker();
-                true
-            }
-            "agents_next" => {
-                self.agents_switch_thread(1);
-                true
-            }
-            "agents_prev" => {
-                self.agents_switch_thread(-1);
-                true
-            }
-            "agents_mode_next" => {
-                self.agents_cycle_mode(1);
-                true
-            }
-            "agents_mode_prev" => {
-                self.agents_cycle_mode(-1);
-                true
-            }
-            "agents_config" => {
-                self.agents_list_config_options();
-                true
-            }
-            "agents_config_set" => {
-                self.agents_set_config_option_command(tail);
-                true
-            }
-            "agents_config_toggle" => {
-                self.agents_toggle_config_option_command(tail);
-                true
-            }
-            "agents_clear" => {
-                self.agents_clear_scrollback();
-                true
-            }
             "agents_layout" => {
                 self.agents_set_layout(tail);
-                true
-            }
-            "agents_thoughts" => {
-                self.agents_set_thought_visibility(tail);
-                true
-            }
-            "agents_mcp" => {
-                self.agents_mcp_command(tail);
                 true
             }
             _ => {
@@ -98,33 +30,6 @@ impl App {
                 false
             }
         }
-    }
-
-    /// `:agents_branch [checkpoint_seq]` — dispatches the provider's `/branch`
-    /// slash command for the active session, bypassing the pane-local `/branch`
-    /// alias (which starts a client-side seeded fork).
-    pub(super) fn agents_branch_checkpoint(&mut self, args: &str) {
-        let args = args.trim();
-        if !args.is_empty() && args.parse::<u64>().is_err() {
-            self.backend.status_message =
-                Some(String::from("usage: :agents_branch [checkpoint_seq]"));
-            return;
-        }
-        let Some(active) = self.agents.active_thread_index() else {
-            self.backend.status_message = Some(String::from("no active agent session to branch"));
-            return;
-        };
-        if self.agents.threads[active].state != ThreadUiState::Ready {
-            self.backend.status_message =
-                Some(String::from("agent session must be idle before branching from a checkpoint"));
-            return;
-        }
-        let prompt =
-            if args.is_empty() { String::from("/branch") } else { format!("/branch {args}") };
-        self.send_ready_agent_prompt(active, prompt);
-        self.backend.status_message = Some(String::from(
-            "branching current session from checkpoint; the provider reports the new session id",
-        ));
     }
 
     /// `:agents` — open the pane and start the default agent lazily.
@@ -233,7 +138,7 @@ impl App {
                 .is_some_and(|thread| thread.prompt_editor_snapshot.is_some())
     }
 
-    /// `:agents_stop` — full stop for the active thread: cancels the running
+    /// `/stop` — full stop for the active thread: cancels the running
     /// turn and drops queued follow-ups so nothing keeps firing afterwards.
     pub(super) fn agents_stop_turn(&mut self) {
         let Some(active) = self.agents.active_thread_index() else {
@@ -891,7 +796,7 @@ impl App {
         self.backend.status_message = Some(format!("agents layout: {layout:?}"));
     }
 
-    /// `:agents_thoughts <on|off|toggle>`.
+    /// `/thoughts <on|off|toggle>`.
     pub(super) fn agents_set_thought_visibility(&mut self, tail: &str) {
         if !self.config.agents.enabled {
             self.backend.status_message = Some(self.agents_status_message());
@@ -902,8 +807,7 @@ impl App {
             "on" => true,
             "off" => false,
             _ => {
-                self.backend.status_message =
-                    Some(String::from("usage: :agents_thoughts on|off|toggle"));
+                self.backend.status_message = Some(String::from("usage: /thoughts on|off|toggle"));
                 return;
             }
         };

@@ -138,8 +138,8 @@ impl App {
         self.backend.status_message = Some(String::from("select agent for new session"));
     }
 
-    /// `:agents_next` / `:agents_prev` — switch threads.
-    pub(super) fn agents_switch_thread(&mut self, delta: isize) {
+    /// `/next` / `/prev` — switch threads.
+    pub(crate) fn agents_switch_thread(&mut self, delta: isize) {
         let count = self.agents.threads.len();
         if count == 0 {
             self.backend.status_message = Some(String::from("no active agent session"));
@@ -344,6 +344,8 @@ impl App {
             activity: false,
             host: thread,
             transcript,
+            transcript_revision: std::cell::Cell::new(0),
+            transcript_change: std::cell::Cell::new(TranscriptChange::Clean),
             transcript_archive_loaded,
             optimistic_message: None,
             draft: std::mem::take(&mut self.agents.pending_draft),

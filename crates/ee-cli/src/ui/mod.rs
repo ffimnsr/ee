@@ -377,6 +377,8 @@ mod prompt;
 mod render_agents;
 mod spans;
 mod toast;
+#[cfg(feature = "agents")]
+mod transcript_cache;
 
 #[cfg(feature = "agents")]
 use agent_status::*;
@@ -389,6 +391,8 @@ use prompt::*;
 use render_agents::*;
 use spans::*;
 use toast::*;
+#[cfg(feature = "agents")]
+pub(crate) use transcript_cache::TranscriptRenderCache;
 
 pub(crate) use agents_pane::agents_transcript_scroll_max;
 pub(crate) use markdown::markdown_message_lines;

@@ -63,15 +63,19 @@ impl AgentThreadUi {
     pub(crate) fn set_rubber_duck_notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.last_scroll_max.set(None);
-        if let Some(item) = self.transcript.iter_mut().rev().find(|item| {
+        let existing_index = self.transcript.iter().rposition(|item| {
             matches!(
                 item,
                 TranscriptItem::System { text, .. }
                     if text.starts_with(RUBBER_DUCK_NOTICE_PREFIX)
             )
-        }) && let TranscriptItem::System { text: existing, .. } = item
+        });
+        if let Some(index) = existing_index
+            && let Some(TranscriptItem::System { text: existing, .. }) =
+                self.transcript.get_mut(index)
         {
             *existing = text;
+            self.mark_transcript_item_changed(index);
             return;
         }
         self.push_system(text);

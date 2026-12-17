@@ -13,7 +13,7 @@ fn agents_stop_cancels_running_turn_and_updates_status() {
         app.agents.threads[0].state == ThreadUiState::Running
     });
 
-    run_ex(&mut app, "agents_stop");
+    run_agent_slash(&mut app, "/stop");
     assert_eq!(app.backend.status_message.as_deref(), Some("cancelling turn…"));
 
     wait_until(&mut app, "cancel reply lands", |app| {
@@ -487,7 +487,7 @@ fn agents_clear_wipes_scrollback_only_when_idle() {
     open_pane_and_wait_ready(&mut app);
 
     // No turn running: clearing works.
-    run_ex(&mut app, "agents_clear");
+    run_agent_slash(&mut app, "/clear");
     assert!(app.agents.threads[0].transcript.is_empty());
     assert_eq!(
         app.backend.status_message.as_deref(),
@@ -500,7 +500,7 @@ fn agents_clear_wipes_scrollback_only_when_idle() {
     wait_until(&mut app, "turn running", |app| {
         app.agents.threads[0].state == ThreadUiState::Running
     });
-    run_ex(&mut app, "agents_clear");
+    run_agent_slash(&mut app, "/clear");
     assert_eq!(
         app.backend.status_message.as_deref(),
         Some("cannot clear scrollback while a turn is running")
@@ -511,7 +511,7 @@ fn agents_clear_wipes_scrollback_only_when_idle() {
 // ── Thread switching ─────────────────────────────────────────────────────────
 
 #[test]
-fn agents_threads_opens_picker_and_focuses_selected_session() {
+fn sessions_slash_command_picker_focuses_selected_session() {
     let script = FakeAgentScript::new()
         .wait_for("initialize")
         .respond(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
@@ -525,13 +525,13 @@ fn agents_threads_opens_picker_and_focuses_selected_session() {
         .respond(json!({}));
     let (mut app, _temp, _fake) = fake_agents_app(script);
     open_pane_and_wait_ready(&mut app);
-    run_ex(&mut app, "agents_new");
+    run_agent_slash(&mut app, "/new");
     wait_until(&mut app, "second thread ready", |app| {
         app.agents.threads.len() == 2 && app.agents.threads[1].state == ThreadUiState::Ready
     });
     assert_eq!(app.agents.active_thread, Some(1));
 
-    run_ex(&mut app, "agents_threads");
+    run_agent_slash(&mut app, "/sessions");
     let picker = app.picker.as_ref().expect("agent thread picker should open");
     assert_eq!(picker.kind, crate::picker::PickerKind::AgentThreads);
     assert_eq!(picker.title, "Agent Sessions");
@@ -560,13 +560,12 @@ fn sessions_slash_command_opens_agent_thread_picker_locally() {
         .respond(json!({}));
     let (mut app, _temp, fake) = fake_agents_app(script);
     open_pane_and_wait_ready(&mut app);
-    run_ex(&mut app, "agents_new");
+    run_agent_slash(&mut app, "/new");
     wait_until(&mut app, "second thread ready", |app| {
         app.agents.threads.len() == 2 && app.agents.threads[1].state == ThreadUiState::Ready
     });
 
-    type_text(&mut app, "/sessions");
-    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    run_agent_slash(&mut app, "/sessions");
 
     let picker = app.picker.as_ref().expect("/sessions should open agent thread picker");
     assert_eq!(picker.kind, crate::picker::PickerKind::AgentThreads);
@@ -590,7 +589,7 @@ fn ctrl_t_opens_agent_thread_picker() {
         .respond(json!({}));
     let (mut app, _temp, _fake) = fake_agents_app(script);
     open_pane_and_wait_ready(&mut app);
-    run_ex(&mut app, "agents_new");
+    run_agent_slash(&mut app, "/new");
     wait_until(&mut app, "second thread ready", |app| {
         app.agents.threads.len() == 2 && app.agents.threads[1].state == ThreadUiState::Ready
     });
@@ -627,7 +626,7 @@ fn thread_switching_preserves_drafts_scroll_unread_and_activity() {
     type_text(&mut app, "first draft");
     assert_eq!(app.agents.threads[0].draft, "first draft");
 
-    run_ex(&mut app, "agents_new");
+    app.agents_new_session_or_setup("");
     wait_until(&mut app, "second thread ready", |app| {
         app.agents.threads.len() == 2 && app.agents.threads[1].state == ThreadUiState::Ready
     });
@@ -648,7 +647,7 @@ fn thread_switching_preserves_drafts_scroll_unread_and_activity() {
     assert!(unread_before_focus > 0);
 
     // Switch back to s1: draft preserved, unread reset by focus.
-    run_ex(&mut app, "agents_prev");
+    app.agents_switch_thread(-1);
     assert_eq!(app.agents.active_thread, Some(0));
     assert_eq!(app.agents.threads[0].draft, "first draft");
     assert_eq!(app.agents.threads[0].unread, 0, "focusing resets unread");
@@ -657,13 +656,13 @@ fn thread_switching_preserves_drafts_scroll_unread_and_activity() {
     press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
     let s1_scroll = app.agents.threads[0].scroll;
     assert!(!app.agents.threads[0].stick_to_bottom);
-    run_ex(&mut app, "agents_next");
-    run_ex(&mut app, "agents_prev");
+    app.agents_switch_thread(1);
+    app.agents_switch_thread(-1);
     assert_eq!(app.agents.threads[0].scroll, s1_scroll);
     assert!(!app.agents.threads[0].stick_to_bottom);
 
     // Next wraps around to the first thread.
-    run_ex(&mut app, "agents_next");
+    app.agents_switch_thread(1);
     assert_eq!(app.agents.active_thread, Some(1));
 }
 

@@ -108,25 +108,28 @@ fn transcript_hit(
         return None;
     }
     let width = usize::from(transcript_area.width.saturating_sub(1));
-    let (lines, row_action_at, row_info) = agent_transcript_lines_with_actions(app, thread, width);
+    let render = crate::ui::agents_pane::agent_transcript_render_for_hit(app, thread, width);
+    let thinking_visible = thread.state == crate::app::ThreadUiState::Running;
+    let total_lines = render.line_count() + usize::from(thinking_visible);
     let visible_height = usize::from(transcript_area.height);
-    let max_scroll = lines.len().saturating_sub(visible_height);
+    let max_scroll = total_lines.saturating_sub(visible_height);
     let top = if thread.stick_to_bottom { max_scroll } else { thread.scroll.min(max_scroll) };
-    let padding = visible_height.saturating_sub(lines.len().saturating_sub(top));
+    let padding = visible_height.saturating_sub(total_lines.saturating_sub(top));
     let content_row = usize::from(row - transcript_area.y);
     if content_row < padding {
         return None;
     }
     let line_index = content_row - padding + top;
-    if line_index >= lines.len() {
+    if line_index >= total_lines {
         return None;
     }
     let col = usize::from(column.saturating_sub(transcript_area.x)).min(width.saturating_sub(1));
-    let col = match row_info.get(line_index).copied().unwrap_or(TranscriptRowInfo::Chrome) {
+    let col = match render.row_info_at(line_index).unwrap_or(TranscriptRowInfo::Chrome) {
         TranscriptRowInfo::Body { body_start, .. } => {
             // Only message text is selectable: clamp chrome columns
             // (timestamp/nick/indent) to the body range.
-            let body_end = lines[line_index].width().saturating_sub(1).min(width.saturating_sub(1));
+            let line_width = render.line_width(line_index).unwrap_or_default();
+            let body_end = line_width.saturating_sub(1).min(width.saturating_sub(1));
             let body_start = body_start.min(body_end);
             col.clamp(body_start, body_end)
         }
@@ -134,7 +137,7 @@ fn transcript_hit(
     };
     Some(TranscriptHit {
         cell: Cell { line: line_index, col: u16::try_from(col).unwrap_or(u16::MAX) },
-        action: row_action_at.get(line_index).cloned().flatten(),
+        action: render.row_action_at(line_index),
         width,
     })
 }

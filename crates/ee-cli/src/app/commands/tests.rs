@@ -266,13 +266,16 @@ fn agents_command_reports_disabled_by_default() {
 }
 
 #[test]
-fn agents_stop_is_noop_without_active_session() {
+fn trimmed_agents_stop_is_rejected_as_unknown() {
     let mut app = App::from_path(None).unwrap();
     app.command_buffer = String::from("agents_stop");
     app.execute_command();
 
     let status = app.backend.status_message.clone().unwrap_or_default();
-    assert_eq!(status, "no active agent session");
+    assert!(
+        status.contains("unknown") || status.contains("unsupported"),
+        "unexpected status: {status}"
+    );
 }
 
 #[cfg(not(feature = "agents"))]

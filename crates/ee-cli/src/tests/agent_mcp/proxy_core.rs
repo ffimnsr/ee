@@ -30,7 +30,7 @@ fn prompt_browse_inserts_prompt_content_into_draft() {
     open_pane_and_wait_ready(&mut app);
     wait_mcp_ready(&mut app, "tools");
 
-    run_ex(&mut app, "agents_mcp prompts");
+    run_agent_slash(&mut app, "/mcp prompts");
     wait_until(&mut app, "prompt list loaded", |app| {
         app.agents
             .mcp
@@ -64,7 +64,7 @@ fn resource_browse_inserts_uri_mention() {
     open_pane_and_wait_ready(&mut app);
     wait_mcp_ready(&mut app, "tools");
 
-    run_ex(&mut app, "agents_mcp resources");
+    run_agent_slash(&mut app, "/mcp resources");
     wait_until(&mut app, "resource list loaded", |app| {
         app.agents
             .mcp

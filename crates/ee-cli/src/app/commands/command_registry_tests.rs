@@ -228,14 +228,21 @@ fn help_items_command_mentions_resolve_through_registry() {
 
 #[test]
 fn agents_commands_resolve_lowercase_snake_case_only() {
+    for alias in ["agents", "agents_close", "agents_layout"] {
+        let spec = App::resolve_ex_command(alias)
+            .unwrap_or_else(|| panic!("agents alias `{alias}` missing from registry"));
+        assert_eq!(spec.canonical_id, alias);
+        assert_eq!(spec.dispatch, alias);
+    }
+}
+
+#[test]
+fn trimmed_agent_commands_are_not_registered() {
     for alias in [
-        "agents",
         "agents_clear",
-        "agents_close",
         "agents_config",
         "agents_config_set",
         "agents_config_toggle",
-        "agents_layout",
         "agents_thoughts",
         "agents_mcp",
         "agents_mode_next",
@@ -244,11 +251,15 @@ fn agents_commands_resolve_lowercase_snake_case_only() {
         "agents_next",
         "agents_prev",
         "agents_stop",
+        "agents_resume",
+        "agents_discard",
+        "agents_branch",
+        "agents_reconnect",
     ] {
-        let spec = App::resolve_ex_command(alias)
-            .unwrap_or_else(|| panic!("agents alias `{alias}` missing from registry"));
-        assert_eq!(spec.canonical_id, alias);
-        assert_eq!(spec.dispatch, alias);
+        assert!(
+            App::resolve_ex_command(alias).is_none(),
+            "trimmed agents alias `{alias}` must not resolve"
+        );
     }
 }
 

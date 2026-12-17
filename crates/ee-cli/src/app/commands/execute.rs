@@ -1414,26 +1414,7 @@ impl App {
                 let _ = self.backend.send_edit("highlight_find", json!({ "visible": false }));
                 self.backend.status_message = Some("search highlight cleared".to_owned());
             }
-            "agents"
-            | "agents_clear"
-            | "agents_close"
-            | "agents_config"
-            | "agents_config_set"
-            | "agents_config_toggle"
-            | "agents_layout"
-            | "agents_thoughts"
-            | "agents_mcp"
-            | "agents_mode_next"
-            | "agents_mode_prev"
-            | "agents_new"
-            | "agents_threads"
-            | "agents_next"
-            | "agents_prev"
-            | "agents_stop"
-            | "agents_resume"
-            | "agents_discard"
-            | "agents_branch"
-            | "agents_reconnect"
+            "agents" | "agents_close" | "agents_layout"
                 if self.dispatch_agents_command(head, tail) =>
             {
                 // The agents pane keeps keyboard focus (or restores its
@@ -1447,26 +1428,7 @@ impl App {
                 }
                 return;
             }
-            "agents"
-            | "agents_clear"
-            | "agents_close"
-            | "agents_config"
-            | "agents_config_set"
-            | "agents_config_toggle"
-            | "agents_layout"
-            | "agents_thoughts"
-            | "agents_mcp"
-            | "agents_mode_next"
-            | "agents_mode_prev"
-            | "agents_new"
-            | "agents_threads"
-            | "agents_next"
-            | "agents_prev"
-            | "agents_stop"
-            | "agents_resume"
-            | "agents_discard"
-            | "agents_branch"
-            | "agents_reconnect" => {}
+            "agents" | "agents_close" | "agents_layout" => {}
             other if !other.is_empty() => {
                 self.backend.status_message = Some(format!("unknown command: {other}"));
             }

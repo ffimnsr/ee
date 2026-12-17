@@ -295,6 +295,9 @@ pub(crate) struct AgentPaneState {
     /// Whether the mouse pointer is currently hovering over the agent status bar
     /// (activates the floating detailed status overlay).
     pub(crate) status_bar_hovered: bool,
+    /// Memoized rendered transcript for the active thread, keyed by content,
+    /// width, and view state so redraws and scrolling never re-parse every row.
+    pub(crate) transcript_render_cache: crate::ui::TranscriptRenderCache,
     /// In-flight create/load/resume operations keyed by connection, session,
     /// and stable local operation id.
     pub(crate) pending_sessions: BTreeMap<SessionLifecycleKey, PendingSession>,
@@ -490,6 +493,7 @@ impl Default for AgentPaneState {
             next_thread_index: 0,
             show_thoughts: true,
             status_bar_hovered: false,
+            transcript_render_cache: crate::ui::TranscriptRenderCache::default(),
             pending_sessions: BTreeMap::new(),
             next_lifecycle_operation_id: 0,
             workspace_restore: None,

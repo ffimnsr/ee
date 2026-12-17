@@ -21,24 +21,45 @@ pub(crate) fn apply_range_highlight(
     width: usize,
     tab_width: usize,
 ) {
+    apply_range_highlight_window(lines, row_info, anchor, cursor, width, tab_width, 0);
+}
+
+/// Like [`apply_range_highlight`], but for a sliced window whose first row is
+/// `line_offset` in the full rendered transcript.
+pub(crate) fn apply_range_highlight_window(
+    lines: &mut [Line<'static>],
+    row_info: &[TranscriptRowInfo],
+    anchor: Cell,
+    cursor: Cell,
+    width: usize,
+    tab_width: usize,
+    line_offset: usize,
+) {
     if lines.is_empty() || width == 0 {
         return;
     }
     let (start, end) = Cell::ordered(anchor, cursor);
-    let last = lines.len() - 1;
-    let end_line = end.line.min(last);
+    let last_global = line_offset + lines.len() - 1;
+    let end_line = end.line.min(last_global);
     if start.line > end_line {
         return;
     }
+    let first_global = start.line.max(line_offset);
+    if first_global > end_line {
+        return;
+    }
     let max_col = width - 1;
-    for (index, line) in lines.iter_mut().enumerate().take(end_line + 1).skip(start.line) {
+    for global_index in first_global..=end_line {
+        let index = global_index - line_offset;
+        let line = &mut lines[index];
         let Some(TranscriptRowInfo::Body { body_start, .. }) = row_info.get(index) else {
             continue;
         };
         let body_end = line.width().saturating_sub(1).min(max_col);
         let body_start = (*body_start).min(body_end);
-        let raw_start = if index == start.line { usize::from(start.col) } else { body_start };
-        let raw_end = if index == end.line { usize::from(end.col) } else { body_end };
+        let raw_start =
+            if global_index == start.line { usize::from(start.col) } else { body_start };
+        let raw_end = if global_index == end.line { usize::from(end.col) } else { body_end };
         if raw_end < body_start || raw_start > body_end {
             continue;
         }

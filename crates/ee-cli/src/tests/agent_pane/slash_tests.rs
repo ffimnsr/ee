@@ -465,7 +465,7 @@ fn fork_uses_provider_session_fork_when_advertised() {
 #[test]
 fn fork_with_agent_id_starts_seeded_session_under_target_agent() {
     let (mut app, _temp, _alpha, beta) = two_fake_agents_app();
-    run_ex(&mut app, "agents_new alpha");
+    app.agents_new_session_or_setup("alpha");
     wait_until(&mut app, "alpha session ready", |app| {
         app.agents.threads.len() == 1
             && app.agents.threads[0].session_id == "alpha-session"

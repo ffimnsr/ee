@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use ee_agent_orchestrator::{ContextPackBuilder, WorkspaceRecallContext};
 use ee_agent_protocol::{
-    ContentBlock, PromptDelivery, PromptResponse, ProtocolVersion, RequestPermissionOutcome,
-    SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigOptionValue, SessionConfigSelectOptions, SessionConfigValueId, SessionId,
-    SessionModeId, SessionModeState, SessionUpdate, ToolCallContent, ToolCallId, ToolCallUpdate,
-    ToolCallUpdateFields,
+    AvailableCommand, ContentBlock, PromptDelivery, PromptResponse, ProtocolVersion,
+    RequestPermissionOutcome, SessionConfigId, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOptions,
+    SessionConfigValueId, SessionId, SessionInfoUpdate, SessionModeId, SessionModeState,
+    SessionUpdate, ToolCallContent, ToolCallId, ToolCallUpdate, ToolCallUpdateFields,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -27,7 +27,9 @@ use crate::events::{
     TurnMetrics,
 };
 use crate::mcp_over_acp::EeProxyMode;
-use crate::reducer::{MessageKind, ReducedMessage, SessionState, apply_update};
+use crate::reducer::{
+    MessageKind, ReducedMessage, SessionState, ToolCallState, UsageInfo, apply_update,
+};
 use crate::turn_evidence::{
     EvidenceRevision, PromptTerminalOutcome, TurnEvidence, TurnEvidenceError, TurnEvidenceStore,
     TurnEvidenceSummary, TurnKey, TurnObservation,
@@ -399,16 +401,51 @@ impl AgentThread {
         self.shared.state.lock().expect("session state poisoned").clone()
     }
 
+    /// Reads one reduced tool call without cloning the whole session state.
+    #[must_use]
+    pub fn with_tool_call<R>(
+        &self,
+        tool_call_id: &str,
+        read: impl FnOnce(&ToolCallState) -> R,
+    ) -> Option<R> {
+        let state = self.shared.state.lock().expect("session state poisoned");
+        state.tool_calls.get(tool_call_id).map(read)
+    }
+
+    /// Commands currently advertised by the agent.
+    #[must_use]
+    pub fn available_commands(&self) -> Vec<AvailableCommand> {
+        self.shared.state.lock().expect("session state poisoned").available_commands.clone()
+    }
+
+    /// Context window usage reported by the agent, when present.
+    #[must_use]
+    pub fn usage(&self) -> Option<UsageInfo> {
+        self.shared.state.lock().expect("session state poisoned").usage.clone()
+    }
+
+    /// Session metadata reported by the agent, when present.
+    #[must_use]
+    pub fn session_info(&self) -> Option<SessionInfoUpdate> {
+        self.shared.state.lock().expect("session state poisoned").session_info.clone()
+    }
+
     /// The modes the agent advertised at session creation, if any.
     #[must_use]
     pub fn advertised_modes(&self) -> Option<SessionModeState> {
         self.shared.modes.lock().expect("modes poisoned").clone()
     }
 
+    /// The current session mode, when the agent reported one.
+    #[must_use]
+    pub fn current_mode(&self) -> Option<SessionModeId> {
+        self.shared.state.lock().expect("session state poisoned").current_mode.clone()
+    }
+
     /// The current session config options in agent-provided order.
     #[must_use]
     pub fn config_options(&self) -> Vec<SessionConfigOption> {
-        self.snapshot().config_options
+        self.shared.state.lock().expect("session state poisoned").config_options.clone()
     }
 
     /// Replaces initial config options after `session/load` replay pre-registration.

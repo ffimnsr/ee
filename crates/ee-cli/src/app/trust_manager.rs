@@ -184,8 +184,7 @@ impl App {
             .filter_map(|thread| {
                 thread
                     .host
-                    .snapshot()
-                    .current_mode
+                    .current_mode()
                     .map(|mode| (thread.session_id.clone(), mode.0.to_string()))
             })
             .collect();

@@ -93,5 +93,6 @@ pub(crate) use state::{
 };
 #[allow(unused_imports)]
 pub(crate) use thread_ui::{
-    AgentThreadUi, MessageRenderKind, ResponseGroupId, ThreadUiState, TranscriptItem,
+    AgentThreadUi, MessageRenderKind, ResponseGroupId, ThreadUiState, TranscriptChange,
+    TranscriptItem,
 };

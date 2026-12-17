@@ -170,7 +170,7 @@ impl App {
         self.agents.mcp_server_trust.replace(None);
     }
 
-    /// `:agents_threads` — open modal thread picker.
+    /// `/sessions` — open modal thread picker.
     pub(super) fn open_agents_thread_picker(&mut self) {
         if self.agents.threads.is_empty() {
             self.backend.status_message = Some(String::from("no active agent session"));
@@ -451,7 +451,7 @@ impl App {
     }
 
     /// Reconnects selected session from this workspace's persisted thread list.
-    pub(super) fn agents_reconnect(&mut self) {
+    pub(crate) fn agents_reconnect(&mut self) {
         let Some(workspace) = self.load_persisted_agent_workspace() else {
             self.agents.error =
                 Some(String::from("no persisted agent session for this workspace to reconnect"));

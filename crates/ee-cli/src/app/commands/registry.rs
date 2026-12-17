@@ -209,26 +209,7 @@ impl App {
             | "location_list_first"
             | "location_list_last"
             | "location_list_select" => "lists",
-            "agents"
-            | "agents_clear"
-            | "agents_close"
-            | "agents_config"
-            | "agents_config_set"
-            | "agents_config_toggle"
-            | "agents_layout"
-            | "agents_thoughts"
-            | "agents_mcp"
-            | "agents_mode_next"
-            | "agents_mode_prev"
-            | "agents_new"
-            | "agents_threads"
-            | "agents_next"
-            | "agents_prev"
-            | "agents_stop"
-            | "agents_resume"
-            | "agents_discard"
-            | "agents_branch"
-            | "agents_reconnect" => "agents",
+            "agents" | "agents_close" | "agents_layout" => "agents",
             _ => "editing",
         };
 
@@ -503,52 +484,9 @@ impl App {
             "agents_close" => {
                 (Cow::Borrowed("close agents pane without killing the session"), None)
             }
-            "agents_config" => {
-                (Cow::Borrowed("list advertised agent session config options"), None)
-            }
-            "agents_config_set" => (
-                Cow::Borrowed("set advertised agent session config option"),
-                Some("<config_id> <value>"),
-            ),
-            "agents_config_toggle" => (
-                Cow::Borrowed("toggle advertised boolean agent session config option"),
-                Some("<config_id>"),
-            ),
             "agents_layout" => {
                 (Cow::Borrowed("set the agents pane split layout"), Some("right|bottom|full"))
             }
-            "agents_thoughts" => (
-                Cow::Borrowed("show, hide, or toggle streamed agent thought messages"),
-                Some("on|off|toggle"),
-            ),
-            "agents_mcp" => (
-                Cow::Borrowed("browse MCP tools/prompts/resources or show MCP health"),
-                Some("tools|prompts|resources|close"),
-            ),
-            "agents_mode_next" => (Cow::Borrowed("switch to next advertised agent mode"), None),
-            "agents_mode_prev" => (Cow::Borrowed("switch to previous advertised agent mode"), None),
-            "agents_new" => (Cow::Borrowed("start a new agent session"), None),
-            "agents_threads" => (Cow::Borrowed("open picker for agent sessions"), None),
-            "agents_next" => (Cow::Borrowed("switch to the next agent thread"), None),
-            "agents_prev" => (Cow::Borrowed("switch to the previous agent thread"), None),
-            "agents_stop" => (Cow::Borrowed("stop the active agent session"), None),
-            "agents_resume" => {
-                (Cow::Borrowed("resume a paused recoverable agent turn from its checkpoint"), None)
-            }
-            "agents_discard" => {
-                (Cow::Borrowed("discard a paused recoverable agent turn's checkpoint"), None)
-            }
-            "agents_branch" => (
-                Cow::Borrowed("fork the active agent session from a stored checkpoint"),
-                Some("[checkpoint_seq]"),
-            ),
-            "agents_reconnect" => (
-                Cow::Borrowed(
-                    "reconnect the persisted agent session of this workspace (load or resume)",
-                ),
-                None,
-            ),
-            "agents_clear" => (Cow::Borrowed("clear the active agent session"), None),
             "buffers" => (Cow::Borrowed("print open buffers to status line"), None),
             "buffer_close" => (Cow::Borrowed("close current buffer"), None),
             "buffer_close_force" => {

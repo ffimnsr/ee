@@ -5,7 +5,7 @@ use ee_agent_protocol::{SessionConfigKind, SessionConfigOptionValue, SessionMode
 use super::super::*;
 
 use super::format::{
-    agent_mode_ids, agent_slash_command_names, config_option_summary, cycle_select_value,
+    agent_mode_ids, agent_slash_command_names, config_option_summary,
     is_agents_quit_full_slash_command, is_agents_quit_slash_command, is_mode_config_option,
     parse_config_option_value, slash_command_draft, split_slash_command,
 };
@@ -47,8 +47,7 @@ impl App {
         let options = agent_mode_ids(thread);
         let selected = thread
             .host
-            .snapshot()
-            .current_mode
+            .current_mode()
             .as_ref()
             .and_then(|current| options.iter().position(|mode| mode == current.0.as_ref()))
             .unwrap_or_default();
@@ -62,9 +61,9 @@ impl App {
             return;
         }
 
-        let snapshot = self.agents.threads[thread_index].host.snapshot();
+        let config_options = self.agents.threads[thread_index].host.config_options();
         if let Some(mode_option) =
-            snapshot.config_options.iter().find(|option| is_mode_config_option(option))
+            config_options.iter().find(|option| is_mode_config_option(option))
         {
             match parse_config_option_value(mode_option, raw_mode) {
                 Ok(value) => {
@@ -100,40 +99,6 @@ impl App {
             return;
         };
         self.queue_thread_mode_change(thread_index, mode.id.clone());
-    }
-
-    pub(super) fn agents_cycle_mode(&mut self, delta: isize) {
-        let Some(active) = self.agents.active_thread_index() else {
-            self.backend.status_message = Some(String::from("no active agent session"));
-            return;
-        };
-        let snapshot = self.agents.threads[active].host.snapshot();
-        if let Some(mode_option) =
-            snapshot.config_options.iter().find(|option| is_mode_config_option(option))
-            && let SessionConfigKind::Select(select) = &mode_option.kind
-            && let Some(next) = cycle_select_value(&select.options, &select.current_value, delta)
-        {
-            self.queue_thread_mode_change(active, SessionModeId::new(next.0.clone()));
-            return;
-        }
-        if let Some(modes) = self.agents.threads[active].host.advertised_modes() {
-            if modes.available_modes.is_empty() {
-                self.backend.status_message = Some(String::from("agent advertised no modes"));
-                return;
-            }
-            let current = modes.current_mode_id;
-            let current_index = modes
-                .available_modes
-                .iter()
-                .position(|mode| mode.id == current)
-                .unwrap_or_default();
-            let next_index = (current_index as isize + delta)
-                .rem_euclid(modes.available_modes.len() as isize)
-                as usize;
-            self.queue_thread_mode_change(active, modes.available_modes[next_index].id.clone());
-            return;
-        }
-        self.backend.status_message = Some(String::from("agent session has no advertised modes"));
     }
 
     pub(super) fn agents_list_config_options(&mut self) {
@@ -222,12 +187,12 @@ impl App {
         let mut parts = tail.trim().splitn(2, char::is_whitespace);
         let Some(config_id) = parts.next().filter(|part| !part.is_empty()) else {
             self.backend.status_message =
-                Some(String::from("usage: :agents_config_set <config_id> <value>"));
+                Some(String::from("usage: /config set <config_id> <value>"));
             return;
         };
         let Some(raw_value) = parts.next().map(str::trim).filter(|part| !part.is_empty()) else {
             self.backend.status_message =
-                Some(String::from("usage: :agents_config_set <config_id> <value>"));
+                Some(String::from("usage: /config set <config_id> <value>"));
             return;
         };
         let options = self.agents.threads[active].host.config_options();
@@ -253,8 +218,7 @@ impl App {
         };
         let config_id = tail.trim();
         if config_id.is_empty() {
-            self.backend.status_message =
-                Some(String::from("usage: :agents_config_toggle <config_id>"));
+            self.backend.status_message = Some(String::from("usage: /config toggle <config_id>"));
             return;
         }
         let options = self.agents.threads[active].host.config_options();

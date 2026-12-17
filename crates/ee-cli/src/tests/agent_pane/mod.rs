@@ -504,6 +504,11 @@ fn type_text(app: &mut App, text: &str) {
     }
 }
 
+fn run_agent_slash(app: &mut App, command: &str) {
+    type_text(app, command);
+    press(app, KeyCode::Enter, KeyModifiers::NONE);
+}
+
 fn open_pane_and_wait_ready(app: &mut App) {
     run_ex(app, "agents");
     wait_until(app, "first agent session established", |app| {

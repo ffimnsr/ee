@@ -532,7 +532,7 @@ impl App {
     }
 
     /// Routes `/new` through setup when no server exists.
-    pub(super) fn agents_new_session_or_setup(&mut self, requested: &str) {
+    pub(crate) fn agents_new_session_or_setup(&mut self, requested: &str) {
         if self.agents.pending_workspace_trust.is_some() {
             self.backend.status_message =
                 Some(String::from("answer workspace trust first: [y]es / [n]o / [s]ession only"));

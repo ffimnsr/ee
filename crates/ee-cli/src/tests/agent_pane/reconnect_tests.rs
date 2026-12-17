@@ -505,14 +505,14 @@ fn workspace_restart_restores_transcript_whose_permission_items_lack_preview() {
 }
 
 #[test]
-fn agents_reconnect_without_persisted_session_reports_error() {
+fn reconnect_without_persisted_session_reports_error() {
     // A fresh state directory and no session ever created: there is no
     // persisted record to reconnect.
     let state_dir = tempfile::tempdir().unwrap();
     let (mut app, _temp, _fake) = fake_agents_app(base_script());
     app.agents.test_session_state_base = Some(state_dir.path().to_path_buf());
 
-    run_ex(&mut app, "agents_reconnect");
+    app.agents_reconnect();
     assert!(
         app.agents
             .error

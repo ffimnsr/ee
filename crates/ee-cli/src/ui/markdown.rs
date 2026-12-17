@@ -9,7 +9,7 @@
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::text::wrap_text;
 use crate::ui::theme;
@@ -493,17 +493,29 @@ fn wrap_styled(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
             current_width = 0;
         }
         if token_width > width {
-            let mut rest = token;
-            while rest.width() > width {
-                let take: String = rest.content.chars().take(width).collect();
-                let remaining = rest.content[take.len()..].to_string();
-                lines.push(Line::from(vec![Span::styled(take, rest.style)]));
-                rest = Span::styled(remaining, rest.style);
+            // Split an overlong token in one linear pass. Recomputing width and
+            // copying the remaining string each iteration was quadratic on huge
+            // unbroken lines (for example JSON/tool output rendered as a message).
+            let style = token.style;
+            let content = token.content;
+            let mut chunk_start = 0usize;
+            let mut chunk_width = 0usize;
+            for (byte_index, ch) in content.char_indices() {
+                let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+                if chunk_width > 0 && chunk_width + ch_width > width {
+                    lines.push(Line::from(vec![Span::styled(
+                        content[chunk_start..byte_index].to_string(),
+                        style,
+                    )]));
+                    chunk_start = byte_index;
+                    chunk_width = 0;
+                }
+                chunk_width += ch_width;
             }
-            if rest.width() > 0 {
-                let rest_width = rest.width();
-                current.push(rest);
-                current_width = rest_width;
+            let remainder = &content[chunk_start..];
+            if !remainder.is_empty() {
+                current.push(Span::styled(remainder.to_string(), style));
+                current_width = chunk_width;
             }
             continue;
         }
@@ -559,11 +571,19 @@ fn wrap_code(code: &str, width: usize, style: Style) -> Vec<Line<'static>> {
     let mut current = String::new();
     for line in code.split('\n') {
         let mut rest = line;
-        while rest.chars().count() > width {
-            let take: String = rest.chars().take(width).collect();
-            let remaining = &rest[take.len()..];
-            lines.push(Line::from(Span::styled(take, style)));
-            rest = remaining;
+        loop {
+            let mut split_at = None;
+            for (count, (byte_index, _)) in rest.char_indices().enumerate() {
+                if count == width {
+                    split_at = Some(byte_index);
+                    break;
+                }
+            }
+            let Some(split_at) = split_at else {
+                break;
+            };
+            lines.push(Line::from(Span::styled(rest[..split_at].to_string(), style)));
+            rest = &rest[split_at..];
         }
         if !current.is_empty() {
             current.push('\n');

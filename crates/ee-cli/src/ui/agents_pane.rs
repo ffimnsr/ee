@@ -1,6 +1,25 @@
 //! UI: agents_pane rendering.
 use super::*;
 
+/// Hard cap for expanded tool detail rendered into rows. Persisted transcripts
+/// from before detail caps may still carry oversized values; never wrap them
+/// unbounded on a draw.
+const MAX_TOOL_DETAIL_DISPLAY_BYTES: usize = 64 * 1024;
+
+fn bounded_tool_detail(detail: &str) -> std::borrow::Cow<'_, str> {
+    if detail.len() <= MAX_TOOL_DETAIL_DISPLAY_BYTES {
+        return std::borrow::Cow::Borrowed(detail);
+    }
+    let mut end = MAX_TOOL_DETAIL_DISPLAY_BYTES;
+    while !detail.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut text = String::with_capacity(end + 32);
+    text.push_str(&detail[..end]);
+    text.push_str("\n… [truncated]");
+    std::borrow::Cow::Owned(text)
+}
+
 /// Selection metadata for one rendered transcript row.
 #[cfg(feature = "agents")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,13 +58,14 @@ pub(super) fn transcript_lines_with_info(
             };
             let time = fmt_hhmm(*at);
             let nick_display = pad_or_trim(nick, nick_col);
-            let wrapped = crate::app::wrap_text(text, text_width);
             match kind {
                 MessageRenderKind::Assistant | MessageRenderKind::Thought => {
                     // Assistant replies and agent reasoning are markdown: render
                     // styled, wrapped lines with the same first-line prefix
-                    // layout. The accumulated text is re-parsed every frame, so
-                    // streaming chunks restyle as soon as their markers close.
+                    // layout. The transcript cache memoizes each item until its
+                    // text or render width changes, so streaming chunks restyle
+                    // as soon as their markers close without re-parsing the
+                    // whole transcript every frame.
                     for (index, (line, join)) in
                         crate::ui::markdown::markdown_message_lines_with_wraps(
                             text, text_width, style,
@@ -68,6 +88,7 @@ pub(super) fn transcript_lines_with_info(
                     }
                 }
                 MessageRenderKind::User => {
+                    let wrapped = crate::app::wrap_text(text, text_width);
                     for (index, segment) in
                         wrapped.iter().filter(|segment| !segment.trim().is_empty()).enumerate()
                     {
@@ -97,8 +118,9 @@ pub(super) fn transcript_lines_with_info(
                 Span::styled(format!("{title} [{status}]"), Style::default().fg(theme::FG_WARNING)),
             ]));
             if show_tool_detail {
+                let detail = bounded_tool_detail(detail);
                 let mut section = ToolDetailSection::Meta;
-                for segment in preformatted_rows(detail, text_width) {
+                for segment in preformatted_rows(detail.as_ref(), text_width) {
                     let trimmed = segment.trim_end();
                     let style = if trimmed == "input:" {
                         section = ToolDetailSection::Input;
@@ -291,7 +313,13 @@ pub(crate) fn agent_transcript_lines(
     thread: &crate::app::AgentThreadUi,
     width: usize,
 ) -> Vec<Line<'static>> {
-    agent_transcript_lines_with_actions(app, thread, width).0
+    let base = cached_agent_transcript_render(app, thread, width);
+    let (mut lines, row_info, _) = base.full_rows();
+    apply_thread_range_highlight(app, thread, &mut lines, &row_info, width, 0);
+    if let Some(line) = thinking_line(thread) {
+        lines.push(line);
+    }
+    lines
 }
 
 /// Mouse action a rendered transcript row maps to, if any.
@@ -313,8 +341,25 @@ pub(crate) fn agent_transcript_lines_with_actions(
     thread: &crate::app::AgentThreadUi,
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<Option<TranscriptRowAction>>, Vec<TranscriptRowInfo>) {
-    let render = render_agent_transcript(app, thread, width);
-    (render.lines, render.row_action_at, render.row_info)
+    let base = cached_agent_transcript_render(app, thread, width);
+    let (mut lines, mut row_info, mut row_action_at) = base.full_rows();
+    apply_thread_range_highlight(app, thread, &mut lines, &row_info, width, 0);
+    if let Some(line) = thinking_line(thread) {
+        lines.push(line);
+        row_info.push(TranscriptRowInfo::Chrome);
+        row_action_at.push(None);
+    }
+    (lines, row_action_at, row_info)
+}
+
+/// Cached base render used by selection hit-testing without cloning all rows.
+#[cfg(feature = "agents")]
+pub(crate) fn agent_transcript_render_for_hit(
+    app: &App,
+    thread: &crate::app::AgentThreadUi,
+    width: usize,
+) -> std::rc::Rc<AgentTranscriptRender> {
+    cached_agent_transcript_render(app, thread, width)
 }
 
 /// Visual row where one response group's header or final assistant message starts.
@@ -325,7 +370,7 @@ pub(crate) fn agent_transcript_group_header_line(
     width: usize,
     group: crate::app::ResponseGroupId,
 ) -> Option<usize> {
-    render_agent_transcript(app, thread, width).group_header_at.get(&group).copied()
+    cached_agent_transcript_render(app, thread, width).group_header_at.get(&group).copied()
 }
 
 /// Visual row where one response group's final assistant message starts.
@@ -336,28 +381,195 @@ pub(crate) fn agent_transcript_final_response_line(
     width: usize,
     group: crate::app::ResponseGroupId,
 ) -> Option<usize> {
-    render_agent_transcript(app, thread, width).final_response_at.get(&group).copied()
+    cached_agent_transcript_render(app, thread, width).final_response_at.get(&group).copied()
 }
 
 #[cfg(feature = "agents")]
 #[derive(Default)]
-struct AgentTranscriptRender {
-    lines: Vec<Line<'static>>,
-    row_info: Vec<TranscriptRowInfo>,
-    row_action_at: Vec<Option<TranscriptRowAction>>,
+pub(crate) struct AgentTranscriptRender {
+    width: usize,
+    segments: Vec<TranscriptSegment>,
+    row_count: usize,
     group_header_at: std::collections::BTreeMap<crate::app::ResponseGroupId, usize>,
     final_response_at: std::collections::BTreeMap<crate::app::ResponseGroupId, usize>,
 }
 
 #[cfg(feature = "agents")]
-fn render_agent_transcript(
+pub(super) enum TranscriptSegmentKind {
+    Header { line: Line<'static> },
+    Rows { rendered: std::rc::Rc<super::transcript_cache::RenderedItem>, item_index: usize },
+}
+
+#[cfg(feature = "agents")]
+pub(super) struct TranscriptSegment {
+    start: usize,
+    len: usize,
+    kind: TranscriptSegmentKind,
+    action: Option<TranscriptRowAction>,
+    highlight_final: bool,
+}
+
+#[cfg(feature = "agents")]
+impl AgentTranscriptRender {
+    fn segment_at(&self, index: usize) -> Option<(&TranscriptSegment, usize)> {
+        if index >= self.row_count {
+            return None;
+        }
+        let position =
+            self.segments.partition_point(|segment| segment.start + segment.len <= index);
+        let segment = self.segments.get(position)?;
+        if index < segment.start || index >= segment.start.saturating_add(segment.len) {
+            return None;
+        }
+        Some((segment, index - segment.start))
+    }
+
+    fn line_at(&self, index: usize) -> Option<Line<'static>> {
+        let (segment, local) = self.segment_at(index)?;
+        match &segment.kind {
+            TranscriptSegmentKind::Header { line } => Some(line.clone()),
+            TranscriptSegmentKind::Rows { rendered, .. } => {
+                let mut line = rendered.lines.get(local)?.clone();
+                if segment.highlight_final {
+                    highlight_response_line(&mut line, self.width);
+                }
+                Some(line)
+            }
+        }
+    }
+
+    pub(crate) fn line_count(&self) -> usize {
+        self.row_count
+    }
+
+    pub(crate) fn line_width(&self, index: usize) -> Option<usize> {
+        let (segment, local) = self.segment_at(index)?;
+        match &segment.kind {
+            TranscriptSegmentKind::Header { line } => Some(line.width()),
+            TranscriptSegmentKind::Rows { rendered, .. } => {
+                let line = rendered.lines.get(local)?;
+                Some(if segment.highlight_final {
+                    self.width.max(line.width())
+                } else {
+                    line.width()
+                })
+            }
+        }
+    }
+
+    pub(crate) fn row_info_at(&self, index: usize) -> Option<TranscriptRowInfo> {
+        let (segment, local) = self.segment_at(index)?;
+        match &segment.kind {
+            TranscriptSegmentKind::Header { .. } => Some(TranscriptRowInfo::Chrome),
+            TranscriptSegmentKind::Rows { rendered, item_index } => {
+                Some(match *rendered.info.get(local)? {
+                    TranscriptRowInfo::Chrome => TranscriptRowInfo::Chrome,
+                    TranscriptRowInfo::Body { body_start, join, .. } => {
+                        TranscriptRowInfo::Body { body_start, join, group: *item_index }
+                    }
+                })
+            }
+        }
+    }
+
+    pub(crate) fn row_action_at(&self, index: usize) -> Option<TranscriptRowAction> {
+        let (segment, _) = self.segment_at(index)?;
+        segment.action.clone()
+    }
+
+    fn full_rows(
+        &self,
+    ) -> (Vec<Line<'static>>, Vec<TranscriptRowInfo>, Vec<Option<TranscriptRowAction>>) {
+        let mut lines = Vec::with_capacity(self.row_count);
+        let mut row_info = Vec::with_capacity(self.row_count);
+        let mut actions = Vec::with_capacity(self.row_count);
+        for index in 0..self.row_count {
+            lines.push(self.line_at(index).unwrap_or_default());
+            row_info.push(self.row_info_at(index).unwrap_or(TranscriptRowInfo::Chrome));
+            actions.push(self.row_action_at(index));
+        }
+        (lines, row_info, actions)
+    }
+}
+
+#[cfg(feature = "agents")]
+pub(crate) fn cached_agent_transcript_render(
     app: &App,
     thread: &crate::app::AgentThreadUi,
     width: usize,
+) -> std::rc::Rc<AgentTranscriptRender> {
+    app.agents.transcript_render_cache.render(app, thread, width)
+}
+
+#[cfg(feature = "agents")]
+fn apply_thread_range_highlight(
+    app: &App,
+    thread: &crate::app::AgentThreadUi,
+    lines: &mut [Line<'static>],
+    row_info: &[TranscriptRowInfo],
+    width: usize,
+    line_offset: usize,
+) {
+    if let Some(crate::app::TranscriptSelection::Range { anchor, cursor }) = thread.selection {
+        super::agents_selection::apply_range_highlight_window(
+            lines,
+            row_info,
+            anchor,
+            cursor,
+            width,
+            app.config.tab_width,
+            line_offset,
+        );
+    }
+}
+
+/// Builds the visible transcript window plus its maximum scroll offset without
+/// cloning or re-rendering the rest of a long transcript.
+#[cfg(feature = "agents")]
+pub(crate) fn agent_transcript_viewport(
+    app: &App,
+    thread: &crate::app::AgentThreadUi,
+    width: usize,
+    visible_height: usize,
+) -> (Vec<Line<'static>>, usize) {
+    let base = cached_agent_transcript_render(app, thread, width);
+    let thinking = thinking_line(thread);
+    let total_lines = base.row_count + usize::from(thinking.is_some());
+    let max_scroll = total_lines.saturating_sub(visible_height);
+    let top = if thread.stick_to_bottom { max_scroll } else { thread.scroll.min(max_scroll) };
+    let end = top.saturating_add(visible_height).min(total_lines);
+    let mut window = Vec::with_capacity(end.saturating_sub(top));
+    let mut window_info = Vec::with_capacity(end.saturating_sub(top));
+    for index in top..end {
+        if index < base.row_count {
+            if let Some(line) = base.line_at(index) {
+                window.push(line);
+                window_info.push(base.row_info_at(index).unwrap_or(TranscriptRowInfo::Chrome));
+            }
+        } else if let Some(line) = &thinking {
+            window.push(line.clone());
+            window_info.push(TranscriptRowInfo::Chrome);
+        }
+    }
+    apply_thread_range_highlight(app, thread, &mut window, &window_info, width, top);
+    (window, max_scroll)
+}
+
+#[cfg(feature = "agents")]
+pub(super) fn render_agent_transcript_uncached(
+    app: &App,
+    thread: &crate::app::AgentThreadUi,
+    width: usize,
+    item_hashes: &[u64],
+    group_meta: &std::collections::BTreeMap<
+        crate::app::ResponseGroupId,
+        super::transcript_cache::ResponseGroupRenderMeta,
+    >,
+    item_cache: &mut super::transcript_cache::ItemRenderCache,
+    used_keys: &mut Vec<super::transcript_cache::ItemCacheKey>,
 ) -> AgentTranscriptRender {
-    let mut lines = Vec::new();
-    let mut row_info = Vec::new();
-    let mut row_action_at = Vec::new();
+    let mut segments = Vec::new();
+    let mut row_count = 0usize;
     let mut group_header_at = std::collections::BTreeMap::new();
     let mut final_response_at = std::collections::BTreeMap::new();
     let mut rendered_response_groups = std::collections::BTreeSet::new();
@@ -415,12 +627,18 @@ fn render_agent_transcript(
                 let mut header = if let Some(title) = header_title {
                     format!("{selected_marker}[{marker}] {title}")
                 } else {
-                    let (thoughts, tools) = thread.response_group_counts(group);
+                    let (thoughts, tools) = group_meta
+                        .get(&group)
+                        .map(super::transcript_cache::ResponseGroupRenderMeta::counts)
+                        .unwrap_or((0, 0));
                     format!(
                         "{selected_marker}[{marker}] response: {thoughts} reasoning, {tools} tools"
                     )
                 };
-                if let Some(summary) = thread.response_group_change_summary(group) {
+                if let Some(summary) = group_meta
+                    .get(&group)
+                    .and_then(super::transcript_cache::ResponseGroupRenderMeta::change_summary)
+                {
                     header.push_str(&format!(" · {summary}"));
                 }
                 if let Some(metrics) = thread.turn_metrics.get(&group) {
@@ -433,75 +651,75 @@ fn render_agent_transcript(
                         crate::app::format_duration(started.elapsed())
                     ));
                 }
-                group_header_at.insert(group, lines.len());
-                lines.push(Line::from(Span::styled(header, Style::default().fg(theme::FG_DIM))));
-                row_info.push(TranscriptRowInfo::Chrome);
-                row_action_at.push(Some(TranscriptRowAction::ToggleCollapse(group)));
+                group_header_at.insert(group, row_count);
+                segments.push(TranscriptSegment {
+                    start: row_count,
+                    len: 1,
+                    kind: TranscriptSegmentKind::Header {
+                        line: Line::from(Span::styled(header, Style::default().fg(theme::FG_DIM))),
+                    },
+                    action: Some(TranscriptRowAction::ToggleCollapse(group)),
+                    highlight_final: false,
+                });
+                row_count += 1;
             }
             if !thread.transcript_raw && thread.collapsed_response_groups.contains(&group) {
                 continue;
             }
         }
         if let Some(group) = final_response_group {
-            final_response_at.entry(group).or_insert(lines.len());
+            final_response_at.entry(group).or_insert(row_count);
         }
-        let span_start = lines.len();
-        let (item_lines, item_info) =
-            transcript_lines_with_info(item, width, show_tool_detail, item_index);
-        lines.extend(item_lines);
-        row_info.extend(item_info);
-        let span_end = lines.len();
-        row_action_at.resize(span_end, None);
-        if let Some(group) = final_response_group
-            && thread.selected_final_response() == Some(group)
-        {
-            highlight_response_rows(&mut lines[span_start..span_end], width);
+        let item_hash = item_hashes.get(item_index).copied().unwrap_or_default();
+        let detail_visible =
+            matches!(item, crate::app::TranscriptItem::ToolCall { .. }) && show_tool_detail;
+        let rendered = item_cache.render_item(width, detail_visible, item_hash, used_keys, || {
+            let (lines, info) = transcript_lines_with_info(item, width, show_tool_detail, 0);
+            super::transcript_cache::RenderedItem { lines, info }
+        });
+        let len = rendered.lines.len();
+        if len == 0 {
+            continue;
         }
-        if let crate::app::TranscriptItem::ToolCall { id, response_group, .. } = item {
-            // Detail continuation rows belong to the same clickable tool entry.
-            for slot in &mut row_action_at[span_start..span_end] {
-                *slot = Some(TranscriptRowAction::ToggleToolDetail {
+        let action = match item {
+            crate::app::TranscriptItem::ToolCall { id, response_group, .. } => {
+                // Detail continuation rows belong to the same clickable tool entry.
+                Some(TranscriptRowAction::ToggleToolDetail {
                     group: *response_group,
                     tool_call_id: id.clone(),
-                });
+                })
             }
-        }
+            _ => None,
+        };
+        let highlight_final = final_response_group
+            .is_some_and(|group| thread.selected_final_response() == Some(group));
+        segments.push(TranscriptSegment {
+            start: row_count,
+            len,
+            kind: TranscriptSegmentKind::Rows { rendered, item_index },
+            action,
+            highlight_final,
+        });
+        row_count += len;
     }
-    if let Some(crate::app::TranscriptSelection::Range { anchor, cursor }) = thread.selection {
-        // Second pass over the finished rows: per-item logic above stays
-        // untouched, and the spinner row appended below is never painted.
-        super::agents_selection::apply_range_highlight(
-            &mut lines,
-            &row_info,
-            anchor,
-            cursor,
-            width,
-            app.config.tab_width,
-        );
-    }
-    if let Some(line) = thinking_line(thread) {
-        lines.push(line);
-        row_info.push(TranscriptRowInfo::Chrome);
-        row_action_at.push(None);
-    }
-    AgentTranscriptRender { lines, row_info, row_action_at, group_header_at, final_response_at }
+    AgentTranscriptRender { width, segments, row_count, group_header_at, final_response_at }
 }
 
-/// Paints a selected final response as one full-width row with readable text.
+/// Paints one selected final-response row with readable text and full-width
+/// selection background. Applied when a row is materialized so cached item
+/// lines stay unmodified.
 #[cfg(feature = "agents")]
-fn highlight_response_rows(lines: &mut [Line<'static>], width: usize) {
-    for line in lines {
-        line.style = line.style.bg(theme::BG_SELECTION).fg(theme::FG_TEXT);
-        for span in &mut line.spans {
-            span.style = span.style.bg(theme::BG_SELECTION).fg(theme::FG_TEXT);
-        }
-        let padding = width.saturating_sub(line.width());
-        if padding > 0 {
-            line.spans.push(Span::styled(
-                " ".repeat(padding),
-                Style::default().fg(theme::FG_TEXT).bg(theme::BG_SELECTION),
-            ));
-        }
+fn highlight_response_line(line: &mut Line<'static>, width: usize) {
+    line.style = line.style.bg(theme::BG_SELECTION).fg(theme::FG_TEXT);
+    for span in &mut line.spans {
+        span.style = span.style.bg(theme::BG_SELECTION).fg(theme::FG_TEXT);
+    }
+    let padding = width.saturating_sub(line.width());
+    if padding > 0 {
+        line.spans.push(Span::styled(
+            " ".repeat(padding),
+            Style::default().fg(theme::FG_TEXT).bg(theme::BG_SELECTION),
+        ));
     }
 }
 
@@ -536,12 +754,13 @@ pub(crate) fn agents_transcript_scroll_max(app: &App, area: Rect) -> usize {
         return 0;
     };
     let transcript_area = agents_pane_rows(app, area)[0];
-    let line_count = agent_transcript_lines(
+    let thread = &app.agents.threads[active_index];
+    let base = cached_agent_transcript_render(
         app,
-        &app.agents.threads[active_index],
+        thread,
         transcript_area.width.saturating_sub(1) as usize,
-    )
-    .len();
+    );
+    let line_count = base.row_count + usize::from(thinking_line(thread).is_some());
     line_count.saturating_sub(transcript_area.height as usize)
 }
 

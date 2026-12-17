@@ -139,6 +139,19 @@ pub(crate) struct AgentContextFile {
     pub(crate) content: String,
 }
 
+/// Shape of transcript mutations since the UI last reconciled its render cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TranscriptChange {
+    #[default]
+    Clean,
+    /// One existing item changed in place at this index.
+    Item(usize),
+    /// One or more items were appended without touching earlier items.
+    Append,
+    /// Remove, clear, or mixed mutations: reconcile from scratch.
+    Full,
+}
+
 /// One open agent session thread (IRC channel equivalent).
 #[derive(Debug)]
 pub(crate) struct AgentThreadUi {
@@ -160,6 +173,11 @@ pub(crate) struct AgentThreadUi {
     /// Host handle for prompts, cancels, and permission responses.
     pub(crate) host: AgentThread,
     pub(crate) transcript: Vec<TranscriptItem>,
+    /// Monotonic revision bumped on every transcript mutation so the render
+    /// cache never has to re-hash unchanged frames.
+    pub(crate) transcript_revision: Cell<u64>,
+    /// Coalesced description of mutations since the render cache last read.
+    pub(crate) transcript_change: Cell<TranscriptChange>,
     /// True while a transcript loaded from the durable journal should ignore
     /// the bounded ACP `session/load` replay, so the journal stays
     /// authoritative at restore time. Cleared when a user turn starts, because
@@ -278,6 +296,41 @@ pub(crate) struct AgentThreadUi {
 }
 
 impl AgentThreadUi {
+    pub(crate) fn transcript_revision(&self) -> u64 {
+        self.transcript_revision.get()
+    }
+
+    pub(crate) fn take_transcript_change(&self) -> TranscriptChange {
+        self.transcript_change.replace(TranscriptChange::Clean)
+    }
+
+    fn record_transcript_change(&self, change: TranscriptChange) {
+        self.transcript_revision.set(self.transcript_revision.get().wrapping_add(1));
+        let merged = match (self.transcript_change.get(), change) {
+            (TranscriptChange::Clean, next) => next,
+            (TranscriptChange::Append, TranscriptChange::Append) => TranscriptChange::Append,
+            (TranscriptChange::Item(previous), TranscriptChange::Item(current))
+                if previous == current =>
+            {
+                TranscriptChange::Item(current)
+            }
+            _ => TranscriptChange::Full,
+        };
+        self.transcript_change.set(merged);
+    }
+
+    pub(crate) fn mark_transcript_item_changed(&mut self, index: usize) {
+        self.record_transcript_change(TranscriptChange::Item(index));
+    }
+
+    pub(crate) fn mark_transcript_appended(&mut self) {
+        self.record_transcript_change(TranscriptChange::Append);
+    }
+
+    pub(crate) fn mark_transcript_changed(&mut self) {
+        self.record_transcript_change(TranscriptChange::Full);
+    }
+
     /// Transcript chat messages as `(nick, text)` pairs, in stream order.
     /// (test assertion surface; the renderer walks the raw transcript)
     #[allow(dead_code)]
@@ -369,10 +422,11 @@ impl AgentThreadUi {
                 self.transcript.get_mut(index)
         {
             *target = text.to_string();
+            self.mark_transcript_item_changed(index);
             return;
         }
         if let Some(message_id) = message_id.as_ref() {
-            let merges = self.transcript.iter_mut().rev().find(|item| {
+            let merge_index = self.transcript.iter().rposition(|item| {
                 matches!(
                     item,
                     TranscriptItem::Message {
@@ -385,24 +439,37 @@ impl AgentThreadUi {
                         && *existing_response_group == response_group
                 )
             });
-            if let Some(TranscriptItem::Message { text: target, .. }) = merges {
+            if let Some(index) = merge_index
+                && let Some(TranscriptItem::Message { text: target, .. }) =
+                    self.transcript.get_mut(index)
+            {
                 target.push_str(text);
+                self.mark_transcript_item_changed(index);
                 return;
             }
         } else if kind != MessageRenderKind::User
-            && let Some(TranscriptItem::Message {
-                kind: existing_kind,
-                message_id: None,
-                text: target,
-                ..
-            }) = self.transcript.last_mut()
-            && *existing_kind == kind
+            && self.transcript.last().is_some_and(|item| {
+                matches!(
+                    item,
+                    TranscriptItem::Message {
+                        kind: existing_kind,
+                        message_id: None,
+                        ..
+                    } if *existing_kind == kind
+                )
+            })
         {
             // Id-less merge applies only to streamed assistant/thought chunks.
             // User prompts are always distinct turns: merging them would
             // concatenate separate prompts into one message.
-            target.push_str(text);
-            return;
+            let index = self.transcript.len() - 1;
+            if let Some(TranscriptItem::Message { text: target, .. }) =
+                self.transcript.get_mut(index)
+            {
+                target.push_str(text);
+                self.mark_transcript_item_changed(index);
+                return;
+            }
         }
         self.transcript.push(TranscriptItem::Message {
             nick: nick.to_string(),
@@ -412,6 +479,7 @@ impl AgentThreadUi {
             response_group,
             at: SystemTime::now(),
         });
+        self.mark_transcript_appended();
     }
 
     /// Replaces or clears one whole message by id (v2 upsert semantics).
@@ -419,7 +487,7 @@ impl AgentThreadUi {
     /// The UI previously kept the first chunk-accumulated text because the
     /// v1 chunk pipeline is append-only; this syncs the authoritative
     /// replacement so a whole-message update cannot duplicate or strand text.
-    pub(super) fn sync_whole_message(
+    pub(crate) fn sync_whole_message(
         &mut self,
         nick: &str,
         kind: MessageRenderKind,
@@ -459,6 +527,7 @@ impl AgentThreadUi {
         let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
             if let Some(position) = position {
                 self.transcript.remove(position);
+                self.mark_transcript_changed();
             }
             return;
         };
@@ -470,6 +539,7 @@ impl AgentThreadUi {
             if target_id.is_none() {
                 *target_id = Some(message_id.to_string());
             }
+            self.mark_transcript_item_changed(position);
             return;
         }
         self.transcript.push(TranscriptItem::Message {
@@ -480,6 +550,7 @@ impl AgentThreadUi {
             response_group,
             at: SystemTime::now(),
         });
+        self.mark_transcript_appended();
     }
 
     /// Upserts a tool call notice by id.
@@ -492,15 +563,16 @@ impl AgentThreadUi {
         response_group: ResponseGroupId,
     ) {
         self.last_scroll_max.set(None);
-        let target = self.transcript.iter_mut().find(
+        let existing = self.transcript.iter().position(
             |item| matches!(item, TranscriptItem::ToolCall { id: existing, .. } if existing == id),
         );
-        if let Some(TranscriptItem::ToolCall {
-            title: existing_title,
-            status: existing_status,
-            detail: existing_detail,
-            ..
-        }) = target
+        if let Some(index) = existing
+            && let Some(TranscriptItem::ToolCall {
+                title: existing_title,
+                status: existing_status,
+                detail: existing_detail,
+                ..
+            }) = self.transcript.get_mut(index)
         {
             if !title.is_empty() {
                 *existing_title = title.to_string();
@@ -511,6 +583,7 @@ impl AgentThreadUi {
             if !detail.is_empty() {
                 *existing_detail = detail.to_string();
             }
+            self.mark_transcript_item_changed(index);
             return;
         }
         self.transcript.push(TranscriptItem::ToolCall {
@@ -521,6 +594,7 @@ impl AgentThreadUi {
             response_group,
             at: SystemTime::now(),
         });
+        self.mark_transcript_appended();
     }
 
     pub(super) fn ensure_response_group(&mut self) -> ResponseGroupId {
@@ -776,6 +850,7 @@ impl AgentThreadUi {
             response_group: None,
             at: SystemTime::now(),
         });
+        self.mark_transcript_appended();
     }
 
     /// Appends an automatic turn notice inside the active response group.
@@ -790,6 +865,7 @@ impl AgentThreadUi {
             response_group: self.active_response_group,
             at: SystemTime::now(),
         });
+        self.mark_transcript_appended();
     }
 }
 
@@ -945,11 +1021,13 @@ impl AgentThreadUi {
     pub(super) fn push_stderr(&mut self, line: impl Into<String>) {
         self.last_scroll_max.set(None);
         self.transcript.push(TranscriptItem::Stderr { text: line.into(), at: SystemTime::now() });
+        self.mark_transcript_appended();
     }
 
     pub(super) fn clear_transcript_state(&mut self) {
         self.last_scroll_max.set(None);
         self.transcript.clear();
+        self.mark_transcript_changed();
         self.optimistic_message = None;
         self.scroll = 0;
         self.stick_to_bottom = true;

@@ -68,7 +68,7 @@ fn agents_enabled_creates_pane_and_sends_lazy_session_new() {
 fn explicit_agent_selection_starts_only_selected_process() {
     let (mut app, _temp, alpha, beta) = two_fake_agents_app();
 
-    run_ex(&mut app, "agents_new beta");
+    app.agents_new_session_or_setup("beta");
     wait_until(&mut app, "beta thread ready", |app| {
         app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
     });
@@ -155,7 +155,7 @@ enabled = false
     app.agents.test_fake_transports.insert(String::from("alpha"), Arc::new(alpha.clone()));
     app.agents.test_fake_transports.insert(String::from("beta"), Arc::new(beta.clone()));
 
-    run_ex(&mut app, "agents_new alpha");
+    app.agents_new_session_or_setup("alpha");
     wait_until(&mut app, "root thread ready", |app| {
         app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
     });
@@ -304,7 +304,7 @@ enabled = false
     app.agents
         .test_fake_transports
         .insert(String::from("beta"), Arc::new(ScriptedFake::new(FakeAgentScript::new())));
-    run_ex(&mut app, "agents_new alpha");
+    app.agents_new_session_or_setup("alpha");
     wait_until(&mut app, "root thread ready", |app| {
         app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
     });
@@ -410,7 +410,7 @@ enabled = false
     app.agents.test_fake_transports.insert(String::from("alpha"), Arc::new(alpha));
     app.agents.test_fake_transports.insert(String::from("beta"), Arc::new(beta.clone()));
 
-    run_ex(&mut app, "agents_new alpha");
+    app.agents_new_session_or_setup("alpha");
     wait_until(&mut app, "root thread ready", |app| {
         app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
     });
@@ -509,7 +509,7 @@ enabled = false
     app.agents.test_fake_transports.insert(String::from("alpha"), Arc::new(alpha));
     app.agents.test_fake_transports.insert(String::from("beta"), Arc::new(beta));
 
-    run_ex(&mut app, "agents_new alpha");
+    app.agents_new_session_or_setup("alpha");
     wait_until(&mut app, "root thread ready", |app| {
         app.agents.threads.len() == 1 && app.agents.threads[0].state == ThreadUiState::Ready
     });
@@ -540,10 +540,10 @@ enabled = false
 }
 
 #[test]
-fn ambiguous_new_session_uses_lazy_picker_then_local_new_accepts_agent_id() {
+fn ambiguous_agents_command_uses_lazy_picker_then_local_new_accepts_agent_id() {
     let (mut app, _temp, alpha, beta) = two_fake_agents_app();
 
-    run_ex(&mut app, "agents_new");
+    run_ex(&mut app, "agents");
     let picker = app.picker.as_ref().expect("ambiguous selection opens picker");
     assert_eq!(picker.kind, crate::picker::PickerKind::AgentServers);
     assert_eq!(picker.visible_count(), 2);
@@ -572,7 +572,7 @@ fn ambiguous_new_session_uses_lazy_picker_then_local_new_accepts_agent_id() {
 fn unknown_agent_id_is_bounded_and_starts_nothing() {
     let (mut app, _temp, alpha, beta) = two_fake_agents_app();
 
-    run_ex(&mut app, "agents_new missing");
+    app.agents_new_session_or_setup("missing");
 
     assert_eq!(
         app.backend.status_message.as_deref(),

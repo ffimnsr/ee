@@ -227,20 +227,6 @@ pub(super) fn select_option_values(
     }
 }
 
-pub(super) fn cycle_select_value(
-    options: &SessionConfigSelectOptions,
-    current: &SessionConfigValueId,
-    delta: isize,
-) -> Option<SessionConfigValueId> {
-    let values = select_option_values(options);
-    if values.is_empty() {
-        return None;
-    }
-    let current_index = values.iter().position(|value| value == current).unwrap_or_default();
-    let next_index = (current_index as isize + delta).rem_euclid(values.len() as isize) as usize;
-    values.get(next_index).cloned()
-}
-
 pub(super) fn config_option_summary(option: &SessionConfigOption) -> String {
     match &option.kind {
         SessionConfigKind::Select(select) => format!("{}={}", option.id.0, select.current_value.0),
@@ -329,9 +315,8 @@ pub(super) fn prompt_blocks_with_context(
 }
 
 pub(super) fn agent_mode_ids(thread: &AgentThreadUi) -> Vec<String> {
-    let snapshot = thread.host.snapshot();
-    if let Some(mode_option) =
-        snapshot.config_options.iter().find(|option| is_mode_config_option(option))
+    let config_options = thread.host.config_options();
+    if let Some(mode_option) = config_options.iter().find(|option| is_mode_config_option(option))
         && let SessionConfigKind::Select(select) = &mode_option.kind
     {
         return select_option_values(&select.options)

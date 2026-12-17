@@ -301,7 +301,7 @@ fn agents_mcp_reload_rebuilds_the_host() {
             .is_some_and(|server| server.state == ee_mcp::McpServerState::Ready)
     });
 
-    run_ex(&mut app, "agents_mcp reload");
+    run_agent_slash(&mut app, "/mcp reload");
     assert_eq!(app.backend.status_message.as_deref(), Some("mcp host reloaded from config"));
     wait_until(&mut app, "mcp server ready after reload", |app| {
         app.agents

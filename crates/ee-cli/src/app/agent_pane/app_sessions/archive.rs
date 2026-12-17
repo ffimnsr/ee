@@ -131,7 +131,7 @@ impl App {
         }
     }
 
-    /// `:agents_clear` — clear the active thread's local scrollback.
+    /// `/clear` — clear the active thread's local scrollback.
     pub(in crate::app::agent_pane) fn agents_clear_scrollback(&mut self) {
         let Some(active) = self.agents.active_thread_index() else {
             self.backend.status_message = Some(String::from("no active agent session"));

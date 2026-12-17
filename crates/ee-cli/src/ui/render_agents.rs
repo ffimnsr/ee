@@ -35,19 +35,20 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
             && transcript_area.height > 0,
     );
 
-    // Transcript scrollback.
+    // Transcript scrollback. Render only the visible window from cached rows:
+    // long turns must never re-parse or clone the whole transcript per frame.
     let composer = if let Some(active_index) = app.agents.active_thread {
         let thread = &app.agents.threads[active_index];
-        let lines =
-            agent_transcript_lines(app, thread, transcript_area.width.saturating_sub(1) as usize);
         let visible_height = transcript_area.height as usize;
-        let max_scroll = lines.len().saturating_sub(visible_height);
+        let (mut window, max_scroll) = agent_transcript_viewport(
+            app,
+            thread,
+            transcript_area.width.saturating_sub(1) as usize,
+            visible_height,
+        );
         // Scroll input reuses this instead of re-rendering the full transcript
         // on every wheel event.
         thread.last_scroll_max.set(Some(max_scroll));
-        let top = if thread.stick_to_bottom { max_scroll } else { thread.scroll.min(max_scroll) };
-        let mut window: Vec<Line<'static>> =
-            lines.into_iter().skip(top).take(visible_height).collect();
         if thread.stick_to_bottom && window.len() < visible_height {
             let mut bottom_aligned = vec![Line::default(); visible_height - window.len()];
             bottom_aligned.append(&mut window);

@@ -34,7 +34,7 @@ impl std::fmt::Display for PermissionRequestId {
 /// Why an agent connection went away.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionCloseReason {
-    /// The connection was closed by the host (drop, shutdown, `:agents_stop`).
+    /// The connection was closed by the host (drop, shutdown, `/stop`).
     Closed,
     /// The subprocess exited on its own.
     ChildExited { status: Option<i32> },

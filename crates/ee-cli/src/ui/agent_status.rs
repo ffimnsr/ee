@@ -52,17 +52,19 @@ impl<'a> AgentStatusData<'a> {
                 | ThreadUiState::AwaitingElicitation
                 | ThreadUiState::Cancelling
         );
-        let snapshot = thread.host.snapshot();
-        let mode =
-            snapshot.current_mode.map_or_else(|| String::from("unset"), |mode| mode.0.to_string());
+        let mode = thread
+            .host
+            .current_mode()
+            .map_or_else(|| String::from("unset"), |mode| mode.0.to_string());
+        let config_options = thread.host.config_options();
         let agent_config =
             app.agents.host.as_ref().and_then(|host| host.manager.agent_config(&thread.agent_id));
         let model = current_model_id(
-            &snapshot.config_options,
+            &config_options,
             thread.current_model.as_deref(),
             agent_config.as_ref(),
         );
-        let effort = current_effort(&snapshot.config_options, agent_config.as_ref());
+        let effort = current_effort(&config_options, agent_config.as_ref());
         let conn_active = app
             .agents
             .threads

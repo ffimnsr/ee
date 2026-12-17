@@ -95,8 +95,7 @@ impl App {
             return;
         };
         let thread = &self.agents.threads[active];
-        let snapshot = thread.host.snapshot();
-        let mode_id = snapshot.current_mode.as_ref().map(|mode| mode.0.to_string());
+        let mode_id = thread.host.current_mode().map(|mode| mode.0.to_string());
         let mode = mode_id.clone().unwrap_or_else(|| String::from("unavailable"));
         let mode_class = crate::mode_vocabulary::classify(
             mode_id.as_deref(),
@@ -114,13 +113,14 @@ impl App {
             .unwrap_or("(unnamed)");
         let agent_config =
             self.agents.host.as_ref().and_then(|host| host.manager.agent_config(&thread.agent_id));
+        let config_options = thread.host.config_options();
         let model = current_model_id(
-            &snapshot.config_options,
+            &config_options,
             thread.current_model.as_deref(),
             agent_config.as_ref(),
         )
         .unwrap_or_else(|| String::from("—"));
-        let effort = current_effort(&snapshot.config_options, agent_config.as_ref())
+        let effort = current_effort(&config_options, agent_config.as_ref())
             .unwrap_or_else(|| String::from("—"));
         let status_sections = vec![
             (
@@ -187,10 +187,11 @@ impl App {
         ];
         if let Some(active) = self.agents.active_thread_index() {
             let thread = &self.agents.threads[active];
-            let snapshot = thread.host.snapshot();
-            let mode = snapshot
-                .current_mode
+            let mode = thread
+                .host
+                .current_mode()
                 .map_or_else(|| String::from("unavailable"), |mode| mode.0.to_string());
+            let config_options = thread.host.config_options();
             lines.push(format!(
                 "ACP session: {} agent:{} {} connection:{} mode:{} advertised-commands:{} config-options:{}",
                 thread.session_id,
@@ -199,7 +200,7 @@ impl App {
                 thread_state_label(thread.state),
                 mode,
                 thread.available_commands.len(),
-                snapshot.config_options.len(),
+                config_options.len(),
             ));
         } else {
             lines.push(String::from("ACP session: no active session; handshake unavailable"));

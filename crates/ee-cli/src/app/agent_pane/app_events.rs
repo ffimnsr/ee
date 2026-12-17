@@ -396,7 +396,7 @@ impl App {
                     thread.record_turn_metrics(metrics);
                     let info = *recoverable;
                     let notice = format!(
-                        "agent `{}` turn paused: {} (resume with :agents_resume, discard with :agents_discard)",
+                        "agent `{}` turn paused: {} (resume with /resume, discard with /discard)",
                         thread.agent_id, info.detail
                     );
                     thread.push_system(notice);
@@ -692,6 +692,7 @@ impl App {
                 preview: preview.clone(),
                 at: SystemTime::now(),
             });
+            self.agents.threads[thread_index].mark_transcript_appended();
             self.agents.threads[thread_index].state = ThreadUiState::AwaitingPermission;
             self.notify_unread(thread_index);
         }
@@ -772,6 +773,7 @@ impl App {
                 url_host,
                 at: SystemTime::now(),
             });
+            self.agents.threads[thread_index].mark_transcript_appended();
             self.agents.threads[thread_index].state = ThreadUiState::AwaitingElicitation;
             self.notify_unread(thread_index);
         }
@@ -855,6 +857,7 @@ impl App {
                 url_host,
                 at: SystemTime::now(),
             });
+            self.agents.threads[active].mark_transcript_appended();
             self.notify_unread(active);
         }
         if let Some(reason) = &prompt.unsupported_reason {
@@ -953,20 +956,22 @@ impl App {
         let Some(thread) = self.agents.threads.get_mut(thread_index) else {
             return;
         };
-        let snapshot = thread.host.snapshot();
-        let Some(tool_call) = snapshot.tool_calls.get(tool_call_id) else {
+        let Some((id, title, status, detail)) =
+            thread.host.with_tool_call(tool_call_id, |tool_call| {
+                let detail = tool_call_detail_from_state(tool_call);
+                let detail = ee_agent_host::redact::redact_secret_values(&detail, &secrets);
+                (
+                    tool_call.tool_call_id.clone(),
+                    tool_call.title.clone(),
+                    tool_call_status_label(tool_call.status),
+                    detail,
+                )
+            })
+        else {
             return;
         };
-        let response_group = thread.response_group_for_tool_call(&tool_call.tool_call_id);
-        let detail = tool_call_detail_from_state(tool_call);
-        let detail = ee_agent_host::redact::redact_secret_values(&detail, &secrets);
-        thread.push_tool_call(
-            &tool_call.tool_call_id,
-            &tool_call.title,
-            &tool_call_status_label(tool_call.status),
-            &detail,
-            response_group,
-        );
+        let response_group = thread.response_group_for_tool_call(&id);
+        thread.push_tool_call(&id, &title, &status, &detail, response_group);
     }
 
     /// Bumps unread/activity for a thread unless it is focused.
@@ -983,29 +988,24 @@ impl App {
         let Some(thread) = self.agents.threads.get_mut(thread_index) else {
             return;
         };
-        let snapshot = thread.host.snapshot();
-        thread.available_commands = snapshot.available_commands;
-        if let Some(usage) = snapshot.usage.as_ref() {
+        thread.available_commands = thread.host.available_commands();
+        if let Some(usage) = thread.host.usage() {
             thread.usage = Some(format_usage_info(usage.used, usage.size, usage.cost.as_ref()));
         }
-        let title = match snapshot.session_info.as_ref() {
-            Some(info) => match info.title.as_opt_ref() {
+        if let Some(info) = thread.host.session_info() {
+            let title = match info.title.as_opt_ref() {
                 Some(Some(title)) => Some(title.clone()),
                 Some(None) => None,
                 None => thread.session_title.clone(),
-            },
-            None => thread.session_title.clone(),
-        };
-        let updated_at = match snapshot.session_info.as_ref() {
-            Some(info) => match info.updated_at.as_opt_ref() {
+            };
+            let updated_at = match info.updated_at.as_opt_ref() {
                 Some(Some(updated_at)) => Some(updated_at.clone()),
                 Some(None) => None,
                 None => thread.session_updated_at.clone(),
-            },
-            None => thread.session_updated_at.clone(),
-        };
-        thread.session_title = title;
-        thread.session_updated_at = updated_at;
+            };
+            thread.session_title = title;
+            thread.session_updated_at = updated_at;
+        }
         thread.display_name = thread_display_name(
             thread.index,
             thread.session_name.as_deref(),
