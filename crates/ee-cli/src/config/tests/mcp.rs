@@ -187,6 +187,7 @@ fn config_schema_includes_agents_and_mcp_fields() {
     assert_eq!(
         backends,
         &[
+            Value::String(String::from("keyless")),
             Value::String(String::from("searxng")),
             Value::String(String::from("exa")),
             Value::String(String::from("brave_llm_context")),

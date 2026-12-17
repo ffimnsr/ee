@@ -44,6 +44,14 @@ impl WebSearchProvenance {
         }
     }
 
+    pub(super) fn for_keyless_engine(engine_id: &str) -> Self {
+        Self {
+            provider: WebSearchProvider::Keyless,
+            adapter: format!("{PROVIDER_ADAPTER_VERSION}:{engine_id}"),
+            retrieved_at_unix_ms: current_unix_millis(),
+        }
+    }
+
     /// Stable bounded identity suitable for tool output and lifecycle display.
     pub fn identity(&self) -> String {
         format!("{}:{}", self.provider.id(), self.adapter)

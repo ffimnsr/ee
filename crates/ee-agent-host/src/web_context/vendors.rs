@@ -10,6 +10,7 @@ pub(super) const PROVIDER_ADAPTER_VERSION: &str = "v1";
 /// It is selected from trusted configuration when the service is constructed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProviderSearchAdapter {
+    Keyless,
     Searxng,
     Exa,
     BraveLlmContext,
@@ -19,6 +20,7 @@ pub(super) enum ProviderSearchAdapter {
 impl ProviderSearchAdapter {
     pub(super) fn for_provider(provider: WebSearchProvider) -> Self {
         match provider {
+            WebSearchProvider::Keyless => Self::Keyless,
             WebSearchProvider::Searxng => Self::Searxng,
             WebSearchProvider::Exa => Self::Exa,
             WebSearchProvider::BraveLlmContext => Self::BraveLlmContext,
@@ -36,6 +38,7 @@ impl ProviderSearchAdapter {
 
     pub(super) fn cache_identity(self, endpoint: &Url) -> String {
         let provider = match self {
+            Self::Keyless => return format!("keyless:{PROVIDER_ADAPTER_VERSION}"),
             Self::Searxng => WebSearchProvider::Searxng,
             Self::Exa => WebSearchProvider::Exa,
             Self::BraveLlmContext => WebSearchProvider::BraveLlmContext,
@@ -56,6 +59,7 @@ impl ProviderSearchAdapter {
         query: &str,
     ) -> Result<WebTransportRequest, WebContextError> {
         match self {
+            Self::Keyless => Err(WebContextError::new(WebContextErrorCode::WebSearchUnavailable)),
             Self::Searxng => {
                 let mut url = endpoint;
                 url.query_pairs_mut().append_pair("format", "json").append_pair("q", query);
@@ -173,6 +177,7 @@ impl ProviderSearchAdapter {
 
     pub(super) fn result_limit(self, config: &AgentWebContextConfig) -> usize {
         match &config.provider_options {
+            WebSearchProviderOptions::Keyless => config.limits.max_search_results,
             WebSearchProviderOptions::Searxng => config.limits.max_search_results,
             WebSearchProviderOptions::Exa(options) => options.max_results,
             WebSearchProviderOptions::BraveLlmContext(options) => options.max_results,
@@ -188,6 +193,7 @@ impl ProviderSearchAdapter {
         max_brave_snippets: usize,
     ) -> Result<Vec<WebSearchResult>, WebContextError> {
         match self {
+            Self::Keyless => Err(WebContextError::new(WebContextErrorCode::WebSearchUnavailable)),
             Self::Searxng => parse_searxng_json(body, max_body_bytes, max_results),
             Self::Exa => parse_exa_json(body, max_body_bytes, max_results),
             Self::BraveLlmContext => {

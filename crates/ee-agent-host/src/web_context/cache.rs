@@ -295,6 +295,7 @@ pub(super) fn validate_provider_limit(
 
 pub(super) fn provider_options_digest(options: &WebSearchProviderOptions) -> String {
     let identity = match options {
+        WebSearchProviderOptions::Keyless => "keyless".to_owned(),
         WebSearchProviderOptions::Searxng => "searxng".to_owned(),
         WebSearchProviderOptions::Exa(options) => {
             format!("exa:{:?}:{}", options.search_mode, options.max_results)

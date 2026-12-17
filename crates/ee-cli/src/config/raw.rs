@@ -320,7 +320,9 @@ pub(crate) struct RubberDuckToml {
 pub(crate) struct AgentWebContextToml {
     /// Enables optional web retrieval. Defaults to `true`.
     pub enabled: Option<bool>,
-    /// Selected trusted search provider.
+    /// Selected trusted search provider. Omitted defaults to `keyless`, the
+    /// public keyless provider pool. Set `searxng`, `exa`, `brave_llm_context`,
+    /// or `tavily` to use a configured provider.
     pub backend: Option<WebContextBackendToml>,
     /// HTTPS endpoint for SearXNG only.
     #[serde(alias = "search_endpoint")]
@@ -356,7 +358,9 @@ pub(crate) struct AgentWebContextToml {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WebContextBackendToml {
+    // Default keyless public search pool (Exa, Parallel, TinyFish, Tavily).
     #[default]
+    Keyless,
     Searxng,
     Exa,
     BraveLlmContext,

@@ -85,7 +85,8 @@ pub(super) fn validate_agent_web_context_config(
             ));
         }
         Some(
-            WebContextBackendToml::Exa
+            WebContextBackendToml::Keyless
+            | WebContextBackendToml::Exa
             | WebContextBackendToml::BraveLlmContext
             | WebContextBackendToml::Tavily,
         ) if web_context.endpoint.is_some() => {
@@ -184,6 +185,7 @@ fn validate_web_context_provider_options(
 
 fn web_context_backend_name(backend: WebContextBackendToml) -> &'static str {
     match backend {
+        WebContextBackendToml::Keyless => "keyless",
         WebContextBackendToml::Searxng => "searxng",
         WebContextBackendToml::Exa => "exa",
         WebContextBackendToml::BraveLlmContext => "brave_llm_context",
@@ -212,6 +214,7 @@ fn validate_web_context_provider_limit(
 #[cfg(any(feature = "agents", test))]
 pub(super) fn web_search_provider(backend: WebContextBackendToml) -> WebSearchProvider {
     match backend {
+        WebContextBackendToml::Keyless => WebSearchProvider::Keyless,
         WebContextBackendToml::Searxng => WebSearchProvider::Searxng,
         WebContextBackendToml::Exa => WebSearchProvider::Exa,
         WebContextBackendToml::BraveLlmContext => WebSearchProvider::BraveLlmContext,
@@ -225,6 +228,7 @@ pub(super) fn web_search_provider_options(
     patch: &AgentWebContextToml,
 ) -> WebSearchProviderOptions {
     match backend {
+        WebContextBackendToml::Keyless => WebSearchProviderOptions::Keyless,
         WebContextBackendToml::Searxng => WebSearchProviderOptions::Searxng,
         WebContextBackendToml::Exa => {
             let mut options = ExaSearchOptions::default();
@@ -291,13 +295,14 @@ pub(super) fn agent_web_context_settings_to_toml(
         return None;
     }
     let backend = match web_context.provider {
+        WebSearchProvider::Keyless => WebContextBackendToml::Keyless,
         WebSearchProvider::Searxng => WebContextBackendToml::Searxng,
         WebSearchProvider::Exa => WebContextBackendToml::Exa,
         WebSearchProvider::BraveLlmContext => WebContextBackendToml::BraveLlmContext,
         WebSearchProvider::Tavily => WebContextBackendToml::Tavily,
     };
     let (exa, brave_llm_context, tavily) = match &web_context.provider_options {
-        WebSearchProviderOptions::Searxng => (None, None, None),
+        WebSearchProviderOptions::Keyless | WebSearchProviderOptions::Searxng => (None, None, None),
         WebSearchProviderOptions::Exa(options) => (
             Some(ExaSearchOptionsToml {
                 max_results: Some(options.max_results),

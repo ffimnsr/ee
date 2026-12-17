@@ -6,7 +6,9 @@ use super::*;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WebSearchProvider {
+    /// Default keyless pool using public search endpoints that need no API key.
     #[default]
+    Keyless,
     Searxng,
     Exa,
     BraveLlmContext,
@@ -17,6 +19,7 @@ impl WebSearchProvider {
     /// Stable provider id retained in bounded search provenance.
     pub const fn id(self) -> &'static str {
         match self {
+            Self::Keyless => "keyless",
             Self::Searxng => "searxng",
             Self::Exa => "exa",
             Self::BraveLlmContext => "brave_llm_context",
@@ -27,6 +30,7 @@ impl WebSearchProvider {
     /// Human-readable provider label safe for approval UI.
     pub const fn approval_label(self) -> &'static str {
         match self {
+            Self::Keyless => "Keyless web search",
             Self::Searxng => "SearXNG",
             Self::Exa => "Exa",
             Self::BraveLlmContext => "Brave LLM Context",
@@ -140,6 +144,7 @@ impl Default for BraveLlmContextOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum WebSearchProviderOptions {
     #[default]
+    Keyless,
     Searxng,
     Exa(ExaSearchOptions),
     BraveLlmContext(BraveLlmContextOptions),
@@ -153,6 +158,7 @@ impl WebSearchProviderOptions {
         limits: &WebContextLimits,
     ) -> Result<(), WebContextConfigError> {
         match (provider, self) {
+            (WebSearchProvider::Keyless, Self::Keyless) => Ok(()),
             (WebSearchProvider::Searxng, Self::Searxng) => Ok(()),
             (WebSearchProvider::Exa, Self::Exa(options)) => {
                 validate_provider_limit(options.max_results, MAX_EXA_RESULTS)?;

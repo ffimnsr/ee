@@ -113,7 +113,9 @@ fn malformed_vendor_body(provider: WebSearchProvider) -> &'static [u8] {
         WebSearchProvider::BraveLlmContext => {
             br#"{"grounding":{"generic":[{"url":"https://docs.example/"}]}}"#
         }
-        WebSearchProvider::Searxng => unreachable!("vendor fixture only"),
+        WebSearchProvider::Keyless | WebSearchProvider::Searxng => {
+            unreachable!("vendor fixture only")
+        }
     }
 }
 
@@ -128,7 +130,9 @@ fn invalid_url_vendor_body(provider: WebSearchProvider) -> &'static [u8] {
         WebSearchProvider::BraveLlmContext => {
             br#"{"grounding":{"generic":[{"url":"http://docs.example/","snippets":["snippet"]}]}}"#
         }
-        WebSearchProvider::Searxng => unreachable!("vendor fixture only"),
+        WebSearchProvider::Keyless | WebSearchProvider::Searxng => {
+            unreachable!("vendor fixture only")
+        }
     }
 }
 

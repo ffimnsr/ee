@@ -1322,7 +1322,7 @@
           ]
         },
         "backend": {
-          "description": "Selected trusted search provider.",
+          "description": "Selected trusted search provider. Omitted defaults to `keyless`, the\npublic keyless provider pool. Set `searxng`, `exa`, `brave_llm_context`,\nor `tavily` to use a configured provider.",
           "anyOf": [
             {
               "$ref": "#/$defs/WebContextBackendToml"
@@ -1449,6 +1449,7 @@
     "WebContextBackendToml": {
       "type": "string",
       "enum": [
+        "keyless",
         "searxng",
         "exa",
         "brave_llm_context",

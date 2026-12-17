@@ -17,6 +17,7 @@ use super::html::extract_html_text;
 use super::html::is_html_mime;
 use super::html::is_json_mime;
 use super::html::is_text_mime;
+use super::keyless::{KeylessEngine, keyless_initial_endpoint};
 use super::normalize::content_length_exceeds;
 use super::normalize::fixed_headers;
 use super::normalize::header_value;
@@ -46,6 +47,11 @@ impl<T: WebTransport> WebContextService<T> {
         config.browser_run_retry.validate()?;
         config.provider_options.validate_and_clamp(config.provider, &config.limits)?;
         match config.provider {
+            WebSearchProvider::Keyless => {
+                if config.search_endpoint.is_some() {
+                    return Err(WebContextConfigError::ProviderEndpoint);
+                }
+            }
             WebSearchProvider::Searxng => {
                 if let Some(endpoint) = config.search_endpoint.as_deref() {
                     validate_search_endpoint_url(endpoint)
@@ -102,6 +108,13 @@ impl<T: WebTransport> WebContextService<T> {
 
     /// Returns canonical host for configured initial search request.
     pub fn search_initial_host(&self) -> Result<String, WebContextError> {
+        if matches!(self.config.provider, WebSearchProvider::Keyless)
+            && let Some(engine) = KeylessEngine::ALL
+                .iter()
+                .find(|engine| self.config.preapproved_hosts.contains(engine.host()))
+        {
+            return Ok(engine.host().to_owned());
+        }
         self.search_endpoint_url().and_then(|url| canonical_url_host(&url))
     }
 
@@ -355,6 +368,17 @@ impl<T: WebTransport> WebContextService<T> {
             let mut cached = cached.clone();
             cached.cached = true;
             return Ok(cached);
+        }
+        if matches!(self.config.provider, WebSearchProvider::Keyless) {
+            return self
+                .search_keyless_with_hosts(
+                    &query,
+                    &cache_key,
+                    cache_allowed,
+                    approved_hosts,
+                    cancellation,
+                )
+                .await;
         }
 
         let mut transport_request = adapter.build_request(&self.config, endpoint, &query)?;
@@ -633,7 +657,7 @@ impl<T: WebTransport> WebContextService<T> {
         Ok(response)
     }
 
-    fn acquire_request(&self) -> Result<WebRequestPermit<'_>, WebContextError> {
+    pub(super) fn acquire_request(&self) -> Result<WebRequestPermit<'_>, WebContextError> {
         let mut active =
             self.active_requests.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if *active >= self.config.limits.max_concurrent_requests {
@@ -651,7 +675,7 @@ impl<T: WebTransport> WebContextService<T> {
         }
     }
 
-    async fn request_checked(
+    pub(super) async fn request_checked(
         &self,
         initial_request: WebTransportRequest,
         approved_hosts: &BTreeSet<String>,
@@ -726,6 +750,7 @@ impl<T: WebTransport> WebContextService<T> {
     /// Vendor endpoints are fixed constants; SearXNG credentials cannot appear in its URL.
     pub fn search_endpoint_url(&self) -> Result<Url, WebContextError> {
         match self.config.provider {
+            WebSearchProvider::Keyless => validate_search_endpoint_url(keyless_initial_endpoint()),
             WebSearchProvider::Searxng => {
                 let endpoint = self.config.search_endpoint.as_deref().ok_or_else(|| {
                     WebContextError::new(WebContextErrorCode::WebSearchUnavailable)

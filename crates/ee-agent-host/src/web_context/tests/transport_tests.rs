@@ -20,16 +20,14 @@ async fn cancellation_during_body_prevents_cache_insert() {
 }
 
 #[tokio::test]
-async fn default_config_enables_fetch_without_search_provider() {
+async fn default_config_enables_keyless_search_and_fetch() {
     let config = AgentWebContextConfig::default();
     assert!(config.enabled);
+    assert_eq!(config.provider, WebSearchProvider::Keyless);
 
     let service =
         WebContextService::new(config, FakeTransport::new(vec![public_ip()], Vec::new())).unwrap();
-    assert_eq!(
-        service.search_initial_host().unwrap_err().code,
-        WebContextErrorCode::WebSearchUnavailable
-    );
+    assert_eq!(service.search_initial_host().unwrap(), "mcp.exa.ai");
     assert_eq!(
         service
             .fetch(WebFetchRequest { url: "https://docs.example/".to_owned() })

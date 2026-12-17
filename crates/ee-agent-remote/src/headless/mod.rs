@@ -301,18 +301,42 @@ impl HeadlessHandler {
         query: String,
     ) -> Result<serde_json::Value, AgentError> {
         let service = self.web_service()?;
-        let host = service
-            .search_initial_host()
-            .map_err(|error| AgentError::HandlerError(error.to_string()))?;
-        self.require_network_approval(session_id, &host, "search").await?;
         let mut approved = std::collections::BTreeSet::new();
-        approved.insert(host);
-        let response = service
-            .search_with_approved_hosts(ee_agent_host::WebSearchRequest { query }, &approved)
-            .await
-            .map_err(|error| AgentError::HandlerError(error.to_string()))?;
-        serde_json::to_value(response)
-            .map_err(|error| AgentError::HandlerError(format!("web search reply: {error}")))
+        loop {
+            let host = service
+                .search_initial_host()
+                .map_err(|error| AgentError::HandlerError(error.to_string()))?;
+            if !approved.contains(&host) {
+                self.require_network_approval(session_id, &host, "search").await?;
+                approved.insert(host);
+            }
+            let response = match service
+                .search_with_approved_hosts(
+                    ee_agent_host::WebSearchRequest { query: query.clone() },
+                    &approved,
+                )
+                .await
+            {
+                Ok(response) => response,
+                Err(error)
+                    if error.code
+                        == ee_agent_host::WebContextErrorCode::NetworkApprovalRequired =>
+                {
+                    let Some(host) = error.host.clone() else {
+                        return Err(AgentError::HandlerError(error.to_string()));
+                    };
+                    if approved.contains(&host) {
+                        return Err(AgentError::HandlerError(error.to_string()));
+                    }
+                    self.require_network_approval(session_id, &host, "search").await?;
+                    approved.insert(host);
+                    continue;
+                }
+                Err(error) => return Err(AgentError::HandlerError(error.to_string())),
+            };
+            return serde_json::to_value(response)
+                .map_err(|error| AgentError::HandlerError(format!("web search reply: {error}")));
+        }
     }
 
     async fn web_fetch(

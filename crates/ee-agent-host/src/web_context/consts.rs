@@ -58,3 +58,8 @@ pub(super) const MAX_CACHE_VALIDATOR_BYTES: usize = 1024;
 pub const EXA_SEARCH_ENDPOINT: &str = "https://api.exa.ai/search";
 pub const BRAVE_LLM_CONTEXT_ENDPOINT: &str = "https://api.search.brave.com/res/v1/llm/context";
 pub const TAVILY_SEARCH_ENDPOINT: &str = "https://api.tavily.com/search";
+
+/// Fixed keyless public search endpoints used by the default provider pool.
+pub(super) const KEYLESS_EXA_ENDPOINT: &str = "https://mcp.exa.ai/mcp";
+pub(super) const KEYLESS_PARALLEL_ENDPOINT: &str = "https://search.parallel.ai/mcp";
+pub(super) const KEYLESS_TINYFISH_ENDPOINT: &str = "https://agent.tinyfish.ai/mcp";

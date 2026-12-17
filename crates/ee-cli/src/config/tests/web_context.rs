@@ -20,6 +20,8 @@ fn agent_web_context_is_enabled_by_default() {
     std::fs::create_dir_all(&env.cwd).unwrap();
     let settings = load_config_with_env(None, &env);
     assert!(settings.agents.web_context.enabled);
+    assert_eq!(settings.agents.web_context.provider, WebSearchProvider::Keyless);
+    assert_eq!(settings.agents.web_context.provider_options, WebSearchProviderOptions::Keyless);
 }
 #[test]
 fn agent_web_context_exa_uses_defaults_and_user_global_options() {
@@ -54,11 +56,12 @@ search_mode = "neural"
     assert_eq!(web.provider_secret_reference.as_deref(), Some("secret://exa-api-key"));
 
     let defaults = AgentWebContextConfig::default();
-    assert_eq!(defaults.provider, WebSearchProvider::Searxng);
-    assert_eq!(defaults.provider_options, WebSearchProviderOptions::Searxng);
+    assert_eq!(defaults.provider, WebSearchProvider::Keyless);
+    assert_eq!(defaults.provider_options, WebSearchProviderOptions::Keyless);
 }
 #[test]
 fn agent_web_context_provider_defaults_and_excluded_options_are_stable() {
+    assert_eq!(web_search_provider(WebContextBackendToml::Keyless), WebSearchProvider::Keyless);
     assert_eq!(web_search_provider(WebContextBackendToml::Searxng), WebSearchProvider::Searxng);
     assert_eq!(web_search_provider(WebContextBackendToml::Exa), WebSearchProvider::Exa);
     assert_eq!(
@@ -66,6 +69,13 @@ fn agent_web_context_provider_defaults_and_excluded_options_are_stable() {
         WebSearchProvider::BraveLlmContext
     );
     assert_eq!(web_search_provider(WebContextBackendToml::Tavily), WebSearchProvider::Tavily);
+
+    let keyless: EeToml = toml::from_str("[agents.web_context]\nbackend = \"keyless\"\n").unwrap();
+    let keyless = keyless.agents.unwrap().web_context.unwrap();
+    assert_eq!(
+        web_search_provider_options(WebContextBackendToml::Keyless, &keyless),
+        WebSearchProviderOptions::Keyless
+    );
 
     let tavily: EeToml = toml::from_str(
         "[agents.web_context]\nbackend = \"tavily\"\n\n[agents.web_context.tavily]\n",
@@ -139,6 +149,14 @@ fn agent_web_context_rejects_vendor_endpoint() {
     )
     .unwrap();
 
+    let error = validate_config_file(&path).unwrap_err();
+    assert!(error.contains("endpoint is only permitted when backend is searxng"));
+
+    std::fs::write(
+        &path,
+        "[agents.web_context]\nbackend = \"keyless\"\nendpoint = \"https://search.example\"\n",
+    )
+    .unwrap();
     let error = validate_config_file(&path).unwrap_err();
     assert!(error.contains("endpoint is only permitted when backend is searxng"));
 

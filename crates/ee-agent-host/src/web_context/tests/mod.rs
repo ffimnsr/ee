@@ -148,5 +148,6 @@ async fn assert_cancellation_prevents_cache_insert(phase: CancellationPhase) {
 }
 
 mod cache_tests;
+mod keyless_tests;
 mod transport_tests;
 mod vendor_tests;

@@ -49,6 +49,7 @@ impl SearchAuthorization {
         headers: &mut BTreeMap<String, String>,
     ) {
         let (name, value) = match provider {
+            WebSearchProvider::Keyless => return,
             WebSearchProvider::BraveLlmContext => ("x-subscription-token", self.0.to_string()),
             WebSearchProvider::Searxng | WebSearchProvider::Exa | WebSearchProvider::Tavily => {
                 ("authorization", format!("Bearer {}", self.0.as_str()))
