@@ -81,7 +81,7 @@ impl App {
                         "web search authorization unavailable: provider secret could not be resolved",
                     ))
                 })?;
-                self.agents.resolved_secret_values.push(secret.to_string());
+                self.agents.push_resolved_secret(secret.to_string());
                 config = config.with_search_authorization(secret);
             }
             if config.enabled
@@ -103,7 +103,7 @@ impl App {
                         "Browser Run authorization unavailable: API token could not be resolved",
                     ))
                 })?;
-                self.agents.resolved_secret_values.push(secret.to_string());
+                self.agents.push_resolved_secret(secret.to_string());
                 config = config.with_browser_run_api_token(secret);
             }
             let limits = config.limits.clone();

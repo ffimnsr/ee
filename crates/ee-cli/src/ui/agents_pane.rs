@@ -1,4 +1,5 @@
 //! UI: agents_pane rendering.
+use super::agents_transcript::highlight_response_line;
 use super::*;
 
 /// Hard cap for expanded tool detail rendered into rows. Persisted transcripts
@@ -387,26 +388,34 @@ pub(crate) fn agent_transcript_final_response_line(
 #[cfg(feature = "agents")]
 #[derive(Default)]
 pub(crate) struct AgentTranscriptRender {
-    width: usize,
-    segments: Vec<TranscriptSegment>,
-    row_count: usize,
-    group_header_at: std::collections::BTreeMap<crate::app::ResponseGroupId, usize>,
-    final_response_at: std::collections::BTreeMap<crate::app::ResponseGroupId, usize>,
+    pub(crate) width: usize,
+    pub(super) segments: Vec<TranscriptSegment>,
+    pub(super) row_count: usize,
+    pub(super) group_header_at: std::collections::BTreeMap<crate::app::ResponseGroupId, usize>,
+    pub(super) final_response_at: std::collections::BTreeMap<crate::app::ResponseGroupId, usize>,
+    /// Transcript item index -> segment index for in-place incremental updates.
+    pub(super) item_segments: std::collections::BTreeMap<usize, usize>,
+    /// Response group -> header segment index for cheap header refreshes.
+    pub(super) group_header_segments:
+        std::collections::BTreeMap<crate::app::ResponseGroupId, usize>,
+    /// Active turn elapsed suffix is formatted at row materialization so a
+    /// 100ms clock tick never invalidates the cached transcript render.
+    pub(super) active_elapsed: Option<(crate::app::ResponseGroupId, std::time::Instant)>,
 }
 
 #[cfg(feature = "agents")]
 pub(super) enum TranscriptSegmentKind {
-    Header { line: Line<'static> },
+    Header { line: Line<'static>, group: crate::app::ResponseGroupId, rubber_duck: bool },
     Rows { rendered: std::rc::Rc<super::transcript_cache::RenderedItem>, item_index: usize },
 }
 
 #[cfg(feature = "agents")]
 pub(super) struct TranscriptSegment {
-    start: usize,
-    len: usize,
-    kind: TranscriptSegmentKind,
-    action: Option<TranscriptRowAction>,
-    highlight_final: bool,
+    pub(super) start: usize,
+    pub(super) len: usize,
+    pub(super) kind: TranscriptSegmentKind,
+    pub(super) action: Option<TranscriptRowAction>,
+    pub(super) highlight_final: bool,
 }
 
 #[cfg(feature = "agents")]
@@ -424,10 +433,28 @@ impl AgentTranscriptRender {
         Some((segment, index - segment.start))
     }
 
-    fn line_at(&self, index: usize) -> Option<Line<'static>> {
+    fn header_line(
+        &self,
+        mut line: Line<'static>,
+        group: crate::app::ResponseGroupId,
+    ) -> Line<'static> {
+        if let Some((active_group, started)) = self.active_elapsed
+            && active_group == group
+        {
+            line.spans.push(Span::styled(
+                format!(" · {}", crate::app::format_duration(started.elapsed())),
+                Style::default().fg(theme::FG_DIM),
+            ));
+        }
+        line
+    }
+
+    pub(crate) fn line_at(&self, index: usize) -> Option<Line<'static>> {
         let (segment, local) = self.segment_at(index)?;
         match &segment.kind {
-            TranscriptSegmentKind::Header { line } => Some(line.clone()),
+            TranscriptSegmentKind::Header { line, group, .. } => {
+                Some(self.header_line(line.clone(), *group))
+            }
             TranscriptSegmentKind::Rows { rendered, .. } => {
                 let mut line = rendered.lines.get(local)?.clone();
                 if segment.highlight_final {
@@ -445,7 +472,9 @@ impl AgentTranscriptRender {
     pub(crate) fn line_width(&self, index: usize) -> Option<usize> {
         let (segment, local) = self.segment_at(index)?;
         match &segment.kind {
-            TranscriptSegmentKind::Header { line } => Some(line.width()),
+            TranscriptSegmentKind::Header { line, group, .. } => {
+                Some(self.header_line(line.clone(), *group).width())
+            }
             TranscriptSegmentKind::Rows { rendered, .. } => {
                 let line = rendered.lines.get(local)?;
                 Some(if segment.highlight_final {
@@ -556,170 +585,313 @@ pub(crate) fn agent_transcript_viewport(
 }
 
 #[cfg(feature = "agents")]
-pub(super) fn render_agent_transcript_uncached(
-    app: &App,
+pub(super) fn item_response_group(
     thread: &crate::app::AgentThreadUi,
-    width: usize,
-    item_hashes: &[u64],
-    group_meta: &std::collections::BTreeMap<
-        crate::app::ResponseGroupId,
-        super::transcript_cache::ResponseGroupRenderMeta,
-    >,
-    item_cache: &mut super::transcript_cache::ItemRenderCache,
-    used_keys: &mut Vec<super::transcript_cache::ItemCacheKey>,
-) -> AgentTranscriptRender {
-    let mut segments = Vec::new();
-    let mut row_count = 0usize;
-    let mut group_header_at = std::collections::BTreeMap::new();
-    let mut final_response_at = std::collections::BTreeMap::new();
-    let mut rendered_response_groups = std::collections::BTreeSet::new();
-    for (item_index, item) in thread.transcript.iter().enumerate() {
-        if matches!(item, crate::app::TranscriptItem::Message { text, .. } if text.trim().is_empty())
-        {
-            continue;
-        }
-        if !app.agents.show_thoughts
-            && matches!(
-                item,
-                crate::app::TranscriptItem::Message {
-                    kind: crate::app::MessageRenderKind::Thought,
-                    ..
-                }
-            )
-        {
-            continue;
-        }
-        let response_group = thread.response_group_for_item(item).or_else(|| match item {
-            crate::app::TranscriptItem::Message {
-                nick,
-                kind: crate::app::MessageRenderKind::Assistant,
-                response_group: Some(group),
-                ..
-            } if nick == "rubber-duck" => Some(*group),
-            _ => None,
-        });
-        let final_response_group = match item {
-            crate::app::TranscriptItem::Message {
-                kind: crate::app::MessageRenderKind::Assistant,
-                response_group: Some(group),
-                ..
-            } => Some(*group),
-            _ => None,
-        };
-        let show_tool_detail = match item {
-            crate::app::TranscriptItem::ToolCall { id, response_group, .. } => {
-                thread.tool_call_detail_visible(*response_group, id)
-            }
-            _ => false,
-        };
-        if let Some(group) = response_group {
-            if !thread.transcript_raw && rendered_response_groups.insert(group) {
-                let selected = thread.selected_response_group == Some(group);
-                let collapsed = thread.collapsed_response_groups.contains(&group);
-                let marker = if collapsed { "+" } else { "−" };
-                let selected_marker = if selected { "> " } else { "  " };
-                let header_title = match item {
-                    crate::app::TranscriptItem::Message { nick, .. } if nick == "rubber-duck" => {
-                        Some("rubber-duck review")
-                    }
-                    _ => None,
-                };
-                let mut header = if let Some(title) = header_title {
-                    format!("{selected_marker}[{marker}] {title}")
-                } else {
-                    let (thoughts, tools) = group_meta
-                        .get(&group)
-                        .map(super::transcript_cache::ResponseGroupRenderMeta::counts)
-                        .unwrap_or((0, 0));
-                    format!(
-                        "{selected_marker}[{marker}] response: {thoughts} reasoning, {tools} tools"
-                    )
-                };
-                if let Some(summary) = group_meta
-                    .get(&group)
-                    .and_then(super::transcript_cache::ResponseGroupRenderMeta::change_summary)
-                {
-                    header.push_str(&format!(" · {summary}"));
-                }
-                if let Some(metrics) = thread.turn_metrics.get(&group) {
-                    header.push_str(&format!(" · {}", crate::app::turn_metrics_label(metrics)));
-                } else if thread.active_response_group == Some(group)
-                    && let Some(started) = thread.turn_started_at
-                {
-                    header.push_str(&format!(
-                        " · {}",
-                        crate::app::format_duration(started.elapsed())
-                    ));
-                }
-                group_header_at.insert(group, row_count);
-                segments.push(TranscriptSegment {
-                    start: row_count,
-                    len: 1,
-                    kind: TranscriptSegmentKind::Header {
-                        line: Line::from(Span::styled(header, Style::default().fg(theme::FG_DIM))),
-                    },
-                    action: Some(TranscriptRowAction::ToggleCollapse(group)),
-                    highlight_final: false,
-                });
-                row_count += 1;
-            }
-            if !thread.transcript_raw && thread.collapsed_response_groups.contains(&group) {
-                continue;
-            }
-        }
-        if let Some(group) = final_response_group {
-            final_response_at.entry(group).or_insert(row_count);
-        }
-        let item_hash = item_hashes.get(item_index).copied().unwrap_or_default();
-        let detail_visible =
-            matches!(item, crate::app::TranscriptItem::ToolCall { .. }) && show_tool_detail;
-        let rendered = item_cache.render_item(width, detail_visible, item_hash, used_keys, || {
-            let (lines, info) = transcript_lines_with_info(item, width, show_tool_detail, 0);
-            super::transcript_cache::RenderedItem { lines, info }
-        });
-        let len = rendered.lines.len();
-        if len == 0 {
-            continue;
-        }
-        let action = match item {
-            crate::app::TranscriptItem::ToolCall { id, response_group, .. } => {
-                // Detail continuation rows belong to the same clickable tool entry.
-                Some(TranscriptRowAction::ToggleToolDetail {
-                    group: *response_group,
-                    tool_call_id: id.clone(),
-                })
-            }
-            _ => None,
-        };
-        let highlight_final = final_response_group
-            .is_some_and(|group| thread.selected_final_response() == Some(group));
-        segments.push(TranscriptSegment {
-            start: row_count,
-            len,
-            kind: TranscriptSegmentKind::Rows { rendered, item_index },
-            action,
-            highlight_final,
-        });
-        row_count += len;
-    }
-    AgentTranscriptRender { width, segments, row_count, group_header_at, final_response_at }
+    item: &crate::app::TranscriptItem,
+) -> Option<crate::app::ResponseGroupId> {
+    thread.response_group_for_item(item).or_else(|| match item {
+        crate::app::TranscriptItem::Message {
+            nick,
+            kind: crate::app::MessageRenderKind::Assistant,
+            response_group: Some(group),
+            ..
+        } if nick == "rubber-duck" => Some(*group),
+        _ => None,
+    })
 }
 
-/// Paints one selected final-response row with readable text and full-width
-/// selection background. Applied when a row is materialized so cached item
-/// lines stay unmodified.
 #[cfg(feature = "agents")]
-fn highlight_response_line(line: &mut Line<'static>, width: usize) {
-    line.style = line.style.bg(theme::BG_SELECTION).fg(theme::FG_TEXT);
-    for span in &mut line.spans {
-        span.style = span.style.bg(theme::BG_SELECTION).fg(theme::FG_TEXT);
+pub(super) fn item_final_response_group(
+    item: &crate::app::TranscriptItem,
+) -> Option<crate::app::ResponseGroupId> {
+    match item {
+        crate::app::TranscriptItem::Message {
+            kind: crate::app::MessageRenderKind::Assistant,
+            response_group: Some(group),
+            ..
+        } => Some(*group),
+        _ => None,
     }
-    let padding = width.saturating_sub(line.width());
-    if padding > 0 {
-        line.spans.push(Span::styled(
-            " ".repeat(padding),
-            Style::default().fg(theme::FG_TEXT).bg(theme::BG_SELECTION),
-        ));
+}
+
+#[cfg(feature = "agents")]
+pub(super) fn item_skipped(app: &App, item: &crate::app::TranscriptItem) -> bool {
+    if matches!(item, crate::app::TranscriptItem::Message { text, .. } if text.trim().is_empty()) {
+        return true;
+    }
+    !app.agents.show_thoughts
+        && matches!(
+            item,
+            crate::app::TranscriptItem::Message {
+                kind: crate::app::MessageRenderKind::Thought,
+                ..
+            }
+        )
+}
+
+#[cfg(feature = "agents")]
+pub(super) fn response_group_header_line(
+    thread: &crate::app::AgentThreadUi,
+    group: crate::app::ResponseGroupId,
+    group_meta: Option<&super::transcript_cache::ResponseGroupRenderMeta>,
+    rubber_duck: bool,
+) -> Line<'static> {
+    let selected = thread.selected_response_group == Some(group);
+    let collapsed = thread.collapsed_response_groups.contains(&group);
+    let marker = if collapsed { "+" } else { "−" };
+    let selected_marker = if selected { "> " } else { "  " };
+    let mut header = if rubber_duck {
+        format!("{selected_marker}[{marker}] rubber-duck review")
+    } else {
+        let (thoughts, tools) = group_meta.map(|meta| meta.counts()).unwrap_or((0, 0));
+        format!("{selected_marker}[{marker}] response: {thoughts} reasoning, {tools} tools")
+    };
+    if let Some(summary) = group_meta.and_then(|meta| meta.change_summary()) {
+        header.push_str(&format!(" · {summary}"));
+    }
+    if let Some(metrics) = thread.turn_metrics.get(&group) {
+        header.push_str(&format!(" · {}", crate::app::turn_metrics_label(metrics)));
+    }
+    Line::from(Span::styled(header, Style::default().fg(theme::FG_DIM)))
+}
+
+#[cfg(feature = "agents")]
+pub(super) fn transcript_item_rows(
+    thread: &crate::app::AgentThreadUi,
+    item: &crate::app::TranscriptItem,
+    item_hash: u64,
+    width: usize,
+    item_cache: &mut super::transcript_cache::ItemRenderCache,
+    used_keys: &mut Vec<super::transcript_cache::ItemCacheKey>,
+) -> Option<(std::rc::Rc<super::transcript_cache::RenderedItem>, Option<TranscriptRowAction>, bool)>
+{
+    let show_tool_detail = match item {
+        crate::app::TranscriptItem::ToolCall { id, response_group, .. } => {
+            thread.tool_call_detail_visible(*response_group, id)
+        }
+        _ => false,
+    };
+    let detail_visible =
+        matches!(item, crate::app::TranscriptItem::ToolCall { .. }) && show_tool_detail;
+    let rendered = item_cache.render_item(width, detail_visible, item_hash, used_keys, || {
+        let (lines, info) = transcript_lines_with_info(item, width, show_tool_detail, 0);
+        super::transcript_cache::RenderedItem { lines, info }
+    });
+    if rendered.lines.is_empty() {
+        return None;
+    }
+    let action = match item {
+        crate::app::TranscriptItem::ToolCall { id, response_group, .. } => {
+            Some(TranscriptRowAction::ToggleToolDetail {
+                group: *response_group,
+                tool_call_id: id.clone(),
+            })
+        }
+        _ => None,
+    };
+    let highlight_final = item_final_response_group(item)
+        .is_some_and(|group| thread.selected_final_response() == Some(group));
+    Some((rendered, action, highlight_final))
+}
+
+#[cfg(feature = "agents")]
+impl AgentTranscriptRender {
+    fn refresh_group_header(
+        &mut self,
+        thread: &crate::app::AgentThreadUi,
+        group: crate::app::ResponseGroupId,
+        group_meta: &std::collections::BTreeMap<
+            crate::app::ResponseGroupId,
+            super::transcript_cache::ResponseGroupRenderMeta,
+        >,
+    ) {
+        let Some(&segment_index) = self.group_header_segments.get(&group) else {
+            return;
+        };
+        let Some(segment) = self.segments.get_mut(segment_index) else {
+            return;
+        };
+        let TranscriptSegmentKind::Header { line, rubber_duck, .. } = &mut segment.kind else {
+            return;
+        };
+        *line = response_group_header_line(thread, group, group_meta.get(&group), *rubber_duck);
+    }
+
+    fn shift_rows(&mut self, segment_index: usize, old_end: usize, delta: isize) {
+        if delta == 0 {
+            return;
+        }
+        for segment in self.segments.iter_mut().skip(segment_index + 1) {
+            segment.start = (segment.start as isize + delta).max(0) as usize;
+        }
+        for value in self.group_header_at.values_mut() {
+            if *value >= old_end {
+                *value = (*value as isize + delta).max(0) as usize;
+            }
+        }
+        for value in self.final_response_at.values_mut() {
+            if *value >= old_end {
+                *value = (*value as isize + delta).max(0) as usize;
+            }
+        }
+        self.row_count = (self.row_count as isize + delta).max(0) as usize;
+    }
+
+    pub(super) fn apply_transcript_delta(
+        &mut self,
+        app: &App,
+        thread: &crate::app::AgentThreadUi,
+        width: usize,
+        delta: super::transcript_cache::TranscriptDelta,
+        inputs: super::transcript_cache::TranscriptRenderInputs<'_>,
+    ) -> bool {
+        let super::transcript_cache::TranscriptRenderInputs {
+            item_hashes,
+            group_meta,
+            item_cache,
+            used_keys,
+        } = inputs;
+        let old_item_group = match delta {
+            super::transcript_cache::TranscriptDelta::Item { old_group, .. } => old_group,
+            _ => None,
+        };
+        match delta {
+            super::transcript_cache::TranscriptDelta::Appended { old_len } => {
+                if old_len > thread.transcript.len() {
+                    return false;
+                }
+                let mut touched_groups = std::collections::BTreeSet::new();
+                for index in old_len..thread.transcript.len() {
+                    let item = &thread.transcript[index];
+                    if item_skipped(app, item) {
+                        continue;
+                    }
+                    let response_group = item_response_group(thread, item);
+                    let final_response_group = item_final_response_group(item);
+                    if let Some(group) = response_group
+                        && !thread.transcript_raw
+                        && !self.group_header_segments.contains_key(&group)
+                    {
+                        let rubber_duck = matches!(
+                            item,
+                            crate::app::TranscriptItem::Message { nick, .. }
+                                if nick == "rubber-duck"
+                        );
+                        let line = response_group_header_line(
+                            thread,
+                            group,
+                            group_meta.get(&group),
+                            rubber_duck,
+                        );
+                        self.group_header_at.insert(group, self.row_count);
+                        let segment_index = self.segments.len();
+                        self.group_header_segments.insert(group, segment_index);
+                        self.segments.push(TranscriptSegment {
+                            start: self.row_count,
+                            len: 1,
+                            kind: TranscriptSegmentKind::Header { line, group, rubber_duck },
+                            action: Some(TranscriptRowAction::ToggleCollapse(group)),
+                            highlight_final: false,
+                        });
+                        self.row_count += 1;
+                    } else if let Some(group) = response_group {
+                        touched_groups.insert(group);
+                    }
+                    if !thread.transcript_raw
+                        && response_group
+                            .is_some_and(|group| thread.collapsed_response_groups.contains(&group))
+                    {
+                        continue;
+                    }
+                    if let Some(group) = final_response_group {
+                        self.final_response_at.entry(group).or_insert(self.row_count);
+                    }
+                    let item_hash = item_hashes.get(index).copied().unwrap_or_default();
+                    if let Some((rendered, action, highlight_final)) =
+                        transcript_item_rows(thread, item, item_hash, width, item_cache, used_keys)
+                    {
+                        let len = rendered.lines.len();
+                        let segment_index = self.segments.len();
+                        self.item_segments.insert(index, segment_index);
+                        self.segments.push(TranscriptSegment {
+                            start: self.row_count,
+                            len,
+                            kind: TranscriptSegmentKind::Rows { rendered, item_index: index },
+                            action,
+                            highlight_final,
+                        });
+                        self.row_count += len;
+                    }
+                }
+                for group in touched_groups {
+                    self.refresh_group_header(thread, group, group_meta);
+                }
+                true
+            }
+            super::transcript_cache::TranscriptDelta::Item { index, .. } => {
+                let Some(item) = thread.transcript.get(index) else {
+                    return false;
+                };
+                let response_group = item_response_group(thread, item);
+                let final_response_group = item_final_response_group(item);
+                let old_segment = self.item_segments.get(&index).copied();
+                let collapsed = !thread.transcript_raw
+                    && response_group
+                        .is_some_and(|group| thread.collapsed_response_groups.contains(&group));
+                if item_skipped(app, item) || collapsed {
+                    if old_segment.is_some() {
+                        return false;
+                    }
+                    if let Some(group) = response_group {
+                        self.refresh_group_header(thread, group, group_meta);
+                    }
+                    return true;
+                }
+                let Some(segment_index) = old_segment else {
+                    return false;
+                };
+                if let Some(group) = response_group
+                    && !thread.transcript_raw
+                    && !self.group_header_segments.contains_key(&group)
+                {
+                    return false;
+                }
+                let item_hash = item_hashes.get(index).copied().unwrap_or_default();
+                let Some((rendered, action, highlight_final)) =
+                    transcript_item_rows(thread, item, item_hash, width, item_cache, used_keys)
+                else {
+                    return false;
+                };
+                let new_len = rendered.lines.len();
+                let Some(segment) = self.segments.get(segment_index) else {
+                    return false;
+                };
+                let old_len = segment.len;
+                let start = segment.start;
+                let old_end = start + old_len;
+                let segment = &mut self.segments[segment_index];
+                segment.len = new_len;
+                segment.kind = TranscriptSegmentKind::Rows { rendered, item_index: index };
+                segment.action = action;
+                segment.highlight_final = highlight_final;
+                let row_delta = new_len as isize - old_len as isize;
+                self.shift_rows(segment_index, old_end, row_delta);
+                if let Some(group) = final_response_group {
+                    self.final_response_at.entry(group).or_insert(start);
+                }
+                if let Some(group) = response_group {
+                    self.refresh_group_header(thread, group, group_meta);
+                }
+                if let Some(old_group) = old_item_group
+                    && Some(old_group) != response_group
+                {
+                    self.refresh_group_header(thread, old_group, group_meta);
+                }
+                true
+            }
+            super::transcript_cache::TranscriptDelta::Unchanged
+            | super::transcript_cache::TranscriptDelta::Rebuilt => true,
+        }
     }
 }
 

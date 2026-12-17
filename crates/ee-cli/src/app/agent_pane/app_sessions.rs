@@ -346,6 +346,7 @@ impl App {
             transcript,
             transcript_revision: std::cell::Cell::new(0),
             transcript_change: std::cell::Cell::new(TranscriptChange::Clean),
+            transcript_index: super::transcript_index::TranscriptIndex::default(),
             transcript_archive_loaded,
             optimistic_message: None,
             draft: std::mem::take(&mut self.agents.pending_draft),

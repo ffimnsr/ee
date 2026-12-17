@@ -15,7 +15,7 @@ use super::selection::TranscriptSelection;
 // ── Transcript model ─────────────────────────────────────────────────────────
 
 /// How a chat message line is attributed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum MessageRenderKind {
     User,
     Assistant,
@@ -178,6 +178,8 @@ pub(crate) struct AgentThreadUi {
     pub(crate) transcript_revision: Cell<u64>,
     /// Coalesced description of mutations since the render cache last read.
     pub(crate) transcript_change: Cell<TranscriptChange>,
+    /// Incremental message/tool/notice lookup index for streaming updates.
+    pub(crate) transcript_index: super::transcript_index::TranscriptIndex,
     /// True while a transcript loaded from the durable journal should ignore
     /// the bounded ACP `session/load` replay, so the journal stays
     /// authoritative at restore time. Cleared when a user turn starts, because
@@ -415,6 +417,7 @@ impl AgentThreadUi {
         if text.trim().is_empty() {
             return;
         }
+        self.transcript_index.ensure(self);
         self.last_scroll_max.set(None);
         if kind == MessageRenderKind::User
             && let Some(index) = self.optimistic_message.take()
@@ -423,28 +426,33 @@ impl AgentThreadUi {
         {
             *target = text.to_string();
             self.mark_transcript_item_changed(index);
+            self.transcript_index.note_unchanged(self);
             return;
         }
         if let Some(message_id) = message_id.as_ref() {
-            let merge_index = self.transcript.iter().rposition(|item| {
-                matches!(
-                    item,
-                    TranscriptItem::Message {
-                        kind: existing_kind,
-                        message_id: Some(existing_id),
-                        response_group: existing_response_group,
-                        ..
-                    } if *existing_kind == kind
-                        && existing_id == message_id
-                        && *existing_response_group == response_group
-                )
-            });
+            let merge_index = self
+                .transcript_index
+                .message_position(kind, message_id, response_group)
+                .filter(|index| {
+                    matches!(
+                        self.transcript.get(*index),
+                        Some(TranscriptItem::Message {
+                            kind: existing_kind,
+                            message_id: Some(existing_id),
+                            response_group: existing_response_group,
+                            ..
+                        }) if *existing_kind == kind
+                            && existing_id == message_id
+                            && *existing_response_group == response_group
+                    )
+                });
             if let Some(index) = merge_index
                 && let Some(TranscriptItem::Message { text: target, .. }) =
                     self.transcript.get_mut(index)
             {
                 target.push_str(text);
                 self.mark_transcript_item_changed(index);
+                self.transcript_index.note_unchanged(self);
                 return;
             }
         } else if kind != MessageRenderKind::User
@@ -468,6 +476,7 @@ impl AgentThreadUi {
             {
                 target.push_str(text);
                 self.mark_transcript_item_changed(index);
+                self.transcript_index.note_unchanged(self);
                 return;
             }
         }
@@ -480,6 +489,7 @@ impl AgentThreadUi {
             at: SystemTime::now(),
         });
         self.mark_transcript_appended();
+        self.transcript_index.note_appended(self);
     }
 
     /// Replaces or clears one whole message by id (v2 upsert semantics).
@@ -496,41 +506,43 @@ impl AgentThreadUi {
         response_group: Option<ResponseGroupId>,
     ) {
         self.last_scroll_max.set(None);
-        let position = self
-            .transcript
-            .iter()
-            .rposition(|item| {
+        self.transcript_index.ensure(self);
+        let by_id = self.transcript_index.message_id_position(kind, message_id).filter(|index| {
+            matches!(
+                self.transcript.get(*index),
+                Some(TranscriptItem::Message {
+                    kind: existing_kind,
+                    message_id: Some(existing_id),
+                    ..
+                }) if *existing_kind == kind && existing_id == message_id
+            )
+        });
+        let position = by_id.or_else(|| {
+            if kind != MessageRenderKind::User {
+                return None;
+            }
+            self.transcript_index.last_user_without_id().filter(|index| {
                 matches!(
-                    item,
-                    TranscriptItem::Message {
-                        kind: existing_kind,
-                        message_id: Some(existing_id),
+                    self.transcript.get(*index),
+                    Some(TranscriptItem::Message {
+                        kind: MessageRenderKind::User,
+                        message_id: None,
                         ..
-                    } if *existing_kind == kind && existing_id == message_id
+                    })
                 )
             })
-            .or_else(|| {
-                if kind != MessageRenderKind::User {
-                    return None;
-                }
-                self.transcript.iter().rposition(|item| {
-                    matches!(
-                        item,
-                        TranscriptItem::Message {
-                            kind: MessageRenderKind::User,
-                            message_id: None,
-                            ..
-                        }
-                    )
-                })
-            });
+        });
         let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
             if let Some(position) = position {
                 self.transcript.remove(position);
                 self.mark_transcript_changed();
+                self.transcript_index.invalidate();
             }
             return;
         };
+        let old_key = position
+            .and_then(|position| self.transcript.get(position))
+            .map(super::transcript_index::item_key);
         if let Some(position) = position
             && let Some(TranscriptItem::Message { text: target, message_id: target_id, .. }) =
                 self.transcript.get_mut(position)
@@ -540,6 +552,11 @@ impl AgentThreadUi {
                 *target_id = Some(message_id.to_string());
             }
             self.mark_transcript_item_changed(position);
+            if let Some(old_key) = old_key {
+                self.transcript_index.note_item_replaced(self, position, old_key);
+            } else {
+                self.transcript_index.invalidate();
+            }
             return;
         }
         self.transcript.push(TranscriptItem::Message {
@@ -551,6 +568,7 @@ impl AgentThreadUi {
             at: SystemTime::now(),
         });
         self.mark_transcript_appended();
+        self.transcript_index.note_appended(self);
     }
 
     /// Upserts a tool call notice by id.
@@ -563,9 +581,13 @@ impl AgentThreadUi {
         response_group: ResponseGroupId,
     ) {
         self.last_scroll_max.set(None);
-        let existing = self.transcript.iter().position(
-            |item| matches!(item, TranscriptItem::ToolCall { id: existing, .. } if existing == id),
-        );
+        self.transcript_index.ensure(self);
+        let existing = self.transcript_index.tool_position(id).filter(|index| {
+            matches!(
+                self.transcript.get(*index),
+                Some(TranscriptItem::ToolCall { id: existing, .. }) if existing == id
+            )
+        });
         if let Some(index) = existing
             && let Some(TranscriptItem::ToolCall {
                 title: existing_title,
@@ -584,6 +606,7 @@ impl AgentThreadUi {
                 *existing_detail = detail.to_string();
             }
             self.mark_transcript_item_changed(index);
+            self.transcript_index.note_unchanged(self);
             return;
         }
         self.transcript.push(TranscriptItem::ToolCall {
@@ -595,6 +618,7 @@ impl AgentThreadUi {
             at: SystemTime::now(),
         });
         self.mark_transcript_appended();
+        self.transcript_index.note_appended(self);
     }
 
     pub(super) fn ensure_response_group(&mut self) -> ResponseGroupId {
@@ -627,20 +651,28 @@ impl AgentThreadUi {
         message_id: Option<&str>,
     ) -> Option<ResponseGroupId> {
         let message_id = message_id?;
-        self.transcript.iter().find_map(|item| match item {
-            TranscriptItem::Message {
-                kind: existing_kind,
-                message_id: Some(existing_id),
-                response_group: Some(group),
-                ..
-            } if *existing_kind == kind
-                && existing_id == message_id
-                && self.turn_response_groups.contains(group) =>
-            {
-                Some(*group)
-            }
-            _ => None,
-        })
+        self.transcript_index.ensure(self);
+        let index = self.transcript_index.message_id_position(kind, message_id)?;
+        if let Some(TranscriptItem::Message {
+            kind: existing_kind,
+            message_id: Some(existing_id),
+            response_group: Some(group),
+            ..
+        }) = self.transcript.get(index)
+            && *existing_kind == kind
+            && existing_id == message_id
+            && self.turn_response_groups.contains(group)
+        {
+            return Some(*group);
+        }
+        // Duplicate message ids may repeat across turns; resolve them from the
+        // indexed positions instead of scanning the full transcript.
+        self.transcript_index.message_group_in_turn(
+            &self.transcript,
+            kind,
+            message_id,
+            &self.turn_response_groups,
+        )
     }
 
     /// Group for a reasoning/tool/system row. A row that arrives after the
@@ -694,33 +726,16 @@ impl AgentThreadUi {
     }
 
     pub(super) fn response_group_for_tool_call(&mut self, tool_call_id: &str) -> ResponseGroupId {
-        self.transcript
-            .iter()
-            .find_map(|item| match item {
-                TranscriptItem::ToolCall { id, response_group, .. } if id == tool_call_id => {
-                    Some(*response_group)
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| self.ensure_response_group_for_detail())
+        self.transcript_index.ensure(self);
+        if let Some(group) = self.transcript_index.tool_group(&self.transcript, tool_call_id) {
+            return group;
+        }
+        self.ensure_response_group_for_detail()
     }
 
     pub(crate) fn response_group_ids(&self) -> Vec<ResponseGroupId> {
-        self.transcript
-            .iter()
-            .filter_map(|item| match item {
-                TranscriptItem::Message {
-                    kind: MessageRenderKind::Thought,
-                    response_group,
-                    ..
-                } => *response_group,
-                TranscriptItem::ToolCall { response_group, .. } => Some(*response_group),
-                TranscriptItem::System { response_group, .. } => *response_group,
-                _ => None,
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        self.transcript_index.ensure(self);
+        self.transcript_index.response_groups()
     }
 
     /// Whether one tool call's input/output detail is visible. Raw transcript
@@ -767,63 +782,27 @@ impl AgentThreadUi {
     /// Whether any transcript item still belongs to `group`. Used to reject a
     /// stale selection before forking from it.
     pub(crate) fn has_response_group(&self, group: ResponseGroupId) -> bool {
-        self.transcript.iter().any(|item| match item {
-            TranscriptItem::Message { response_group: Some(item_group), .. } => {
-                *item_group == group
-            }
-            TranscriptItem::ToolCall { response_group: item_group, .. } => *item_group == group,
-            TranscriptItem::System { response_group: Some(item_group), .. } => *item_group == group,
-            _ => false,
-        })
+        self.transcript_index.ensure(self);
+        self.transcript_index.has_response_group(group)
     }
 
     /// Completed assistant response groups, oldest first, excluding the group
     /// still streaming. Shared numbering source for `/copy [N]` and fork
     /// cutoffs (both count positions most-recent-first).
     pub(crate) fn completed_assistant_response_groups(&self) -> Vec<ResponseGroupId> {
-        let mut groups = BTreeSet::new();
-        for item in &self.transcript {
-            if let TranscriptItem::Message {
-                kind: MessageRenderKind::Assistant,
-                response_group: Some(group),
-                ..
-            } = item
-                && self.active_response_group != Some(*group)
-            {
-                groups.insert(*group);
-            }
-        }
-        groups.into_iter().collect()
+        self.transcript_index.ensure(self);
+        self.transcript_index.completed_assistant_response_groups(self.active_response_group)
     }
 
     /// Visible final assistant text for one completed response group.
     pub(crate) fn assistant_response_text(&self, group: ResponseGroupId) -> String {
-        self.transcript
-            .iter()
-            .filter_map(|item| match item {
-                TranscriptItem::Message {
-                    text,
-                    kind: MessageRenderKind::Assistant,
-                    response_group: Some(item_group),
-                    ..
-                } if *item_group == group => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
+        self.transcript_index.ensure(self);
+        self.transcript_index.assistant_response_text(&self.transcript, group)
     }
 
     pub(crate) fn response_group_counts(&self, group: ResponseGroupId) -> (usize, usize) {
-        self.transcript.iter().fold((0, 0), |(thoughts, tools), item| match item {
-            TranscriptItem::Message {
-                kind: MessageRenderKind::Thought,
-                response_group: Some(item_group),
-                ..
-            } if *item_group == group => (thoughts + 1, tools),
-            TranscriptItem::ToolCall { response_group, .. } if *response_group == group => {
-                (thoughts, tools + 1)
-            }
-            _ => (thoughts, tools),
-        })
+        self.transcript_index.ensure(self);
+        self.transcript_index.response_group_counts(group)
     }
 
     pub(crate) fn response_group_for_item(&self, item: &TranscriptItem) -> Option<ResponseGroupId> {
@@ -851,6 +830,7 @@ impl AgentThreadUi {
             at: SystemTime::now(),
         });
         self.mark_transcript_appended();
+        self.transcript_index.note_appended(self);
     }
 
     /// Appends an automatic turn notice inside the active response group.
@@ -866,152 +846,7 @@ impl AgentThreadUi {
             at: SystemTime::now(),
         });
         self.mark_transcript_appended();
-    }
-}
-
-// ── Composer draft editing ───────────────────────────────────────────────────
-
-/// Byte offset in `text` for the `char_index`-th char (clamped to the end).
-fn draft_char_to_byte(text: &str, char_index: usize) -> usize {
-    text.char_indices().nth(char_index).map(|(index, _)| index).unwrap_or(text.len())
-}
-
-fn draft_char_count(text: &str) -> usize {
-    text.chars().count()
-}
-
-/// Char index of the start of the word before `cursor` (skips whitespace).
-fn draft_word_start_left(text: &str, cursor: usize) -> usize {
-    let mut index = cursor;
-    while index > 0
-        && text[..draft_char_to_byte(text, index)]
-            .chars()
-            .next_back()
-            .is_some_and(char::is_whitespace)
-    {
-        index -= 1;
-    }
-    while index > 0 {
-        let Some(previous) = text[..draft_char_to_byte(text, index)].chars().next_back() else {
-            break;
-        };
-        if previous.is_whitespace() {
-            break;
-        }
-        index -= 1;
-    }
-    index
-}
-
-/// Char index just past the next word after `cursor`. From the middle of a
-/// word it lands at the word end; from whitespace it lands at the start of
-/// the next word.
-fn draft_word_end_right(text: &str, cursor: usize) -> usize {
-    let mut index = cursor;
-    let count = draft_char_count(text);
-    let at_word = index < count
-        && !text[draft_char_to_byte(text, index)..].chars().next().is_some_and(char::is_whitespace);
-    if at_word {
-        while index < count
-            && !text[draft_char_to_byte(text, index)..]
-                .chars()
-                .next()
-                .is_some_and(char::is_whitespace)
-        {
-            index += 1;
-        }
-    } else {
-        while index < count
-            && text[draft_char_to_byte(text, index)..]
-                .chars()
-                .next()
-                .is_some_and(char::is_whitespace)
-        {
-            index += 1;
-        }
-    }
-    index
-}
-
-impl AgentThreadUi {
-    /// Byte offset of the composer caret in the draft string.
-    pub(crate) fn draft_byte_at_cursor(&self) -> usize {
-        draft_char_to_byte(&self.draft, self.draft_cursor)
-    }
-
-    /// Inserts text at the caret and advances it.
-    pub(crate) fn draft_insert_at_cursor(&mut self, text: &str) {
-        let byte = draft_char_to_byte(&self.draft, self.draft_cursor);
-        self.draft.insert_str(byte, text);
-        self.draft_cursor += text.chars().count();
-    }
-
-    /// Removes the char before the caret.
-    pub(crate) fn draft_backspace_at_cursor(&mut self) {
-        if self.draft_cursor == 0 {
-            return;
-        }
-        let start = draft_char_to_byte(&self.draft, self.draft_cursor - 1);
-        let end = draft_char_to_byte(&self.draft, self.draft_cursor);
-        self.draft.drain(start..end);
-        self.draft_cursor -= 1;
-    }
-
-    /// Removes the char at the caret (forward delete); the caret stays put.
-    pub(crate) fn draft_delete_forward_at_cursor(&mut self) {
-        let count = draft_char_count(&self.draft);
-        if self.draft_cursor >= count {
-            return;
-        }
-        let start = draft_char_to_byte(&self.draft, self.draft_cursor);
-        let end = draft_char_to_byte(&self.draft, self.draft_cursor + 1);
-        self.draft.drain(start..end);
-    }
-
-    /// Moves the caret one char; clamps at the draft edges.
-    pub(crate) fn draft_cursor_move(&mut self, delta: isize) {
-        let count = draft_char_count(&self.draft);
-        self.draft_cursor = (self.draft_cursor as isize + delta).clamp(0, count as isize) as usize;
-    }
-
-    /// Moves the caret to the previous/next word boundary.
-    pub(crate) fn draft_cursor_move_word(&mut self, delta: isize) {
-        if delta < 0 {
-            self.draft_cursor = draft_word_start_left(&self.draft, self.draft_cursor);
-        } else {
-            self.draft_cursor = draft_word_end_right(&self.draft, self.draft_cursor);
-        }
-    }
-
-    /// Deletes the word before the caret.
-    pub(crate) fn draft_delete_word_backward(&mut self) {
-        let start = draft_word_start_left(&self.draft, self.draft_cursor);
-        if start == self.draft_cursor {
-            return;
-        }
-        let end = draft_char_to_byte(&self.draft, self.draft_cursor);
-        self.draft.drain(start..end);
-        self.draft_cursor = start;
-    }
-
-    /// Pins the caret to the end (used after whole-draft replacements such as
-    /// history navigation, stash/restore, and mention completion).
-    pub(crate) fn draft_cursor_to_end(&mut self) {
-        self.draft_cursor = draft_char_count(&self.draft);
-    }
-
-    /// Moves the caret to the start of the current line.
-    pub(crate) fn draft_cursor_line_start(&mut self) {
-        let byte = draft_char_to_byte(&self.draft, self.draft_cursor);
-        let line_start = self.draft[..byte].rfind('\n').map_or(0, |index| index + 1);
-        self.draft_cursor = self.draft[..line_start].chars().count();
-    }
-
-    /// Moves the caret to the end of the current line.
-    pub(crate) fn draft_cursor_line_end(&mut self) {
-        let byte = draft_char_to_byte(&self.draft, self.draft_cursor);
-        let line_end = self.draft[byte..].find('\n').map_or(self.draft.len(), |index| byte + index);
-        self.draft_cursor = self.draft[..line_end].chars().count();
+        self.transcript_index.note_appended(self);
     }
 }
 
@@ -1022,12 +857,14 @@ impl AgentThreadUi {
         self.last_scroll_max.set(None);
         self.transcript.push(TranscriptItem::Stderr { text: line.into(), at: SystemTime::now() });
         self.mark_transcript_appended();
+        self.transcript_index.note_appended(self);
     }
 
     pub(super) fn clear_transcript_state(&mut self) {
         self.last_scroll_max.set(None);
         self.transcript.clear();
         self.mark_transcript_changed();
+        self.transcript_index.invalidate();
         self.optimistic_message = None;
         self.scroll = 0;
         self.stick_to_bottom = true;
@@ -1087,57 +924,5 @@ impl AgentThreadUi {
             }
             summary
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use crate::app::agent_bridge::AgentPermissionPreview;
-
-    fn permission_item() -> TranscriptItem {
-        TranscriptItem::Permission {
-            title: String::from("legacy prompt"),
-            options: vec![String::from("allow once"), String::from("reject once")],
-            preview: AgentPermissionPreview::Verified(String::from(
-                "write /w/a.txt · 2 bytes · sha256:00",
-            )),
-            at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
-        }
-    }
-
-    #[test]
-    fn legacy_permission_item_without_preview_restores_as_unverifiable() {
-        let mut value = serde_json::to_value(permission_item()).unwrap();
-        let fields = value["Permission"].as_object_mut().unwrap();
-        assert!(fields.remove("preview").is_some(), "fixture removes the preview member");
-
-        let restored: TranscriptItem = serde_json::from_value(value).unwrap();
-        match restored {
-            TranscriptItem::Permission { title, options, preview, .. } => {
-                assert_eq!(title, "legacy prompt");
-                assert_eq!(options.len(), 2);
-                assert_eq!(preview, AgentPermissionPreview::Unverifiable);
-            }
-            other => panic!("unexpected restored item: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn permission_item_preview_round_trips_the_verified_summary() {
-        let restored: TranscriptItem =
-            serde_json::from_value(serde_json::to_value(permission_item()).unwrap()).unwrap();
-        match restored {
-            TranscriptItem::Permission { preview, .. } => {
-                assert_eq!(
-                    preview,
-                    AgentPermissionPreview::Verified(String::from(
-                        "write /w/a.txt · 2 bytes · sha256:00"
-                    ))
-                );
-            }
-            other => panic!("unexpected restored item: {other:?}"),
-        }
     }
 }

@@ -36,22 +36,8 @@ impl App {
             });
         }
         let archived_in_memory = self.agents.archived_threads.len();
-        let visible = self
-            .agents
-            .archived_persisted
-            .iter()
-            .enumerate()
-            .filter(|(_, record)| {
-                !self
-                    .agents
-                    .archived_threads
-                    .iter()
-                    .any(|thread| thread.session_id == record.session_id)
-            })
-            .map(|(position, _)| position)
-            .collect::<Vec<_>>();
-        for (offset, position) in visible.iter().copied().enumerate() {
-            let record = &self.agents.archived_persisted[position];
+        let visible = self.agents.visible_archived_persisted();
+        for (offset, record) in visible.into_iter().enumerate() {
             items.push(crate::picker::PickerItem {
                 label: record.session_name.clone().unwrap_or_else(|| record.session_id.clone()),
                 detail: Some(format!("archived · session:{}", record.session_id)),

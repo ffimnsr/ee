@@ -2,8 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 use ee_agent_host::{
     AgentError, ClientRequestResponse, ClientRequestResult, EvidenceCheck, EvidenceRevision,
@@ -606,7 +605,7 @@ impl App {
             ));
         }
         self.backend
-            .flush_all_pending_edits()
+            .flush_buffer_edits(buf_id)
             .map_err(|error| AgentError::Io(format!("flush failed: {error}")))?;
         let old_content = snapshot(&self.backend).unwrap_or_default();
 
@@ -660,22 +659,16 @@ impl App {
             for (start, end, new_lines) in hunks.into_iter().rev() {
                 self.apply_diff_hunk(&current_lines, start, end, &new_lines)?;
             }
+            // Flush/synchronize only the target view; the sync request already
+            // waits for core acknowledgement, so no UI-thread sleep loop is
+            // needed. A second bounded pass re-diffs if content still differs.
             self.backend
-                .flush_all_pending_edits()
+                .flush_buffer_edits(buf_id)
                 .map_err(|error| AgentError::Io(format!("flush failed: {error}")))?;
-            // xi-core applies edits asynchronously; poll until the update
-            // lands (bounded, so a hung backend fails closed).
-            let deadline = Instant::now() + Duration::from_millis(2000);
-            current_content = loop {
-                self.backend
-                    .drain_events()
-                    .map_err(|error| AgentError::Io(format!("drain failed: {error}")))?;
-                let next = snapshot(&self.backend).unwrap_or_default();
-                if split_lines(&next) == target_lines || Instant::now() >= deadline {
-                    break next;
-                }
-                thread::sleep(Duration::from_millis(10));
-            };
+            self.backend
+                .drain_events()
+                .map_err(|error| AgentError::Io(format!("drain failed: {error}")))?;
+            current_content = snapshot(&self.backend).unwrap_or_default();
         }
         if split_lines(&current_content) != target_lines {
             return Err(AgentError::invalid_params(

@@ -49,10 +49,13 @@ mod app_replies;
 mod app_session_acp;
 mod app_sessions;
 mod app_setup;
+mod app_thread_sync;
 mod app_workflow;
 mod archive_picker;
+mod composer;
 mod constants;
 mod elicitation;
+mod event_batch;
 mod format;
 mod host;
 mod key_help;
@@ -68,7 +71,10 @@ mod secret_values;
 mod selection;
 mod state;
 mod thread_ui;
+#[cfg(test)]
+mod thread_ui_tests;
 mod tool_detail;
+mod transcript_index;
 
 // Re-exports consumed by `crate::app` (see `app/mod.rs`) and by `state.rs`
 // (`crate::app::agent_pane::AgentPaneState`).  `unused_imports` is allowed
@@ -89,7 +95,7 @@ pub(crate) use selection::{Cell, TranscriptSelection};
 #[allow(unused_imports)]
 pub(crate) use state::{
     AgentPaneLayout, AgentPaneState, ApprovalModeConfirmation, ModeSelectionPrompt,
-    PendingExternalCritic,
+    PendingExternalCritic, WorkspaceTrustCacheEntry,
 };
 #[allow(unused_imports)]
 pub(crate) use thread_ui::{

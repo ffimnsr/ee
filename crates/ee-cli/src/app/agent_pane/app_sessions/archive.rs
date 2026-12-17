@@ -348,7 +348,11 @@ impl App {
                     session_name: thread.session_name.clone(),
                     archived: true,
                 };
-                match archive.save(&record, &thread.transcript) {
+                match archive.save_with_revision(
+                    &record,
+                    &thread.transcript,
+                    Some(thread.transcript_revision()),
+                ) {
                     Ok(()) => Vec::new(),
                     Err(error) => {
                         eprintln!(
@@ -396,22 +400,10 @@ impl App {
                 format!("{label} ({})", thread.session_id)
             })
             .collect::<Vec<_>>();
-        labels.extend(
-            self.agents
-                .archived_persisted
-                .iter()
-                .filter(|record| {
-                    !self
-                        .agents
-                        .archived_threads
-                        .iter()
-                        .any(|thread| thread.session_id == record.session_id)
-                })
-                .map(|record| {
-                    let label = record.session_name.as_deref().unwrap_or(&record.session_id);
-                    format!("{label} ({})", record.session_id)
-                }),
-        );
+        labels.extend(self.agents.visible_archived_persisted().into_iter().map(|record| {
+            let label = record.session_name.as_deref().unwrap_or(&record.session_id);
+            format!("{label} ({})", record.session_id)
+        }));
         let entries = labels
             .into_iter()
             .enumerate()
@@ -457,21 +449,16 @@ impl App {
         }
 
         let persisted_index = index - self.agents.archived_threads.len();
-        let visible = self
-            .agents
-            .archived_persisted
-            .iter()
-            .enumerate()
-            .filter(|(_, record)| {
-                !self
-                    .agents
-                    .archived_threads
-                    .iter()
-                    .any(|thread| thread.session_id == record.session_id)
-            })
-            .map(|(position, _)| position)
-            .collect::<Vec<_>>();
-        let Some(position) = visible.get(persisted_index).copied() else {
+        let Some(position) = ({
+            let in_memory = self.agents.archived_thread_session_ids();
+            self.agents
+                .archived_persisted
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| !in_memory.contains(record.session_id.as_str()))
+                .nth(persisted_index)
+                .map(|(position, _)| position)
+        }) else {
             self.backend.status_message = Some(String::from("archived session not found"));
             return;
         };
@@ -505,41 +492,37 @@ impl App {
             ))
         } else {
             let persisted_index = index - self.agents.archived_threads.len();
-            let visible = self
-                .agents
+            let in_memory = self.agents.archived_thread_session_ids();
+            self.agents
                 .archived_persisted
                 .iter()
                 .enumerate()
-                .filter(|(_, record)| {
-                    !self
-                        .agents
-                        .archived_threads
-                        .iter()
-                        .any(|thread| thread.session_id == record.session_id)
-                })
+                .filter(|(_, record)| !in_memory.contains(record.session_id.as_str()))
+                .nth(persisted_index)
                 .map(|(position, _)| position)
-                .collect::<Vec<_>>();
-            visible.get(persisted_index).copied().and_then(|position| {
-                let record = &self.agents.archived_persisted[position];
-                let transcript = self
-                    .workspace_session_archive()
-                    .and_then(|archive| archive.load_transcript(&record.session_id).ok().flatten())
-                    .unwrap_or_else(|| record.transcript.clone());
-                if transcript.is_empty() {
-                    return None;
-                }
-                Some((
-                    record.session_id.clone(),
-                    format_archived_transcript_markdown(
-                        &record.session_id,
-                        &record.agent_id,
-                        record.session_name.as_deref(),
-                        &transcript,
-                        exported_at,
-                        &secrets,
-                    ),
-                ))
-            })
+                .and_then(|position| {
+                    let record = &self.agents.archived_persisted[position];
+                    let transcript = self
+                        .workspace_session_archive()
+                        .and_then(|archive| {
+                            archive.load_transcript(&record.session_id).ok().flatten()
+                        })
+                        .unwrap_or_else(|| record.transcript.clone());
+                    if transcript.is_empty() {
+                        return None;
+                    }
+                    Some((
+                        record.session_id.clone(),
+                        format_archived_transcript_markdown(
+                            &record.session_id,
+                            &record.agent_id,
+                            record.session_name.as_deref(),
+                            &transcript,
+                            exported_at,
+                            &secrets,
+                        ),
+                    ))
+                })
         };
         let Some((session_id, markdown)) = export else {
             self.backend.status_message =
@@ -578,21 +561,17 @@ impl App {
             thread.session_id
         } else {
             let persisted_index = index - self.agents.archived_threads.len();
-            let visible = self
-                .agents
-                .archived_persisted
-                .iter()
-                .enumerate()
-                .filter(|(_, record)| {
-                    !self
-                        .agents
-                        .archived_threads
-                        .iter()
-                        .any(|thread| thread.session_id == record.session_id)
-                })
-                .map(|(position, _)| position)
-                .collect::<Vec<_>>();
-            let Some(position) = visible.get(persisted_index).copied() else {
+            let position = {
+                let in_memory = self.agents.archived_thread_session_ids();
+                self.agents
+                    .archived_persisted
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, record)| !in_memory.contains(record.session_id.as_str()))
+                    .nth(persisted_index)
+                    .map(|(position, _)| position)
+            };
+            let Some(position) = position else {
                 self.backend.status_message = Some(String::from("archived session not found"));
                 return;
             };

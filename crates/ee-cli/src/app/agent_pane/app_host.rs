@@ -393,7 +393,7 @@ impl App {
             eprintln!("ee: warning: agent `{id}` launch aborted: {message}");
             self.agents.launch_failures.insert(id, message);
         }
-        self.agents.resolved_secret_values.extend(launches.secret_values);
+        self.agents.extend_resolved_secrets(launches.secret_values);
         config.agents = launches.agents;
         config.protocols =
             servers.iter().map(|(id, server)| (id.clone(), server.protocol.preference())).collect();

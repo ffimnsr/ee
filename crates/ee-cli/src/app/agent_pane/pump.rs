@@ -1,11 +1,6 @@
 use super::*;
 
-pub(super) fn state_after_turn_activity(current: ThreadUiState) -> ThreadUiState {
-    match current {
-        ThreadUiState::AwaitingPermission | ThreadUiState::AwaitingElicitation => current,
-        _ => ThreadUiState::Running,
-    }
-}
+pub(super) use super::event_batch::state_after_turn_activity;
 
 impl App {
     /// Drains bridge requests, host events, and asynchronous replies.
@@ -23,24 +18,30 @@ impl App {
         // twice. `PermissionAutoResolved` has no UI state, so it is safe to
         // apply before client requests; every other event keeps the existing
         // ordering below (requests, session reply, then events).
-        let mut events = {
+        const MAX_AGENT_EVENTS_PER_TICK: usize = 256;
+        let (early_events, events) = {
             let Some(host) = &mut self.agents.host else {
                 return;
             };
+            let mut early = Vec::new();
             let mut events = Vec::new();
-            while let Ok(event) = host.events.try_recv() {
-                events.push(event);
+            let mut drained = 0usize;
+            while drained < MAX_AGENT_EVENTS_PER_TICK {
+                let Ok(event) = host.events.try_recv() else {
+                    break;
+                };
+                drained += 1;
+                if matches!(event, ee_agent_host::AgentEvent::PermissionAutoResolved { .. }) {
+                    early.push(event);
+                } else {
+                    events.push(event);
+                }
             }
-            events
+            (early, events)
         };
-        events.retain(|event| {
-            if matches!(event, ee_agent_host::AgentEvent::PermissionAutoResolved { .. }) {
-                self.handle_agent_event(event.clone());
-                false
-            } else {
-                true
-            }
-        });
+        for event in early_events {
+            self.handle_agent_event(event);
+        }
         // Client requests can causally precede host events (for example URL
         // elicitation creation before elicitation completion). Present queued
         // requests first so completion events always find their UI state.
@@ -53,7 +54,7 @@ impl App {
         // events first loses state keyed by the missing thread.
         self.pump_session_reply();
 
-        for event in events {
+        for event in super::event_batch::coalesce_agent_events(events) {
             self.handle_agent_event(event);
         }
 
@@ -66,23 +67,6 @@ impl App {
         self.pump_external_critic_reply();
         self.pump_mcp_events();
         self.pump_mcp_replies();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn turn_activity_preserves_modal_states() {
-        assert_eq!(
-            state_after_turn_activity(ThreadUiState::AwaitingPermission),
-            ThreadUiState::AwaitingPermission
-        );
-        assert_eq!(
-            state_after_turn_activity(ThreadUiState::AwaitingElicitation),
-            ThreadUiState::AwaitingElicitation
-        );
-        assert_eq!(state_after_turn_activity(ThreadUiState::Ready), ThreadUiState::Running);
+        self.pump_pending_proxy_ops();
     }
 }

@@ -1,5 +1,7 @@
 //! Bounded text-read helpers and `impl App` read path.
 
+use std::io::BufRead;
+
 use ee_agent_host::{AgentError, ClientRequestResponse, ClientRequestResult};
 use ee_agent_protocol::{ReadTextFileRequest, ReadTextFileResponse, SessionId};
 use tokio::sync::oneshot;
@@ -7,7 +9,7 @@ use tokio::sync::oneshot;
 use super::super::*;
 
 use super::app_search::paths_equivalent;
-use super::write::{ActionLogEntry, split_lines};
+use super::write::ActionLogEntry;
 
 /// Session key and fingerprint used for normalized read evaluations
 /// (Phase 4): reads are prompt-free today and never record session
@@ -80,29 +82,22 @@ impl App {
             return;
         }
 
-        // Disk fallback after containment check above.
-        match std::fs::read_to_string(&request.path) {
-            Ok(content) => match read_text_window(&content, request.line, request.limit) {
-                Ok(content) => {
-                    let bytes = content.len();
-                    self.agents.action_log.push(ActionLogEntry::Read {
-                        path: request.path.clone(),
-                        bytes,
-                        session_id: request.session_id.0.to_string(),
-                    });
-                    let _ = reply.send(Ok(ClientRequestResponse::ReadTextFile(
-                        ReadTextFileResponse::new(content),
-                    )));
-                }
-                Err(error) => {
-                    let _ = reply.send(Err(error));
-                }
-            },
+        // Disk fallback after containment check above: stream only the
+        // requested window instead of loading the whole file.
+        match read_disk_text_window(&request.path, request.line, request.limit) {
+            Ok(content) => {
+                let bytes = content.len();
+                self.agents.action_log.push(ActionLogEntry::Read {
+                    path: request.path.clone(),
+                    bytes,
+                    session_id: request.session_id.0.to_string(),
+                });
+                let _ = reply.send(Ok(ClientRequestResponse::ReadTextFile(
+                    ReadTextFileResponse::new(content),
+                )));
+            }
             Err(error) => {
-                let _ = reply.send(Err(AgentError::Io(format!(
-                    "cannot read {}: {error}",
-                    request.path.display()
-                ))));
+                let _ = reply.send(Err(error));
             }
         }
     }
@@ -114,7 +109,15 @@ impl App {
         buf: &crate::buffer::BufState,
         request: &ReadTextFileRequest,
     ) -> Result<(String, usize), AgentError> {
-        let line_count = buf.line_count();
+        let raw_line_count = buf.line_count();
+        // Match `split_lines(whole_text())`: a trailing empty editor line
+        // produced by a final newline is not a phantom readable line.
+        let line_count =
+            if raw_line_count > 1 && buf.get_line(raw_line_count - 1).is_some_and(str::is_empty) {
+                raw_line_count - 1
+            } else {
+                raw_line_count
+            };
         let start = validate_read_window(request.line, request.limit, Some(line_count))?;
         if buf.is_vlf {
             if request.line.is_none() && request.limit.is_none() {
@@ -145,8 +148,19 @@ impl App {
             let bytes = content.len();
             return Ok((content, bytes));
         }
-        let content =
-            read_text_window(&buf.whole_text().unwrap_or_default(), request.line, request.limit)?;
+        let max_lines = request.limit.map(|limit| limit as usize).unwrap_or(BRIDGE_READ_MAX_LINES);
+        let end = start.saturating_add(max_lines).min(line_count);
+        let mut content = String::new();
+        for index in start..end {
+            if index > start {
+                content.push('\n');
+            }
+            content.push_str(buf.get_line(index).unwrap_or_default());
+            if request.limit.is_none() && content.len() > BRIDGE_READ_MAX_BYTES {
+                truncate_to_char_boundary(&mut content, BRIDGE_READ_MAX_BYTES);
+                break;
+            }
+        }
         let bytes = content.len();
         Ok((content, bytes))
     }
@@ -181,37 +195,110 @@ pub(super) fn validate_read_window(
 }
 
 /// Applies ACP read-window semantics and unbounded-read caps to `content`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn read_text_window(
     content: &str,
     line: Option<u32>,
     limit: Option<u32>,
 ) -> Result<String, AgentError> {
-    let lines = split_lines(content);
-    let start = validate_read_window(line, limit, Some(lines.len()))?;
-    let selected = if let Some(limit) = limit {
-        let count = limit as usize;
-        lines.into_iter().skip(start).take(count).collect::<Vec<_>>()
-    } else {
-        let mut tail = lines.into_iter().skip(start).collect::<Vec<_>>();
-        if line.is_some() || start == 0 {
-            tail.truncate(BRIDGE_READ_MAX_LINES);
+    let total_lines = content.split('\n').count() - usize::from(content.ends_with('\n'));
+    let total_lines = total_lines.max(1);
+    let start = validate_read_window(line, limit, Some(total_lines))?;
+    let max_lines = limit.map(|limit| limit as usize).unwrap_or(BRIDGE_READ_MAX_LINES);
+    let mut text = String::new();
+    let mut appended = 0usize;
+    for (index, segment) in content.split('\n').enumerate() {
+        if index >= total_lines || appended >= max_lines {
+            break;
         }
-        tail
-    };
-    let mut text = selected.join("\n");
-    if limit.is_none() && text.len() > BRIDGE_READ_MAX_BYTES {
-        let mut cut = BRIDGE_READ_MAX_BYTES;
-        while cut < text.len() && !text.is_char_boundary(cut) {
-            cut -= 1;
+        if index < start {
+            continue;
         }
-        text.truncate(cut);
+        if appended > 0 {
+            text.push('\n');
+        }
+        text.push_str(segment);
+        appended += 1;
+        if limit.is_none() && text.len() > BRIDGE_READ_MAX_BYTES {
+            truncate_to_char_boundary(&mut text, BRIDGE_READ_MAX_BYTES);
+            break;
+        }
     }
     Ok(text)
 }
 
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
+/// Streams a line window from disk without materializing the whole file.
+pub(super) fn read_disk_text_window(
+    path: &std::path::Path,
+    line: Option<u32>,
+    limit: Option<u32>,
+) -> Result<String, AgentError> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| AgentError::Io(format!("cannot read {}: {error}", path.display())))?;
+    let mut reader = std::io::BufReader::new(file);
+    let start = line.map(|line| (line - 1) as usize).unwrap_or(0);
+    let max_lines = limit.map(|limit| limit as usize).unwrap_or(BRIDGE_READ_MAX_LINES);
+    let mut text = String::new();
+    let mut buffer = Vec::new();
+    let mut index = 0usize;
+    let mut appended = 0usize;
+    loop {
+        buffer.clear();
+        let read = reader
+            .read_until(b'\n', &mut buffer)
+            .map_err(|error| AgentError::Io(format!("cannot read {}: {error}", path.display())))?;
+        if read == 0 {
+            break;
+        }
+        let current = index;
+        index += 1;
+        if buffer.last() == Some(&b'\n') {
+            buffer.pop();
+        }
+        let segment = std::str::from_utf8(&buffer)
+            .map_err(|error| AgentError::Io(format!("cannot read {}: {error}", path.display())))?;
+        if current < start {
+            continue;
+        }
+        if max_lines == 0 {
+            break;
+        }
+        if appended > 0 {
+            text.push('\n');
+        }
+        text.push_str(segment);
+        appended += 1;
+        if limit.is_none() && text.len() > BRIDGE_READ_MAX_BYTES {
+            truncate_to_char_boundary(&mut text, BRIDGE_READ_MAX_BYTES);
+            break;
+        }
+        if appended >= max_lines {
+            break;
+        }
+    }
+    if max_lines > 0 && line.is_some() {
+        let total_lines = index.max(1);
+        if start > total_lines {
+            return Err(AgentError::invalid_params(format!(
+                "start line {} is beyond the end of the file ({total_lines} lines)",
+                line.unwrap_or(1)
+            )));
+        }
+    }
+    Ok(text)
+}
+
+fn truncate_to_char_boundary(text: &mut String, max_bytes: usize) {
+    if text.len() <= max_bytes {
+        return;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text.truncate(cut);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +310,30 @@ mod tests {
         assert!(capped.len() <= BRIDGE_READ_MAX_BYTES);
         let bounded = read_text_window(&content, None, Some(3)).expect("bounded read caps");
         assert_eq!(bounded, "x\nx\nx");
+    }
+
+    #[test]
+    fn disk_window_matches_in_memory_window() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lines.txt");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let content = std::fs::read_to_string(&path).unwrap();
+        for (line, limit) in [(None, None), (Some(2), Some(1)), (Some(2), None), (Some(1), Some(2))]
+        {
+            assert_eq!(
+                read_disk_text_window(&path, line, limit).unwrap(),
+                read_text_window(&content, line, limit).unwrap(),
+                "line={line:?} limit={limit:?}"
+            );
+        }
+        let empty = temp.path().join("empty.txt");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(read_disk_text_window(&empty, None, None).unwrap(), "");
+        assert_eq!(read_disk_text_window(&empty, Some(1), None).unwrap(), "");
+        assert!(read_disk_text_window(&empty, Some(3), None).is_err());
+        assert_eq!(
+            read_disk_text_window(&empty, Some(2), None).unwrap(),
+            read_text_window("", Some(2), None).unwrap()
+        );
     }
 }

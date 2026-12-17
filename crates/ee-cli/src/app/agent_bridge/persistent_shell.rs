@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use tokio::sync::watch;
+
 use ee_agent_host::AgentError;
 use ee_agent_protocol::{CreateTerminalRequest, TerminalExitStatus};
 
@@ -56,6 +58,7 @@ struct ActiveCommand {
     id: u64,
     marker: Vec<u8>,
     output: Arc<Mutex<BoundedOutput>>,
+    exit_tx: watch::Sender<bool>,
 }
 
 struct ShellCore {
@@ -235,6 +238,7 @@ impl PersistentShell {
         // of becoming a spurious trailing newline in the command output.
         let marker = format!("\n{MARKER_PREFIX}{id}_{nonce}__");
         let output = Arc::new(Mutex::new(BoundedOutput::new(cap)));
+        let (exit_tx, exit_rx) = watch::channel(false);
         {
             let mut core = self.core.lock().expect("persistent shell poisoned");
             if !core.alive {
@@ -248,6 +252,7 @@ impl PersistentShell {
                 id,
                 marker: marker.clone().into_bytes(),
                 output: output.clone(),
+                exit_tx,
             });
         }
 
@@ -282,7 +287,7 @@ impl PersistentShell {
             core.alive = false;
             return Err(AgentError::Io(format!("terminal write failed: {error}")));
         }
-        Ok(PersistentCommandHandle { shell: self.clone(), command_id: id, output })
+        Ok(PersistentCommandHandle { shell: self.clone(), command_id: id, output, exit_rx })
     }
 
     fn exit_status(&self, command_id: u64) -> Option<TerminalExitStatus> {
@@ -308,6 +313,7 @@ impl PersistentShell {
         let mut core = self.core.lock().expect("persistent shell poisoned");
         core.alive = false;
         if let Some(active) = core.active.take() {
+            let _ = active.exit_tx.send(true);
             core.completed
                 .insert(active.id, TerminalExitStatus::new().signal(Some(String::from("9"))));
         }
@@ -326,6 +332,7 @@ pub(crate) struct PersistentCommandHandle {
     shell: Arc<PersistentShell>,
     command_id: u64,
     output: Arc<Mutex<BoundedOutput>>,
+    exit_rx: watch::Receiver<bool>,
 }
 
 impl PersistentCommandHandle {
@@ -345,6 +352,12 @@ impl PersistentCommandHandle {
     #[must_use]
     pub(crate) fn output(&self) -> Arc<Mutex<BoundedOutput>> {
         self.output.clone()
+    }
+
+    /// Completion notification for async `wait_for_exit` without polling.
+    #[must_use]
+    pub(crate) fn exit_signal(&self) -> watch::Receiver<bool> {
+        self.exit_rx.clone()
     }
 
     /// Kills the shared shell (and therefore this command).
@@ -452,6 +465,7 @@ fn read_stdout(mut stream: impl Read, core: Arc<Mutex<ShellCore>>) {
     let mut core = core.lock().expect("persistent shell poisoned");
     core.alive = false;
     if let Some(active) = core.active.take() {
+        let _ = active.exit_tx.send(true);
         core.completed.insert(active.id, TerminalExitStatus::new().signal(Some(String::from("9"))));
     }
 }
@@ -460,11 +474,9 @@ fn consume_stdout(core: &Arc<Mutex<ShellCore>>, bytes: &[u8]) {
     let mut core = core.lock().expect("persistent shell poisoned");
     core.pending.extend_from_slice(bytes);
     loop {
-        let Some((id, marker, output)) = core
-            .active
-            .as_ref()
-            .map(|active| (active.id, active.marker.clone(), active.output.clone()))
-        else {
+        let Some((id, marker, output, exit_tx)) = core.active.as_ref().map(|active| {
+            (active.id, active.marker.clone(), active.output.clone(), active.exit_tx.clone())
+        }) else {
             core.pending.clear();
             return;
         };
@@ -493,6 +505,7 @@ fn consume_stdout(core: &Arc<Mutex<ShellCore>>, bytes: &[u8]) {
         let code = std::str::from_utf8(&digits).ok().and_then(|text| text.parse::<u32>().ok());
         core.active = None;
         core.completed.insert(id, TerminalExitStatus::new().exit_code(code));
+        let _ = exit_tx.send(true);
     }
 }
 

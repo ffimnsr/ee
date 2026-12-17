@@ -1,4 +1,5 @@
 use super::*;
+use ee_agent_protocol::{PermissionOption, RequestPermissionOutcome, SelectedPermissionOutcome};
 
 fn option(id: &str, kind: PermissionOptionKind) -> PermissionOption {
     PermissionOption::new(id.to_string(), id.to_string(), kind)

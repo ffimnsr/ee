@@ -27,9 +27,7 @@ use crate::events::{
     TurnMetrics,
 };
 use crate::mcp_over_acp::EeProxyMode;
-use crate::reducer::{
-    MessageKind, ReducedMessage, SessionState, ToolCallState, UsageInfo, apply_update,
-};
+use crate::reducer::{MessageKind, SessionState, ToolCallState, UsageInfo, apply_update};
 use crate::turn_evidence::{
     EvidenceRevision, PromptTerminalOutcome, TurnEvidence, TurnEvidenceError, TurnEvidenceStore,
     TurnEvidenceSummary, TurnKey, TurnObservation,
@@ -106,9 +104,18 @@ impl ThreadShared {
         });
     }
 
-    /// Appends one streamed v2 tool-call content item and emits the full
-    /// content list so transcript consumers replace rather than re-append.
-    pub(crate) fn append_tool_call_content(&self, tool_call_id: &str, content: ToolCallContent) {
+    /// Appends streamed v2 tool-call content items and emits only those new
+    /// items as a delta update. The reduced state holds the cumulative content;
+    /// emitting the whole list per chunk cloned O(chunks²) bytes on long
+    /// streamed tool results.
+    pub(crate) fn append_tool_call_contents(
+        &self,
+        tool_call_id: &str,
+        contents: Vec<ToolCallContent>,
+    ) {
+        if contents.is_empty() {
+            return;
+        }
         let update = {
             let mut state = self.state.lock().expect("session state poisoned");
             let id = tool_call_id.to_string();
@@ -125,11 +132,10 @@ impl ThreadShared {
                     raw_output: None,
                 }
             });
-            entry.content.push(content);
-            let content = entry.content.clone();
+            entry.content.extend(contents.iter().cloned());
             SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
                 ToolCallId::new(id),
-                ToolCallUpdateFields::new().content(content),
+                ToolCallUpdateFields::new().content(contents),
             ))
         };
         self.emit_update(update);
@@ -174,11 +180,7 @@ impl ThreadShared {
             turn
         };
         if !resume {
-            self.state.lock().expect("session state poisoned").messages.push(ReducedMessage {
-                kind: MessageKind::User,
-                message_id: None,
-                blocks: prompt,
-            });
+            self.state.lock().expect("session state poisoned").push_optimistic_user_message(prompt);
         }
         *self.active_turn.lock().expect("active turn poisoned") = Some(turn.clone());
         self.evidence_available.store(true, Ordering::Release);
@@ -448,6 +450,13 @@ impl AgentThread {
         self.shared.state.lock().expect("session state poisoned").config_options.clone()
     }
 
+    /// Reads the current config options without cloning the vector.
+    #[must_use]
+    pub fn with_config_options<R>(&self, read: impl FnOnce(&[SessionConfigOption]) -> R) -> R {
+        let state = self.shared.state.lock().expect("session state poisoned");
+        read(&state.config_options)
+    }
+
     /// Replaces initial config options after `session/load` replay pre-registration.
     pub(crate) fn set_initial_config_options(
         &self,
@@ -522,11 +531,11 @@ impl AgentThread {
         let wire_prompt = self.prompt_with_workspace_memory(&prompt);
         // The steer is a real user message; render it optimistically like an
         // ordinary prompt without creating a second evidence turn.
-        self.shared.state.lock().expect("session state poisoned").messages.push(ReducedMessage {
-            kind: MessageKind::User,
-            message_id: None,
-            blocks: prompt,
-        });
+        self.shared
+            .state
+            .lock()
+            .expect("session state poisoned")
+            .push_optimistic_user_message(prompt);
         self.connection.steer_prompt(self.session_id.clone(), wire_prompt, delivery).await
     }
 

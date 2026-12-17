@@ -61,9 +61,7 @@ impl App {
             if let Some(stored) = self.agents.last_verified_critique.get(&session_id).cloned()
                 && stored.has_findings
                 && !stored.stale
-                && self
-                    .external_critic_context()
-                    .is_ok_and(|(_, _, revision, _)| revision == stored.revision)
+                && self.external_critic_revision().is_ok_and(|revision| revision == stored.revision)
             {
                 let instruction = build_root_fix_prompt(&stored.report_json);
                 self.send_agent_prompt_blocks(

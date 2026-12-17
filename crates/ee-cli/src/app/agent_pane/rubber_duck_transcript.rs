@@ -29,32 +29,46 @@ impl AgentThreadUi {
 
     /// Whether any message in the group is a rubber-duck findings block.
     pub(crate) fn is_rubber_duck_group(&self, group: ResponseGroupId) -> bool {
-        self.transcript.iter().any(|item| {
-            matches!(
-                item,
-                TranscriptItem::Message {
-                    nick,
-                    response_group: Some(item_group),
-                    ..
-                } if *item_group == group && nick == "rubber-duck"
-            )
-        })
+        self.transcript_index.ensure(self);
+        self.transcript_index.is_rubber_duck_group(group)
     }
 
     /// Response groups reachable by keyboard collapse navigation. Rubber-duck
     /// findings carry no reasoning/tool rows, so `response_group_ids` omits
     /// them; without this they would be clickable but not selectable.
     pub(crate) fn selectable_response_group_ids(&self) -> Vec<ResponseGroupId> {
-        let mut groups = self.response_group_ids();
-        for item in &self.transcript {
-            if let TranscriptItem::Message { nick, response_group: Some(group), .. } = item
-                && nick == "rubber-duck"
-                && !groups.contains(group)
-            {
-                groups.push(*group);
+        let response_groups = self.response_group_ids();
+        self.transcript_index.ensure(self);
+        let rubber_duck = self.transcript_index.rubber_duck_groups();
+        // Both lists are sorted; merge-deduplicate in O(groups) instead of
+        // sorting the union on every keyboard selection.
+        let mut groups = Vec::with_capacity(response_groups.len() + rubber_duck.len());
+        let (mut left, mut right) = (0usize, 0usize);
+        while left < response_groups.len() || right < rubber_duck.len() {
+            let next = match (response_groups.get(left), rubber_duck.get(right)) {
+                (Some(a), Some(b)) => {
+                    if a <= b {
+                        left += 1;
+                        *a
+                    } else {
+                        right += 1;
+                        *b
+                    }
+                }
+                (Some(a), None) => {
+                    left += 1;
+                    *a
+                }
+                (None, Some(b)) => {
+                    right += 1;
+                    *b
+                }
+                (None, None) => break,
+            };
+            if groups.last() != Some(&next) {
+                groups.push(next);
             }
         }
-        groups.sort_unstable();
         groups
     }
 
@@ -63,10 +77,11 @@ impl AgentThreadUi {
     pub(crate) fn set_rubber_duck_notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.last_scroll_max.set(None);
-        let existing_index = self.transcript.iter().rposition(|item| {
+        self.transcript_index.ensure(self);
+        let existing_index = self.transcript_index.rubber_duck_notice().filter(|index| {
             matches!(
-                item,
-                TranscriptItem::System { text, .. }
+                self.transcript.get(*index),
+                Some(TranscriptItem::System { text, .. })
                     if text.starts_with(RUBBER_DUCK_NOTICE_PREFIX)
             )
         });
@@ -75,7 +90,13 @@ impl AgentThreadUi {
                 self.transcript.get_mut(index)
         {
             *existing = text;
+            let keeps_notice = existing.starts_with(RUBBER_DUCK_NOTICE_PREFIX);
             self.mark_transcript_item_changed(index);
+            if keeps_notice {
+                self.transcript_index.note_unchanged(self);
+            } else {
+                self.transcript_index.invalidate();
+            }
             return;
         }
         self.push_system(text);

@@ -145,7 +145,12 @@ fn format_transcript_markdown(
 ) -> String {
     let TranscriptExportMeta { session_id, agent_id, session_name, session_title } = meta;
     let mut items: Vec<&TranscriptItem> = transcript.iter().collect();
-    items.sort_by_key(|item| transcript_item_time(item));
+    // Transcripts are appended in time order; only sort when an out-of-order
+    // item (replay/import) actually requires it.
+    if !items.windows(2).all(|pair| transcript_item_time(pair[0]) <= transcript_item_time(pair[1]))
+    {
+        items.sort_by_key(|item| transcript_item_time(item));
+    }
 
     let mut output = String::from("# Agent session transcript\n\n");
     output.push_str(&format!("- Session: `{session_id}`\n"));
@@ -331,7 +336,10 @@ pub(super) fn append_agent_evidence_log(
     let session_id = sanitized_export_session_id(session_id);
     let path = dir.join(format!("evidence-{session_id}.log"));
     let mut file = open_private_append_file(&path)?;
-    writeln!(file, "{line}").and_then(|_| file.sync_all())?;
+    // The audit log is append-only diagnostic evidence; a page-cache write per
+    // line keeps it visible immediately without stalling the UI thread on an
+    // fsync per runtime event.
+    writeln!(file, "{line}")?;
     Ok(path)
 }
 

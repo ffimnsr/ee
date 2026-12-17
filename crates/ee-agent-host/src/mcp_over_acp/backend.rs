@@ -26,34 +26,39 @@ impl HostProxyBackend {
                 is_permission_denied: false,
             });
         }
-        let started = std::time::Instant::now();
-        loop {
-            if self.shutdown.is_cancelled() {
-                cancel.cancel();
-                return Err(ProxyToolError {
-                    message: "workspace_memory_approval_cancelled: operation cancelled".to_string(),
-                    is_permission_denied: false,
-                });
-            }
-            let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
-                cancel.cancel();
-                return Ok(None);
-            };
-            let wait = remaining.min(Duration::from_millis(20));
-            match reply_rx.recv_timeout(wait) {
-                Ok(Ok(response)) => return Ok(Some(response)),
-                Ok(Err(error)) => {
-                    return Err(ProxyToolError {
-                        message: error.to_string(),
-                        is_permission_denied: matches!(error, AgentError::PermissionDenied { .. }),
-                    });
+        let cancelled = || ProxyToolError {
+            message: "workspace_memory_approval_cancelled: operation cancelled".to_string(),
+            is_permission_denied: false,
+        };
+        if self.shutdown.is_cancelled() {
+            cancel.cancel();
+            return Err(cancelled());
+        }
+        match reply_rx.recv_timeout(timeout) {
+            Ok(Ok(response)) => Ok(Some(response)),
+            Ok(Err(error)) => {
+                if self.shutdown.is_cancelled() {
+                    return Err(cancelled());
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(ProxyToolError {
+                Err(ProxyToolError {
+                    message: error.to_string(),
+                    is_permission_denied: matches!(error, AgentError::PermissionDenied { .. }),
+                })
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // The ACP response timeout is a normal `completed: false` for
+                // terminal waits, so cancel the queued/blocked handler job.
+                cancel.cancel();
+                if self.shutdown.is_cancelled() { Err(cancelled()) } else { Ok(None) }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if self.shutdown.is_cancelled() {
+                    Err(cancelled())
+                } else {
+                    Err(ProxyToolError {
                         message: String::from("agent host reply channel closed"),
                         is_permission_denied: false,
-                    });
+                    })
                 }
             }
         }

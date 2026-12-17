@@ -246,8 +246,13 @@ impl App {
 
     /// Key handling while `Mode::Agent` is active.
     pub(crate) fn handle_agent_key(&mut self, key: KeyEvent) {
-        // MCP browse picker: ↑/↓ move, Enter inserts, Esc closes.
-        if self.agents.mcp.browse.is_some() {
+        // MCP browse picker: ↑/↓ move, Enter inserts, Esc closes.  A bare
+        // pending prompt fetch has no picker rows yet and must not swallow
+        // subsequent slash commands.
+        let browse_picker_active = self.agents.mcp.browse.as_ref().is_some_and(|browse| {
+            browse.loading || !browse.items.is_empty() || browse.error.is_some()
+        });
+        if browse_picker_active {
             match key.code {
                 KeyCode::Up => {
                     self.agents_mcp_select(-1);

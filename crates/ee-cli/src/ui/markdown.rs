@@ -292,16 +292,60 @@ fn table_column_widths(header: &[String], body: &[Vec<String>], width: usize) ->
         }
     }
     let budget = width.saturating_sub(columns * 3 + 1);
-    while widths.iter().sum::<usize>() > budget {
-        let Some((index, _)) = widths
+    let total: usize = widths.iter().sum();
+    if total <= budget || columns == 0 {
+        return widths;
+    }
+    let originals = widths.clone();
+    let min_total: usize = widths.iter().map(|column| (*column).min(MIN_TABLE_COLUMN)).sum();
+    if min_total >= budget {
+        for column in &mut widths {
+            *column = (*column).min(MIN_TABLE_COLUMN);
+        }
+        return widths;
+    }
+
+    // Water-fill the columns down together instead of decrementing the widest
+    // column once per excess cell (O(excess × columns) on very wide tables).
+    // The level search is bounded by usize::BITS, so this is O(columns).
+    let max_width = widths.iter().copied().max().unwrap_or(MIN_TABLE_COLUMN);
+    let capped_sum = |level: usize| -> usize {
+        widths
             .iter()
-            .enumerate()
-            .filter(|(_, column)| **column > MIN_TABLE_COLUMN)
-            .max_by_key(|(_, column)| **column)
-        else {
+            .map(|column| {
+                if *column <= MIN_TABLE_COLUMN {
+                    *column
+                } else {
+                    (*column).min(level.max(MIN_TABLE_COLUMN))
+                }
+            })
+            .sum()
+    };
+    let mut low = MIN_TABLE_COLUMN;
+    let mut high = max_width;
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        if capped_sum(middle) <= budget {
+            low = middle;
+        } else {
+            high = middle.saturating_sub(1);
+        }
+    }
+    let level = low;
+    for column in &mut widths {
+        if *column > MIN_TABLE_COLUMN {
+            *column = (*column).min(level);
+        }
+    }
+    let mut remaining = budget.saturating_sub(widths.iter().sum::<usize>());
+    for (index, column) in widths.iter_mut().enumerate() {
+        if remaining == 0 {
             break;
-        };
-        widths[index] -= 1;
+        }
+        if originals[index] > level && *column == level {
+            *column += 1;
+            remaining -= 1;
+        }
     }
     widths
 }
@@ -397,68 +441,106 @@ fn numbered_rest(line: &str) -> Option<(usize, &str)> {
 /// Returns `(styled, chars_eaten)` relative to `rest`; unmatched markers stay
 /// literal.
 fn inline_spans(text: &str, base: Style) -> Vec<Span<'static>> {
+    fn next_at_or_after(positions: &[usize], cursor: &mut usize, target: usize) -> Option<usize> {
+        while let Some(position) = positions.get(*cursor) {
+            if *position >= target {
+                return Some(*position);
+            }
+            *cursor += 1;
+        }
+        None
+    }
+
+    fn next_star_pair(positions: &[usize], cursor: &mut usize, target: usize) -> Option<usize> {
+        while let Some(position) = positions.get(*cursor) {
+            if *position < target {
+                *cursor += 1;
+                continue;
+            }
+            if positions.get(*cursor + 1) == Some(&(*position + 1)) {
+                return Some(*position);
+            }
+            *cursor += 1;
+        }
+        None
+    }
+
+    let mut stars = Vec::new();
+    let mut ticks = Vec::new();
+    let mut closes = Vec::new();
+    let mut parens = Vec::new();
+    for (byte, character) in text.char_indices() {
+        match character {
+            '*' => stars.push(byte),
+            '`' => ticks.push(byte),
+            ']' => closes.push(byte),
+            ')' => parens.push(byte),
+            _ => {}
+        }
+    }
+    let mut bold_cursor = 0usize;
+    let mut italic_cursor = 0usize;
+    let mut tick_cursor = 0usize;
+    let mut close_cursor = 0usize;
+    let mut paren_cursor = 0usize;
+
     let mut spans = Vec::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        let (styled, eaten) = if let Some(after) = rest.strip_prefix("**") {
-            match after.find("**") {
-                Some(end) => {
-                    (Some((&after[..end], base.add_modifier(Modifier::BOLD))), 2 + end + 2)
+    let mut plain_start = 0usize;
+    let mut position = 0usize;
+    while position < text.len() {
+        let rest = &text[position..];
+        let styled = if rest.starts_with("**") {
+            next_star_pair(&stars, &mut bold_cursor, position + 2)
+                .map(|end| (position + 2, end, base.add_modifier(Modifier::BOLD), end + 2))
+        } else if rest.starts_with('*') {
+            next_at_or_after(&stars, &mut italic_cursor, position + 1)
+                .map(|end| (position + 1, end, base.add_modifier(Modifier::ITALIC), end + 1))
+        } else if rest.starts_with('`') {
+            next_at_or_after(&ticks, &mut tick_cursor, position + 1)
+                .map(|end| (position + 1, end, code_style(base), end + 1))
+        } else if rest.starts_with('[') {
+            next_at_or_after(&closes, &mut close_cursor, position + 1).and_then(|close| {
+                if text.as_bytes().get(close + 1) != Some(&b'(') {
+                    return None;
                 }
-                None => (None, 0),
-            }
-        } else if let Some(after) = rest.strip_prefix('*') {
-            match after.find('*') {
-                Some(end) => {
-                    (Some((&after[..end], base.add_modifier(Modifier::ITALIC))), 1 + end + 1)
-                }
-                None => (None, 0),
-            }
-        } else if let Some(after) = rest.strip_prefix('`') {
-            match after.find('`') {
-                Some(end) => (Some((&after[..end], code_style(base))), 1 + end + 1),
-                None => (None, 0),
-            }
-        } else if let Some(after) = rest.strip_prefix('[') {
-            match after.find(']') {
-                Some(close) => {
-                    let label = &after[..close];
-                    let linked = after[close + 1..]
-                        .strip_prefix('(')
-                        .and_then(|url_rest| url_rest.find(')').map(|end| (url_rest, end)));
-                    match linked {
-                        Some((_, end)) => (
-                            Some((label, base.add_modifier(Modifier::UNDERLINED))),
-                            1 + close + 1 + 1 + end + 1,
-                        ),
-                        None => (None, 0),
-                    }
-                }
-                None => (None, 0),
-            }
+                next_at_or_after(&parens, &mut paren_cursor, close + 2).map(|end| {
+                    (position + 1, close, base.add_modifier(Modifier::UNDERLINED), end + 1)
+                })
+            })
         } else {
-            (None, 0)
+            None
         };
-        if let Some((content, style)) = styled {
-            if !content.is_empty() {
-                spans.push(Span::styled(content.to_string(), style));
+        if let Some((content_start, content_end, style, next_position)) = styled {
+            if plain_start < position {
+                push_inline_plain(&mut spans, &text[plain_start..position], base);
             }
-            let eaten = eaten.min(rest.len());
-            rest = &rest[eaten..];
+            if content_start < content_end {
+                spans.push(Span::styled(text[content_start..content_end].to_string(), style));
+            }
+            position = next_position;
+            plain_start = position;
             continue;
         }
         let next = rest.chars().next().expect("non-empty rest");
-        let next_len = next.len_utf8();
-        if let Some(Span { content, style: existing, .. }) = spans.last_mut()
-            && *existing == base
-        {
-            content.to_mut().push(next);
-        } else {
-            spans.push(Span::styled(next.to_string(), base));
-        }
-        rest = &rest[next_len..];
+        position += next.len_utf8();
+    }
+    if plain_start < text.len() {
+        push_inline_plain(&mut spans, &text[plain_start..], base);
     }
     spans
+}
+
+fn push_inline_plain(spans: &mut Vec<Span<'static>>, text: &str, base: Style) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = spans.last_mut()
+        && last.style == base
+    {
+        last.content.to_mut().push_str(text);
+    } else {
+        spans.push(Span::styled(text.to_string(), base));
+    }
 }
 
 // ── Wrapping ────────────────────────────────────────────────────────────────

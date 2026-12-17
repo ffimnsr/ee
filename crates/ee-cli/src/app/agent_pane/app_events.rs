@@ -7,9 +7,8 @@ use ee_agent_host::events::{AgentConnectionState, PermissionRequestInfo, ThreadC
 use ee_agent_host::{AgentError, AgentEvent, ClientRequestResponse, ClientRequestResult};
 use ee_agent_protocol::{
     CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
-    ElicitationAction, ElicitationMode, FINAL_RESPONSE_MESSAGE_ID_PREFIX, PermissionOption,
-    PermissionOptionKind, RequestPermissionOutcome, SelectedPermissionOutcome, SessionId,
-    SessionUpdate,
+    ElicitationAction, ElicitationMode, FINAL_RESPONSE_MESSAGE_ID_PREFIX, PermissionOptionKind,
+    RequestPermissionOutcome, SessionId, SessionUpdate,
 };
 
 use super::super::*;
@@ -18,6 +17,7 @@ use super::pump;
 use crate::app::agent_bridge::{AgentPermissionPreview, V2CommandPermission};
 use crate::config::AgentAlignmentMode;
 
+use super::app_thread_sync::select_permission_option;
 use super::constants::AGENT_DISPLAY_NAME;
 use super::elicitation::{ElicitationPrompt, ElicitationReply};
 use super::format::{
@@ -219,10 +219,12 @@ impl App {
                     .and_then(|index| self.agents.threads[index].terminal_evidence.clone())
                     .map(|previous| previous.evidence_ids)
                     .unwrap_or_default();
+                let previous_ids: std::collections::HashSet<&str> =
+                    previous_ids.iter().map(String::as_str).collect();
                 let new_ids: Vec<String> = summary
                     .evidence_ids
                     .iter()
-                    .filter(|id| !previous_ids.contains(id))
+                    .filter(|id| !previous_ids.contains(id.as_str()))
                     .cloned()
                     .collect();
                 let timestamp = format_evidence_timestamp(SystemTime::now());
@@ -334,8 +336,7 @@ impl App {
                 }
                 // The turn is no longer resumable; drop the persisted prompt before
                 // optionally recording the newly dispatched queued follow-up.
-                self.update_persisted_last_prompt(session_id.0.as_ref(), None);
-                self.persist_agent_workspace();
+                self.persist_agent_workspace_with_prompt(Some((session_id.0.as_ref(), None)));
                 if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
                     self.dispatch_next_queued_prompt(index);
                 }
@@ -351,8 +352,7 @@ impl App {
                     self.agents.threads[index].push_system(String::from("turn cancelled"));
                     self.notify_unread(index);
                 }
-                self.update_persisted_last_prompt(session_id.0.as_ref(), None);
-                self.persist_agent_workspace();
+                self.persist_agent_workspace_with_prompt(Some((session_id.0.as_ref(), None)));
                 if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
                     self.dispatch_next_queued_prompt(index);
                 }
@@ -381,8 +381,7 @@ impl App {
                         .push_system(format!("agent `{agent_id}` turn failed: {error}"));
                     self.notify_unread(index);
                 }
-                self.update_persisted_last_prompt(session_id.0.as_ref(), None);
-                self.persist_agent_workspace();
+                self.persist_agent_workspace_with_prompt(Some((session_id.0.as_ref(), None)));
                 if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
                     self.dispatch_next_queued_prompt(index);
                 }
@@ -693,6 +692,9 @@ impl App {
                 at: SystemTime::now(),
             });
             self.agents.threads[thread_index].mark_transcript_appended();
+            self.agents.threads[thread_index]
+                .transcript_index
+                .note_appended(&self.agents.threads[thread_index]);
             self.agents.threads[thread_index].state = ThreadUiState::AwaitingPermission;
             self.notify_unread(thread_index);
         }
@@ -774,6 +776,9 @@ impl App {
                 at: SystemTime::now(),
             });
             self.agents.threads[thread_index].mark_transcript_appended();
+            self.agents.threads[thread_index]
+                .transcript_index
+                .note_appended(&self.agents.threads[thread_index]);
             self.agents.threads[thread_index].state = ThreadUiState::AwaitingElicitation;
             self.notify_unread(thread_index);
         }
@@ -858,6 +863,9 @@ impl App {
                 at: SystemTime::now(),
             });
             self.agents.threads[active].mark_transcript_appended();
+            self.agents.threads[active]
+                .transcript_index
+                .note_appended(&self.agents.threads[active]);
             self.notify_unread(active);
         }
         if let Some(reason) = &prompt.unsupported_reason {
@@ -956,20 +964,14 @@ impl App {
         let Some(thread) = self.agents.threads.get_mut(thread_index) else {
             return;
         };
-        let Some((id, title, status, detail)) =
-            thread.host.with_tool_call(tool_call_id, |tool_call| {
-                let detail = tool_call_detail_from_state(tool_call);
-                let detail = ee_agent_host::redact::redact_secret_values(&detail, &secrets);
-                (
-                    tool_call.tool_call_id.clone(),
-                    tool_call.title.clone(),
-                    tool_call_status_label(tool_call.status),
-                    detail,
-                )
-            })
-        else {
+        let Some(tool_call) = thread.host.with_tool_call(tool_call_id, Clone::clone) else {
             return;
         };
+        let id = tool_call.tool_call_id.clone();
+        let title = tool_call.title.clone();
+        let status = tool_call_status_label(tool_call.status);
+        let detail = tool_call_detail_from_state(&tool_call);
+        let detail = ee_agent_host::redact::redact_secret_values(&detail, &secrets);
         let response_group = thread.response_group_for_tool_call(&id);
         thread.push_tool_call(&id, &title, &status, &detail, response_group);
     }
@@ -983,46 +985,7 @@ impl App {
             thread.activity = true;
         }
     }
-
-    pub(super) fn sync_thread_snapshot_fields(&mut self, thread_index: usize) {
-        let Some(thread) = self.agents.threads.get_mut(thread_index) else {
-            return;
-        };
-        thread.available_commands = thread.host.available_commands();
-        if let Some(usage) = thread.host.usage() {
-            thread.usage = Some(format_usage_info(usage.used, usage.size, usage.cost.as_ref()));
-        }
-        if let Some(info) = thread.host.session_info() {
-            let title = match info.title.as_opt_ref() {
-                Some(Some(title)) => Some(title.clone()),
-                Some(None) => None,
-                None => thread.session_title.clone(),
-            };
-            let updated_at = match info.updated_at.as_opt_ref() {
-                Some(Some(updated_at)) => Some(updated_at.clone()),
-                Some(None) => None,
-                None => thread.session_updated_at.clone(),
-            };
-            thread.session_title = title;
-            thread.session_updated_at = updated_at;
-        }
-        thread.display_name = thread_display_name(
-            thread.index,
-            thread.session_name.as_deref(),
-            thread.session_title.as_deref(),
-        );
-    }
 }
 
-/// Selects an offered permission option by kind. Never fabricates an option
-/// the agent did not send.
-fn select_permission_option(
-    options: &[PermissionOption],
-    kinds: &[PermissionOptionKind],
-) -> Option<RequestPermissionOutcome> {
-    options.iter().find(|option| kinds.contains(&option.kind)).map(|option| {
-        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.option_id.clone()))
-    })
-}
 #[cfg(test)]
 mod tests;

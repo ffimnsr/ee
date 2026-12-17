@@ -619,22 +619,23 @@ impl App {
         if old_text.is_empty() {
             return Err(AgentError::invalid_params("old_text must not be empty"));
         }
-        let (content, revision) = self.read_current_text(path)?;
-        let matches = content.match_indices(old_text).count();
-        match matches {
-            1 => Ok((
-                content.replacen(old_text, new_text, 1),
-                WriteExpectation::ExpectRevision(revision),
-            )),
-            0 => Err(AgentError::invalid_params(format!(
+        let (mut content, revision) = self.read_current_text(path)?;
+        let Some(first) = content.find(old_text) else {
+            return Err(AgentError::invalid_params(format!(
                 "old_text was not found in {}",
                 path.display()
-            ))),
-            count => Err(AgentError::invalid_params(format!(
+            )));
+        };
+        let remainder_start = first.saturating_add(old_text.len());
+        if content[remainder_start..].contains(old_text) {
+            let count = 1 + content[remainder_start..].match_indices(old_text).count();
+            return Err(AgentError::invalid_params(format!(
                 "old_text matched {count} times in {}; expected exactly one match",
                 path.display()
-            ))),
+            )));
         }
+        content.replace_range(first..remainder_start, new_text);
+        Ok((content, WriteExpectation::ExpectRevision(revision)))
     }
 
     pub(super) fn prepare_apply_patch(
@@ -653,26 +654,24 @@ impl App {
                     index + 1
                 )));
             }
-            let matches = content.match_indices(edit.old_text.as_str()).count();
-            match matches {
-                1 => {
-                    content = content.replacen(edit.old_text.as_str(), edit.new_text.as_str(), 1);
-                }
-                0 => {
-                    return Err(AgentError::invalid_params(format!(
-                        "edit {} old_text was not found in {}",
-                        index + 1,
-                        path.display()
-                    )));
-                }
-                count => {
-                    return Err(AgentError::invalid_params(format!(
-                        "edit {} old_text matched {count} times in {}; expected exactly one match",
-                        index + 1,
-                        path.display()
-                    )));
-                }
+            let Some(first) = content.find(edit.old_text.as_str()) else {
+                return Err(AgentError::invalid_params(format!(
+                    "edit {} old_text was not found in {}",
+                    index + 1,
+                    path.display()
+                )));
+            };
+            let remainder_start = first.saturating_add(edit.old_text.len());
+            if content[remainder_start..].contains(edit.old_text.as_str()) {
+                let count =
+                    1 + content[remainder_start..].match_indices(edit.old_text.as_str()).count();
+                return Err(AgentError::invalid_params(format!(
+                    "edit {} old_text matched {count} times in {}; expected exactly one match",
+                    index + 1,
+                    path.display()
+                )));
             }
+            content.replace_range(first..remainder_start, edit.new_text.as_str());
         }
         Ok((content, WriteExpectation::ExpectRevision(revision)))
     }

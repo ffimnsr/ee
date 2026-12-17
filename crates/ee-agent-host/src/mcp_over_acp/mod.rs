@@ -174,18 +174,33 @@ async fn proxy_executor(
     capabilities: HandlerCapabilities,
     mut jobs: mpsc::UnboundedReceiver<ProxyJob>,
 ) {
-    while let Some(job) = jobs.recv().await {
-        let method = job.request.method();
-        let result = if capabilities.supports_request(&job.request) {
-            tokio::select! {
-                () = job.cancel.cancelled() => Err(AgentError::Cancelled),
-                result = handler.handle(job.request) => result,
+    // Run independent proxy calls concurrently: one pending approval or long
+    // terminal wait must not block later MCP requests on the connection.
+    let mut tasks = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            job = jobs.recv() => {
+                let Some(job) = job else { break };
+                let ProxyJob { request, cancel, reply } = job;
+                if !capabilities.supports_request(&request) {
+                    let method = request.method().to_string();
+                    let _ = reply.send(Err(AgentError::CapabilityUnsupported { method }));
+                    continue;
+                }
+                let handler = Arc::clone(&handler);
+                tasks.spawn(async move {
+                    let result = tokio::select! {
+                        () = cancel.cancelled() => Err(AgentError::Cancelled),
+                        result = handler.handle(request) => result,
+                    };
+                    let _ = reply.send(result);
+                });
             }
-        } else {
-            Err(AgentError::CapabilityUnsupported { method: method.to_string() })
-        };
-        let _ = job.reply.send(result);
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+        }
     }
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
 }
 
 pub(crate) use backend::HostProxyBackend;

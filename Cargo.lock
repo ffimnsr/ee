@@ -1461,6 +1461,7 @@ dependencies = [
 name = "ee-agent-host"
 version = "0.11.22"
 dependencies = [
+ "aho-corasick",
  "base64 0.22.1",
  "chrono",
  "ee-agent-acp-server",

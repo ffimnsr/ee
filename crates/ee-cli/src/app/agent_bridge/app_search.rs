@@ -1,6 +1,6 @@
 //! `impl App`: directory listing/search proxies and path/glob helpers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -66,7 +66,8 @@ impl App {
         }
 
         let mut truncated = false;
-        let visible = visible_child_paths(&canonical);
+        let visible =
+            if include_hidden_ignored { visible_child_paths(&canonical) } else { BTreeSet::new() };
         let walker = if include_hidden_ignored {
             WalkBuilder::new(&canonical)
                 .max_depth(Some(1))
@@ -187,14 +188,20 @@ impl App {
         }
         let matcher = build_path_matcher(pattern)?;
         let roots = self.canonical_workspace_roots();
-        let visible_by_root: Vec<(PathBuf, BTreeSet<PathBuf>)> = roots
-            .iter()
-            .cloned()
-            .map(|root| {
-                let visible = visible_descendant_paths(&root);
-                (root, visible)
-            })
-            .collect();
+        // The hidden/ignored classification needs a second full-tree walk; only
+        // pay for it for the all-entries variant that renders those flags.
+        let visible_by_root: Vec<(PathBuf, BTreeSet<PathBuf>)> = if include_hidden_ignored {
+            roots
+                .iter()
+                .cloned()
+                .map(|root| {
+                    let visible = visible_descendant_paths(&root);
+                    (root, visible)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut matches = BTreeMap::new();
         let mut truncated = false;
         for (root, visible) in &visible_by_root {
@@ -389,7 +396,7 @@ impl App {
         mut match_line: impl FnMut(&Path, u32, &str) -> Result<Option<ee_mcp::TextMatch>, AgentError>,
     ) -> Result<Vec<ee_mcp::TextMatch>, AgentError> {
         let mut matches = Vec::new();
-        let mut seen_open_paths = BTreeSet::new();
+        let mut seen_open_paths = HashSet::new();
         for buf in self.backend.all_bufs() {
             let Some(path) = &buf.path else {
                 continue;
@@ -397,7 +404,12 @@ impl App {
             if buf.is_vlf || !self.path_in_workspace(path) {
                 continue;
             }
+            // Canonicalize once per open buffer instead of canonicalizing both
+            // sides for every walked file (files × open_buffers syscalls).
             seen_open_paths.insert(path.clone());
+            if let Ok(canonical) = std::fs::canonicalize(path) {
+                seen_open_paths.insert(canonical);
+            }
             for (index, line) in buf.lines.iter().enumerate() {
                 if let Some(text_match) =
                     match_line(path, u32::try_from(index + 1).unwrap_or(u32::MAX), line)?
@@ -422,7 +434,10 @@ impl App {
                     continue;
                 }
                 let path = entry.into_path();
-                if seen_open_paths.iter().any(|open| paths_equivalent(open, &path)) {
+                // Roots are canonical and the walker does not follow symlinks,
+                // so walked paths already have canonical form; open-buffer
+                // raw and canonical paths were both inserted above.
+                if seen_open_paths.contains(&path) {
                     continue;
                 }
                 let content = match std::fs::read_to_string(&path) {

@@ -56,38 +56,33 @@ impl<'a> AgentStatusData<'a> {
             .host
             .current_mode()
             .map_or_else(|| String::from("unset"), |mode| mode.0.to_string());
-        let config_options = thread.host.config_options();
         let agent_config =
             app.agents.host.as_ref().and_then(|host| host.manager.agent_config(&thread.agent_id));
-        let model = current_model_id(
-            &config_options,
-            thread.current_model.as_deref(),
-            agent_config.as_ref(),
-        );
-        let effort = current_effort(&config_options, agent_config.as_ref());
-        let conn_active = app
-            .agents
-            .threads
-            .iter()
-            .filter(|candidate| {
-                candidate.agent_id == thread.agent_id
-                    && matches!(
-                        candidate.state,
-                        ThreadUiState::Running
-                            | ThreadUiState::AwaitingPermission
-                            | ThreadUiState::AwaitingElicitation
-                            | ThreadUiState::Cancelling
-                    )
-            })
-            .count();
-        let conn_queued = app
-            .agents
-            .threads
-            .iter()
-            .filter(|candidate| {
-                candidate.agent_id == thread.agent_id && candidate.state == ThreadUiState::Queued
-            })
-            .count();
+        let (model, effort) = thread.host.with_config_options(|config_options| {
+            (
+                current_model_id(
+                    config_options,
+                    thread.current_model.as_deref(),
+                    agent_config.as_ref(),
+                ),
+                current_effort(config_options, agent_config.as_ref()),
+            )
+        });
+        let mut conn_active = 0usize;
+        let mut conn_queued = 0usize;
+        for candidate in &app.agents.threads {
+            if candidate.agent_id != thread.agent_id {
+                continue;
+            }
+            match candidate.state {
+                ThreadUiState::Running
+                | ThreadUiState::AwaitingPermission
+                | ThreadUiState::AwaitingElicitation
+                | ThreadUiState::Cancelling => conn_active += 1,
+                ThreadUiState::Queued => conn_queued += 1,
+                _ => {}
+            }
+        }
 
         Self {
             nick: &thread.nick,

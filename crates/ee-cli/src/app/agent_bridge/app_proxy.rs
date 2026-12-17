@@ -1,8 +1,6 @@
 //! `impl App`: proxy tool invocation, buffer/file payloads, diagnostics.
 
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use ee_agent_host::{AgentError, ClientRequestResponse, ClientRequestResult};
 use ee_agent_protocol::{ReadTextFileRequest, SessionId};
@@ -15,7 +13,7 @@ use crate::policy::{McpInvocation, TrustCategory};
 use super::app_search::{PROXY_DIAGNOSTICS_LIMIT, paths_equivalent};
 use super::approval::{PreparedWrite, ProxyWriteSpec, WriteExpectation, WriteReplyKind};
 use super::prompt::ApprovalPrompt;
-use super::read::read_text_window;
+use super::read::read_disk_text_window;
 use super::write::buffer_revision_id;
 
 impl App {
@@ -376,14 +374,7 @@ impl App {
                     path.display()
                 )));
             }
-            let content = std::fs::read_to_string(path).map_err(|error| {
-                AgentError::Io(format!("cannot read {}: {error}", path.display()))
-            })?;
-            if let Some(line) = line {
-                read_text_window(&content, Some(line), limit)?
-            } else {
-                read_text_window(&content, None, limit)?
-            }
+            read_disk_text_window(path, line, limit)?
         };
         Ok(serde_json::Value::String(text))
     }
@@ -400,29 +391,31 @@ impl App {
             .or_else(|| self.highlighter.syntax_name_for_path(buf.path.as_deref()))
     }
 
-    fn buffer_selection_summary(&mut self, buf_id: crate::buffer::BufferId) -> String {
-        let previous_idx = self.backend.current_idx();
-        let switched = self.backend.active().id != buf_id;
-        if switched && self.backend.switch_to_id(buf_id).is_err() {
-            return String::from("selection unavailable");
+    fn buffer_selection_summary(&mut self, view_id: &str, cursor: usize) -> String {
+        let selections = match self.backend.selections_preview_for_view(view_id) {
+            Ok(selections) => selections,
+            Err(_) => return String::from("selection unavailable"),
+        };
+        if selections.is_empty() {
+            return String::from("cursor only");
         }
-        let summary = match self.primary_selection_preview() {
-            Ok(Some(selection)) => {
+        let selection = selections
+            .into_iter()
+            .find(|selection| {
                 let start = selection.start.min(selection.end);
                 let end = selection.start.max(selection.end);
-                if start == end {
-                    format!("cursor at offset {start}")
-                } else {
-                    format!("offsets {start}..{end}")
-                }
-            }
-            Ok(None) => String::from("cursor only"),
-            Err(_) => String::from("selection unavailable"),
-        };
-        if switched && self.backend.current_idx() != previous_idx {
-            self.backend.switch_to_idx(previous_idx);
+                selection.end == cursor
+                    || selection.start == cursor
+                    || (start <= cursor && cursor <= end)
+            })
+            .unwrap_or(SelectionRange { start: cursor, end: cursor });
+        let start = selection.start.min(selection.end);
+        let end = selection.start.max(selection.end);
+        if start == end {
+            format!("cursor at offset {start}")
+        } else {
+            format!("offsets {start}..{end}")
         }
-        summary
     }
 
     pub(super) fn proxy_open_buffers(&mut self) -> Result<serde_json::Value, AgentError> {
@@ -433,30 +426,45 @@ impl App {
             .iter()
             .filter_map(|buf| {
                 let path = buf.path.as_ref()?;
+                let line = buf.cursor_line.min(buf.line_count().saturating_sub(1));
+                let cursor = buf.line_start_offset(line).unwrap_or(0)
+                    + buf.get_line(line).map(|text| buf.cursor_col.min(text.len())).unwrap_or(0);
                 Some((
-                    buf.id,
+                    buf.view_id.clone(),
                     path.display().to_string(),
                     !buf.pristine,
                     buffer_revision_id(buf),
                     format!("line {}, column {}", buf.cursor_line + 1, buf.cursor_col + 1),
                     self.buffer_language_id(buf),
                     buf.id == active_id,
+                    cursor,
                 ))
             })
             .collect::<Vec<_>>();
         let buffers = snapshot
             .into_iter()
-            .map(|(id, path, dirty, revision_id, cursor_summary, language_id, active)| {
-                ee_mcp::OpenBufferEntry {
+            .map(
+                |(
+                    view_id,
                     path,
                     dirty,
                     revision_id,
                     cursor_summary,
-                    selection_summary: self.buffer_selection_summary(id),
                     language_id,
                     active,
-                }
-            })
+                    cursor,
+                )| {
+                    ee_mcp::OpenBufferEntry {
+                        path,
+                        dirty,
+                        revision_id,
+                        cursor_summary,
+                        selection_summary: self.buffer_selection_summary(&view_id, cursor),
+                        language_id,
+                        active,
+                    }
+                },
+            )
             .collect();
         serde_json::to_value(ee_mcp::OpenBuffersResult { buffers })
             .map_err(|error| AgentError::HandlerError(error.to_string()))
@@ -483,79 +491,6 @@ impl App {
             .map_err(|error| AgentError::Io(format!("cannot open {}: {error}", path.display())))
     }
 
-    pub(super) fn proxy_agent_tool_payload(
-        &mut self,
-        path: &Path,
-        line: Option<u32>,
-        character: Option<u32>,
-        method: &str,
-        kind: &str,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, AgentError> {
-        let buf_id = self.ensure_proxy_buffer(path)?;
-        let previous_idx = self.backend.current_idx();
-        let switched = self.backend.active().id != buf_id;
-        if switched {
-            self.backend.switch_to_id(buf_id).map_err(|error| {
-                AgentError::Io(format!("cannot switch to {}: {error}", path.display()))
-            })?;
-        }
-        let saved_selections =
-            if !switched { self.backend.selections_preview().ok() } else { None };
-        if let Some(line) = line {
-            let character = character.unwrap_or(1);
-            self.move_cursor_to(
-                (line.saturating_sub(1)) as usize,
-                character.saturating_sub(1) as usize,
-            );
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline {
-                self.backend
-                    .drain_events()
-                    .map_err(|error| AgentError::Io(format!("drain failed: {error}")))?;
-                if self.backend.cursor_line == (line.saturating_sub(1)) as usize {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-        }
-        self.backend
-            .send_edit(method, params)
-            .map_err(|error| AgentError::Io(format!("{method} failed: {error}")))?;
-        let active_view_id = self.backend.active().view_id.clone();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let result = loop {
-            self.backend
-                .drain_events()
-                .map_err(|error| AgentError::Io(format!("drain failed: {error}")))?;
-            let pending = self.backend.drain_pending_agent_tool_results();
-            let mut remainder = Vec::new();
-            let mut matched = None;
-            for entry in pending {
-                if matched.is_none() && entry.0 == active_view_id && entry.1 == kind {
-                    matched = Some(entry.2);
-                } else {
-                    remainder.push(entry);
-                }
-            }
-            self.backend.pending_agent_tool_results.extend(remainder);
-            if let Some(payload) = matched {
-                break Ok(payload);
-            }
-            if Instant::now() >= deadline {
-                break Err(AgentError::Io(format!("{method} timed out")));
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        if !switched && let Some(selections) = saved_selections {
-            let _ = self.backend.set_selections(&selections);
-        }
-        if switched && self.backend.current_idx() != previous_idx {
-            self.backend.switch_to_idx(previous_idx);
-        }
-        result
-    }
-
     pub(super) fn proxy_diagnostic_entries(
         &self,
         path: Option<&Path>,
@@ -573,10 +508,12 @@ impl App {
                 Some((buf_path, &buf.lines, &buf.diagnostics))
             })
             .flat_map(|(buf_path, lines, diagnostics)| {
+                let starts = line_start_offsets(lines);
                 diagnostics.iter().map(move |diagnostic| {
                     let (start_line, start_col) =
-                        line_col_for_offset(lines, diagnostic.range.start);
-                    let (end_line, end_col) = line_col_for_offset(lines, diagnostic.range.end);
+                        line_col_from_starts(lines, &starts, diagnostic.range.start);
+                    let (end_line, end_col) =
+                        line_col_from_starts(lines, &starts, diagnostic.range.end);
                     ee_mcp::DiagnosticEntry {
                         path: buf_path.display().to_string(),
                         range: ee_mcp::TextRange {
@@ -644,4 +581,27 @@ impl App {
                 AgentError::HandlerError(String::from("active workspace is not a Git repository"))
             })
     }
+}
+
+/// Byte offset where each editor line starts (newline excluded).
+fn line_start_offsets(lines: &[String]) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut offset = 0usize;
+    for line in lines {
+        starts.push(offset);
+        offset = offset.saturating_add(line.len()).saturating_add(1);
+    }
+    starts
+}
+
+/// Maps a diagnostic byte offset to `(line, column)` with one binary search
+/// instead of scanning every line from the start for each endpoint.
+fn line_col_from_starts(lines: &[String], starts: &[usize], offset: usize) -> (usize, usize) {
+    if lines.is_empty() {
+        return (0, 0);
+    }
+    let last = lines.len() - 1;
+    let line = starts.partition_point(|start| *start <= offset).saturating_sub(1).min(last);
+    let col = offset.saturating_sub(starts[line]).min(lines[line].len());
+    (line, col)
 }

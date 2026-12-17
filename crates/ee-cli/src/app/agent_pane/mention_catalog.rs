@@ -160,9 +160,14 @@ struct Frontmatter {
 }
 
 fn read_frontmatter(path: &Path) -> Option<Frontmatter> {
-    let bytes = std::fs::read(path).ok()?;
-    let bounded = &bytes[..bytes.len().min(MAX_FRONTMATTER_BYTES)];
-    let text = String::from_utf8_lossy(bounded);
+    use std::io::Read as _;
+
+    // Read at most the frontmatter window instead of loading a potentially
+    // huge markdown/skill file just to inspect its leading lines.
+    let file = std::fs::File::open(path).ok()?;
+    let mut bounded = Vec::with_capacity(256);
+    file.take(MAX_FRONTMATTER_BYTES as u64).read_to_end(&mut bounded).ok()?;
+    let text = String::from_utf8_lossy(&bounded);
     let mut lines = text.lines();
     if lines.next()?.trim_end() != "---" {
         return None;

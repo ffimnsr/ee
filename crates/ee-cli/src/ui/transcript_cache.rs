@@ -8,10 +8,10 @@
 //! streaming. Transcript mutations carry an incremental revision so unchanged
 //! frames never re-hash or re-walk the transcript.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use ratatui::text::Line;
 
@@ -20,9 +20,8 @@ use crate::app::{
 };
 use ee_agent_host::events::TurnMetrics;
 
-use super::agents_pane::{
-    AgentTranscriptRender, TranscriptRowInfo, render_agent_transcript_uncached,
-};
+use super::agents_pane::TranscriptRowInfo;
+use super::agents_transcript::{AgentTranscriptRender, render_agent_transcript_uncached};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ItemCacheKey {
@@ -44,6 +43,10 @@ pub(super) struct ItemRenderCache {
 }
 
 impl ItemRenderCache {
+    /// Bound retained streaming item snapshots when incremental updates skip
+    /// the full-transcript prune pass.
+    const MAX_INCREMENTAL_ENTRIES: usize = 2048;
+
     pub(super) fn render_item(
         &mut self,
         width: usize,
@@ -56,6 +59,9 @@ impl ItemRenderCache {
         used.push(key);
         if let Some(hit) = self.entries.get(&key) {
             return Rc::clone(hit);
+        }
+        if self.entries.len() >= Self::MAX_INCREMENTAL_ENTRIES && !self.entries.contains_key(&key) {
+            self.entries.clear();
         }
         let rendered = Rc::new(render());
         self.entries.insert(key, Rc::clone(&rendered));
@@ -72,13 +78,24 @@ impl ItemRenderCache {
     }
 }
 
+/// Borrowed per-render inputs shared by full and incremental transcript
+/// rendering without a long argument list.
+pub(super) struct TranscriptRenderInputs<'a> {
+    pub(super) item_hashes: &'a [u64],
+    pub(super) group_meta: &'a BTreeMap<ResponseGroupId, ResponseGroupRenderMeta>,
+    pub(super) item_cache: &'a mut ItemRenderCache,
+    pub(super) used_keys: &'a mut Vec<ItemCacheKey>,
+}
+
 /// Derived response-group header metadata (counts and changed paths).
 #[derive(Default)]
 pub(super) struct ResponseGroupRenderMeta {
     thoughts: usize,
     tools: usize,
-    /// `(transcript item index, changed path)` in transcript order.
-    path_entries: Vec<(usize, String)>,
+    /// `item index -> changed paths`, kept sorted by transcript order.
+    path_entries: BTreeMap<usize, Vec<String>>,
+    summary: RefCell<Option<String>>,
+    summary_dirty: Cell<bool>,
 }
 
 impl ResponseGroupRenderMeta {
@@ -87,22 +104,32 @@ impl ResponseGroupRenderMeta {
     }
 
     pub(super) fn change_summary(&self) -> Option<String> {
+        if !self.summary_dirty.get() {
+            return self.summary.borrow().clone();
+        }
         let mut paths: Vec<&str> = Vec::new();
-        for (_, path) in &self.path_entries {
-            if !paths.contains(&path.as_str()) {
+        let mut seen = HashSet::new();
+        for path in self.path_entries.values().flatten() {
+            if seen.insert(path.as_str()) {
                 paths.push(path.as_str());
             }
         }
-        if paths.is_empty() {
-            return None;
-        }
-        let overflow = paths.len().saturating_sub(4);
-        let mut summary =
-            format!("changes: {}", paths.iter().take(4).copied().collect::<Vec<_>>().join(", "));
-        if overflow > 0 {
-            summary.push_str(&format!(" +{overflow}"));
-        }
-        Some(summary)
+        let summary = if paths.is_empty() {
+            None
+        } else {
+            let overflow = paths.len().saturating_sub(4);
+            let mut summary = format!(
+                "changes: {}",
+                paths.iter().take(4).copied().collect::<Vec<_>>().join(", ")
+            );
+            if overflow > 0 {
+                summary.push_str(&format!(" +{overflow}"));
+            }
+            Some(summary)
+        };
+        *self.summary.borrow_mut() = summary.clone();
+        self.summary_dirty.set(false);
+        summary
     }
 }
 
@@ -116,12 +143,13 @@ struct ItemMeta {
 
 fn detail_change_paths(detail: &str) -> Vec<String> {
     let mut paths = Vec::new();
+    let mut seen = HashSet::new();
     for part in detail.split(" · ") {
         let path = part
             .strip_prefix("content: diff: new file ")
             .or_else(|| part.strip_prefix("content: diff: "));
         if let Some(path) = path.filter(|path| !path.is_empty())
-            && !paths.iter().any(|existing| existing == path)
+            && seen.insert(path)
         {
             paths.push(path.to_string());
         }
@@ -159,8 +187,18 @@ struct TranscriptDataCache {
     groups: BTreeMap<ResponseGroupId, ResponseGroupRenderMeta>,
 }
 
+/// Change applied to the incremental transcript metadata since the render
+/// cache last reconciled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TranscriptDelta {
+    Unchanged,
+    Appended { old_len: usize },
+    Item { index: usize, old_group: Option<ResponseGroupId> },
+    Rebuilt,
+}
+
 impl TranscriptDataCache {
-    fn reconcile(&mut self, thread: &AgentThreadUi) {
+    fn reconcile(&mut self, thread: &AgentThreadUi) -> TranscriptDelta {
         let revision = thread.transcript_revision();
         let len = thread.transcript.len();
         let pointer = thread.transcript.as_ptr() as usize;
@@ -176,10 +214,10 @@ impl TranscriptDataCache {
             self.transcript_pointer = pointer;
             self.revision = revision;
             self.len = len;
-            return;
+            return TranscriptDelta::Rebuilt;
         }
         if self.revision == revision && self.len == len {
-            return;
+            return TranscriptDelta::Unchanged;
         }
         let change = thread.take_transcript_change();
         let old_len = self.len;
@@ -196,13 +234,14 @@ impl TranscriptDataCache {
             self.revision = revision;
             self.len = len;
             self.transcript_pointer = pointer;
-            return;
+            return TranscriptDelta::Appended { old_len };
         }
         if len == old_len
             && let TranscriptChange::Item(index) = change
             && index < len
         {
             let old_meta = std::mem::take(&mut self.item_metas[index]);
+            let old_group = old_meta.group;
             self.remove_contribution(index, &old_meta);
             let item = &thread.transcript[index];
             let meta = item_meta(item);
@@ -212,7 +251,7 @@ impl TranscriptDataCache {
             self.transcript_pointer = pointer;
             self.revision = revision;
             self.len = len;
-            return;
+            return TranscriptDelta::Item { index, old_group };
         }
         self.thread_index = thread.index;
         self.session_id = thread.session_id.clone();
@@ -220,6 +259,7 @@ impl TranscriptDataCache {
         self.transcript_pointer = pointer;
         self.revision = revision;
         self.len = len;
+        TranscriptDelta::Rebuilt
     }
 
     fn rebuild(&mut self, thread: &AgentThreadUi) {
@@ -246,10 +286,8 @@ impl TranscriptDataCache {
             entry.tools += 1;
         }
         if !meta.paths.is_empty() {
-            for path in &meta.paths {
-                entry.path_entries.push((index, path.clone()));
-            }
-            entry.path_entries.sort_by_key(|(item_index, _)| *item_index);
+            entry.path_entries.insert(index, meta.paths.clone());
+            entry.summary_dirty.set(true);
         }
     }
 
@@ -265,7 +303,10 @@ impl TranscriptDataCache {
             if meta.tool {
                 entry.tools = entry.tools.saturating_sub(1);
             }
-            entry.path_entries.retain(|(item_index, _)| *item_index != index);
+            if !meta.paths.is_empty() {
+                entry.path_entries.remove(&index);
+                entry.summary_dirty.set(true);
+            }
             empty = entry.thoughts == 0 && entry.tools == 0 && entry.path_entries.is_empty();
         }
         if empty {
@@ -274,7 +315,6 @@ impl TranscriptDataCache {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
 struct TranscriptRenderKey {
     width: usize,
     thread_index: usize,
@@ -289,19 +329,13 @@ struct TranscriptRenderKey {
     tool_detail_overrides: BTreeMap<ResponseGroupId, BTreeMap<String, bool>>,
     turn_metrics: BTreeMap<ResponseGroupId, TurnMetrics>,
     active_response_group: Option<ResponseGroupId>,
-    active_elapsed_tenths: Option<u128>,
+    turn_started_at: Option<Instant>,
     transcript_revision: u64,
     transcript_len: usize,
 }
 
 impl TranscriptRenderKey {
     fn new(app: &App, thread: &AgentThreadUi, width: usize) -> Self {
-        let active_elapsed_tenths = thread.active_response_group.and_then(|group| {
-            if thread.turn_metrics.contains_key(&group) {
-                return None;
-            }
-            thread.turn_started_at.map(|started| started.elapsed().as_millis() / 100)
-        });
         Self {
             width,
             thread_index: thread.index,
@@ -316,10 +350,39 @@ impl TranscriptRenderKey {
             tool_detail_overrides: thread.tool_detail_overrides.clone(),
             turn_metrics: thread.turn_metrics.clone(),
             active_response_group: thread.active_response_group,
-            active_elapsed_tenths,
+            turn_started_at: thread.turn_started_at,
             transcript_revision: thread.transcript_revision(),
             transcript_len: thread.transcript.len(),
         }
+    }
+
+    /// Compares the current view state without cloning any collections. Only a
+    /// real cache miss builds a new owned key snapshot.
+    fn matches_view(&self, app: &App, thread: &AgentThreadUi, width: usize) -> bool {
+        self.width == width
+            && self.thread_index == thread.index
+            && self.session_id == thread.session_id
+            && self.show_thoughts == app.agents.show_thoughts
+            && self.transcript_raw == thread.transcript_raw
+            && self.transcript_detail == thread.transcript_detail
+            && self.selected_response_group == thread.selected_response_group
+            && self.selected_final_response == thread.selected_final_response()
+            && self.collapsed_response_groups == thread.collapsed_response_groups
+            && self.expanded_tool_details == thread.expanded_tool_details
+            && self.tool_detail_overrides == thread.tool_detail_overrides
+            && self.turn_metrics == thread.turn_metrics
+            && self.active_response_group == thread.active_response_group
+            && self.turn_started_at == thread.turn_started_at
+    }
+
+    fn matches_transcript(&self, thread: &AgentThreadUi) -> bool {
+        self.transcript_revision == thread.transcript_revision()
+            && self.transcript_len == thread.transcript.len()
+    }
+
+    fn update_transcript(&mut self, thread: &AgentThreadUi) {
+        self.transcript_revision = thread.transcript_revision();
+        self.transcript_len = thread.transcript.len();
     }
 }
 
@@ -352,13 +415,45 @@ impl TranscriptRenderCache {
     ) -> Rc<AgentTranscriptRender> {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
-        inner.data.reconcile(thread);
-        let key = TranscriptRenderKey::new(app, thread, width);
+        let delta = inner.data.reconcile(thread);
         if let Some(cached) = inner.last.as_ref()
-            && cached.key == key
+            && cached.key.matches_view(app, thread, width)
         {
-            return Rc::clone(&cached.render);
+            if cached.key.matches_transcript(thread) {
+                return Rc::clone(&cached.render);
+            }
+            let can_apply = match delta {
+                TranscriptDelta::Appended { old_len } => old_len == cached.key.transcript_len,
+                TranscriptDelta::Item { .. } => true,
+                TranscriptDelta::Unchanged | TranscriptDelta::Rebuilt => false,
+            };
+            if can_apply {
+                let mut used_keys = Vec::new();
+                let applied = if let Some(render) =
+                    inner.last.as_mut().and_then(|cached| Rc::get_mut(&mut cached.render))
+                {
+                    render.apply_transcript_delta(
+                        app,
+                        thread,
+                        width,
+                        delta,
+                        TranscriptRenderInputs {
+                            item_hashes: &inner.data.item_hashes,
+                            group_meta: &inner.data.groups,
+                            item_cache: &mut inner.items,
+                            used_keys: &mut used_keys,
+                        },
+                    )
+                } else {
+                    false
+                };
+                if applied && let Some(cached) = inner.last.as_mut() {
+                    cached.key.update_transcript(thread);
+                    return Rc::clone(&cached.render);
+                }
+            }
         }
+        let key = TranscriptRenderKey::new(app, thread, width);
         let data = &inner.data;
         let items = &mut inner.items;
         let mut used_keys = Vec::with_capacity(thread.transcript.len());

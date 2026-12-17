@@ -51,19 +51,37 @@ pub fn is_redactable_secret(value: &str) -> bool {
 /// cannot corrupt unrelated output.
 #[must_use]
 pub fn redact_secret_values(text: &str, secrets: &[String]) -> String {
-    if secrets.is_empty() {
+    let values: Vec<&str> =
+        secrets.iter().map(String::as_str).filter(|secret| is_redactable_secret(secret)).collect();
+    if values.is_empty() {
         return text.to_string();
     }
-    let mut sorted = secrets.to_vec();
-    sorted.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    let mut redacted = text.to_string();
-    for secret in sorted {
-        if !is_redactable_secret(&secret) {
+    let matcher = aho_corasick::AhoCorasick::builder()
+        .build(&values)
+        .expect("secret values are valid UTF-8 patterns");
+    let mut matches = matcher.find_overlapping_iter(text).peekable();
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while let Some(found) = matches.next() {
+        let start = found.start();
+        let mut end = found.end();
+        while let Some(next) = matches.peek() {
+            if next.start() >= end {
+                break;
+            }
+            end = end.max(next.end());
+            matches.next();
+        }
+        if start < cursor {
+            cursor = cursor.max(end);
             continue;
         }
-        redacted = redacted.replace(&secret, "***");
+        output.push_str(&text[cursor..start]);
+        output.push_str("***");
+        cursor = end;
     }
-    redacted
+    output.push_str(&text[cursor..]);
+    output
 }
 
 /// Redacts common credential forms from untrusted free-form text when exact

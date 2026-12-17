@@ -56,12 +56,32 @@ pub(crate) enum ActionLogEntry {
     },
 }
 
+const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+const FNV_PRIME: u64 = 0x100000001b3;
+
+fn fnv1a_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
 /// FNV-1a content fingerprint (deterministic, non-cryptographic).
 pub(super) fn fingerprint(content: &str) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in content.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
+    fnv1a_bytes(FNV_OFFSET_BASIS, content.as_bytes())
+}
+
+/// Fingerprints `lines.join("\n")` without allocating the joined string.
+fn fingerprint_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> u64 {
+    let mut hash = FNV_OFFSET_BASIS;
+    let mut first = true;
+    for line in lines {
+        if !first {
+            hash = fnv1a_bytes(hash, b"\n");
+        }
+        first = false;
+        hash = fnv1a_bytes(hash, line.as_bytes());
     }
     hash
 }
@@ -83,7 +103,7 @@ pub(super) fn buffer_revision_id(buf: &crate::buffer::BufState) -> String {
     if buf.is_vlf {
         return format!("vlf:{}:{}", buf.vlf_cache_start_line, buf.vlf_approx_line_count);
     }
-    text_revision_id(&buf.whole_text().unwrap_or_default())
+    format!("{:016x}", fingerprint_lines(buf.lines.iter().map(String::as_str)))
 }
 
 pub(super) fn buffer_saved_state(buf: &crate::buffer::BufState) -> bool {
@@ -187,54 +207,80 @@ fn utf16_column_to_byte_offset(text: &str, utf16_column: usize) -> usize {
     text.len()
 }
 
+fn line_start_offsets(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (index, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            starts.push(index.saturating_add(1));
+        }
+    }
+    starts
+}
+
 fn text_offset_for_range_position(
     text: &str,
+    starts: &[usize],
     line: usize,
     character_utf16: usize,
 ) -> Result<usize, AgentError> {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let Some(line_text) = lines.get(line) else {
+    let Some(&line_start) = starts.get(line) else {
         return Err(AgentError::invalid_params(format!(
             "line {} is beyond the end of the document",
             line + 1
         )));
     };
-    let prefix =
-        lines.iter().take(line).fold(0usize, |acc, value| acc.saturating_add(value.len() + 1));
-    Ok(prefix.saturating_add(utf16_column_to_byte_offset(line_text, character_utf16)))
+    let line_end = starts.get(line + 1).map(|next| next.saturating_sub(1)).unwrap_or(text.len());
+    let line_text = &text[line_start..line_end];
+    Ok(line_start.saturating_add(utf16_column_to_byte_offset(line_text, character_utf16)))
 }
 
+/// Applies non-overlapping planned edits against one immutable content
+/// snapshot.  Line offsets are computed once and the result is assembled in a
+/// single pass instead of cloning/copying the whole document per edit.
 pub(super) fn apply_planned_text_edits_to_content(
     content: &str,
     edits: &[ee_mcp::PlannedTextEdit],
 ) -> Result<String, AgentError> {
+    if edits.is_empty() {
+        return Ok(content.to_string());
+    }
+    let starts = line_start_offsets(content);
     let mut with_offsets = Vec::with_capacity(edits.len());
     for edit in edits {
         let start_line = edit.range.start_line.saturating_sub(1) as usize;
         let start_character = edit.range.start_character.saturating_sub(1) as usize;
         let end_line = edit.range.end_line.saturating_sub(1) as usize;
         let end_character = edit.range.end_character.saturating_sub(1) as usize;
-        let start = text_offset_for_range_position(content, start_line, start_character)?;
-        let end = text_offset_for_range_position(content, end_line, end_character)?;
+        let start = text_offset_for_range_position(content, &starts, start_line, start_character)?;
+        let end = text_offset_for_range_position(content, &starts, end_line, end_character)?;
         if start > end {
             return Err(AgentError::invalid_params("planned edit range is inverted"));
         }
         with_offsets.push((start, end, edit.new_text.as_str()));
     }
-    with_offsets.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
-    let mut next = content.to_string();
+    with_offsets.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    let extra: usize = with_offsets
+        .iter()
+        .map(|(_, _, replacement)| replacement.len())
+        .fold(0usize, usize::saturating_add);
+    let mut next = String::with_capacity(content.len().saturating_add(extra));
+    let mut cursor = 0usize;
     for (start, end, replacement) in with_offsets {
-        if start > next.len()
-            || end > next.len()
-            || !next.is_char_boundary(start)
-            || !next.is_char_boundary(end)
+        if start < cursor
+            || start > content.len()
+            || end > content.len()
+            || !content.is_char_boundary(start)
+            || !content.is_char_boundary(end)
         {
             return Err(AgentError::invalid_params(
                 "planned edit range does not align with document text",
             ));
         }
-        next.replace_range(start..end, replacement);
+        next.push_str(&content[cursor..start]);
+        next.push_str(replacement);
+        cursor = end;
     }
+    next.push_str(&content[cursor..]);
     Ok(next)
 }
 
@@ -311,5 +357,14 @@ mod tests {
     fn fingerprints_are_stable_and_distinct() {
         assert_eq!(fingerprint("same"), fingerprint("same"));
         assert_ne!(fingerprint("same"), fingerprint("other"));
+    }
+
+    #[test]
+    fn fingerprint_lines_matches_joined_content_without_allocation() {
+        let lines = [String::from("alpha"), String::new(), String::from("beta")];
+        let joined = lines.join("\n");
+        assert_eq!(fingerprint_lines(lines.iter().map(String::as_str)), fingerprint(&joined));
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(fingerprint_lines(empty.iter().map(String::as_str)), fingerprint(""));
     }
 }

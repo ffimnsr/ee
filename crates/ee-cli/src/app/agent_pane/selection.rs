@@ -18,7 +18,7 @@ use ratatui::layout::Rect;
 use super::super::*;
 use crate::clipboard::ClipboardSelection;
 use crate::ui::agents_pane::{
-    TranscriptRowAction, TranscriptRowInfo, agent_transcript_lines_with_actions, agents_pane_rows,
+    TranscriptRowAction, TranscriptRowInfo, agent_transcript_render_for_hit, agents_pane_rows,
 };
 
 /// One display cell in the rendered transcript.
@@ -368,12 +368,13 @@ fn selection_text(
     anchor: Cell,
     cursor: Cell,
 ) -> Option<String> {
-    let (lines, _, row_info) = agent_transcript_lines_with_actions(app, thread, width);
-    if lines.is_empty() {
+    let base = agent_transcript_render_for_hit(app, thread, width);
+    let line_count = base.line_count();
+    if line_count == 0 {
         return None;
     }
     let (start, end) = Cell::ordered(anchor, cursor);
-    let last = lines.len() - 1;
+    let last = line_count - 1;
     if start.line > last {
         return None;
     }
@@ -383,9 +384,11 @@ fn selection_text(
     let mut current = String::new();
     let mut started = false;
     let mut last_group: Option<usize> = None;
-    for (index, line) in lines.iter().enumerate().take(end_line + 1).skip(start.line) {
-        let Some(TranscriptRowInfo::Body { body_start, join, group }) =
-            row_info.get(index).copied()
+    for index in start.line..=end_line {
+        let Some(line) = base.line_at(index) else {
+            continue;
+        };
+        let Some(TranscriptRowInfo::Body { body_start, join, group }) = base.row_info_at(index)
         else {
             continue;
         };

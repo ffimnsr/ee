@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use tokio::sync::watch;
+
 use ee_agent_host::{AgentError, EvidenceRevision};
 use ee_agent_protocol::{
     CreateTerminalRequest, CreateTerminalResponse, EnvVariable, KillTerminalRequest,
@@ -240,6 +242,37 @@ impl BoundedOutput {
         }
     }
 
+    /// Retained output tail without materializing the full combined text.
+    #[must_use]
+    pub(crate) fn tail_string(&self, max_bytes: usize) -> String {
+        if max_bytes == 0 {
+            return tail_at_char_boundary("", 0);
+        }
+        let wanted = max_bytes.saturating_add(4);
+        let mut pieces: Vec<&[u8]> = Vec::new();
+        let mut collected = 0usize;
+        for chunk in self.chunks.iter().rev() {
+            if collected >= wanted {
+                break;
+            }
+            let take = chunk.bytes.len().min(wanted - collected);
+            let start = chunk.bytes.len() - take;
+            let slice = &chunk.bytes[start..];
+            pieces.push(slice);
+            collected += slice.len();
+        }
+        let mut bytes = Vec::with_capacity(collected);
+        for piece in pieces.into_iter().rev() {
+            bytes.extend_from_slice(piece);
+        }
+        let mut start = 0usize;
+        while start < bytes.len() && bytes[start] & 0xC0 == 0x80 {
+            start += 1;
+        }
+        let text = String::from_utf8_lossy(&bytes[start..]);
+        tail_at_char_boundary(&text, max_bytes)
+    }
+
     /// Retained output as ACP-compatible combined lossy text.
     #[must_use]
     pub(crate) fn as_string(&self) -> String {
@@ -362,6 +395,7 @@ pub(crate) struct AgentTerminalTrack {
     output_readers: Vec<thread::JoinHandle<()>>,
     child: Option<Child>,
     pub(crate) exit_status: Option<TerminalExitStatus>,
+    exit_watch: watch::Receiver<bool>,
     /// Reusable shell command handle; `None` for a per-command process.
     #[cfg(unix)]
     persistent: Option<PersistentCommandHandle>,
@@ -433,21 +467,24 @@ impl AgentTerminals {
         // persistent shell, so `cd`/env continuity never depends on how the
         // command was approved. Non-Unix hosts keep the per-command process.
         #[cfg(unix)]
-        let (output, output_readers, child, persistent) =
+        let (output, output_readers, child, persistent, exit_watch) =
             match self.shells.submit(request, &command_line, cap, sandbox)? {
-                Some((handle, output)) => (output, Vec::new(), None, Some(handle)),
+                Some((handle, output)) => {
+                    let exit_watch = handle.exit_signal();
+                    (output, Vec::new(), None, Some(handle), exit_watch)
+                }
                 None => {
-                    let (output, readers, child) = match sandbox {
+                    let (output, readers, child, exit_watch) = match sandbox {
                         Some(spec) => {
                             spawn_sandboxed_terminal_process(request, &command_line, cap, spec)?
                         }
                         None => spawn_terminal_process(request, &command_line, cap)?,
                     };
-                    (output, readers, Some(child), None)
+                    (output, readers, Some(child), None, exit_watch)
                 }
             };
         #[cfg(not(unix))]
-        let (output, output_readers, child) = match sandbox {
+        let (output, output_readers, child, exit_watch) = match sandbox {
             Some(spec) => spawn_sandboxed_terminal_process(request, &command_line, cap, spec)?,
             None => spawn_terminal_process(request, &command_line, cap)?,
         };
@@ -459,6 +496,7 @@ impl AgentTerminals {
             output,
             output_readers,
             child,
+            exit_watch,
             {
                 #[cfg(unix)]
                 {
@@ -481,6 +519,7 @@ impl AgentTerminals {
         output: Arc<Mutex<BoundedOutput>>,
         output_readers: Vec<thread::JoinHandle<()>>,
         child: Option<Child>,
+        exit_watch: watch::Receiver<bool>,
         persistent: Option<PersistentCommandHandle>,
     ) -> Result<CreateTerminalResponse, AgentError> {
         let track = AgentTerminalTrack {
@@ -495,9 +534,10 @@ impl AgentTerminals {
             output,
             output_readers,
             child,
+            exit_status: None,
+            exit_watch,
             #[cfg(unix)]
             persistent,
-            exit_status: None,
             started_at: Instant::now(),
             released: false,
             validation: None,
@@ -521,7 +561,16 @@ impl AgentTerminals {
         &self,
         request: &TerminalOutputRequest,
     ) -> Result<TerminalOutputResponse, AgentError> {
-        Ok(Self::output_response(self.output_snapshot(request)?))
+        let mut registry = self.inner.lock().expect("terminals poisoned");
+        let Some(track) = registry.active.get_mut(request.terminal_id.0.as_ref()) else {
+            return Err(AgentError::invalid_params("unknown terminal"));
+        };
+        self.validate_owner(track, &request.session_id)?;
+        self.refresh_exit(track);
+        let output = track.output.lock().expect("output poisoned");
+        let mut response = TerminalOutputResponse::new(output.as_string(), output.truncated());
+        response.exit_status = track.exit_status.clone();
+        Ok(response)
     }
 
     /// Snapshot retained output chunks for a terminal owned by this session.
@@ -557,18 +606,31 @@ impl AgentTerminals {
         request: &WaitForTerminalExitRequest,
     ) -> Result<WaitForTerminalExitResponse, AgentError> {
         loop {
-            {
+            let (exit_status, mut exit_watch) = {
                 let mut registry = self.inner.lock().expect("terminals poisoned");
                 let Some(track) = registry.active.get_mut(request.terminal_id.0.as_ref()) else {
                     return Err(AgentError::invalid_params("unknown terminal"));
                 };
                 self.validate_owner(track, &request.session_id)?;
                 self.refresh_exit(track);
-                if let Some(exit_status) = track.exit_status.clone() {
-                    return Ok(WaitForTerminalExitResponse::new(exit_status));
+                (track.exit_status.clone(), track.exit_watch.clone())
+            };
+            if let Some(exit_status) = exit_status {
+                // Preserve output-before-status visibility without blocking the
+                // UI thread on readers held open by background descendants.
+                if !*exit_watch.borrow() {
+                    let _ = tokio::time::timeout(Duration::from_millis(100), exit_watch.changed())
+                        .await;
                 }
+                return Ok(WaitForTerminalExitResponse::new(exit_status));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            if *exit_watch.borrow() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
+            if exit_watch.changed().await.is_err() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
         }
     }
 
@@ -723,19 +785,19 @@ impl AgentTerminals {
             .filter(|track| &track.owner == owner)
             .map(|track| {
                 self.refresh_exit(track);
-                let snapshot = Self::output_snapshot_for_track(track);
-                let output_tail = tail_at_char_boundary(&snapshot.combined_output, tail_bytes);
+                let output = track.output.lock().expect("output poisoned");
                 OwnedTerminalSummary {
                     terminal_id: track.terminal_id.clone(),
                     command: track.command.clone(),
                     args: track.args.clone(),
                     cwd: track.cwd.clone(),
-                    running: snapshot.running,
-                    exit_status: snapshot.exit_status,
-                    elapsed_ms: snapshot.elapsed_ms,
-                    output_tail,
-                    output_total_bytes: snapshot.total_bytes,
-                    output_truncated: snapshot.truncated,
+                    running: track.exit_status.is_none(),
+                    exit_status: track.exit_status.clone(),
+                    elapsed_ms: u64::try_from(track.started_at.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    output_tail: output.tail_string(tail_bytes),
+                    output_total_bytes: output.total(),
+                    output_truncated: output.truncated(),
                 }
             })
             .collect::<Vec<_>>();
@@ -784,7 +846,7 @@ impl AgentTerminals {
                 handle.kill();
                 track.exit_status = handle.exit_status();
             }
-            Self::join_output_readers(track);
+            Self::reap_output_readers(track);
             return Ok(());
         }
         if let Some(child) = track.child.as_mut() {
@@ -797,7 +859,7 @@ impl AgentTerminals {
             track.exit_status = Some(exit_status_of(&status));
             track.child = None;
         }
-        Self::join_output_readers(track);
+        Self::reap_output_readers(track);
         Ok(())
     }
 
@@ -827,8 +889,19 @@ impl AgentTerminals {
         }
     }
 
-    /// Reaps the child when it exited, waits for output readers to drain, and
-    /// caches the exit status.
+    /// Joins output readers only when they already signaled completion;
+    /// otherwise detaches them so a grandchild holding a pipe cannot block
+    /// the UI/worker thread that refreshed the terminal state.
+    fn reap_output_readers(track: &mut AgentTerminalTrack) {
+        if *track.exit_watch.borrow() {
+            Self::join_output_readers(track);
+        } else {
+            track.output_readers.clear();
+        }
+    }
+
+    /// Reaps the child when it exited and caches the exit status without
+    /// blocking on readers whose pipe may still be held open.
     fn refresh_exit(&self, track: &mut AgentTerminalTrack) {
         if track.exit_status.is_some() {
             return;
@@ -843,7 +916,7 @@ impl AgentTerminals {
         {
             track.exit_status = Some(exit_status_of(&status));
             track.child = None;
-            Self::join_output_readers(track);
+            Self::reap_output_readers(track);
         }
     }
 
@@ -873,7 +946,7 @@ impl AgentTerminals {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            Self::join_output_readers(&mut track);
+            Self::reap_output_readers(&mut track);
         }
         #[cfg(unix)]
         self.shells.kill_all();

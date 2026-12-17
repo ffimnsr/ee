@@ -21,6 +21,7 @@ ee-sandbox = { path = "../ee-sandbox" }
 ee-agent-orchestrator.workspace = true
 ee-agent-memory.workspace = true
 ee-mcp.workspace = true
+aho-corasick.workspace = true
 base64.workspace = true
 chrono.workspace = true
 futures.workspace = true

@@ -19,10 +19,17 @@ use super::prompt::ApprovalPrompt;
 use super::read::validate_read_window;
 
 impl App {
-    /// Drains bridge requests forwarded by the host handler.
+    /// Drains bridge requests forwarded by the host handler with a per-tick
+    /// budget so request bursts cannot monopolize the UI thread.
     pub(crate) fn pump_bridge_requests(&mut self) {
+        const MAX_BRIDGE_MESSAGES_PER_TICK: usize = 64;
         self.prune_cancelled_bridge_approvals();
-        while let Ok(message) = self.agents.bridge_rx.try_recv() {
+        let mut drained = 0usize;
+        while drained < MAX_BRIDGE_MESSAGES_PER_TICK {
+            let Ok(message) = self.agents.bridge_rx.try_recv() else {
+                break;
+            };
+            drained += 1;
             match message {
                 BridgeUiMessage::ReadFile { mut request, reply } => {
                     // I25: `<reference>/path` resolves inside a read-only
@@ -670,28 +677,19 @@ impl App {
                 );
             }
             crate::app::agents_mcp::ProxyToolCall::DocumentSymbols { path } => {
-                let _ = reply.send(
-                    self.proxy_document_symbols(Path::new(&path))
-                        .map(ClientRequestResponse::ProxyValue),
-                );
+                self.enqueue_proxy_document_symbols(&path, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::References { path, line, character } => {
-                let _ = reply.send(
-                    self.proxy_references(Path::new(&path), line, character)
-                        .map(ClientRequestResponse::ProxyValue),
-                );
+                self.enqueue_proxy_references(&path, line, character, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::ListCodeActions { path, line, character } => {
-                let _ = reply.send(
-                    self.proxy_list_code_actions(Path::new(&path), line, character)
-                        .map(ClientRequestResponse::ProxyValue),
-                );
+                self.enqueue_proxy_list_code_actions(&path, line, character, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::ApplyCodeAction { path, action_id } => {
                 self.queue_proxy_apply_code_action(&path, &action_id, route, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::FormatFile { path } => {
-                self.queue_proxy_format_file(&path, route, reply);
+                self.enqueue_proxy_format_file(&path, route, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::PreviewRenameSymbol {
                 path,
@@ -699,10 +697,7 @@ impl App {
                 character,
                 new_name,
             } => {
-                let _ = reply.send(
-                    self.proxy_preview_rename_symbol(Path::new(&path), line, character, &new_name)
-                        .map(ClientRequestResponse::ProxyValue),
-                );
+                self.enqueue_proxy_preview_rename_symbol(&path, line, character, new_name, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::RenameSymbol {
                 path,
@@ -710,7 +705,7 @@ impl App {
                 character,
                 new_name,
             } => {
-                self.queue_proxy_rename_symbol(&path, line, character, &new_name, route, reply);
+                self.enqueue_proxy_rename_symbol(&path, line, character, new_name, route, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::GitStatus => {
                 let _ = reply.send(self.proxy_git_status().map(ClientRequestResponse::ProxyValue));
@@ -733,8 +728,7 @@ impl App {
                     reply.send(self.proxy_changed_files().map(ClientRequestResponse::ProxyValue));
             }
             crate::app::agents_mcp::ProxyToolCall::ReviewContext => {
-                let _ =
-                    reply.send(self.proxy_review_context().map(ClientRequestResponse::ProxyValue));
+                self.enqueue_proxy_review_context(reply);
             }
             crate::app::agents_mcp::ProxyToolCall::ProjectInstructions => {
                 let result = self

@@ -367,6 +367,8 @@ mod agent_status;
 pub(crate) mod agents_pane;
 #[cfg(feature = "agents")]
 mod agents_selection;
+#[cfg(feature = "agents")]
+mod agents_transcript;
 mod annotations;
 mod composer;
 mod indent_guides;

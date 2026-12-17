@@ -1,6 +1,6 @@
 //! Pane state model: `AgentPaneState`, layout, prompt structs, session lifecycle types.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
@@ -260,6 +260,18 @@ pub(crate) struct PendingThreadAction {
     pub(crate) reply: std_mpsc::Receiver<Result<String, String>>,
 }
 
+/// Cached host-local workspace trust status keyed by the trust document
+/// generation.  Keeps hot policy and terminal checks from re-reading and
+/// re-parsing the unified document on every evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkspaceTrustCacheEntry {
+    pub(crate) root: PathBuf,
+    pub(crate) generation: Option<crate::policy::store_layout::TrustDocumentGeneration>,
+    pub(crate) policy: crate::secrets::resolve::WorkspaceRefPolicy,
+    pub(crate) terminal_execution: bool,
+    pub(crate) terminal_unrestricted: bool,
+}
+
 /// What to do after the inline workspace-trust answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WorkspaceTrustResume {
@@ -408,6 +420,9 @@ pub(crate) struct AgentPaneState {
     pub(crate) pending_replay: HashMap<String, Vec<SessionUpdate>>,
     pub(crate) bridge_tx: std_mpsc::Sender<crate::app::agent_bridge::BridgeUiMessage>,
     pub(crate) bridge_rx: std_mpsc::Receiver<crate::app::agent_bridge::BridgeUiMessage>,
+    /// Deferred agent proxy tools awaited across UI ticks (no UI-thread sleep).
+    pub(crate) pending_proxy_ops:
+        VecDeque<crate::app::agent_bridge::proxy_deferred::PendingProxyOp>,
     /// Shared agent terminal registry (spawned here, queried by the host).
     pub(crate) terminals: crate::app::agent_bridge::AgentTerminals,
     /// Recorded agent file operations (future checkpoint/restore source).
@@ -433,11 +448,13 @@ pub(crate) struct AgentPaneState {
     pub(crate) usage_ledger: crate::policy::UsageLedger,
     /// Effective host-local policy snapshot. Disk changes activate only through
     /// initial load or explicit reload/persistence paths.
-    pub(crate) trust_policy: std::cell::RefCell<Option<crate::policy::TrustStoreDocument>>,
+    pub(crate) trust_policy: std::cell::RefCell<Option<Arc<crate::policy::TrustStoreDocument>>>,
     /// Fingerprint of the unified document when `trust_policy` was loaded, so
     /// external CLI edits are noticed on the next evaluation.
     pub(crate) trust_generation:
         std::cell::RefCell<Option<crate::policy::store_layout::TrustDocumentGeneration>>,
+    /// Cached workspace trust/terminal-grant snapshot for the primary root.
+    pub(crate) workspace_trust_cache: std::cell::RefCell<Option<WorkspaceTrustCacheEntry>>,
     /// Canonical root the trust caches currently describe, and the buffer id
     /// that last triggered a check. Used to re-evaluate trust on repo switch.
     pub(crate) trust_workspace_root: std::cell::RefCell<Option<PathBuf>>,
@@ -454,6 +471,8 @@ pub(crate) struct AgentPaneState {
     /// Secret-like resolved agent env values collected when the host config
     /// was built (phase 5); feeds stderr/diagnostics redaction.
     pub(crate) resolved_secret_values: Vec<String>,
+    /// Membership index for `resolved_secret_values` to avoid duplicate clones.
+    pub(crate) resolved_secret_value_set: HashSet<String>,
     /// Agent servers skipped at launch-time resolution (trust gate, missing
     /// store, missing/foreign secret), keyed by server id. Mirrors the MCP
     /// pane's `Failed` entries so the reason stays visible after the stderr
@@ -546,6 +565,7 @@ impl Default for AgentPaneState {
             pending_replay: HashMap::new(),
             bridge_tx,
             bridge_rx,
+            pending_proxy_ops: VecDeque::new(),
             terminals: crate::app::agent_bridge::AgentTerminals::default(),
             action_log: Vec::new(),
             approval_policy: crate::app::agent_bridge::ApprovalPolicy::default(),
@@ -557,12 +577,14 @@ impl Default for AgentPaneState {
             usage_ledger: crate::policy::UsageLedger::default(),
             trust_policy: std::cell::RefCell::new(None),
             trust_generation: std::cell::RefCell::new(None),
+            workspace_trust_cache: std::cell::RefCell::new(None),
             trust_workspace_root: std::cell::RefCell::new(None),
             trust_active_buffer: std::cell::Cell::new(None),
             mcp_server_trust: std::cell::RefCell::new(None),
             mcp: crate::app::agents_mcp::McpPaneState::default(),
             secret_store: None,
             resolved_secret_values: Vec::new(),
+            resolved_secret_value_set: HashSet::new(),
             launch_failures: BTreeMap::new(),
             #[cfg(test)]
             test_fake_transports: BTreeMap::new(),
@@ -726,6 +748,37 @@ impl AgentPaneState {
         }
         self.approvals.retain(|prompt| prompt.session_id != session_id);
         self.write_leases.release_session(session_id);
+    }
+
+    /// Adds one resolved secret for redaction without duplicating storage.
+    pub(crate) fn push_resolved_secret(&mut self, value: String) {
+        if self.resolved_secret_value_set.insert(value.clone()) {
+            self.resolved_secret_values.push(value);
+        }
+    }
+
+    /// Extends resolved secret values while deduplicating.
+    pub(crate) fn extend_resolved_secrets(&mut self, values: impl IntoIterator<Item = String>) {
+        for value in values {
+            self.push_resolved_secret(value);
+        }
+    }
+
+    /// Session ids of archived threads currently held in memory.  Used to
+    /// filter persisted archive records in O(1) per record instead of
+    /// scanning the in-memory list for every persisted entry.
+    pub(crate) fn archived_thread_session_ids(&self) -> HashSet<&str> {
+        self.archived_threads.iter().map(|thread| thread.session_id.as_str()).collect()
+    }
+
+    /// Persisted archive records that are not shadowed by an in-memory
+    /// archived thread, in original order.
+    pub(crate) fn visible_archived_persisted(&self) -> Vec<&PersistedAgentSession> {
+        let in_memory = self.archived_thread_session_ids();
+        self.archived_persisted
+            .iter()
+            .filter(|record| !in_memory.contains(record.session_id.as_str()))
+            .collect()
     }
 }
 

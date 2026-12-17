@@ -66,6 +66,7 @@ mod external_reads;
 #[cfg(unix)]
 mod persistent_shell;
 mod prompt;
+pub(crate) mod proxy_deferred;
 mod pump;
 mod read;
 mod terminal;

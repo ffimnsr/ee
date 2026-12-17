@@ -458,6 +458,25 @@ pub(super) fn mode_selection_composer_lines(
     Some((lines, first_option_row + selected))
 }
 
+/// Precomputed draft decoration shared by the composer line and caret cursor
+/// positioning so one frame parses/wraps the draft only once.
+#[cfg(feature = "agents")]
+#[derive(Clone)]
+pub(super) struct ComposerDraftState {
+    pub(super) command_hint: bool,
+    pub(super) snippet: Option<String>,
+}
+
+#[cfg(feature = "agents")]
+pub(super) fn agents_composer_draft_state(
+    draft: &str,
+    composer_width: usize,
+) -> ComposerDraftState {
+    let command_hint = agents_command_hint(draft);
+    let snippet = agents_composer_draft(draft, composer_width, command_hint);
+    ComposerDraftState { command_hint, snippet }
+}
+
 /// Builds the single-line composer for permission choice, elicitation widget, or
 /// prompt draft. Expanded approvals and mode selection use dedicated renderers instead.
 #[cfg(feature = "agents")]
@@ -465,6 +484,7 @@ pub(super) fn agents_composer_line(
     app: &App,
     thread: &crate::app::AgentThreadUi,
     composer_width: usize,
+    draft_state: Option<&ComposerDraftState>,
 ) -> Vec<Span<'static>> {
     if let Some(permission) = app.agents.permission() {
         let count = permission.options.len();
@@ -575,19 +595,25 @@ pub(super) fn agents_composer_line(
         return spans;
     }
     let draft = &thread.draft;
-    let command_hint = agents_command_hint(draft);
-    let snippet = agents_composer_draft(draft, composer_width, command_hint);
+    let computed;
+    let state = match draft_state {
+        Some(state) => state,
+        None => {
+            computed = agents_composer_draft_state(draft, composer_width);
+            &computed
+        }
+    };
     let mut spans = vec![
         Span::styled("prompt> ", Style::default().fg(theme::FG_KEY).add_modifier(Modifier::BOLD)),
         Span::styled(
-            snippet.clone().unwrap_or_else(|| draft.to_owned()),
+            state.snippet.clone().unwrap_or_else(|| draft.to_owned()),
             Style::default().fg(theme::FG_TEXT),
         ),
     ];
-    if snippet.is_some() {
+    if state.snippet.is_some() {
         spans.push(Span::styled(DRAFT_INSERT_HINT, theme_style(theme::FG_DIM)));
     }
-    if command_hint {
+    if state.command_hint {
         spans.push(Span::styled(DRAFT_HINT, theme_style(theme::FG_DIM)));
     }
     spans
@@ -627,11 +653,17 @@ pub(super) fn agents_draft_limit(composer_width: usize, command_hint: bool) -> u
 /// `None` means the draft fits the composer line as-is — elision only kicks
 /// in once the draft actually exceeds the column count handed in by
 /// [`agents_draft_limit`]. Multiline drafts always show the line-count marker.
-pub(super) fn agents_draft_snippet(draft: &str, max_width: usize) -> Option<String> {
-    let first_line = draft.split('\n').next().unwrap_or_default();
-    let multiline = draft.contains('\n');
+fn draft_snippet_parts(draft: &str) -> (&str, usize) {
+    let mut lines = draft.split('\n');
+    let first_line = lines.next().unwrap_or_default();
+    let total_lines = 1 + lines.count();
+    (first_line, total_lines)
+}
+
+fn render_draft_snippet(first_line: &str, total_lines: usize, max_width: usize) -> Option<String> {
+    let multiline = total_lines > 1;
     let suffix = if multiline {
-        format!(" \u{2026} ({} lines)", draft.split('\n').count())
+        format!(" \u{2026} ({total_lines} lines)")
     } else {
         String::from(" \u{2026}")
     };
@@ -644,6 +676,11 @@ pub(super) fn agents_draft_snippet(draft: &str, max_width: usize) -> Option<Stri
     Some(snippet)
 }
 
+pub(super) fn agents_draft_snippet(draft: &str, max_width: usize) -> Option<String> {
+    let (first_line, total_lines) = draft_snippet_parts(draft);
+    render_draft_snippet(first_line, total_lines, max_width)
+}
+
 /// Draft text for the single-line composer: the full draft when it fits the
 /// composer width, or the elided snippet with the `press INSERT` hint budget
 /// reserved. `None` means the draft fits and no hints are shown.
@@ -653,9 +690,10 @@ pub(super) fn agents_composer_draft(
     command_hint: bool,
 ) -> Option<String> {
     let budget = agents_draft_limit(composer_width, command_hint);
+    let (first_line, total_lines) = draft_snippet_parts(draft);
     // Full draft fits the composer: no elision and no hints.
-    agents_draft_snippet(draft, budget)?;
-    agents_draft_snippet(draft, budget.saturating_sub(DRAFT_INSERT_HINT.width()))
+    render_draft_snippet(first_line, total_lines, budget)?;
+    render_draft_snippet(first_line, total_lines, budget.saturating_sub(DRAFT_INSERT_HINT.width()))
 }
 
 /// Longest prefix of `text` whose display width fits `width`; whole

@@ -45,20 +45,23 @@ impl App {
     pub(crate) fn effective_trust_document(
         &self,
         workspace: WorkspaceIdentity,
-    ) -> TrustStoreDocument {
+    ) -> std::sync::Arc<TrustStoreDocument> {
         self.refresh_trust_if_changed();
         if self.agents.trust_policy.borrow().is_none() {
-            let document = self
-                .rules_trust_store()
-                .map(|store| self.gated_trust_document(store.effective_at(self.trust_clock.now())))
-                .unwrap_or_else(|| self.empty_trust_document(workspace));
+            let document = std::sync::Arc::new(
+                self.rules_trust_store()
+                    .map(|store| {
+                        self.gated_trust_document(store.effective_at(self.trust_clock.now()))
+                    })
+                    .unwrap_or_else(|| self.empty_trust_document(workspace)),
+            );
             self.agents.trust_policy.replace(Some(document));
         }
         self.agents
             .trust_policy
             .borrow()
             .clone()
-            .unwrap_or_else(|| self.empty_trust_document(workspace))
+            .unwrap_or_else(|| std::sync::Arc::new(self.empty_trust_document(workspace)))
     }
 
     /// The single trust-state refresh path. Reloads the gated rules document,
@@ -68,7 +71,7 @@ impl App {
         let store = self.rules_trust_store().ok_or(TrustStoreError::StateDirUnavailable)?;
         let document = self.gated_trust_document(store.load_at(self.trust_clock.now())?);
         let generation = store_layout::document_generation(store.path())?;
-        self.agents.trust_policy.replace(Some(document));
+        self.agents.trust_policy.replace(Some(std::sync::Arc::new(document)));
         self.agents.trust_generation.replace(generation);
         self.reload_mcp_server_trust();
         self.reload_host_permission_rules();
@@ -90,7 +93,9 @@ impl App {
         }
         if let Err(error) = self.reload_all_trust_state() {
             eprintln!("ee: warning: trust store reload failed; failing closed: {error}");
-            self.agents.trust_policy.replace(Some(self.empty_trust_document(*store.workspace())));
+            self.agents
+                .trust_policy
+                .replace(Some(std::sync::Arc::new(self.empty_trust_document(*store.workspace()))));
             self.agents.mcp_server_trust.replace(None);
             self.agents.trust_generation.replace(generation);
         }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::reducer::ReducedMessage;
 use ee_agent_protocol::TextContent;
 
 #[test]

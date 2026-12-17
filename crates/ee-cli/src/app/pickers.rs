@@ -111,6 +111,13 @@ impl App {
         self.last_picker = Some(picker.clone());
         self.picker = Some(picker);
     }
+
+    /// Advances background picker work (live grep) once per UI tick.
+    pub(crate) fn pump_picker_background(&mut self) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.pump_background();
+        }
+    }
     pub(super) fn open_diagnostics_location_list(&mut self) {
         if !self.populate_diagnostics_location_list(0) {
             return;

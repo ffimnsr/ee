@@ -15,13 +15,12 @@ use super::format::critic_context_revision;
 
 const DIFF_TRUNCATED_NOTE: &str = "\n[diff truncated to fit 64 KiB critic context budget; use read-only tools to inspect remaining files]";
 
-fn diff_text(value: &Option<serde_json::Value>) -> Option<String> {
+fn diff_text(value: &Option<serde_json::Value>) -> Option<&str> {
     value
         .as_ref()
         .and_then(|value| value.get("diff"))
         .and_then(serde_json::Value::as_str)
         .filter(|text| !text.trim().is_empty())
-        .map(str::to_string)
 }
 
 impl App {
@@ -45,23 +44,15 @@ impl App {
         let staged_diff = if git_available { self.proxy_git_diff_staged().ok() } else { None };
         let diff_present = diff_text(&unstaged_diff).is_some() || diff_text(&staged_diff).is_some();
         let (conversation, plan) = self.external_critic_conversation();
-        let review_snapshot = if git_available {
-            serde_json::json!({
-                "changed_files": files.clone(),
-                "unstaged_diff": diff_text(&unstaged_diff).unwrap_or_default(),
-                "staged_diff": diff_text(&staged_diff).unwrap_or_default(),
-            })
-        } else {
-            serde_json::json!({
-                "git": false,
-                "diagnostics": review_context.get("diagnostics"),
-                "conversation": conversation.as_deref().unwrap_or_default(),
-                "plan": plan.as_deref().unwrap_or_default(),
-            })
-        };
-        let revision = critic_context_revision(
-            &serde_json::to_string(&review_snapshot).map_err(|error| error.to_string())?,
-        );
+        let revision = critic_context_revision_for_parts(
+            &review_context,
+            git_available,
+            &files,
+            &unstaged_diff,
+            &staged_diff,
+            conversation.as_deref(),
+            plan.as_deref(),
+        )?;
         let dirty = !files.is_empty() || diff_present;
         let payload = serde_json::json!({
             "review_context": review_context,
@@ -79,7 +70,8 @@ impl App {
             MAX_EXTERNAL_CRITIC_CONTEXT_BYTES,
         )?;
         let mut observed_evidence = ReportEvidence::default();
-        observed_evidence.files = files.into_iter().filter(|path| context.contains(path)).collect();
+        observed_evidence.files =
+            files.into_iter().filter(|path| context.contains(path.as_str())).collect();
         if diff_present {
             observed_evidence.contexts.insert("diff".into());
         }
@@ -90,6 +82,30 @@ impl App {
             observed_evidence.contexts.insert("plan".into());
         }
         Ok((context, observed_evidence, revision, dirty))
+    }
+
+    /// Cheap revision check for stale-critique detection: skips payload
+    /// redaction, budgeting, and document-symbol work while hashing the same
+    /// changed-file/diff/conversation/plan snapshot as full context assembly.
+    pub(super) fn external_critic_revision(&mut self) -> Result<String, String> {
+        let roots = self.external_critic_roots()?;
+        let (mut review_context, git_available) = match self.proxy_review_context() {
+            Ok(value) => (value, true),
+            Err(_) => (self.non_git_review_context(), false),
+        };
+        let files = normalize_changed_files_in_review_context(&mut review_context, &roots);
+        let unstaged_diff = if git_available { self.proxy_git_diff().ok() } else { None };
+        let staged_diff = if git_available { self.proxy_git_diff_staged().ok() } else { None };
+        let (conversation, plan) = self.external_critic_conversation();
+        critic_context_revision_for_parts(
+            &review_context,
+            git_available,
+            &files,
+            &unstaged_diff,
+            &staged_diff,
+            conversation.as_deref(),
+            plan.as_deref(),
+        )
     }
 
     fn non_git_review_context(&self) -> serde_json::Value {
@@ -164,6 +180,34 @@ impl App {
 
 /// Normalizes changed file paths in `review_context` to repo-relative `/` paths
 /// so the critic sees and cites paths matching `observed_evidence.files`.
+fn critic_context_revision_for_parts(
+    review_context: &serde_json::Value,
+    git_available: bool,
+    files: &BTreeSet<String>,
+    unstaged_diff: &Option<serde_json::Value>,
+    staged_diff: &Option<serde_json::Value>,
+    conversation: Option<&str>,
+    plan: Option<&str>,
+) -> Result<String, String> {
+    let review_snapshot = if git_available {
+        serde_json::json!({
+            "changed_files": files,
+            "unstaged_diff": diff_text(unstaged_diff).unwrap_or_default(),
+            "staged_diff": diff_text(staged_diff).unwrap_or_default(),
+        })
+    } else {
+        serde_json::json!({
+            "git": false,
+            "diagnostics": review_context.get("diagnostics"),
+            "conversation": conversation.unwrap_or_default(),
+            "plan": plan.unwrap_or_default(),
+        })
+    };
+    Ok(critic_context_revision(
+        &serde_json::to_string(&review_snapshot).map_err(|error| error.to_string())?,
+    ))
+}
+
 fn normalize_changed_files_in_review_context(
     review_context: &mut serde_json::Value,
     roots: &[PathBuf],
@@ -238,11 +282,15 @@ pub(super) fn serialize_budgeted_critic_context(
         Ok(ee_agent_host::redact::redact_secret_values(&text, secrets))
     };
 
-    let pretty = encode_pretty(&payload)?;
-    if pretty.len() <= budget_bytes {
-        return Ok(pretty);
+    // Only attempt the expensive pretty encoding when a cheap size estimate
+    // says it can plausibly fit; otherwise use compact output directly.
+    if json_compact_len_estimate(&payload).saturating_mul(2) <= budget_bytes {
+        let pretty = encode_pretty(&payload)?;
+        if pretty.len() <= budget_bytes {
+            return Ok(pretty);
+        }
     }
-    let compact = encode_compact(&payload)?;
+    let mut compact = encode_compact(&payload)?;
     if compact.len() <= budget_bytes {
         return Ok(compact);
     }
@@ -251,7 +299,7 @@ pub(super) fn serialize_budgeted_critic_context(
     let diff_budget = budget_bytes / 2;
     trim_diff_field(&mut payload, "unstaged_diff", diff_budget / 2);
     trim_diff_field(&mut payload, "staged_diff", diff_budget / 2);
-    let compact = encode_compact(&payload)?;
+    compact = encode_compact(&payload)?;
     if compact.len() <= budget_bytes {
         return Ok(compact);
     }
@@ -265,7 +313,7 @@ pub(super) fn serialize_budgeted_critic_context(
     }
     trim_diff_field(&mut payload, "unstaged_diff", budget_bytes / 8);
     trim_diff_field(&mut payload, "staged_diff", budget_bytes / 8);
-    let compact = encode_compact(&payload)?;
+    compact = encode_compact(&payload)?;
     if compact.len() <= budget_bytes {
         return Ok(compact);
     }
@@ -276,7 +324,7 @@ pub(super) fn serialize_budgeted_critic_context(
     truncate_string_field(&mut payload, "plan", budget_bytes / 6);
     truncate_string_field(&mut payload, "conversation", budget_bytes / 6);
     truncate_string_field(&mut payload, "focus", budget_bytes / 8);
-    let compact = encode_compact(&payload)?;
+    compact = encode_compact(&payload)?;
     if compact.len() <= budget_bytes {
         return Ok(compact);
     }
@@ -301,7 +349,7 @@ pub(super) fn serialize_budgeted_critic_context(
             changed.insert(String::from("truncated"), serde_json::Value::Bool(true));
         }
     }
-    let mut compact = encode_compact(&payload)?;
+    compact = encode_compact(&payload)?;
     if compact.len() > budget_bytes {
         let mut end = budget_bytes;
         while end > 0 && !compact.is_char_boundary(end) {
@@ -310,6 +358,35 @@ pub(super) fn serialize_budgeted_critic_context(
         compact.truncate(end);
     }
     Ok(compact)
+}
+
+/// Cheap O(n) compact-JSON length estimate without allocating/formatting.
+fn json_compact_len_estimate(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null => 4,
+        serde_json::Value::Bool(value) => {
+            if *value {
+                4
+            } else {
+                5
+            }
+        }
+        serde_json::Value::Number(number) => number.to_string().len(),
+        serde_json::Value::String(text) => text.len().saturating_add(2),
+        serde_json::Value::Array(items) => {
+            2 + items.iter().map(json_compact_len_estimate).sum::<usize>()
+                + items.len().saturating_sub(1)
+        }
+        serde_json::Value::Object(map) => {
+            2 + map
+                .iter()
+                .map(|(key, value)| {
+                    key.len().saturating_add(3).saturating_add(json_compact_len_estimate(value))
+                })
+                .sum::<usize>()
+                + map.len().saturating_sub(1)
+        }
+    }
 }
 
 fn trim_diff_field(payload: &mut serde_json::Value, field: &str, max_bytes: usize) {

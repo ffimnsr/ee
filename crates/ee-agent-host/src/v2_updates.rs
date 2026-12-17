@@ -15,8 +15,8 @@
 //! - `tool_call_update` maps field-for-field (v2 `name`); structured v2
 //!   diffs map onto v1 diff items (one per changed file); v2 terminal
 //!   references map to the v1 reference (display state is v2-only);
-//! - `tool_call_content_chunk` appends to the reduced tool call and emits the
-//!   full accumulated content list;
+//! - `tool_call_content_chunk` appends to the reduced tool call and emits only
+//!   the appended content items as a delta update;
 //! - `terminal_update` output snapshots and `terminal_output_chunk` bytes map
 //!   to sanitized transcript text under a per-terminal message id;
 //! - `plan_update` items become the v1 plan replacement (the last update wins;
@@ -176,9 +176,8 @@ pub(crate) fn apply_v2_update(thread: &crate::session::ThreadShared, update: &v2
             });
         }
         v2::SessionUpdate::ToolCallContentChunk(chunk) => {
-            for content in translate_tool_call_content(&chunk.content) {
-                thread.append_tool_call_content(&chunk.tool_call_id.0, content);
-            }
+            let contents = translate_tool_call_content(&chunk.content);
+            thread.append_tool_call_contents(&chunk.tool_call_id.0, contents);
         }
         v2::SessionUpdate::TerminalUpdate(update) => apply_terminal_update(thread, update),
         v2::SessionUpdate::ToolCallUpdate(tool_call) => {

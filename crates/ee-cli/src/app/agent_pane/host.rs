@@ -159,8 +159,31 @@ pub(super) fn host_worker(
     runtime.block_on(async move {
         let lifecycle_slots = Arc::new(tokio::sync::Semaphore::new(AGENT_LIFECYCLE_CONCURRENCY));
         let mut lifecycle_tasks = tokio::task::JoinSet::new();
+        let mut detached_tasks = tokio::task::JoinSet::new();
         let warm_critics = Arc::new(CriticWarmPool::new(manager.clone()));
-        while let Some(command) = rx.recv().await {
+        loop {
+            // Reap completed task outputs instead of retaining every finished
+            // JoinSet entry until host shutdown.
+            while lifecycle_tasks.try_join_next().is_some() {}
+            while detached_tasks.try_join_next().is_some() {}
+            let command = tokio::select! {
+                command = rx.recv() => command,
+                joined = lifecycle_tasks.join_next(), if !lifecycle_tasks.is_empty() => {
+                    if let Some(Err(error)) = joined {
+                        tracing::warn!(?error, "agent lifecycle task failed");
+                    }
+                    continue;
+                }
+                joined = detached_tasks.join_next(), if !detached_tasks.is_empty() => {
+                    if let Some(Err(error)) = joined {
+                        tracing::warn!(?error, "agent host task failed");
+                    }
+                    continue;
+                }
+            };
+            let Some(command) = command else {
+                break;
+            };
             match command {
                 HostCommand::NewSession {
                     agent_id,
@@ -334,43 +357,52 @@ pub(super) fn host_worker(
                     // before answering the prompt).  Terminal turn events
                     // (completed/cancelled/failed) arrive through the event
                     // stream; the host's `send_prompt` owns them.
-                    std::mem::drop(tokio::spawn(async move {
-                        thread.send_prompt_with_baseline(blocks, baseline).await
-                    }));
+                    detached_tasks.spawn(async move {
+                        let _ = thread.send_prompt_with_baseline(blocks, baseline).await;
+                    });
                 }
                 HostCommand::ResumePrompt { thread, blocks, baseline } => {
-                    std::mem::drop(tokio::spawn(async move {
-                        thread.resume_prompt_with_baseline(blocks, baseline).await
-                    }));
+                    detached_tasks.spawn(async move {
+                        let _ = thread.resume_prompt_with_baseline(blocks, baseline).await;
+                    });
                 }
                 HostCommand::SteerPrompt { thread, blocks } => {
-                    std::mem::drop(tokio::spawn(async move {
-                        thread
+                    detached_tasks.spawn(async move {
+                        let _ = thread
                             .send_prompt_with_delivery(
                                 blocks,
                                 ee_agent_protocol::PromptDelivery::Steer,
                             )
-                            .await
-                    }));
+                            .await;
+                    });
                 }
                 HostCommand::SetMode { thread, mode_id, reply } => {
                     let message = format!("mode set: {}", mode_id.0);
-                    let result = thread.set_mode(mode_id).await.map(|()| message);
-                    let _ = reply.send(result.map_err(|error| error.to_string()));
+                    detached_tasks.spawn(async move {
+                        let result = thread.set_mode(mode_id).await.map(|()| message);
+                        let _ = reply.send(result.map_err(|error| error.to_string()));
+                    });
                 }
                 HostCommand::SetConfigOption { thread, config_id, value, reply } => {
                     let message = format!("config set: {}", config_id.0);
-                    let result = thread.set_config_option(config_id, value).await.map(|()| message);
-                    let _ = reply.send(result.map_err(|error| error.to_string()));
+                    detached_tasks.spawn(async move {
+                        let result =
+                            thread.set_config_option(config_id, value).await.map(|()| message);
+                        let _ = reply.send(result.map_err(|error| error.to_string()));
+                    });
                 }
                 HostCommand::SetModel { thread, model_id, reply } => {
                     let message = format!("model switched: {model_id}");
-                    let result = thread.set_model(model_id).await.map(|()| message);
-                    let _ = reply.send(result.map_err(|error| error.to_string()));
+                    detached_tasks.spawn(async move {
+                        let result = thread.set_model(model_id).await.map(|()| message);
+                        let _ = reply.send(result.map_err(|error| error.to_string()));
+                    });
                 }
                 HostCommand::Cancel { thread, reply } => {
-                    let result = thread.cancel().await;
-                    let _ = reply.send(result.map_err(|error| error.to_string()));
+                    detached_tasks.spawn(async move {
+                        let result = thread.cancel().await;
+                        let _ = reply.send(result.map_err(|error| error.to_string()));
+                    });
                 }
                 HostCommand::ExternalCritique {
                     config,
@@ -404,9 +436,13 @@ pub(super) fn host_worker(
                     });
                 }
                 HostCommand::Reconfigure { config, reply } => {
-                    warm_critics.clear().await;
-                    manager.reconfigure(config).await;
-                    let _ = reply.send(());
+                    let warm_critics = warm_critics.clone();
+                    let manager = manager.clone();
+                    detached_tasks.spawn(async move {
+                        warm_critics.clear().await;
+                        manager.reconfigure(config).await;
+                        let _ = reply.send(());
+                    });
                 }
                 HostCommand::Shutdown => {
                     warm_critics.clear().await;
@@ -414,6 +450,7 @@ pub(super) fn host_worker(
                 }
             }
         }
+        detached_tasks.shutdown().await;
         lifecycle_tasks.shutdown().await;
         let _ = manager.shutdown().await;
     });

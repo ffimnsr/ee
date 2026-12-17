@@ -4,8 +4,11 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+use tokio::sync::watch;
 
 use ee_agent_host::AgentError;
 use ee_agent_protocol::CreateTerminalRequest;
@@ -19,7 +22,29 @@ use super::terminal::{
 
 /// One per-command process plus its bounded output and reader threads.
 pub(super) type TerminalProcessSpawn =
-    (Arc<Mutex<BoundedOutput>>, Vec<thread::JoinHandle<()>>, Child);
+    (Arc<Mutex<BoundedOutput>>, Vec<thread::JoinHandle<()>>, Child, watch::Receiver<bool>);
+
+#[derive(Clone)]
+struct ReaderExitSignal {
+    remaining: Arc<AtomicUsize>,
+    sender: watch::Sender<bool>,
+}
+
+impl ReaderExitSignal {
+    fn new(expected_readers: usize) -> (Self, watch::Receiver<bool>) {
+        let (sender, receiver) = watch::channel(false);
+        if expected_readers == 0 {
+            let _ = sender.send(true);
+        }
+        (Self { remaining: Arc::new(AtomicUsize::new(expected_readers)), sender }, receiver)
+    }
+
+    fn reader_finished(&self) {
+        if self.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let _ = self.sender.send(true);
+        }
+    }
+}
 
 pub(super) fn spawn_terminal_process(
     request: &CreateTerminalRequest,
@@ -34,14 +59,27 @@ pub(super) fn spawn_terminal_process(
         .spawn()
         .map_err(|error| AgentError::Io(format!("terminal spawn failed: {error}")))?;
     let output = Arc::new(Mutex::new(BoundedOutput::new(cap)));
+    let expected_readers =
+        usize::from(child.stdout.is_some()) + usize::from(child.stderr.is_some());
+    let (exit_signal, exit_rx) = ReaderExitSignal::new(expected_readers);
     let readers = [
-        spawn_output_reader(child.stdout.take(), Arc::clone(&output), TerminalOutputStream::Stdout),
-        spawn_output_reader(child.stderr.take(), Arc::clone(&output), TerminalOutputStream::Stderr),
+        spawn_output_reader(
+            child.stdout.take(),
+            Arc::clone(&output),
+            TerminalOutputStream::Stdout,
+            Some(exit_signal.clone()),
+        ),
+        spawn_output_reader(
+            child.stderr.take(),
+            Arc::clone(&output),
+            TerminalOutputStream::Stderr,
+            Some(exit_signal),
+        ),
     ]
     .into_iter()
     .flatten()
     .collect();
-    Ok((output, readers, child))
+    Ok((output, readers, child, exit_rx))
 }
 
 /// Sandbox HOME is a fresh writable temp dir, so toolchains that resolve their
@@ -120,9 +158,22 @@ pub(super) fn spawn_sandboxed_terminal_process(
         .spawn()
         .map_err(|error| AgentError::Io(format!("sandboxed terminal spawn failed: {error}")))?;
     let output = Arc::new(Mutex::new(BoundedOutput::new(cap)));
+    let expected_readers =
+        usize::from(child.stdout.is_some()) + usize::from(child.stderr.is_some());
+    let (exit_signal, exit_rx) = ReaderExitSignal::new(expected_readers);
     let mut readers = [
-        spawn_output_reader(child.stdout.take(), Arc::clone(&output), TerminalOutputStream::Stdout),
-        spawn_output_reader(child.stderr.take(), Arc::clone(&output), TerminalOutputStream::Stderr),
+        spawn_output_reader(
+            child.stdout.take(),
+            Arc::clone(&output),
+            TerminalOutputStream::Stdout,
+            Some(exit_signal.clone()),
+        ),
+        spawn_output_reader(
+            child.stderr.take(),
+            Arc::clone(&output),
+            TerminalOutputStream::Stderr,
+            Some(exit_signal),
+        ),
     ]
     .into_iter()
     .flatten()
@@ -130,7 +181,7 @@ pub(super) fn spawn_sandboxed_terminal_process(
     if limits.is_enabled() {
         readers.push(spawn_limit_monitor(child.id(), limits));
     }
-    Ok((output, readers, child))
+    Ok((output, readers, child, exit_rx))
 }
 
 #[cfg(unix)]
@@ -239,6 +290,7 @@ fn spawn_output_reader(
     stream: Option<impl std::io::Read + Send + 'static>,
     output: Arc<Mutex<BoundedOutput>>,
     stream_kind: TerminalOutputStream,
+    exit_signal: Option<ReaderExitSignal>,
 ) -> Option<thread::JoinHandle<()>> {
     let mut stream = stream?;
     Some(
@@ -253,6 +305,9 @@ fn spawn_output_reader(
                             output.lock().expect("output poisoned").push(stream_kind, &buffer[..n])
                         }
                     }
+                }
+                if let Some(signal) = exit_signal {
+                    signal.reader_finished();
                 }
             })
             .expect("spawn terminal output reader"),

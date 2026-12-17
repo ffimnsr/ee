@@ -37,6 +37,17 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
 
     // Transcript scrollback. Render only the visible window from cached rows:
     // long turns must never re-parse or clone the whole transcript per frame.
+    let draft_state = if expanded_composer.is_none() {
+        app.agents.active_thread.map(|active_index| {
+            let thread = &app.agents.threads[active_index];
+            crate::ui::composer::agents_composer_draft_state(
+                &thread.draft,
+                composer_area.width as usize,
+            )
+        })
+    } else {
+        None
+    };
     let composer = if let Some(active_index) = app.agents.active_thread {
         let thread = &app.agents.threads[active_index];
         let visible_height = transcript_area.height as usize;
@@ -102,7 +113,11 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
         {
             render_agent_status_hover_bar(frame, transcript_area, footer_area, &status);
         }
-        agents_composer_line(app, thread, composer_area.width as usize)
+        if expanded_composer.is_some() {
+            Vec::new()
+        } else {
+            agents_composer_line(app, thread, composer_area.width as usize, draft_state.as_ref())
+        }
     } else {
         let mut lines = vec![Line::from(vec![
             Span::styled("-!- ", theme_style(theme::FG_DIM)),
@@ -173,16 +188,18 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
         // movement); overlays keep the end-of-line placement.
         let cursor_col = if let Some(active_index) = app.agents.active_thread {
             let thread = &app.agents.threads[active_index];
-            let command_hint = crate::ui::composer::agents_command_hint(&thread.draft);
-            let snippet = crate::ui::composer::agents_composer_draft(
-                &thread.draft,
-                composer_area.width as usize,
-                command_hint,
-            );
-            if let Some(snippet) = snippet {
+            let state = match draft_state.as_ref() {
+                Some(state) => state,
+                None => &crate::ui::composer::agents_composer_draft_state(
+                    &thread.draft,
+                    composer_area.width as usize,
+                ),
+            };
+            if let Some(snippet) = &state.snippet {
                 // The prompt bar shows a collapsed snippet; the caret sits at
                 // the end of the displayed text.
-                crate::ui::composer::DRAFT_PREFIX_WIDTH + ratatui::text::Span::raw(snippet).width()
+                crate::ui::composer::DRAFT_PREFIX_WIDTH
+                    + ratatui::text::Span::raw(snippet.as_str()).width()
             } else {
                 let byte = thread.draft_byte_at_cursor().min(thread.draft.len());
                 let prefix = &thread.draft[..byte];

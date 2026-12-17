@@ -502,11 +502,9 @@ impl App {
         if let Some(block) = self.reference_prompt_block() {
             blocks.push(block);
         }
-        if let Some(prompt) = persisted_prompt
-            && let Some(thread) = self.agents.threads.get(active)
-        {
-            self.update_persisted_last_prompt(&thread.session_id, Some(prompt));
-        }
+        let persisted_session_id = persisted_prompt
+            .and_then(|_| self.agents.threads.get(active))
+            .map(|thread| thread.session_id.clone());
         let thread_handle = {
             let thread = &mut self.agents.threads[active];
             thread.state = ThreadUiState::Running;
@@ -525,7 +523,12 @@ impl App {
             thread.last_prompt = Some(blocks.clone());
             thread.host.clone()
         };
-        self.persist_agent_workspace();
+        match (persisted_session_id.as_deref(), persisted_prompt) {
+            (Some(session_id), Some(prompt)) => {
+                self.persist_agent_workspace_with_prompt(Some((session_id, Some(prompt))));
+            }
+            _ => self.persist_agent_workspace(),
+        }
         let baseline = self.workspace_baseline_revision();
         let host = self.agents.host.as_ref().expect("host present");
         host.send_prompt(thread_handle, blocks, baseline);

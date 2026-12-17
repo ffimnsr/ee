@@ -259,12 +259,19 @@ impl App {
         }
     }
 
+    /// Reads the full multi-workspace registry once for a read-modify-write.
+    fn load_session_registry(&self, path: &std::path::Path) -> HashMap<String, serde_json::Value> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
     /// Loads persisted ordered threads for the primary workspace. Legacy
     /// one-session documents remain readable and migrate on their next write.
     pub(super) fn load_persisted_agent_workspace(&self) -> Option<PersistedAgentWorkspace> {
         let path = self.agents_session_record_path()?;
-        let documents: HashMap<String, serde_json::Value> =
-            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let documents = self.load_session_registry(&path);
         let document = documents.get(&self.primary_workspace_identity().as_string())?.clone();
         serde_json::from_value::<PersistedAgentWorkspaceDocument>(document)
             .ok()
@@ -273,31 +280,35 @@ impl App {
 
     /// Writes one complete workspace thread registry, preserving records for
     /// every other workspace. The file is owner-only: it can carry the
-    /// transcript fallback when the journal write failed.
-    fn save_persisted_agent_workspace(&self, workspace: Option<&PersistedAgentWorkspace>) {
-        let Some(path) = self.agents_session_record_path() else {
-            return;
-        };
-        let mut documents: HashMap<String, serde_json::Value> = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+    /// transcript fallback when the journal write failed.  Unchanged registry
+    /// documents skip the fsync-heavy rewrite entirely.
+    fn save_persisted_agent_workspace_with(
+        &self,
+        path: &std::path::Path,
+        mut documents: HashMap<String, serde_json::Value>,
+        workspace: Option<&PersistedAgentWorkspace>,
+    ) {
         let key = self.primary_workspace_identity().as_string();
         match workspace {
             Some(workspace) => match serde_json::to_value(workspace) {
                 Ok(value) => {
+                    if documents.get(&key) == Some(&value) {
+                        return;
+                    }
                     documents.insert(key, value);
                 }
                 Err(_) => return,
             },
             None => {
-                documents.remove(&key);
+                if documents.remove(&key).is_none() {
+                    return;
+                }
             }
         }
         let Ok(json) = serde_json::to_string(&documents) else {
             return;
         };
-        if let Err(error) = write_private_registry(&path, json.as_bytes()) {
+        if let Err(error) = write_private_registry(path, json.as_bytes()) {
             // A failed registry write must not be silent: the journal remains
             // canonical, but losing the metadata weakens restart recovery until
             // the next successful write.
@@ -312,6 +323,16 @@ impl App {
     /// and per-thread recoverable prompts. Archived threads are stored as
     /// metadata here; their transcript bodies live in the rotating journal.
     pub(super) fn persist_agent_workspace(&self) {
+        self.persist_agent_workspace_with_prompt(None);
+    }
+
+    /// Persists the workspace while updating (or clearing) one thread's
+    /// recoverable prompt in the same registry read/write.  `None` prompt
+    /// clears the stored prompt; `None` session leaves existing prompts alone.
+    pub(super) fn persist_agent_workspace_with_prompt(
+        &self,
+        prompt_update: Option<(&str, Option<&str>)>,
+    ) {
         // Never write an empty snapshot from a run that did not load or create
         // any session state (for example an editor-only run that exits).
         if !self.agents.workspace_persisted_loaded {
@@ -323,9 +344,21 @@ impl App {
         if self.agents.workspace_restore.is_some() {
             return;
         }
-        let existing = self.load_persisted_agent_workspace().unwrap_or_default();
+        let Some(path) = self.agents_session_record_path() else {
+            return;
+        };
+        let key = self.primary_workspace_identity().as_string();
+        let documents = self.load_session_registry(&path);
+        let existing = documents
+            .get(&key)
+            .cloned()
+            .and_then(|document| {
+                serde_json::from_value::<PersistedAgentWorkspaceDocument>(document).ok()
+            })
+            .map(PersistedAgentWorkspaceDocument::into_workspace)
+            .unwrap_or_default();
         let archive = self.workspace_session_archive();
-        let sessions = self
+        let mut sessions = self
             .agents
             .threads
             .iter()
@@ -345,7 +378,11 @@ impl App {
                             thread.session_id.clone(),
                             thread.session_name.clone(),
                         );
-                        match archive.save(&record, &thread.transcript) {
+                        match archive.save_with_revision(
+                            &record,
+                            &thread.transcript,
+                            Some(thread.transcript_revision()),
+                        ) {
                             Ok(()) => Vec::new(),
                             Err(error) => {
                                 eprintln!(
@@ -364,7 +401,12 @@ impl App {
                     None => thread.transcript.clone(),
                 },
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if let Some((session_id, last_prompt)) = prompt_update
+            && let Some(record) = sessions.iter_mut().find(|record| record.session_id == session_id)
+        {
+            record.last_prompt = last_prompt.map(str::to_string);
+        }
         let active_session_id = self
             .agents
             .workspace_restore
@@ -376,27 +418,16 @@ impl App {
                     .and_then(|index| self.agents.threads.get(index))
                     .map(|thread| thread.session_id.clone())
             });
-        self.save_persisted_agent_workspace(Some(&PersistedAgentWorkspace {
-            version: persisted_agent_workspace_version(),
-            active_session_id,
-            sessions,
-            archived_sessions: self.agents.archived_persisted.clone(),
-        }));
-    }
-
-    /// Updates a persisted thread's recoverable prompt without disturbing
-    /// other workspace sessions.
-    pub(super) fn update_persisted_last_prompt(&self, session_id: &str, last_prompt: Option<&str>) {
-        let Some(mut workspace) = self.load_persisted_agent_workspace() else {
-            return;
-        };
-        let Some(record) =
-            workspace.sessions.iter_mut().find(|record| record.session_id == session_id)
-        else {
-            return;
-        };
-        record.last_prompt = last_prompt.map(str::to_string);
-        self.save_persisted_agent_workspace(Some(&workspace));
+        self.save_persisted_agent_workspace_with(
+            &path,
+            documents,
+            Some(&PersistedAgentWorkspace {
+                version: persisted_agent_workspace_version(),
+                active_session_id,
+                sessions,
+                archived_sessions: self.agents.archived_persisted.clone(),
+            }),
+        );
     }
 
     /// Absolute workspace roots forwarded as ACP session context.

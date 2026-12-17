@@ -271,23 +271,42 @@ impl ProxyReply {
     }
 }
 
-/// Reads one bounded line from a buffered stream.
+/// Reads one bounded line from a buffered stream without first allocating an
+/// unbounded line for an oversized frame.
 pub(super) async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     cap: usize,
 ) -> std::io::Result<Option<String>> {
-    let mut line = String::new();
-    let read = tokio::io::AsyncBufReadExt::read_line(reader, &mut line).await?;
-    if read == 0 {
-        return Ok(None);
+    let mut bytes = Vec::new();
+    loop {
+        let available = tokio::io::AsyncBufReadExt::fill_buf(reader).await?;
+        if available.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let content_len = newline.unwrap_or(available.len());
+        let consumed = content_len + usize::from(newline.is_some());
+        if bytes.len().saturating_add(consumed) > cap {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("frame exceeds the {cap}-byte cap"),
+            ));
+        }
+        bytes.extend_from_slice(&available[..content_len]);
+        tokio::io::AsyncBufReadExt::consume(reader, consumed);
+        if newline.is_some() {
+            break;
+        }
     }
-    if line.len() > cap {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("frame exceeds the {cap}-byte cap"),
-        ));
-    }
-    Ok(Some(line.trim_end().to_string()))
+    let mut line = String::from_utf8(bytes).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "frame is not valid UTF-8")
+    })?;
+    let trimmed_len = line.trim_end().len();
+    line.truncate(trimmed_len);
+    Ok(Some(line))
 }
 
 /// A proxy tool call forwarded to the pane (bridge message payload).  The

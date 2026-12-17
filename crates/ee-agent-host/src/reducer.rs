@@ -15,7 +15,7 @@
 //! The reducer never buffers wire content beyond the session snapshot, so
 //! snapshots stay cheap to clone for the UI.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use ee_agent_protocol::{
     AvailableCommand, ContentBlock, Cost, PlanEntry, SessionConfigKind, SessionConfigOption,
@@ -61,7 +61,7 @@ pub struct ReducedMessage {
 }
 
 /// Which stream a reduced message came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MessageKind {
     User,
     Assistant,
@@ -110,6 +110,10 @@ pub struct SessionState {
     pub tool_calls: BTreeMap<String, ToolCallState>,
     /// The agent's current plan (replaced wholesale on each `plan` update).
     pub plan: Vec<PlanEntry>,
+    /// Derived lookup for streamed message ids (not part of the wire model).
+    message_index: HashMap<String, usize>,
+    last_user_without_id: Option<usize>,
+    indexed_messages: usize,
     /// The current session mode, when the agent reported one.
     pub current_mode: Option<SessionModeId>,
     /// Commands the agent advertised.
@@ -128,6 +132,47 @@ pub struct SessionState {
 /// [`SessionUpdateOrder`] tracker; an invalid update fails closed with
 /// [`AgentError::InvalidUpdate`] and leaves the state untouched.
 impl SessionState {
+    fn rebuild_message_index(&mut self) {
+        self.message_index.clear();
+        self.last_user_without_id = None;
+        for (index, message) in self.messages.iter().enumerate() {
+            if let Some(id) = &message.message_id {
+                self.message_index.entry(id.clone()).or_insert(index);
+            } else if message.kind == MessageKind::User {
+                self.last_user_without_id = Some(index);
+            }
+        }
+        self.indexed_messages = self.messages.len();
+    }
+
+    fn ensure_message_index(&mut self) {
+        if self.indexed_messages != self.messages.len() {
+            self.rebuild_message_index();
+        }
+    }
+
+    fn index_appended_message(&mut self, index: usize) {
+        let Some(message) = self.messages.get(index) else {
+            return;
+        };
+        if self.indexed_messages != index {
+            return;
+        }
+        if let Some(id) = &message.message_id {
+            self.message_index.entry(id.clone()).or_insert(index);
+        } else if message.kind == MessageKind::User {
+            self.last_user_without_id = Some(index);
+        }
+        self.indexed_messages = self.messages.len();
+    }
+
+    /// Records an optimistically-rendered user prompt without rescanning.
+    pub(crate) fn push_optimistic_user_message(&mut self, blocks: Vec<ContentBlock>) {
+        let index = self.messages.len();
+        self.messages.push(ReducedMessage { kind: MessageKind::User, message_id: None, blocks });
+        self.index_appended_message(index);
+    }
+
     /// Replaces config options and refreshes derived mode state when present.
     pub fn set_config_options(&mut self, config_options: Vec<SessionConfigOption>) {
         self.config_options = config_options;
@@ -220,37 +265,46 @@ pub fn apply_whole_message(
     message_id: &str,
     blocks: Option<Vec<ContentBlock>>,
 ) {
-    let index =
-        state.messages.iter().position(|message| message.message_id.as_deref() == Some(message_id));
+    state.ensure_message_index();
+    let mut index = state.message_index.get(message_id).copied().filter(|index| {
+        state
+            .messages
+            .get(*index)
+            .is_some_and(|message| message.message_id.as_deref() == Some(message_id))
+    });
     // The v2 `user_message` echo carries the id for the prompt the host
     // already reduced optimistically; adopt that row instead of appending a
     // duplicate.
-    let index = index.or_else(|| {
-        if kind != MessageKind::User {
-            return None;
-        }
-        let position = state.messages.iter().rposition(|message| {
-            message.kind == MessageKind::User && message.message_id.is_none()
-        })?;
-        state.messages[position].message_id = Some(message_id.to_string());
-        Some(position)
-    });
-    // `null` and `[]` both clear the message content (guide).
+    let adopted = index.is_none();
+    if index.is_none() && kind == MessageKind::User {
+        index = state.last_user_without_id.filter(|position| {
+            state.messages.get(*position).is_some_and(|message| {
+                message.kind == MessageKind::User && message.message_id.is_none()
+            })
+        });
+    }
     let Some(blocks) = blocks.filter(|blocks| !blocks.is_empty()) else {
         if let Some(index) = index {
             state.messages.remove(index);
+            state.rebuild_message_index();
         }
         return;
     };
     if let Some(index) = index {
         state.messages[index].kind = kind;
         state.messages[index].blocks = blocks;
+        if adopted && state.messages[index].message_id.is_none() {
+            state.messages[index].message_id = Some(message_id.to_string());
+            state.rebuild_message_index();
+        }
     } else {
+        let index = state.messages.len();
         state.messages.push(ReducedMessage {
             kind,
             message_id: Some(message_id.to_string()),
             blocks,
         });
+        state.index_appended_message(index);
     }
 }
 
@@ -262,18 +316,19 @@ fn append_chunk(
 ) {
     let key = message_id.map(|id| id.0.to_string());
     if let Some(key) = &key {
-        if let Some(message) =
-            state.messages.iter_mut().find(|message| message.message_id.as_ref() == Some(key))
-        {
-            message.blocks.push(block);
+        state.ensure_message_index();
+        if let Some(&index) = state.message_index.get(key.as_str()) {
+            state.messages[index].blocks.push(block);
             return;
         }
         // A changed `messageId` starts a new message (ACP v1).
+        let index = state.messages.len();
         state.messages.push(ReducedMessage {
             kind,
             message_id: Some(key.clone()),
             blocks: vec![block],
         });
+        state.index_appended_message(index);
         return;
     }
     // No id: the chunk continues the most recent message of the same kind
@@ -286,7 +341,9 @@ fn append_chunk(
         message.blocks.push(block);
         return;
     }
+    let index = state.messages.len();
     state.messages.push(ReducedMessage { kind, message_id: None, blocks: vec![block] });
+    state.index_appended_message(index);
 }
 
 fn preferred_mode_from_config_options(

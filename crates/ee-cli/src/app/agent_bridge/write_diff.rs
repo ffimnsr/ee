@@ -169,24 +169,86 @@ pub(crate) fn build_write_diff_preview(
         WriteBaseline::Content(text) => text.as_str(),
         WriteBaseline::Missing | WriteBaseline::TooLarge => "",
     };
-    let rendered = TextDiff::from_lines(old, content)
-        .unified_diff()
-        .context_radius(DIFF_CONTEXT_RADIUS)
-        .to_string();
-    let mut additions = 0usize;
-    let mut deletions = 0usize;
-    let mut body = Vec::new();
-    for line in rendered.lines().skip_while(|line| !line.starts_with("@@")) {
+    let diff = TextDiff::from_lines(old, content);
+    let mut unified = diff.unified_diff();
+    unified.context_radius(DIFF_CONTEXT_RADIUS);
+    let mut writer = BoundedDiffWriter::new(MAX_DIFF_LINES);
+    for hunk in unified.iter_hunks() {
+        if hunk.to_writer(&mut writer).is_err() {
+            break;
+        }
+    }
+    writer.finish_line();
+    WriteDiffPreview {
+        effect,
+        lines: writer.lines,
+        additions: writer.additions,
+        deletions: writer.deletions,
+        omitted: writer.omitted,
+        too_large: false,
+    }
+}
+
+/// Streams unified-diff hunks and retains only the first `max_lines` lines while
+/// still counting additions/deletions and omitted lines for the full preview.
+struct BoundedDiffWriter {
+    lines: Vec<String>,
+    pending: Vec<u8>,
+    max_lines: usize,
+    additions: usize,
+    deletions: usize,
+    omitted: usize,
+}
+
+impl BoundedDiffWriter {
+    fn new(max_lines: usize) -> Self {
+        Self {
+            lines: Vec::new(),
+            pending: Vec::new(),
+            max_lines,
+            additions: 0,
+            deletions: 0,
+            omitted: 0,
+        }
+    }
+
+    fn finish_line(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        if self.pending.last() == Some(&b'\r') {
+            self.pending.pop();
+        }
+        let line = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
         match line.as_bytes().first() {
-            Some(b'+') => additions += 1,
-            Some(b'-') => deletions += 1,
+            Some(b'+') => self.additions += 1,
+            Some(b'-') => self.deletions += 1,
             _ => {}
         }
-        body.push(line.to_string());
+        if self.lines.len() < self.max_lines {
+            self.lines.push(line);
+        } else {
+            self.omitted += 1;
+        }
     }
-    let omitted = body.len().saturating_sub(MAX_DIFF_LINES);
-    body.truncate(MAX_DIFF_LINES);
-    WriteDiffPreview { effect, lines: body, additions, deletions, omitted, too_large: false }
+}
+
+impl std::io::Write for BoundedDiffWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut rest = bytes;
+        while let Some(newline) = rest.iter().position(|byte| *byte == b'\n') {
+            self.pending.extend_from_slice(&rest[..newline]);
+            self.finish_line();
+            rest = &rest[newline + 1..];
+        }
+        self.pending.extend_from_slice(rest);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn effect_label(expectation: &WriteExpectation, exists: bool) -> String {

@@ -35,7 +35,7 @@ const SEGMENT_PREFIX: &str = "segment-";
 const TRANSCRIPTS_DIR: &str = "transcripts";
 
 /// One session's durable metadata. Metadata never contains transcript bodies.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionArchiveMeta {
     pub(crate) schema_version: u32,
     /// Canonical workspace identity (`sha256:<hex>`).
@@ -92,6 +92,16 @@ enum JournalRecord {
     Truncate { len: usize },
 }
 
+/// Identity of the last persisted transcript version for a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SavedSessionState {
+    revision: u64,
+    len: usize,
+    agent_id: String,
+    session_name: Option<String>,
+    archived: bool,
+}
+
 /// Workspace-scoped transcript journal rooted in the user data directory.
 #[derive(Debug)]
 pub(crate) struct WorkspaceSessionArchive {
@@ -100,6 +110,8 @@ pub(crate) struct WorkspaceSessionArchive {
     rotate_bytes: u64,
     /// Item fingerprints from the last saved transcript, by session id.
     baselines: RefCell<HashMap<String, Vec<[u8; 32]>>>,
+    /// Transcript revisions already persisted in this process, by session id.
+    saved_states: RefCell<HashMap<String, SavedSessionState>>,
 }
 
 impl WorkspaceSessionArchive {
@@ -122,7 +134,13 @@ impl WorkspaceSessionArchive {
         }
         let workspace_dir = workspace_dir(&root, workspace_identity);
         ensure_private_dir(&workspace_dir)?;
-        Ok(Self { root, workspace_identity, rotate_bytes, baselines: RefCell::new(HashMap::new()) })
+        Ok(Self {
+            root,
+            workspace_identity,
+            rotate_bytes,
+            baselines: RefCell::new(HashMap::new()),
+            saved_states: RefCell::new(HashMap::new()),
+        })
     }
 
     /// Default archive root. Kept here so the CLI prune command and the editor
@@ -144,6 +162,31 @@ impl WorkspaceSessionArchive {
         record: &SessionArchiveRecord,
         transcript: &[TranscriptItem],
     ) -> Result<(), String> {
+        self.save_with_revision(record, transcript, None)
+    }
+
+    /// Saves only when the caller-observed transcript revision or session
+    /// metadata changed.  This avoids re-fingerprinting every transcript item
+    /// and fsyncing meta/journal files when a workspace save touches an idle
+    /// thread.
+    pub(crate) fn save_with_revision(
+        &self,
+        record: &SessionArchiveRecord,
+        transcript: &[TranscriptItem],
+        revision: Option<u64>,
+    ) -> Result<(), String> {
+        let state = revision.map(|revision| SavedSessionState {
+            revision,
+            len: transcript.len(),
+            agent_id: record.agent_id.clone(),
+            session_name: record.session_name.clone(),
+            archived: record.archived,
+        });
+        if let Some(state) = &state
+            && self.saved_states.borrow().get(&record.session_id) == Some(state)
+        {
+            return Ok(());
+        }
         let dir = self.session_dir(&record.session_id)?;
         ensure_private_dir(&dir)?;
         let now = now_secs();
@@ -168,12 +211,24 @@ impl WorkspaceSessionArchive {
             next_segment: existing.as_ref().map_or(0, |meta| meta.next_segment),
         };
 
-        let records = self.delta_records(&record.session_id, transcript)?;
+        let (records, current_fingerprints) = self.delta_records(&record.session_id, transcript)?;
         if !records.is_empty() {
             meta.next_segment = self.append_records(&dir, meta.next_segment, &records)?;
         }
-        write_meta(&dir, &meta)?;
-        self.baselines.borrow_mut().insert(record.session_id.clone(), fingerprints(transcript)?);
+        let unchanged_meta = existing.as_ref().is_some_and(|old| {
+            let mut candidate = meta.clone();
+            candidate.updated_at = old.updated_at;
+            candidate == *old
+        });
+        if !records.is_empty() || !unchanged_meta {
+            write_meta(&dir, &meta)?;
+        }
+        self.baselines.borrow_mut().insert(record.session_id.clone(), current_fingerprints);
+        if let Some(state) = state {
+            self.saved_states.borrow_mut().insert(record.session_id.clone(), state);
+        } else {
+            self.saved_states.borrow_mut().remove(&record.session_id);
+        }
         Ok(())
     }
 
@@ -252,6 +307,7 @@ impl WorkspaceSessionArchive {
                 fs::remove_dir_all(&dir)
                     .map_err(|error| format!("failed to delete {}: {error}", dir.display()))?;
                 self.baselines.borrow_mut().remove(session_id);
+                self.saved_states.borrow_mut().remove(session_id);
                 Ok(true)
             }
         }
@@ -261,14 +317,14 @@ impl WorkspaceSessionArchive {
         &self,
         session_id: &str,
         transcript: &[TranscriptItem],
-    ) -> Result<Vec<JournalRecord>, String> {
+    ) -> Result<(Vec<JournalRecord>, Vec<[u8; 32]>), String> {
         let current = fingerprints(transcript)?;
         let baseline = self.baselines.borrow().get(session_id).cloned();
         let Some(previous) = baseline else {
             if transcript.is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), current));
             }
-            return Ok(vec![JournalRecord::Snapshot { items: transcript.to_vec() }]);
+            return Ok((vec![JournalRecord::Snapshot { items: transcript.to_vec() }], current));
         };
         let mut records = Vec::new();
         if current.len() < previous.len() {
@@ -288,9 +344,9 @@ impl WorkspaceSessionArchive {
                 records.push(JournalRecord::Append { items: tail });
             }
         } else if !changed && current.len() == previous.len() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), current));
         }
-        Ok(records)
+        Ok((records, current))
     }
 
     fn append_records(
@@ -856,6 +912,44 @@ mod tests {
 
     fn record(session_id: &str) -> SessionArchiveRecord {
         SessionArchiveRecord::new("agent", session_id, Some(String::from("work")))
+    }
+
+    #[test]
+    fn save_with_revision_skips_unchanged_state_but_saves_metadata_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = open_archive(temp.path(), 1024 * 1024);
+        let items = vec![message("hello")];
+        let record = record("session-rev");
+        archive.save_with_revision(&record, &items, Some(7)).unwrap();
+
+        // Same revision and same length: skip the transcript rewrite even if
+        // the in-memory snapshot differs (callers bump revision for in-place
+        // edits; this pins the coalescing fast path).
+        let unseen_same_len = vec![message("not-yet-observed")];
+        archive.save_with_revision(&record, &unseen_same_len, Some(7)).unwrap();
+        let stored = archive.load_transcript("session-rev").unwrap().unwrap();
+        assert_eq!(stored.len(), 1, "same revision+len must skip re-persisting");
+        assert!(
+            matches!(&stored[0], TranscriptItem::Message { text, .. } if text == "hello"),
+            "unchanged revision must not rewrite the transcript"
+        );
+
+        // Direct transcript pushes do not bump the revision, so length is
+        // part of the saved-state guard and must still persist the new item.
+        let mut longer = items.clone();
+        longer.push(message("not-yet-observed"));
+        archive.save_with_revision(&record, &longer, Some(7)).unwrap();
+        assert_eq!(
+            archive.load_transcript("session-rev").unwrap().unwrap().len(),
+            2,
+            "length change with the same revision must persist"
+        );
+
+        let mut renamed = record.clone();
+        renamed.session_name = Some(String::from("renamed"));
+        archive.save_with_revision(&renamed, &longer, Some(7)).unwrap();
+        let meta = read_meta(&archive.session_dir("session-rev").unwrap()).unwrap().unwrap();
+        assert_eq!(meta.session_name.as_deref(), Some("renamed"));
     }
 
     #[test]

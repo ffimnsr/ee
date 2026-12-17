@@ -419,6 +419,32 @@ impl App {
         self.agents.mcp_server_trust.replace(None);
     }
 
+    /// Cached host-local workspace trust and terminal-grant status.  The
+    /// unified document is re-read only when its cheap metadata generation
+    /// changes; errors fail closed exactly like uncached lookups.
+    pub(super) fn cached_workspace_trust(
+        &self,
+    ) -> Option<crate::app::agent_pane::WorkspaceTrustCacheEntry> {
+        let root = self.current_workspace_root();
+        let store = self.workspace_terminal_trust_store()?;
+        let generation = crate::policy::store_layout::document_generation(store.path()).ok()?;
+        if let Some(cached) = self.agents.workspace_trust_cache.borrow().as_ref()
+            && cached.root == root
+            && cached.generation == generation
+        {
+            return Some(cached.clone());
+        }
+        let entry = crate::app::agent_pane::WorkspaceTrustCacheEntry {
+            root,
+            generation,
+            policy: crate::workspace_trust::store_policy(&store),
+            terminal_execution: store.terminal_execution().unwrap_or(false),
+            terminal_unrestricted: store.terminal_execution_unrestricted().unwrap_or(false),
+        };
+        self.agents.workspace_trust_cache.replace(Some(entry.clone()));
+        Some(entry)
+    }
+
     /// Host-local policy for workspace-layer `secret://` references in the
     /// primary workspace. Fail closed: only an explicit `trusted` decision
     /// resolves. Tests inject `test_trust_store_base` so app tests stay
@@ -429,14 +455,9 @@ impl App {
         if self.session_workspace_trust_active() {
             return crate::secrets::resolve::WorkspaceRefPolicy::Resolve;
         }
-        let root = self.current_workspace_root();
-        #[cfg(test)]
-        if let Some(base) = self.agents.test_trust_store_base.as_deref() {
-            return crate::workspace_trust::WorkspaceTrustStore::at(base, &root)
-                .map(|store| crate::workspace_trust::store_policy(&store))
-                .unwrap_or(crate::secrets::resolve::WorkspaceRefPolicy::Deny);
-        }
-        crate::workspace_trust::workspace_secret_policy(&root)
+        self.cached_workspace_trust()
+            .map(|entry| entry.policy)
+            .unwrap_or(crate::secrets::resolve::WorkspaceRefPolicy::Deny)
     }
 
     /// Whether the user chose `[s]ession` trust for the workspace that is
@@ -583,13 +604,8 @@ impl App {
             return None;
         };
         let usage = self.agents.usage_ledger.snapshot(operation.workspace, session_id);
-        let scope = self
-            .effective_trust_document(operation.workspace)
-            .rules
-            .into_iter()
-            .find(|rule| rule.id() == rule_id)?
-            .scope()
-            .clone();
+        let document = self.effective_trust_document(operation.workspace);
+        let scope = document.rules.iter().find(|rule| rule.id() == rule_id)?.scope().clone();
         Some(TrustGrantStatus {
             remaining_uses: scope.max_uses.map(|max| max.saturating_sub(usage.used(rule_id))),
             expires_at: scope.expires_at,

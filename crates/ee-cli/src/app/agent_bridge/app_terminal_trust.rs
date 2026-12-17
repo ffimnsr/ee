@@ -313,16 +313,12 @@ impl App {
     }
 
     pub(crate) fn workspace_terminal_execution_granted(&self) -> bool {
-        self.workspace_terminal_trust_store()
-            .and_then(|store| store.terminal_execution().ok())
-            .unwrap_or(false)
+        self.cached_workspace_trust().is_some_and(|entry| entry.terminal_execution)
     }
 
     /// Whether the terminal grant covers unrestricted command text.
     pub(crate) fn workspace_terminal_unrestricted_granted(&self) -> bool {
-        self.workspace_terminal_trust_store()
-            .and_then(|store| store.terminal_execution_unrestricted().ok())
-            .unwrap_or(false)
+        self.cached_workspace_trust().is_some_and(|entry| entry.terminal_unrestricted)
     }
 
     pub(crate) fn workspace_terminal_trust_store(&self) -> Option<WorkspaceTrustStore> {

@@ -336,15 +336,15 @@ fn transcript_render_cache_reuses_unchanged_items_and_invalidates_changes() {
     assert!(lines.iter().any(|line| line.to_string().contains("beta")));
     let (renders_after_append, items_after_append) =
         app.agents.transcript_render_cache.debug_counts();
-    // One full rebuild happened for the changed transcript; only the new item was parsed.
+    // One incremental update happens for the appended item without rebuilding
+    // the whole flattened render; only the new item is parsed.
     assert_eq!(
-        renders_after_append,
-        renders_initial + 1,
-        "changed transcript invalidates the flattened cache"
+        renders_after_append, renders_initial,
+        "append updates the cached transcript incrementally"
     );
     assert_eq!(items_after_append, items_initial + 1, "only the appended item is newly parsed");
 
-    // In-place same-length mutation must still invalidate the cached item.
+    // In-place same-length mutation must still update the cached item.
     app.agents.threads[0].sync_whole_message(
         "think",
         MessageRenderKind::Thought,
@@ -357,7 +357,7 @@ fn transcript_render_cache_reuses_unchanged_items_and_invalidates_changes() {
     assert!(!lines.iter().any(|line| line.to_string().contains("alpha")));
     let (renders_after_mutation, item_misses_after_mutation) =
         app.agents.transcript_render_cache.debug_counts();
-    assert_eq!(renders_after_mutation, renders_after_append + 1);
+    assert_eq!(renders_after_mutation, renders_after_append);
     assert_eq!(
         item_misses_after_mutation,
         items_after_append + 1,

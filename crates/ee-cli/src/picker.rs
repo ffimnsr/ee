@@ -6,6 +6,7 @@
 //! are capped to avoid unbounded memory usage.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc as std_mpsc;
 
 use ee_plugin_api::model::{CodeAction as CodeActionDescriptor, SymbolItem};
 use grep_regex::RegexMatcherBuilder;
@@ -78,7 +79,7 @@ pub(crate) struct PickerItem {
 }
 
 /// Picker overlay state.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct PickerState {
     pub(crate) kind: PickerKind,
     pub(crate) title: String,
@@ -92,6 +93,24 @@ pub(crate) struct PickerState {
     pub(crate) filtered: Vec<usize>,
     /// Currently highlighted row within `filtered`.
     pub(crate) selected: usize,
+    /// In-flight background live-grep result.  Only one walk runs at a time;
+    /// newer queries replace the result once the current walk completes.
+    grep_rx: Option<std_mpsc::Receiver<(String, Vec<PickerItem>)>>,
+}
+
+impl Clone for PickerState {
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind,
+            title: self.title.clone(),
+            query: self.query.clone(),
+            cwd: self.cwd.clone(),
+            items: self.items.clone(),
+            filtered: self.filtered.clone(),
+            selected: self.selected,
+            grep_rx: None,
+        }
+    }
 }
 
 impl PickerState {
@@ -107,6 +126,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -135,6 +155,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -151,6 +172,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -184,6 +206,7 @@ impl PickerState {
             items,
             filtered,
             selected,
+            grep_rx: None,
         }
     }
 
@@ -213,6 +236,7 @@ impl PickerState {
             items,
             filtered,
             selected,
+            grep_rx: None,
         }
     }
 
@@ -240,6 +264,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -266,6 +291,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -292,6 +318,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -308,6 +335,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -321,6 +349,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -335,6 +364,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -360,6 +390,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -374,6 +405,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -388,6 +420,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -403,6 +436,7 @@ impl PickerState {
             items,
             filtered,
             selected,
+            grep_rx: None,
         }
     }
 
@@ -417,6 +451,7 @@ impl PickerState {
             items,
             filtered,
             selected: 0,
+            grep_rx: None,
         }
     }
 
@@ -472,14 +507,67 @@ impl PickerState {
 
     fn refresh(&mut self) {
         if matches!(self.kind, PickerKind::LiveGrep) {
-            // Re-run grep; the query IS the grep pattern.
-            self.items =
-                if self.query.is_empty() { Vec::new() } else { grep_files(&self.query, &self.cwd) };
-            self.filtered = (0..self.items.len()).collect();
-        } else {
-            self.refilter();
+            // Run grep off the UI thread; one walk at a time, and a stale
+            // result is replaced by the latest query when it arrives.
+            self.selected = 0;
+            if self.query.is_empty() {
+                self.items.clear();
+                self.filtered.clear();
+                return;
+            }
+            if self.grep_rx.is_none() {
+                self.start_grep_worker();
+            }
+            return;
         }
+        self.refilter();
         self.selected = 0;
+    }
+
+    fn start_grep_worker(&mut self) {
+        if self.grep_rx.is_some() || self.query.is_empty() {
+            return;
+        }
+        let query = self.query.clone();
+        let cwd = self.cwd.clone();
+        let (tx, rx) = std_mpsc::channel();
+        let sent_query = query.clone();
+        let spawned =
+            std::thread::Builder::new().name(String::from("ee-picker-grep")).spawn(move || {
+                let items = grep_files(&query, &cwd);
+                let _ = tx.send((sent_query, items));
+            });
+        if spawned.is_ok() {
+            self.grep_rx = Some(rx);
+        }
+    }
+
+    /// Completes one background live-grep request (call once per UI tick).
+    pub(crate) fn pump_background(&mut self) {
+        if !matches!(self.kind, PickerKind::LiveGrep) {
+            return;
+        }
+        let outcome = self.grep_rx.as_ref().map(|rx| rx.try_recv());
+        match outcome {
+            Some(Ok((query, items))) => {
+                self.grep_rx = None;
+                if self.query.is_empty() {
+                    self.items.clear();
+                    self.filtered.clear();
+                    self.selected = 0;
+                } else if query == self.query {
+                    self.items = items;
+                    self.filtered = (0..self.items.len()).collect();
+                    self.selected = 0;
+                } else {
+                    self.start_grep_worker();
+                }
+            }
+            Some(Err(std_mpsc::TryRecvError::Disconnected)) => {
+                self.grep_rx = None;
+            }
+            Some(Err(std_mpsc::TryRecvError::Empty)) | None => {}
+        }
     }
 
     /// Fuzzy-substring filter for Files/Buffers pickers.
@@ -487,17 +575,91 @@ impl PickerState {
         if self.query.is_empty() {
             self.filtered = (0..self.items.len()).collect();
         } else {
-            let q = self.query.to_lowercase();
+            let matcher = QueryMatcher::new(&self.query);
             self.filtered = self
                 .items
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| item.label.to_lowercase().contains(&q))
+                .filter(|(_, item)| matcher.matches(&item.label))
                 .map(|(i, _)| i)
                 .collect();
         }
         self.selected = 0;
     }
+}
+
+/// Linear-time case-insensitive substring matcher shared by one filter pass.
+///
+/// ASCII uses a KMP prefix table so each label is scanned once instead of
+/// comparing every query-length window (which was O(label × query)).
+struct QueryMatcher {
+    lower_query: String,
+    prefix: Vec<usize>,
+}
+
+impl QueryMatcher {
+    fn new(query: &str) -> Self {
+        let lower_query = query.to_lowercase();
+        let prefix = if lower_query.is_ascii() {
+            ascii_prefix_table(lower_query.as_bytes())
+        } else {
+            Vec::new()
+        };
+        Self { lower_query, prefix }
+    }
+
+    fn matches(&self, label: &str) -> bool {
+        if self.lower_query.is_empty() {
+            return true;
+        }
+        if label.is_ascii() && self.lower_query.is_ascii() {
+            return ascii_contains_folded(
+                label.as_bytes(),
+                self.lower_query.as_bytes(),
+                &self.prefix,
+            );
+        }
+        label.to_lowercase().contains(&self.lower_query)
+    }
+}
+
+fn ascii_prefix_table(needle: &[u8]) -> Vec<usize> {
+    let mut prefix = vec![0usize; needle.len()];
+    let mut matched = 0usize;
+    for index in 1..needle.len() {
+        let byte = needle[index].to_ascii_lowercase();
+        while matched > 0 && needle[matched].to_ascii_lowercase() != byte {
+            matched = prefix[matched - 1];
+        }
+        if needle[matched].to_ascii_lowercase() == byte {
+            matched += 1;
+            prefix[index] = matched;
+        }
+    }
+    prefix
+}
+
+fn ascii_contains_folded(haystack: &[u8], needle: &[u8], prefix: &[usize]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let mut matched = 0usize;
+    for &byte in haystack {
+        let byte = byte.to_ascii_lowercase();
+        while matched > 0 && needle[matched].to_ascii_lowercase() != byte {
+            matched = prefix[matched - 1];
+        }
+        if needle[matched].to_ascii_lowercase() == byte {
+            matched += 1;
+            if matched == needle.len() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 const SYMBOL_PICKER_LIMIT: usize = 4_096;
@@ -708,6 +870,28 @@ mod tests {
         picker.push_char('h');
         assert_eq!(picker.visible_count(), 1);
         assert_eq!(picker.selected_item().unwrap().line, Some(3));
+    }
+
+    #[test]
+    fn live_grep_keypress_runs_background_and_pumps_latest_result() {
+        let temp = tempdir().unwrap();
+        fs::write(temp.path().join("sample.txt"), "needle here\n").unwrap();
+        let mut picker = PickerState::new_grep(String::new(), temp.path().to_path_buf());
+        for ch in "needle".chars() {
+            picker.push_char(ch);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while picker.visible_count() == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            picker.pump_background();
+        }
+        assert_eq!(picker.visible_count(), 1, "background grep must publish the latest query");
+        for _ in 0..6 {
+            picker.pop_char();
+        }
+        picker.pump_background();
+        assert!(picker.query.is_empty());
+        assert_eq!(picker.visible_count(), 0, "empty query clears stale results immediately");
     }
 
     #[test]

@@ -64,7 +64,7 @@ impl App {
             entry.state = McpServerState::Failed;
             entry.error = Some(error);
         }
-        self.agents.resolved_secret_values.extend(secrets);
+        self.agents.extend_resolved_secrets(secrets);
         resolved
     }
 
@@ -496,6 +496,19 @@ impl App {
             lines.push(String::from("mcp: no servers started"));
             return lines;
         }
+        // Load the MCP grant store once per health snapshot instead of once
+        // per server row (previously S disk reads/parses).
+        let grants = self.mcp_trust_store().and_then(|store| store.load().ok());
+        let grant_modes: HashMap<&str, _> = grants
+            .as_ref()
+            .map(|trust| {
+                trust
+                    .grants()
+                    .iter()
+                    .map(|grant| (grant.server.as_str(), grant.trust_mode))
+                    .collect()
+            })
+            .unwrap_or_default();
         for (id, server) in &self.agents.mcp.servers {
             let mut line = format!("mcp {id} [{}]", server.state);
             if let Some(identity) = &server.identity {
@@ -508,7 +521,7 @@ impl App {
                 line.push_str(&format!(" · {error}"));
             }
             if id != "ee" {
-                match self.mcp_server_grant_mode(id) {
+                match grant_modes.get(id.as_str()).copied() {
                     Some(mode) => line.push_str(&format!(" · mode={}", mode.as_str())),
                     None => {
                         line.push_str(&format!(" · UNTRUSTED (run `/mcp trust {id}` to pin tools)"))
@@ -538,16 +551,6 @@ impl App {
         } else {
             format!("mcp:{configured} configured [{}]", live.join(","))
         }
-    }
-
-    fn mcp_server_grant_mode(&self, server_id: &str) -> Option<ee_mcp::trust::ExternalTrustMode> {
-        self.mcp_trust_store().and_then(|store| store.load().ok()).and_then(|trust| {
-            trust
-                .grants()
-                .iter()
-                .find(|grant| grant.server == server_id)
-                .map(|grant| grant.trust_mode)
-        })
     }
 
     /// Rebuilds the MCP host from the current config and trust state. Used by

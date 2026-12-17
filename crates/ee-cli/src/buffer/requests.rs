@@ -10,6 +10,15 @@ impl BufferManager {
         self.sync_pending_events_for_whole_document()
     }
 
+    /// Flushes pending editor edits for one buffer instead of every open
+    /// buffer; write paths only need the target view synchronized.
+    pub(crate) fn flush_buffer_edits(&mut self, id: BufferId) -> io::Result<()> {
+        let Some(idx) = self.bufs.iter().position(|buf| buf.id == id) else {
+            return Ok(());
+        };
+        self.flush_view_edits(idx)
+    }
+
     pub(crate) fn reload_editor_config(&mut self) -> io::Result<()> {
         let (_, general_config, _) = crate::config::xi_config_tables_for_file(None);
         send_config_notification(&self.tx, json!("general"), general_config)?;
@@ -135,6 +144,15 @@ impl BufferManager {
 
     pub(crate) fn selections_preview(&mut self) -> io::Result<Vec<SelectionRange>> {
         let view_id = self.bufs[self.current].view_id.clone();
+        self.selections_preview_for_view(&view_id)
+    }
+
+    /// Reads selections for a specific view without switching the active
+    /// editor buffer (switching sends resize edits and perturbs focus).
+    pub(crate) fn selections_preview_for_view(
+        &mut self,
+        view_id: &str,
+    ) -> io::Result<Vec<SelectionRange>> {
         let response = self.send_request("selections_preview", json!({ "view_id": view_id }))?;
         serde_json::from_value(response)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))

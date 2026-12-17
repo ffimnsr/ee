@@ -9,16 +9,12 @@ use tokio::sync::oneshot;
 use super::super::*;
 
 use super::app_search::{
-    PROXY_CODE_ACTIONS_LIMIT, PROXY_DIAGNOSTICS_LIMIT, PROXY_DOCUMENT_SYMBOLS_LIMIT,
-    PROXY_REFERENCES_LIMIT, PROXY_RENAME_EDITS_LIMIT, PROXY_RENAME_FILES_LIMIT,
-    PROXY_REVIEW_SYMBOL_FILE_LIMIT, PROXY_REVIEW_SYMBOLS_LIMIT, paths_equivalent,
+    PROXY_DIAGNOSTICS_LIMIT, PROXY_REVIEW_SYMBOL_FILE_LIMIT, paths_equivalent,
 };
 use super::approval::{PreparedWrite, ProxyWriteSpec, WriteExpectation, WriteReplyKind};
 use super::prompt::ApprovalPrompt;
 use super::write::{
-    AgentCodeActionPayload, AgentDocumentSymbolsPayload, AgentReferencesPayload,
-    AgentRenamePayload, AgentTextEditsPayload, apply_planned_text_edits_to_content,
-    buffer_revision_id, buffer_saved_state, text_revision_id,
+    apply_planned_text_edits_to_content, buffer_revision_id, buffer_saved_state, text_revision_id,
 };
 
 impl App {
@@ -147,7 +143,11 @@ impl App {
         }
         for buffer in self.backend.all_bufs() {
             let Some(path) = &buffer.path else { continue };
-            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let canonical = if path.starts_with(repository.root()) {
+                path.clone()
+            } else {
+                std::fs::canonicalize(path).unwrap_or_else(|_| path.clone())
+            };
             if !canonical.starts_with(repository.root()) {
                 continue;
             }
@@ -187,7 +187,14 @@ impl App {
             .map_err(|error| AgentError::HandlerError(error.to_string()))
     }
 
-    pub(crate) fn proxy_review_context(&mut self) -> Result<serde_json::Value, AgentError> {
+    /// Builds review changed-file and diagnostic evidence synchronously.  This
+    /// path is bounded and never performs plugin round trips or UI-thread
+    /// polling; callers that need full document symbols use the deferred
+    /// `ReviewContext` proxy path.
+    pub(super) fn proxy_review_context_base(
+        &self,
+    ) -> Result<(ee_mcp::ChangedFilesResult, ee_mcp::DiagnosticsResult, Vec<String>), AgentError>
+    {
         let changed_files = self.proxy_changed_files_result()?;
         let changed_paths =
             changed_files.files.iter().map(|entry| entry.path.as_str()).collect::<BTreeSet<_>>();
@@ -205,36 +212,11 @@ impl App {
         let diagnostic_total = u32::try_from(diagnostics.len()).unwrap_or(u32::MAX);
         let diagnostics_truncated = diagnostics.len() > PROXY_DIAGNOSTICS_LIMIT;
         diagnostics.truncate(PROXY_DIAGNOSTICS_LIMIT);
-
-        let mut nearby_symbols = Vec::new();
-        let mut symbols_truncated = false;
-        for entry in changed_files.files.iter().take(PROXY_REVIEW_SYMBOL_FILE_LIMIT) {
-            if nearby_symbols.len() >= PROXY_REVIEW_SYMBOLS_LIMIT {
-                symbols_truncated = true;
-                break;
-            }
-            let path = Path::new(&entry.path);
-            if self.buffer_id_for_path(path).is_none() {
-                continue;
-            }
-            let payload = match self.proxy_document_symbols(path) {
-                Ok(payload) => payload,
-                Err(_) => continue,
-            };
-            let Ok(result) = serde_json::from_value::<ee_mcp::DocumentSymbolsResult>(payload)
-            else {
-                continue;
-            };
-            symbols_truncated |= result.truncated;
-            nearby_symbols.extend(
-                result
-                    .symbols
-                    .into_iter()
-                    .take(PROXY_REVIEW_SYMBOLS_LIMIT.saturating_sub(nearby_symbols.len())),
-            );
-        }
-        symbols_truncated |= changed_files.files.len() > PROXY_REVIEW_SYMBOL_FILE_LIMIT;
-
+        let diagnostics = ee_mcp::DiagnosticsResult {
+            diagnostics,
+            truncated: diagnostics_truncated,
+            total: diagnostic_total,
+        };
         let test_suggestions = self.proxy_git_repository().map_or_else(
             |_| Vec::new(),
             |repository| {
@@ -245,111 +227,34 @@ impl App {
                 }
             },
         );
+        Ok((changed_files, diagnostics, test_suggestions))
+    }
+
+    /// Synchronous bounded review context.  Nearby symbols are intentionally
+    /// omitted here (reported as truncated when candidates exist) because
+    /// fetching them requires an asynchronous plugin round trip; the MCP
+    /// `ReviewContext` tool serves the complete deferred result.
+    pub(crate) fn proxy_review_context(&self) -> Result<serde_json::Value, AgentError> {
+        let (changed_files, diagnostics, test_suggestions) = self.proxy_review_context_base()?;
+        let has_open_candidate = changed_files
+            .files
+            .iter()
+            .take(PROXY_REVIEW_SYMBOL_FILE_LIMIT)
+            .any(|entry| self.buffer_id_for_path(Path::new(&entry.path)).is_some());
+        let symbols_truncated =
+            has_open_candidate || changed_files.files.len() > PROXY_REVIEW_SYMBOL_FILE_LIMIT;
+        let nearby_symbols = Vec::new();
         serde_json::to_value(ee_mcp::ReviewContextResult {
             changed_files,
-            diagnostics: ee_mcp::DiagnosticsResult {
-                diagnostics,
-                truncated: diagnostics_truncated,
-                total: diagnostic_total,
-            },
+            diagnostics,
             nearby_symbols,
             symbols_truncated,
-            // Only suggest a quiet Cargo validation when workspace shape proves it applies.
             test_suggestions,
         })
         .map_err(|error| AgentError::HandlerError(error.to_string()))
     }
 
-    pub(super) fn proxy_document_symbols(
-        &mut self,
-        path: &Path,
-    ) -> Result<serde_json::Value, AgentError> {
-        let payload = self.proxy_agent_tool_payload(
-            path,
-            None,
-            None,
-            "ee.agent.document_symbols",
-            "document_symbols",
-            json!({}),
-        )?;
-        let mut symbols = serde_json::from_value::<AgentDocumentSymbolsPayload>(payload)
-            .map_err(|error| AgentError::HandlerError(error.to_string()))?
-            .symbols;
-        let total = u32::try_from(symbols.len()).unwrap_or(u32::MAX);
-        let truncated = symbols.len() > PROXY_DOCUMENT_SYMBOLS_LIMIT;
-        symbols.truncate(PROXY_DOCUMENT_SYMBOLS_LIMIT);
-        serde_json::to_value(ee_mcp::DocumentSymbolsResult { symbols, truncated, total })
-            .map_err(|error| AgentError::HandlerError(error.to_string()))
-    }
-
-    pub(super) fn proxy_references(
-        &mut self,
-        path: &Path,
-        line: u32,
-        character: u32,
-    ) -> Result<serde_json::Value, AgentError> {
-        let payload = self.proxy_agent_tool_payload(
-            path,
-            Some(line),
-            Some(character),
-            "ee.agent.references",
-            "references",
-            json!({}),
-        )?;
-        let mut references = serde_json::from_value::<AgentReferencesPayload>(payload)
-            .map_err(|error| AgentError::HandlerError(error.to_string()))?
-            .references;
-        let total = u32::try_from(references.len()).unwrap_or(u32::MAX);
-        let truncated = references.len() > PROXY_REFERENCES_LIMIT;
-        references.truncate(PROXY_REFERENCES_LIMIT);
-        serde_json::to_value(ee_mcp::ReferencesResult { references, truncated, total })
-            .map_err(|error| AgentError::HandlerError(error.to_string()))
-    }
-
-    pub(super) fn proxy_list_code_actions(
-        &mut self,
-        path: &Path,
-        line: u32,
-        character: u32,
-    ) -> Result<serde_json::Value, AgentError> {
-        let payload = self.proxy_agent_tool_payload(
-            path,
-            Some(line),
-            Some(character),
-            "ee.agent.list_code_actions",
-            "list_code_actions",
-            json!({}),
-        )?;
-        let actions = serde_json::from_value::<AgentCodeActionPayload>(payload)
-            .map_err(|error| AgentError::HandlerError(error.to_string()))?
-            .actions;
-        let total = u32::try_from(actions.len()).unwrap_or(u32::MAX);
-        let truncated = actions.len() > PROXY_CODE_ACTIONS_LIMIT;
-        let path_text = path.display().to_string();
-        let mut listed = Vec::new();
-        for action in actions.into_iter().take(PROXY_CODE_ACTIONS_LIMIT) {
-            let action_id = format!("proxy-action-{}", self.agents.mcp.next_proxy_action_id);
-            self.agents.mcp.next_proxy_action_id =
-                self.agents.mcp.next_proxy_action_id.saturating_add(1);
-            self.agents.mcp.proxy_code_actions.insert(
-                action_id.clone(),
-                crate::app::agents_mcp::CachedProxyCodeAction {
-                    path: path_text.clone(),
-                    has_command: action.has_command,
-                    edits: action.edits.clone(),
-                },
-            );
-            listed.push(ee_mcp::CodeActionEntry {
-                action_id,
-                title: action.title,
-                kind: action.kind,
-            });
-        }
-        serde_json::to_value(ee_mcp::CodeActionsResult { actions: listed, truncated, total })
-            .map_err(|error| AgentError::HandlerError(error.to_string()))
-    }
-
-    fn current_proxy_edit_result(
+    pub(super) fn current_proxy_edit_result(
         &self,
         path: &Path,
         edit_count: u32,
@@ -379,7 +284,7 @@ impl App {
         })
     }
 
-    fn prepare_planned_file_write(
+    pub(super) fn prepare_planned_file_write(
         &mut self,
         path: &Path,
         edits: &[ee_mcp::PlannedTextEdit],
@@ -394,55 +299,6 @@ impl App {
             reply_kind: WriteReplyKind::ProxyStructured,
             proxy_edit_count: u32::try_from(edits.len()).unwrap_or(u32::MAX),
         })
-    }
-
-    pub(super) fn proxy_preview_rename_symbol(
-        &mut self,
-        path: &Path,
-        line: u32,
-        character: u32,
-        new_name: &str,
-    ) -> Result<serde_json::Value, AgentError> {
-        let payload = self.proxy_agent_tool_payload(
-            path,
-            Some(line),
-            Some(character),
-            "ee.agent.preview_rename",
-            "preview_rename",
-            json!({ "new_name": new_name }),
-        )?;
-        let mut files = serde_json::from_value::<AgentRenamePayload>(payload)
-            .map_err(|error| AgentError::HandlerError(error.to_string()))?
-            .files;
-        for file in &files {
-            self.validate_workspace_write_path(Path::new(&file.path))?;
-        }
-        let total_files = u32::try_from(files.len()).unwrap_or(u32::MAX);
-        let total_edits = u32::try_from(files.iter().map(|file| file.edits.len()).sum::<usize>())
-            .unwrap_or(u32::MAX);
-        let mut seen_edits = 0usize;
-        let mut truncated = files.len() > PROXY_RENAME_FILES_LIMIT;
-        files.truncate(PROXY_RENAME_FILES_LIMIT);
-        for file in &mut files {
-            if seen_edits >= PROXY_RENAME_EDITS_LIMIT {
-                file.edits.clear();
-                truncated = true;
-                continue;
-            }
-            let remaining = PROXY_RENAME_EDITS_LIMIT.saturating_sub(seen_edits);
-            if file.edits.len() > remaining {
-                file.edits.truncate(remaining);
-                truncated = true;
-            }
-            seen_edits = seen_edits.saturating_add(file.edits.len());
-        }
-        serde_json::to_value(ee_mcp::RenamePreviewResult {
-            files,
-            truncated,
-            total_files,
-            total_edits,
-        })
-        .map_err(|error| AgentError::HandlerError(error.to_string()))
     }
 
     pub(super) fn queue_proxy_apply_code_action(
@@ -498,147 +354,6 @@ impl App {
                 );
                 self.request_bridge_approval(ApprovalPrompt::proxy_write(spec, mcp, true, reply));
             }
-            Err(error) => {
-                let _ = reply.send(Err(error));
-            }
-        }
-    }
-
-    pub(super) fn queue_proxy_format_file(
-        &mut self,
-        path: &str,
-        route: crate::app::agents_mcp::ProxyRoute,
-        reply: oneshot::Sender<ClientRequestResult>,
-    ) {
-        let path_buf = PathBuf::from(path);
-        match self.proxy_agent_tool_payload(
-            &path_buf,
-            None,
-            None,
-            "ee.agent.format_preview",
-            "format_preview",
-            json!({}),
-        ) {
-            Ok(payload) => match serde_json::from_value::<AgentTextEditsPayload>(payload) {
-                Ok(payload) => match self.prepare_planned_file_write(&path_buf, &payload.edits) {
-                    Ok(prepared) => {
-                        if payload.edits.is_empty() {
-                            let result = self.current_proxy_edit_result(&path_buf, 0);
-                            let _ = reply.send(
-                                result.map(|value| ClientRequestResponse::ProxyValue(json!(value))),
-                            );
-                            return;
-                        }
-                        let detail = format!(
-                            "{} ({} bytes, {} edit{})",
-                            path_buf.display(),
-                            prepared.content.len(),
-                            prepared.proxy_edit_count,
-                            if prepared.proxy_edit_count == 1 { "" } else { "s" }
-                        );
-                        let spec = ProxyWriteSpec {
-                            title: String::from("ee_format_file"),
-                            detail,
-                            prepared,
-                        };
-                        let mcp = self.mcp_invocation_for_tool(
-                            "ee_format_file",
-                            json!({ "path": path }),
-                            route,
-                        );
-                        self.request_bridge_approval(ApprovalPrompt::proxy_write(
-                            spec, mcp, true, reply,
-                        ));
-                    }
-                    Err(error) => {
-                        let _ = reply.send(Err(error));
-                    }
-                },
-                Err(error) => {
-                    let _ = reply.send(Err(AgentError::HandlerError(error.to_string())));
-                }
-            },
-            Err(error) => {
-                let _ = reply.send(Err(error));
-            }
-        }
-    }
-
-    pub(super) fn queue_proxy_rename_symbol(
-        &mut self,
-        path: &str,
-        line: u32,
-        character: u32,
-        new_name: &str,
-        route: crate::app::agents_mcp::ProxyRoute,
-        reply: oneshot::Sender<ClientRequestResult>,
-    ) {
-        let path_buf = PathBuf::from(path);
-        match self.proxy_agent_tool_payload(
-            &path_buf,
-            Some(line),
-            Some(character),
-            "ee.agent.preview_rename",
-            "preview_rename",
-            json!({ "new_name": new_name }),
-        ) {
-            Ok(payload) => match serde_json::from_value::<AgentRenamePayload>(payload) {
-                Ok(payload) => {
-                    let mut writes = Vec::new();
-                    let mut total_edits = 0u32;
-                    for file in payload.files {
-                        let file_path = PathBuf::from(&file.path);
-                        if let Err(error) = self.validate_workspace_write_path(&file_path) {
-                            let _ = reply.send(Err(error));
-                            return;
-                        }
-                        match self.prepare_planned_file_write(&file_path, &file.edits) {
-                            Ok(prepared) => {
-                                total_edits = total_edits.saturating_add(prepared.proxy_edit_count);
-                                writes.push(prepared);
-                            }
-                            Err(error) => {
-                                let _ = reply.send(Err(error));
-                                return;
-                            }
-                        }
-                    }
-                    if writes.is_empty() {
-                        let _ = reply.send(Ok(ClientRequestResponse::ProxyValue(json!(
-                            ee_mcp::WorkspaceEditResult {
-                                files: Vec::new(),
-                                file_count: 0,
-                                edit_count: 0
-                            }
-                        ))));
-                        return;
-                    }
-                    let detail = format!(
-                        "{} file{}, {} edit{}",
-                        writes.len(),
-                        if writes.len() == 1 { "" } else { "s" },
-                        total_edits,
-                        if total_edits == 1 { "" } else { "s" }
-                    );
-                    let mcp = self.mcp_invocation_for_tool(
-                        "ee_rename_symbol",
-                        json!({ "character": character, "line": line, "new_name": new_name, "path": path }),
-                        route,
-                    );
-                    self.request_bridge_approval(ApprovalPrompt::proxy_write_batch(
-                        String::from("ee_rename_symbol"),
-                        detail,
-                        writes,
-                        total_edits,
-                        mcp,
-                        true,
-                        reply,
-                    ));
-                }
-                Err(error) => {
-                    let _ = reply.send(Err(AgentError::HandlerError(error.to_string())));
-                }
-            },
             Err(error) => {
                 let _ = reply.send(Err(error));
             }
