@@ -113,6 +113,20 @@
 - add `scripts/language-catalog/sync.sh` + `generate.py` pipeline emitting `references/language-catalog.json` and checked-in Rust catalogs
 - add runtime catalog validation tests for git-pinned grammar sources and detection data
 
+## 0.11.24 - 2026-12-17
+
+### Features
+
+- add turn changes dialog, diff overlay, and hover stats (`51f61f85`)
+- implement ACP v2 elicitation (`9d1c8c65`)
+- implement full ACP v2 cancellation (`2ead14a8`)
+
+
+### Fixes
+
+- honor platform data and config dirs in installers and runtime lookup (`b6658322`)
+
+
 ## 0.11.23 - 2026-12-17
 
 ### Features
