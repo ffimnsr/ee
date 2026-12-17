@@ -1,6 +1,6 @@
 //! The normalized transcript builder and its memory budget.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ee_agent_acp_server::PromptContext;
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::compaction_checkpoint::CompactionCheckpoint;
 use crate::session_log::SessionLog;
 use crate::tools::{ToolIntent, ToolResult};
+use crate::trust::TrustLevel;
 
 use super::{
     ModelContent, ModelMessage, ModelResponse, ModelRole, PROVIDER_EXECUTED_METADATA_PREFIX,
@@ -436,21 +437,47 @@ impl Transcript {
         (!texts.is_empty()).then(|| texts.join(" "))
     }
 
-    /// Drops the oldest messages while the transcript exceeds `limit_bytes`,
-    /// always keeping the newest message, and records what was removed.
+    /// Drops the oldest conversation messages while the transcript exceeds
+    /// `limit_bytes`, keeping prompt, instruction, and policy messages and the
+    /// newest call/result unit.
+    ///
+    /// Tool calls and their observations are dropped together so the retained
+    /// view never starts a unit with an orphan tool result. Protected messages
+    /// (prompts, workspace/MCP instructions, and system policy) are never
+    /// evicted, so a long tool loop cannot silently erase the user's task or the
+    /// system prompt. Returns without budget pressure when nothing changes.
     pub fn enforce_memory_limit(&mut self, limit_bytes: usize) {
-        let mut total: usize = self.messages.iter().map(message_bytes).sum();
+        let bytes: Vec<usize> = self.messages.iter().map(message_bytes).collect();
+        let mut total: usize = bytes.iter().sum();
+        if total <= limit_bytes {
+            self.truncation = None;
+            return;
+        }
+        let message_count = self.messages.len();
+        let units = truncation_units(&self.messages);
+        let mut keep = vec![true; message_count];
         let mut removed = 0usize;
         let mut removed_bytes = 0usize;
-        while self.messages.len() > 1 && total > limit_bytes {
-            let dropped = message_bytes(&self.messages[0]);
-            total -= dropped;
-            removed_bytes += dropped;
-            self.messages.remove(0);
-            if !self.log_ids.is_empty() {
-                self.log_ids.remove(0);
+        for unit in units {
+            if total <= limit_bytes {
+                break;
             }
-            removed += 1;
+            if !unit.droppable {
+                continue;
+            }
+            for index in unit.indices {
+                keep[index] = false;
+                removed += 1;
+                removed_bytes += bytes[index];
+                total = total.saturating_sub(bytes[index]);
+            }
+        }
+        if removed > 0 {
+            compact_kept(&mut self.messages, &keep);
+            if !self.log_ids.is_empty() {
+                self.log_ids.resize(message_count, None);
+                compact_kept(&mut self.log_ids, &keep);
+            }
         }
         self.truncation = (removed > 0).then_some(TranscriptTruncation {
             removed_messages: removed,
@@ -542,6 +569,80 @@ impl Default for Transcript {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// One truncatable group: a message, or a tool call plus its observations.
+struct TruncationUnit {
+    indices: Vec<usize>,
+    droppable: bool,
+}
+
+/// Conversation output messages are truncatable; prompts, workspace/MCP
+/// instructions, and host policy stay visible.
+fn is_truncatable_message(message: &ModelMessage) -> bool {
+    matches!(
+        message.trust,
+        TrustLevel::ModelOutput
+            | TrustLevel::ToolOutputUntrusted
+            | TrustLevel::SubagentSummaryUntrusted
+    )
+}
+
+/// Groups messages into truncation units while retaining chronological order.
+fn truncation_units(messages: &[ModelMessage]) -> Vec<TruncationUnit> {
+    let mut units: Vec<TruncationUnit> = Vec::new();
+    let mut call_units: HashMap<String, usize> = HashMap::new();
+    let mut last_conversation_unit = None;
+    for (index, message) in messages.iter().enumerate() {
+        let truncatable = is_truncatable_message(message);
+        let result_call_id = message.content.iter().find_map(|block| match block {
+            ModelContent::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
+            _ => None,
+        });
+        if let Some(call_id) = result_call_id
+            && let Some(&unit_index) = call_units.get(call_id)
+        {
+            units[unit_index].indices.push(index);
+            units[unit_index].droppable &= truncatable;
+            if truncatable {
+                last_conversation_unit = Some(unit_index);
+            }
+            continue;
+        }
+        let unit_index = units.len();
+        units.push(TruncationUnit { indices: vec![index], droppable: truncatable });
+        if truncatable {
+            last_conversation_unit = Some(unit_index);
+        }
+        if message.role == ModelRole::Assistant {
+            for block in &message.content {
+                if let ModelContent::ToolCall { tool_call_id, .. } = block {
+                    call_units.insert(tool_call_id.clone(), unit_index);
+                }
+            }
+        }
+    }
+    // Keep the newest conversation unit so a trailing system notice cannot
+    // evict the latest observation.
+    if let Some(unit_index) = last_conversation_unit {
+        units[unit_index].droppable = false;
+    }
+    units
+}
+
+/// Keeps only the entries marked `true`, preserving order without cloning.
+fn compact_kept<T>(values: &mut Vec<T>, keep: &[bool]) {
+    let mut write = 0usize;
+    for (read, keep_value) in keep.iter().copied().enumerate().take(values.len()) {
+        if !keep_value {
+            continue;
+        }
+        if write != read {
+            values.swap(write, read);
+        }
+        write += 1;
+    }
+    values.truncate(write);
 }
 
 /// Serialized byte size of one normalized message.  Normalized messages only

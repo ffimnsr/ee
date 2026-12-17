@@ -9,7 +9,8 @@
 //!
 //! [`Transcript`] normalizes ACP prompt content into a deterministic
 //! `ModelMessage` sequence and keeps the transcript inside the configured
-//! memory budget by dropping the oldest messages first, recording truncation
+//! memory budget by dropping the oldest conversation messages while preserving
+//! prompts, instructions, and the newest call/result unit, recording truncation
 //! metadata so later phases can surface it.
 //!
 //! Layout: `message` holds roles and content blocks, `request` and

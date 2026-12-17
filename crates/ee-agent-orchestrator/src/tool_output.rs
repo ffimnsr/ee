@@ -27,6 +27,15 @@ pub const TOOL_OUTPUT_TRUNCATED_KEY: &str = "truncated";
 pub const TOOL_OUTPUT_PATH_KEY: &str = "output_path";
 /// Structured-output key flagging that retaining the overflow failed.
 pub const TOOL_OUTPUT_SAVE_ERROR_KEY: &str = "output_save_error";
+/// Structured-output key recording the original serialized size when a large
+/// structured result was compacted.
+pub const STRUCTURED_OUTPUT_BYTES_KEY: &str = "structured_output_bytes";
+/// Maximum serialized bytes kept for one field inside a compacted structured
+/// result.
+const STRUCTURED_OUTPUT_FIELD_BYTES: usize = 512;
+/// Maximum number of top-level fields copied into a compacted structured
+/// result.
+const STRUCTURED_OUTPUT_MAX_FIELDS: usize = 32;
 
 /// Per-result bounds applied before projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +135,7 @@ pub fn apply_to_result(
     let bounded = bound_tool_output(&result.text_output, limits);
     if !bounded.truncated {
         merge_metadata(result, false, None, false);
+        bound_structured_output(result, limits.max_bytes);
         return;
     }
     let redacted = SensitiveDataGuard::new().redact(&result.text_output);
@@ -142,6 +152,7 @@ pub fn apply_to_result(
     let marker = marker(&bounded, path.as_deref(), save_error);
     result.text_output = format!("{}\n\n{marker}", bounded.text);
     merge_metadata(result, true, path.as_deref(), save_error);
+    bound_structured_output(result, limits.max_bytes);
 }
 
 fn marker(bounded: &BoundedToolOutput, path: Option<&std::path::Path>, save_error: bool) -> String {
@@ -167,6 +178,46 @@ fn marker(bounded: &BoundedToolOutput, path: Option<&std::path::Path>, save_erro
             bounded.total_lines
         ),
     }
+}
+
+/// Keeps only small scalar metadata when the structured payload alone would
+/// exceed the per-result byte bound.
+///
+/// Local tool results reach the model through `text_output`; the structured
+/// copy is metadata for the host. A terminal snapshot, for example, carries
+/// both full `output` and `chunks` here, which would otherwise make one
+/// transcript message many times larger than the configured tool-output bound.
+fn bound_structured_output(result: &mut ToolResult, max_bytes: usize) {
+    let Some(value) = result.structured_output.as_ref() else { return };
+    let serialized_bytes = serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len());
+    if serialized_bytes <= max_bytes {
+        return;
+    }
+    let mut compact = serde_json::Map::new();
+    if let serde_json::Value::Object(map) = value {
+        for (key, field) in map {
+            if compact.len() >= STRUCTURED_OUTPUT_MAX_FIELDS
+                || key.len() > STRUCTURED_OUTPUT_FIELD_BYTES
+            {
+                continue;
+            }
+            if serde_json::to_vec(field)
+                .is_ok_and(|bytes| bytes.len() <= STRUCTURED_OUTPUT_FIELD_BYTES)
+            {
+                compact.insert(key.clone(), field.clone());
+            }
+        }
+    }
+    compact.insert(TOOL_OUTPUT_TRUNCATED_KEY.to_string(), serde_json::Value::Bool(true));
+    compact.insert(STRUCTURED_OUTPUT_BYTES_KEY.to_string(), serde_json::json!(serialized_bytes));
+    let mut compact_value = serde_json::Value::Object(compact);
+    if serde_json::to_vec(&compact_value).map_or(true, |bytes| bytes.len() > max_bytes) {
+        compact_value = serde_json::json!({
+            TOOL_OUTPUT_TRUNCATED_KEY: true,
+            STRUCTURED_OUTPUT_BYTES_KEY: serialized_bytes,
+        });
+    }
+    result.structured_output = Some(compact_value);
 }
 
 fn merge_metadata(
@@ -277,6 +328,39 @@ mod tests {
         assert!(result.text_output.contains("write failed"), "{}", result.text_output);
         let structured = result.structured_output.expect("metadata");
         assert_eq!(structured[TOOL_OUTPUT_SAVE_ERROR_KEY], serde_json::json!(true));
+    }
+
+    #[test]
+    fn oversized_structured_output_is_compacted_within_the_byte_bound() {
+        let original = serde_json::json!({
+            "output": "x".repeat(100_000),
+            "chunks": (0..20)
+                .map(|index| serde_json::json!({
+                    "sequence": index,
+                    "stream": "stdout",
+                    "text": "y".repeat(4_000),
+                }))
+                .collect::<Vec<_>>(),
+            "totalBytes": 100_000u64,
+            "truncated": false,
+            "running": false,
+            "elapsedMs": 12u64,
+        });
+        let original_bytes = serde_json::to_vec(&original).expect("serializes").len();
+        let mut result = ToolResult::success_structured("small summary", original);
+        apply_to_result(&mut result, ToolOutputLimits::default(), None);
+
+        assert_eq!(result.text_output, "small summary", "bounded summary stays inline");
+        let structured = result.structured_output.expect("metadata");
+        assert_eq!(structured[TOOL_OUTPUT_TRUNCATED_KEY], serde_json::json!(true));
+        assert_eq!(structured[STRUCTURED_OUTPUT_BYTES_KEY], serde_json::json!(original_bytes));
+        assert_eq!(structured["totalBytes"], serde_json::json!(100_000));
+        assert!(
+            serde_json::to_vec(&structured).expect("serializes").len()
+                <= DEFAULT_MAX_TOOL_OUTPUT_BYTES,
+            "structured result stays within the configured byte bound"
+        );
+        assert!(!structured.to_string().contains("xxxx"));
     }
 
     #[test]

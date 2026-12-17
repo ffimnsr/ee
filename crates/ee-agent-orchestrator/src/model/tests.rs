@@ -14,6 +14,7 @@ use crate::tasks::TaskNode;
 use crate::test_support::FakeModel;
 use crate::tools::ToolResult;
 use crate::tools::{ToolDefinition, ToolIntent};
+use crate::trust::TrustLevel;
 
 fn prompt(ctx_blocks: Vec<ContentBlock>) -> PromptContext {
     PromptContext::new(SessionId::new("s-1"), ctx_blocks)
@@ -305,6 +306,112 @@ fn transcript_truncation_preserves_newest_and_records_metadata() {
     assert!(truncation.removed_bytes > 0);
     assert_eq!(truncation.retained_bytes, newest_two);
     assert_eq!(truncation.limit_bytes, newest_two);
+}
+
+#[test]
+fn enforce_memory_limit_preserves_prompt_context_and_newest_tool_pair() {
+    let mut transcript = Transcript::new();
+    transcript.messages.push(ModelMessage::text(ModelRole::System, "stable policy"));
+    transcript.log_ids.push(None);
+    transcript.messages.push(ModelMessage::text(ModelRole::User, "implement the feature"));
+    transcript.log_ids.push(None);
+    transcript.messages.push(
+        ModelMessage::text(ModelRole::User, "workspace rules")
+            .with_trust(TrustLevel::WorkspaceInstructionUntrusted),
+    );
+    transcript.log_ids.push(None);
+    for index in 0..8 {
+        transcript.messages.push(ModelMessage::tool_call(
+            format!("call-{index}"),
+            "read_file",
+            serde_json::json!({}),
+        ));
+        transcript.log_ids.push(None);
+        transcript.messages.push(ModelMessage::tool_result(
+            format!("call-{index}"),
+            ToolResult::success(format!("result {index} {}", "x".repeat(200))),
+        ));
+        transcript.log_ids.push(None);
+    }
+
+    transcript.enforce_memory_limit(1);
+
+    assert_eq!(transcript.messages.len(), 5, "prompts plus the newest call/result pair");
+    assert_eq!(transcript.messages[0].text_content(), "stable policy");
+    assert_eq!(transcript.messages[1].text_content(), "implement the feature");
+    assert_eq!(transcript.messages[2].text_content(), "workspace rules");
+    assert!(matches!(
+        transcript.messages[3].content.first(),
+        Some(ModelContent::ToolCall { tool_call_id, .. }) if tool_call_id == "call-7"
+    ));
+    assert_eq!(transcript.messages[4].role, ModelRole::Tool);
+    assert_eq!(transcript.log_ids.len(), transcript.messages.len());
+    let truncation = transcript.truncation().expect("records dropped history");
+    assert_eq!(truncation.removed_messages, 14);
+    assert_eq!(
+        truncation.retained_bytes,
+        transcript.messages.iter().map(message_bytes).sum::<usize>()
+    );
+}
+
+#[test]
+fn enforce_memory_limit_keeps_prompt_context_when_newest_tool_result_is_oversized() {
+    let mut transcript = Transcript::new();
+    transcript.messages.push(ModelMessage::text(ModelRole::System, "policy"));
+    transcript.log_ids.push(None);
+    transcript.messages.push(ModelMessage::text(ModelRole::User, "task"));
+    transcript.log_ids.push(None);
+    transcript.messages.push(ModelMessage::tool_call(
+        "call-1",
+        "ee_terminal_output",
+        serde_json::json!({}),
+    ));
+    transcript.log_ids.push(None);
+    transcript
+        .messages
+        .push(ModelMessage::tool_result("call-1", ToolResult::success("x".repeat(20_000))));
+    transcript.log_ids.push(None);
+
+    transcript.enforce_memory_limit(100);
+
+    assert_eq!(transcript.messages.len(), 4);
+    assert_eq!(transcript.messages[0].role, ModelRole::System);
+    assert_eq!(transcript.messages[1].text_content(), "task");
+    assert_eq!(transcript.messages[2].role, ModelRole::Assistant);
+    assert_eq!(transcript.messages[3].role, ModelRole::Tool);
+    assert!(transcript.log_ids.iter().all(Option::is_none));
+}
+
+#[test]
+fn push_tool_result_bounds_oversized_structured_payload() {
+    let mut transcript = Transcript::new();
+    transcript.push_tool_result(
+        "call-1",
+        ToolResult::success_structured(
+            "small summary",
+            serde_json::json!({
+                "output": "x".repeat(500_000),
+                "chunks": (0..100)
+                    .map(|index| serde_json::json!({
+                        "sequence": index,
+                        "stream": "stdout",
+                        "text": "y".repeat(4_096),
+                    }))
+                    .collect::<Vec<_>>(),
+                "totalBytes": 500_000u64,
+            }),
+        ),
+    );
+
+    assert!(message_bytes(&transcript.messages()[0]) < 4_096, "one tool observation stays bounded");
+    let ModelContent::ToolResult { result, .. } = &transcript.messages()[0].content[0] else {
+        panic!("expected a tool result");
+    };
+    assert_eq!(
+        result.structured_output.as_ref().expect("metadata")
+            [crate::tool_output::TOOL_OUTPUT_TRUNCATED_KEY],
+        serde_json::json!(true)
+    );
 }
 
 #[test]
