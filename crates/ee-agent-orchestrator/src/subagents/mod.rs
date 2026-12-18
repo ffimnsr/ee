@@ -4,12 +4,16 @@
 //! the shared tool registry, with a scoped role (name, instructions, allowed
 //! tool classes, iteration cap, optional model selection), a child task node
 //! in the task graph, and a bounded structured handoff returned to the parent. The
-//! `SubagentManager` enforces the configured depth and parallelism limits,
-//! propagates cancellation from parent to children, and merges child memory
-//! items (never sensitive ones) into the parent store — after the child
-//! handoff's citations were verified against its execution evidence, and
-//! only when the child completed.  Failed, cancelled, and unverified child
-//! output is quarantined instead of merged.  The built-in `delegate_task`
+//! `SubagentManager` supervises every child: it runs deterministic delegation
+//! admission (duplicate-work, write-scope, depth, and aggregate budget
+//! preflight plus live write-scope locks), enforces the configured depth and
+//! parallelism limits, propagates cancellation from parent to children, and
+//! merges child memory items (never sensitive ones) into the parent store —
+//! after the child handoff's citations were verified against its execution
+//! evidence, and only when the child completed.  Failed, cancelled, and
+//! unverified child output is quarantined instead of merged.  Verified
+//! structured findings feed root reconciliation and block final synthesis until
+//! contradictory keys are explicitly resolved.  The built-in `delegate_task`
 //! tool exposes delegation to the model; the built-in role library lives in
 //! [`crate::subagent_roles`].
 //!
@@ -227,7 +231,7 @@ pub(crate) struct DelegationRequest {
     pub model_id: Option<String>,
     /// Retained child transcript to continue, when resuming a prior child.
     pub resume_child_id: Option<String>,
-    /// Whether an `explorer`/`planner` child inherits a compacted parent
+    /// Whether a `researcher`/`code_reader` child inherits a compacted parent
     /// context snapshot instead of the raw parent transcript.
     pub fork_context: bool,
     /// Parent session id. Child bridge requests carry this id so session
@@ -256,10 +260,11 @@ pub struct SubagentRequest {
     pub context_snapshot: Vec<ModelMessage>,
     /// The child's narrowed workspace scope (roots inherited, globs narrowed).
     pub scope: Option<WorkspaceScope>,
-    /// Intended absolute write paths for this child.  When the fan-out
-    /// coordinator's write-scope detector is active, overlapping scopes of
-    /// concurrent children are rejected before spawn; empty means the child
-    /// intends no writes.
+    /// Accepted absolute write paths for this child. Runtime admission locks
+    /// them through [`crate::write_conflicts::WriteScopeConflictDetector`]
+    /// before spawn and releases them when the child ends; the coordinator's
+    /// detector uses the same field for explicit task-graph fan-out; empty
+    /// means the child intends no writes.
     #[serde(default)]
     pub write_scope: Vec<PathBuf>,
     /// Registry model id the child runs on (resolved selection or parent
@@ -436,6 +441,10 @@ pub(crate) struct SubagentManager {
     /// User-defined agents discovered for this session. Shared with the
     /// runtime so `/agent` and `delegate_task` see the same definitions.
     user_agents: Arc<RwLock<UserAgentRegistry>>,
+    /// Runtime preflight and write-scope admission state.
+    admission: Arc<Mutex<admission::DelegationAdmission>>,
+    /// Verified child-report synthesis state for root reconciliation.
+    synthesis: Arc<crate::subagent_synthesis::SubagentSynthesis>,
 }
 
 /// Synchronous fail-safe for a dropped or panicking child future. Normal
@@ -521,6 +530,7 @@ struct DelegateArguments {
     resume_child_id: Option<String>,
     fork_context: bool,
     background: bool,
+    admission: admission::DelegationAdmissionInput,
 }
 
 impl DelegateTool {
@@ -544,6 +554,7 @@ impl DelegateTool {
             .filter(|text| !text.trim().is_empty())
             .ok_or("missing required argument: prompt")?
             .to_string();
+        let admission = admission::DelegationAdmissionInput::parse(map)?;
         let name = match map.get("role_name") {
             None => DEFAULT_ROLE_NAME.to_string(),
             Some(serde_json::Value::String(name)) => {
@@ -621,6 +632,7 @@ impl DelegateTool {
                 resume_child_id,
                 fork_context,
                 background,
+                admission: admission.clone(),
             });
         }
 
@@ -643,6 +655,7 @@ impl DelegateTool {
                 resume_child_id,
                 fork_context,
                 background,
+                admission: admission.clone(),
             });
         }
 
@@ -688,6 +701,7 @@ impl DelegateTool {
             resume_child_id,
             fork_context,
             background,
+            admission,
         })
     }
 }
@@ -734,45 +748,51 @@ impl ServerTool for DelegateTool {
                 user_roles.join(", ")
             )
         };
+        let mut input_schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "role_name": {
+                    "type": "string",
+                    "maxLength": MAX_CHILD_ROLE_CHARS,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+                    "description": role_help,
+                },
+                "instructions": { "type": "string" },
+                "allowed_tool_classes": { "type": "array" },
+                "allowed_scope_globs": { "type": "array" },
+                "max_iterations": { "type": "integer" },
+                "model": {
+                    "type": "string",
+                    "description": "Registry model id the subagent runs on; omit to use the parent model",
+                    "enum": ids,
+                },
+                "resume_child_id": {
+                    "type": "string",
+                    "description": "Child id from a prior completed delegate_task; continues that child's retained transcript under the same role policy",
+                },
+                "fork_context": {
+                    "type": "boolean",
+                    "description": "For researcher/code_reader: inherit a compacted parent context snapshot instead of the raw parent transcript",
+                },
+                "background": {
+                    "type": "boolean",
+                    "description": "Return a child id immediately and deliver the bounded structured handoff as a system reminder at the next step instead of blocking this turn",
+                },
+            },
+            "required": ["prompt"]
+        });
+        if let Some(properties) =
+            input_schema.get_mut("properties").and_then(serde_json::Value::as_object_mut)
+        {
+            properties.extend(admission::schema_properties());
+        }
         ToolDefinition {
             name: "delegate_task".into(),
             description: format!(
-                "Delegates a bounded task to a logical subagent that runs in-process with scoped instructions, tools, and memory, and returns bounded structured handoff JSON.{described}"
+                "Delegates a bounded task to a logical subagent that runs in-process with scoped instructions, tools, and memory, and returns bounded structured handoff JSON. Optional admission fields (`work_key`, `write_scope`, token/cost estimates, conflict risk) are checked by deterministic preflight before child creation.{described}"
             ),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "prompt": { "type": "string" },
-                    "role_name": {
-                        "type": "string",
-                        "maxLength": MAX_CHILD_ROLE_CHARS,
-                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
-                        "description": role_help,
-                    },
-                    "instructions": { "type": "string" },
-                    "allowed_tool_classes": { "type": "array" },
-                    "allowed_scope_globs": { "type": "array" },
-                    "max_iterations": { "type": "integer" },
-                    "model": {
-                        "type": "string",
-                        "description": "Registry model id the subagent runs on; omit to use the parent model",
-                        "enum": ids,
-                    },
-                    "resume_child_id": {
-                        "type": "string",
-                        "description": "Child id from a prior completed delegate_task; continues that child's retained transcript under the same role policy",
-                    },
-                    "fork_context": {
-                        "type": "boolean",
-                        "description": "For explorer/planner: inherit a compacted parent context snapshot instead of the raw parent transcript",
-                    },
-                    "background": {
-                        "type": "boolean",
-                        "description": "Return a child id immediately and deliver the completion summary as a system reminder at the next step instead of blocking this turn",
-                    },
-                },
-                "required": ["prompt"]
-            }),
+            input_schema,
             side_effect_class: SideEffectClass::Delegate,
             side_effect_subclass: None,
             host_approval: false,
@@ -802,8 +822,14 @@ impl ServerTool for DelegateTool {
                 Ok(arguments) => arguments,
                 Err(reason) => return ToolResult::failure(ToolErrorKind::InvalidArguments, reason),
             };
-            let DelegateArguments { role, prompt, resume_child_id, fork_context, background } =
-                arguments;
+            let DelegateArguments {
+                role,
+                prompt,
+                resume_child_id,
+                fork_context,
+                background,
+                admission,
+            } = arguments;
             let request = DelegationRequest {
                 parent_task_id: context.task.id.clone(),
                 role,
@@ -827,9 +853,12 @@ impl ServerTool for DelegateTool {
                 let child_manager = manager.clone();
                 let child_jobs = jobs.clone();
                 let task_job_id = job_id.clone();
+                let admission = admission.clone();
                 tokio::spawn(async move {
-                    let result = child_manager.spawn(request, client, cancel, child_events).await;
-                    let (status, child_id, summary) = match result {
+                    let result = child_manager
+                        .spawn_with_admission(request, admission, client, cancel, child_events)
+                        .await;
+                    let (status, child_id, summary, handoff_json) = match result {
                         Ok(result) => {
                             let status = match result.handoff.status {
                                 SubagentStatus::Completed => {
@@ -842,19 +871,34 @@ impl ServerTool for DelegateTool {
                                     crate::background_jobs::BackgroundSubagentStatus::Cancelled
                                 }
                             };
+                            let handoff_json = (result.handoff.status == SubagentStatus::Completed)
+                                .then(|| result.handoff.to_json().ok())
+                                .flatten();
                             let summary = result
                                 .error_summary
                                 .clone()
                                 .or_else(|| Some(result.handoff.summary.clone()));
-                            (status, Some(result.subagent_id.as_str().to_string()), summary)
+                            (
+                                status,
+                                Some(result.subagent_id.as_str().to_string()),
+                                summary,
+                                handoff_json,
+                            )
                         }
                         Err(error) => (
                             crate::background_jobs::BackgroundSubagentStatus::Failed,
                             None,
                             Some(error.to_string()),
+                            None,
                         ),
                     };
-                    child_jobs.finish_subagent(&task_job_id, status, child_id, summary);
+                    child_jobs.finish_subagent(
+                        &task_job_id,
+                        status,
+                        child_id,
+                        summary,
+                        handoff_json,
+                    );
                 });
                 return ToolResult::success(
                     serde_json::json!({
@@ -867,7 +911,10 @@ impl ServerTool for DelegateTool {
                     .to_string(),
                 );
             }
-            match manager.spawn(request, client, cancel, context.events).await {
+            match manager
+                .spawn_with_admission(request, admission, client, cancel, context.events)
+                .await
+            {
                 Ok(result) => match result.handoff.status {
                     SubagentStatus::Completed => match result.handoff.to_json() {
                         Ok(handoff) => ToolResult::success(handoff),
@@ -891,6 +938,7 @@ impl ServerTool for DelegateTool {
     }
 }
 
+mod admission;
 mod manager;
 
 #[cfg(test)]

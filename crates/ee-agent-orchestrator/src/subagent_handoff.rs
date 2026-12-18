@@ -2,8 +2,8 @@
 //!
 //! Child model output is parsed before any truncation. Model-claimed citations
 //! remain distinct from backend-observed execution evidence. Malformed output
-//! fails closed and remains quarantined. Rubber-duck reports use their own
-//! stricter contract and never pass through this module.
+//! fails closed and remains quarantined. Critic reports use their own stricter
+//! contract and never pass through this module.
 
 use serde::{Deserialize, Serialize};
 

@@ -113,6 +113,16 @@ pub enum OrchestratorEvent {
         /// Whether it succeeded.
         success: bool,
     },
+    /// A subagent produced its bounded parent-visible handoff.
+    SubagentHandoff {
+        /// Bounded structured handoff or backend terminal envelope.
+        handoff: crate::subagent_handoff::SubagentHandoff,
+    },
+    /// Root synthesis was blocked by unresolved contradictory child findings.
+    SubagentReconciliationBlocked {
+        /// Contradictory finding keys still unresolved.
+        keys: Vec<String>,
+    },
     /// Budget state changed.
     BudgetUpdated {
         /// Iterations used.
@@ -390,6 +400,14 @@ mod tests {
                 model_id: Some("default".into()),
             },
             OrchestratorEvent::SubagentFinished { subagent_id: "sub-1".into(), success: true },
+            OrchestratorEvent::SubagentHandoff {
+                handoff: crate::subagent_handoff::SubagentHandoff::terminal(
+                    "worker",
+                    "sub-1",
+                    crate::subagent_handoff::SubagentStatus::Failed,
+                ),
+            },
+            OrchestratorEvent::SubagentReconciliationBlocked { keys: vec!["config".into()] },
             OrchestratorEvent::BudgetUpdated {
                 iterations_used: 3,
                 model_calls_used: 3,

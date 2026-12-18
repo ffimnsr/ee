@@ -1,6 +1,8 @@
 //! `impl SubagentManager`: spawn/run/cancel and child lifecycle.
 use super::*;
 
+use super::admission::DelegationAdmission;
+
 /// Per-run child settings that would otherwise exceed the argument budget.
 pub(super) struct ChildRunOptions {
     /// Child event recorder, including heartbeat observation.
@@ -26,6 +28,8 @@ impl SubagentManager {
     ) -> Self {
         let semaphore = Arc::new(Semaphore::new(config.max_parallel_subagents));
         let quarantine = Arc::new(Mutex::new(SubagentQuarantine::default()));
+        let admission = Arc::new(Mutex::new(DelegationAdmission::new(&config)));
+        let synthesis = Arc::new(crate::subagent_synthesis::SubagentSynthesis::default());
         Self {
             config,
             models,
@@ -41,7 +45,15 @@ impl SubagentManager {
             transcripts: state.transcripts,
             background_jobs,
             user_agents: Arc::new(RwLock::new(UserAgentRegistry::default())),
+            admission,
+            synthesis,
         }
+    }
+
+    /// Shared verified-report reconciliation state for the root loop/tool.
+    #[must_use]
+    pub(crate) fn synthesis(&self) -> Arc<crate::subagent_synthesis::SubagentSynthesis> {
+        self.synthesis.clone()
     }
 
     /// Shares the runtime-owned user-agent registry with the delegate tool.
@@ -98,6 +110,25 @@ impl SubagentManager {
         cancel: watch::Receiver<bool>,
         events: EventRecorder,
     ) -> Result<SubagentResult, OrchestratorError> {
+        self.spawn_with_admission(
+            request,
+            super::admission::DelegationAdmissionInput::default(),
+            client,
+            cancel,
+            events,
+        )
+        .await
+    }
+
+    /// Spawns one logical subagent with root-provided admission metadata.
+    pub(crate) async fn spawn_with_admission(
+        &self,
+        request: DelegationRequest,
+        admission_input: super::admission::DelegationAdmissionInput,
+        client: ClientBridge,
+        cancel: watch::Receiver<bool>,
+        events: EventRecorder,
+    ) -> Result<SubagentResult, OrchestratorError> {
         let depth = self.task_depth(&request.parent_task_id);
         if depth + 1 > self.config.max_subagent_depth {
             self.observability.decisions.lock().expect("decision log poisoned").record_delegation(
@@ -146,6 +177,18 @@ impl SubagentManager {
                 request.role.name
             )));
         }
+
+        // Admission runs before model, budget, or child task-node creation, so
+        // rejected delegations leave no runtime side effects. The RAII lease
+        // releases the active work key and write-scope lock on every exit path.
+        let admission_lease = self.acquire_delegation_admission(
+            &request.role,
+            &request.scoped_prompt,
+            request.parent_task_id.as_str(),
+            request.scope.as_ref(),
+            depth,
+            admission_input,
+        )?;
 
         // Resolve the child adapter before the child task node is created.
         // Explicit role selection wins, then configured role routing, then
@@ -246,7 +289,7 @@ impl SubagentManager {
             scoped_prompt: request.scoped_prompt,
             context_snapshot,
             scope: child_scope,
-            write_scope: Vec::new(),
+            write_scope: admission_lease.write_scope().to_vec(),
             model_id: model.id.clone(),
             parent_session_id: request.parent_session_id,
             parent_policy: request.parent_policy,
@@ -675,7 +718,7 @@ impl SubagentManager {
                 Some("subagent handoff rejected: malformed or unsupported JSON".into());
         }
 
-        // Rubber-duck output becomes parent-visible only after strict JSON,
+        // Subagent output becomes parent-visible only after strict JSON,
         // bounds, and observed-evidence verification. Invalid raw output stays
         // in quarantine and returns failure, never a successful tool result.
 
@@ -694,12 +737,18 @@ impl SubagentManager {
                 SubagentStatus::Completed => {
                     let verification =
                         SubagentResultVerifier::new().verify(&request.role, &result, &evidence);
-                    if verification.verified {
+                    let accepted = if verification.verified {
+                        self.synthesis.record_handoff(&result.handoff, &evidence)
+                    } else {
+                        Err(verification
+                            .rejected_reason
+                            .unwrap_or_else(|| "unverified subagent summary".into()))
+                    };
+                    if accepted.is_ok() {
                         merge_memory_items(&mut memory, &result.produced_memory_items);
                     } else {
-                        let reason = verification
-                            .rejected_reason
-                            .unwrap_or_else(|| "unverified subagent summary".into());
+                        let reason =
+                            accepted.err().unwrap_or_else(|| "unverified subagent summary".into());
                         result.handoff.status = SubagentStatus::Failed;
                         result.error_summary = Some(truncate(&reason, SUBAGENT_SUMMARY_MAX_CHARS));
                         quarantine.quarantine(&result, reason);
@@ -783,6 +832,7 @@ impl SubagentManager {
         }
         drop(tasks);
         if should_emit {
+            events.record(OrchestratorEvent::SubagentHandoff { handoff: result.handoff.clone() });
             events.record(OrchestratorEvent::SubagentFinished {
                 subagent_id: result.subagent_id.as_str().to_string(),
                 success: result.handoff.status == SubagentStatus::Completed,

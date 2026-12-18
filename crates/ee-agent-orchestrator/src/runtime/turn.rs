@@ -61,6 +61,7 @@ impl OrchestratorRuntime {
         *self.last_turn_execution_log.lock().expect("last turn execution log poisoned") =
             Vec::new();
         *self.last_repair_stop.lock().expect("last repair stop poisoned") = None;
+        self.subagents.synthesis().reset();
         if !self.config.recovery.enabled {
             let result = self
                 .run_turn_guided_without_recovery(ctx, sink, client, cancel, prompt, metadata)
@@ -228,6 +229,7 @@ impl OrchestratorRuntime {
                 )
                 .await;
         }
+        self.subagents.synthesis().reset();
         let (title, description) = task_summary(&ctx);
         let task =
             { self.tasks.lock().expect("task graph poisoned").create_root(&title, &description) };

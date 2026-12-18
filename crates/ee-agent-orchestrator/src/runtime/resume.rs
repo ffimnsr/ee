@@ -42,6 +42,7 @@ impl OrchestratorRuntime {
         // Resume always starts from a full runtime snapshot: a checkpoint may
         // predate the retained delta base.
         self.clear_runtime_plane(&session_id);
+        self.subagents.synthesis().reset();
         let Some((checkpoint_id, checkpoint)) =
             self.checkpoints.load_latest(&session_id).map_err(|error| {
                 OrchestratorError::Serialization(format!(
@@ -158,6 +159,7 @@ impl OrchestratorRuntime {
                 truncation_flag: Some(truncation_flag.clone()),
                 session_log: self.session_logs.as_ref().map(|store| store.log_for(&session_id)),
                 stop_gate: self.config.stop_gate.enabled.then(|| self.config.stop_gate.bounded()),
+                subagent_synthesis: Some(self.subagents.synthesis()),
                 workspace_instructions: self.workspace_instruction_tracker(),
                 metrics: Some(self.metrics.clone()),
                 session_context: Some(self.session_context_snapshot()),
@@ -282,6 +284,7 @@ impl OrchestratorRuntime {
                 )
                 .await;
         }
+        self.subagents.synthesis().reset();
         let (title, description) = task_summary(&ctx);
         let task =
             { self.tasks.lock().expect("task graph poisoned").create_root(&title, &description) };
@@ -348,6 +351,9 @@ impl OrchestratorRuntime {
         options.transcript_out = Some(self.last_turn_transcript.clone());
         if options.workspace_instructions.is_none() {
             options.workspace_instructions = self.workspace_instruction_tracker();
+        }
+        if options.depth == 0 && options.subagent_synthesis.is_none() {
+            options.subagent_synthesis = Some(self.subagents.synthesis());
         }
         if options.background_jobs.is_none() {
             options.background_jobs = Some(self.background_jobs.clone());

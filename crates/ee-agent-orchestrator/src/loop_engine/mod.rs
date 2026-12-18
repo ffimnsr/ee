@@ -143,6 +143,9 @@ pub(crate) struct LoopOptions {
     pub stop_gate: Option<StopGateConfig>,
     /// Optional plugin/host stop veto; can only deny an allowed stop.
     pub stop_veto: Option<StopVeto>,
+    /// Optional root-owned verified child-report reconciliation state; when set,
+    /// unresolved contradictions block final synthesis.
+    pub subagent_synthesis: Option<Arc<crate::subagent_synthesis::SubagentSynthesis>>,
     /// Receives the normalized transcript of this run after the loop ends, so
     /// the provider boundary can retain full multi-turn history.
     pub transcript_out: Option<Arc<Mutex<Vec<ModelMessage>>>>,
@@ -209,6 +212,7 @@ impl Default for LoopOptions {
             session_log: None,
             stop_gate: None,
             stop_veto: None,
+            subagent_synthesis: None,
             transcript_out: None,
             workspace_instructions: None,
             background_jobs: None,

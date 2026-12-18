@@ -114,6 +114,8 @@ pub struct BackgroundSubagentJob {
     pub child_id: Option<String>,
     /// Bounded completion summary, when reported.
     pub summary: Option<String>,
+    /// Bounded structured handoff JSON from a completed child.
+    pub handoff_json: Option<String>,
     /// Whether the model was already told the job settled.
     pub noticed: bool,
     cancel: watch::Sender<bool>,
@@ -168,6 +170,7 @@ impl BackgroundJobRegistry {
                 status: BackgroundSubagentStatus::Running,
                 child_id: None,
                 summary: None,
+                handoff_json: None,
                 noticed: false,
                 cancel,
             },
@@ -185,6 +188,7 @@ impl BackgroundJobRegistry {
         status: BackgroundSubagentStatus,
         child_id: Option<String>,
         summary: Option<String>,
+        handoff_json: Option<String>,
     ) {
         {
             let mut subagents = self.subagents.lock().expect("background jobs poisoned");
@@ -195,6 +199,8 @@ impl BackgroundJobRegistry {
             job.status = status;
             job.child_id = child_id;
             job.summary = summary.map(|summary| truncate_chars(summary, BACKGROUND_JOB_TAIL_BYTES));
+            job.handoff_json = handoff_json
+                .filter(|json| json.len() <= crate::subagent_handoff::MAX_SUBAGENT_HANDOFF_BYTES);
         }
         self.changed.notify_one();
     }
@@ -243,7 +249,12 @@ impl BackgroundJobRegistry {
             if let Some(child_id) = &job.child_id {
                 notice.push_str(&format!(" Child id: {child_id}."));
             }
-            if let Some(summary) = &job.summary
+            if let Some(handoff) = &job.handoff_json
+                && !handoff.trim().is_empty()
+            {
+                notice.push_str("\nHandoff:\n");
+                notice.push_str(handoff.trim_end());
+            } else if let Some(summary) = &job.summary
                 && !summary.trim().is_empty()
             {
                 notice.push_str("\nSummary:\n");

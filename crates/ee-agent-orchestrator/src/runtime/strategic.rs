@@ -492,6 +492,7 @@ impl OrchestratorRuntime {
                 memory: Some(self.memory.clone()),
                 checkpoint: Some(handle),
                 execution_log: Some(execution_log),
+                subagent_synthesis: Some(self.subagents.synthesis()),
                 session_context: Some(self.session_context_snapshot()),
                 middleware: self.middleware_spec(),
                 ..LoopOptions::default()

@@ -19,7 +19,7 @@ async fn fixture_simple_answer_produces_stable_event_sequence() {
         vec![
             OrchestratorEvent::TurnStarted { session_id: "s-1".into(), task_id: "task-1".into() },
             budget_event(1, 1, 0, 0, 0),
-            step_event(1, 1),
+            step_event(1, 2),
             OrchestratorEvent::ModelRequested { iteration: 1 },
             OrchestratorEvent::ModelResponded { iteration: 1 },
             budget_event(1, 1, 0, 0, 11), // "hello world"
@@ -86,7 +86,7 @@ async fn fixture_tool_then_answer_produces_stable_event_sequence() {
         vec![
             OrchestratorEvent::TurnStarted { session_id: "s-1".into(), task_id: "task-1".into() },
             budget_event(1, 1, 0, 0, 0),
-            step_event(1, 2),
+            step_event(1, 3),
             OrchestratorEvent::ModelRequested { iteration: 1 },
             OrchestratorEvent::ModelResponded { iteration: 1 },
             budget_event(1, 1, 0, 0, 0), // tool intent only
@@ -101,7 +101,7 @@ async fn fixture_tool_then_answer_produces_stable_event_sequence() {
                 success: true,
             },
             budget_event(2, 2, 1, 0, 0),
-            step_event(2, 2),
+            step_event(2, 3),
             OrchestratorEvent::ModelRequested { iteration: 2 },
             OrchestratorEvent::ModelResponded { iteration: 2 },
             budget_event(2, 2, 1, 0, 7), // "read it"
@@ -135,7 +135,7 @@ async fn fixture_delegate_then_answer_produces_stable_event_sequence() {
         vec![
             OrchestratorEvent::TurnStarted { session_id: "s-1".into(), task_id: "task-1".into() },
             budget_event(1, 1, 0, 0, 0),
-            step_event(1, 1),
+            step_event(1, 2),
             OrchestratorEvent::ModelRequested { iteration: 1 },
             OrchestratorEvent::ModelResponded { iteration: 1 },
             budget_event(1, 1, 0, 0, 0),
@@ -156,11 +156,12 @@ async fn fixture_delegate_then_answer_produces_stable_event_sequence() {
                 task_id: "task-2".into(),
             },
             budget_event(1, 1, 0, 0, 0),
-            subagent_step_event(1, 1),
+            subagent_step_event(1, 2),
             OrchestratorEvent::ModelRequested { iteration: 1 },
             OrchestratorEvent::ModelResponded { iteration: 1 },
             budget_event(1, 1, 0, 0, DELEGATED_HANDOFF_OUTPUT.len()),
             OrchestratorEvent::TurnStopped { stop_reason: "end_turn".into() },
+            OrchestratorEvent::SubagentHandoff { handoff: expected_delegated_handoff() },
             OrchestratorEvent::SubagentFinished { subagent_id: "task-2".into(), success: true },
             OrchestratorEvent::ToolFinished {
                 tool_call_id: "tc-1".into(),
@@ -168,7 +169,7 @@ async fn fixture_delegate_then_answer_produces_stable_event_sequence() {
                 success: true,
             },
             budget_event(2, 2, 1, 1, 0),
-            step_event(2, 1),
+            step_event(2, 2),
             OrchestratorEvent::ModelRequested { iteration: 2 },
             OrchestratorEvent::ModelResponded { iteration: 2 },
             budget_event(2, 2, 1, 1, 13), // "parent answer"

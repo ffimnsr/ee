@@ -487,4 +487,8 @@ pub(crate) struct StrategyExecutor {
     session_context: crate::session_context::SessionContext,
     /// Runtime reasoning-effort selection stamped on every request this turn.
     reasoning_effort: Option<String>,
+    /// Root-owned verified child-report reconciliation state.
+    subagent_synthesis: Option<Arc<crate::subagent_synthesis::SubagentSynthesis>>,
+    /// Shared background delegate registry for detached-child waiting.
+    background_jobs: Option<crate::background_jobs::SharedBackgroundJobs>,
 }

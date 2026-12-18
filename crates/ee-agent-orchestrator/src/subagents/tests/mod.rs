@@ -198,6 +198,7 @@ fn model_registry_runtime(
     OrchestratorRuntime::with_model_registry(config, registry, policy).expect("runtime")
 }
 
+mod admission_tests;
 mod delegate_tests;
 mod isolation_tests;
 mod lifecycle_tests;

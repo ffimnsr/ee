@@ -449,10 +449,14 @@ async fn background_delegate_returns_immediately_and_reports_completion() {
 
     wait_until(|| !harness.manager.background_jobs.has_running_subagents()).await;
     let notices = harness.manager.background_jobs.take_subagent_notices();
-    assert!(
-        notices.iter().any(|notice| notice.contains("background child summary")),
-        "completion notice carries the child summary: {notices:?}"
-    );
+    let notice = notices
+        .iter()
+        .find(|notice| notice.contains("Handoff:\n"))
+        .expect("completion notice carries the structured handoff");
+    let handoff_json = notice.split_once("Handoff:\n").expect("handoff marker").1;
+    let handoff: SubagentHandoff = serde_json::from_str(handoff_json).expect("handoff JSON parses");
+    assert_eq!(handoff.status, SubagentStatus::Completed);
+    assert_eq!(handoff.summary, "background child summary");
     assert!(
         harness.manager.background_jobs.snapshot_text().is_some_and(|snapshot| {
             snapshot.contains("summarizer") && snapshot.contains(&job_id)

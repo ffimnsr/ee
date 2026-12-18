@@ -23,8 +23,8 @@ use crate::plugin_runtime::effects::{AgentEffect, AgentEffectQueue};
 use crate::plugin_runtime::events::{
     self, AgentApprovalBefore, AgentContextCollect, AgentModelAfter, AgentModelBefore,
     AgentStepBefore, AgentStopBefore, AgentStrategySelect, AgentSubagentFinished,
-    AgentSubagentStarted, AgentToolAfter, AgentToolBefore, AgentTurnAfter, AgentTurnBefore,
-    AgentValidationCompleted,
+    AgentSubagentHandoff, AgentSubagentStarted, AgentToolAfter, AgentToolBefore, AgentTurnAfter,
+    AgentTurnBefore, AgentValidationCompleted,
 };
 use crate::plugin_runtime::services::context::ContextCollectRequest;
 use crate::plugin_runtime::services::policy::ApprovalRequest;
@@ -386,6 +386,23 @@ impl AgentBridge {
                     success: *success,
                 });
             }
+            OrchestratorEvent::SubagentHandoff { handoff } => {
+                self.emit(&AgentSubagentHandoff {
+                    session_id: session_id.to_owned(),
+                    subagent_id: handoff.subagent_id.clone(),
+                    role: handoff.role.clone(),
+                    status: handoff.status,
+                    output_format: handoff.output_format,
+                    summary_chars: handoff.summary.chars().count(),
+                    finding_count: handoff.findings.len(),
+                    claimed_file_count: handoff.claimed_citations.files.len(),
+                    claimed_tool_count: handoff.claimed_citations.tools.len(),
+                    observed_file_count: handoff.observed_evidence.files_accessed.len(),
+                    observed_tool_count: handoff.observed_evidence.tools_executed.len(),
+                    unresolved_count: handoff.unresolved.len(),
+                    recommended_action_count: handoff.recommended_actions.len(),
+                });
+            }
             OrchestratorEvent::ModelRouted { adapter_id, task_kind, role, .. } => {
                 self.emit(&AgentModelBefore {
                     session_id: session_id.to_owned(),
@@ -516,6 +533,51 @@ mod tests {
             },
         );
         assert_eq!(*seen.lock().expect("capture lock"), vec!["task-1".to_owned()]);
+    }
+
+    #[test]
+    fn observer_maps_subagent_handoff_metadata_without_content() {
+        let bridge = bridge();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        bridge
+            .events()
+            .on::<AgentSubagentHandoff>({
+                let captured = Arc::clone(&seen);
+                move |event| captured.lock().expect("capture lock").push(event.clone())
+            })
+            .expect("listener");
+        let output = serde_json::json!({
+            "schema_version": 1,
+            "summary": "secret summary",
+            "findings": [],
+            "citations": {"files": ["/work/a.rs"], "tools": ["read_file"]},
+            "unresolved": [],
+            "recommended_actions": ["inspect caller"]
+        })
+        .to_string();
+        let handoff = crate::subagent_handoff::SubagentHandoff::from_completed_output(
+            "researcher",
+            "sub-1",
+            &output,
+            crate::subagent_verifier::SubagentEvidence::default(),
+        );
+        bridge.observe_orchestrator_event(
+            "session-1",
+            &OrchestratorEvent::SubagentHandoff { handoff },
+        );
+        let events = seen.lock().expect("capture lock");
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.session_id, "session-1");
+        assert_eq!(event.subagent_id, "sub-1");
+        assert_eq!(event.role, "researcher");
+        assert_eq!(event.status, crate::subagent_handoff::SubagentStatus::Completed);
+        assert_eq!(event.summary_chars, "secret summary".chars().count());
+        assert_eq!(event.claimed_file_count, 1);
+        assert_eq!(event.claimed_tool_count, 1);
+        assert_eq!(event.recommended_action_count, 1);
+        let serialized = serde_json::to_string(event).expect("serializes");
+        assert!(!serialized.contains("secret summary"), "summary content stays off event bus");
     }
 
     #[test]

@@ -114,8 +114,11 @@ pub(crate) const TOOL_WORKFLOW: Slot =
     Slot { name: "TOOL_WORKFLOW", order: 2600, registrations: &["tool:workflow"] };
 pub(crate) const TOOL_RALPH: Slot =
     Slot { name: "TOOL_RALPH", order: 2700, registrations: &["tool:ralph"] };
-pub(crate) const TOOL_SUBAGENT: Slot =
-    Slot { name: "TOOL_SUBAGENT", order: 2800, registrations: &["tool:subagent"] };
+pub(crate) const TOOL_SUBAGENT: Slot = Slot {
+    name: "TOOL_SUBAGENT",
+    order: 2800,
+    registrations: &["tool:subagent", "tool:subagent-conflict"],
+};
 pub(crate) const TOOL_REPORT: Slot = Slot { name: "TOOL_REPORT", order: 2900, registrations: &[] };
 pub(crate) const TOOL_COMPUTER_USE: Slot = Slot {
     name: "TOOL_COMPUTER_USE",
@@ -304,7 +307,11 @@ mod tests {
         ("TOOL_SCHEDULE", SlotStatus::Omit, "no schedule tools"),
         ("TOOL_WORKFLOW", SlotStatus::Omit, "no workflow tools"),
         ("TOOL_RALPH", SlotStatus::Omit, "no ralph loop"),
-        ("TOOL_SUBAGENT", SlotStatus::Conditional, "delegate_task advertised"),
+        (
+            "TOOL_SUBAGENT",
+            SlotStatus::Conditional,
+            "delegate_task or resolve_subagent_conflict advertised",
+        ),
         ("TOOL_REPORT", SlotStatus::Omit, "no report producer"),
         ("TOOL_COMPUTER_USE", SlotStatus::Omit, "no browser/computer tools"),
         ("MCP_SERVERS", SlotStatus::Conditional, "session configured MCP servers"),

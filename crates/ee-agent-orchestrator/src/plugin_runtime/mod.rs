@@ -42,8 +42,8 @@ pub use effects::{
 pub use events::{
     AgentApprovalBefore, AgentContextCollect, AgentModelAfter, AgentModelBefore,
     AgentSessionClosed, AgentSessionCreated, AgentStrategySelect, AgentSubagentFinished,
-    AgentSubagentStarted, AgentToolAfter, AgentToolBefore, AgentTurnAfter, AgentTurnBefore,
-    AgentValidationCompleted,
+    AgentSubagentHandoff, AgentSubagentStarted, AgentToolAfter, AgentToolBefore, AgentTurnAfter,
+    AgentTurnBefore, AgentValidationCompleted,
 };
 pub use host::{
     AgentHealthReport, AgentHostAdapter, AgentNotifier, AgentNotifierEvent, AgentPluginHost,

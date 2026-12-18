@@ -24,6 +24,8 @@ impl StrategyExecutor {
             read_only_tools: false,
             session_context: crate::session_context::SessionContext::default(),
             reasoning_effort: None,
+            subagent_synthesis: None,
+            background_jobs: None,
         }
     }
 
@@ -57,6 +59,26 @@ impl StrategyExecutor {
     #[must_use]
     pub(crate) fn with_reasoning_effort(mut self, reasoning_effort: Option<String>) -> Self {
         self.reasoning_effort = reasoning_effort;
+        self
+    }
+
+    /// Shares the runtime's root-owned subagent reconciliation state.
+    #[must_use]
+    pub(crate) fn with_subagent_synthesis(
+        mut self,
+        synthesis: Arc<crate::subagent_synthesis::SubagentSynthesis>,
+    ) -> Self {
+        self.subagent_synthesis = Some(synthesis);
+        self
+    }
+
+    /// Shares the runtime's background delegate registry.
+    #[must_use]
+    pub(crate) fn with_background_jobs(
+        mut self,
+        jobs: crate::background_jobs::SharedBackgroundJobs,
+    ) -> Self {
+        self.background_jobs = Some(jobs);
         self
     }
 
@@ -172,6 +194,8 @@ impl StrategyExecutor {
             plan: Some(self.plan.clone()),
             session_context: Some(self.session_context.clone()),
             reasoning_effort: self.reasoning_effort.clone(),
+            subagent_synthesis: self.subagent_synthesis.clone(),
+            background_jobs: self.background_jobs.clone(),
             ..LoopOptions::default()
         };
         let engine = LoopEngine::new(

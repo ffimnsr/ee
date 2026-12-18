@@ -49,6 +49,7 @@ impl OrchestratorRuntime {
         cancel: watch::Receiver<bool>,
         events: EventRecorder,
     ) -> Result<TurnResult, OrchestratorError> {
+        self.subagents.synthesis().reset();
         let (title, description) = task_summary(&ctx);
         let (task, task_graph) = {
             let mut tasks = self.tasks.lock().expect("task graph poisoned");
@@ -128,7 +129,9 @@ impl OrchestratorRuntime {
         .with_plan(self.todo_plan.clone())
         .with_read_only_tools(self.read_only_tools())
         .with_session_context(self.session_context_snapshot())
-        .with_reasoning_effort(self.selected_reasoning_effort());
+        .with_reasoning_effort(self.selected_reasoning_effort())
+        .with_subagent_synthesis(self.subagents.synthesis())
+        .with_background_jobs(self.background_jobs.clone());
         let (prompt_result, reflection) = executor
             .execute(decision.strategy, ctx, memory, context_plan.as_ref(), run, &mut validation)
             .await?;

@@ -138,7 +138,7 @@ pub(crate) fn retained_transcript(
     }
 }
 
-/// Compacts a parent transcript for a forked `explorer`/`planner` child.
+/// Compacts a parent transcript for a forked `researcher`/`code_reader` child.
 ///
 /// System policy survives, multimodal and tool-result blocks are dropped, and
 /// only the newest text turns inside the byte budget are kept. The fork note
@@ -213,9 +213,9 @@ mod tests {
     #[test]
     fn insert_get_and_remove_roundtrip() {
         let mut store = ChildTranscriptStore::default();
-        store.insert(retained_transcript("child-1", "explorer", vec![message("a")], 2));
+        store.insert(retained_transcript("child-1", "code_reader", vec![message("a")], 2));
         let stored = store.get("child-1").expect("retained");
-        assert_eq!(stored.role_name, "explorer");
+        assert_eq!(stored.role_name, "code_reader");
         assert_eq!(stored.tool_call_count, 2);
         assert!(store.remove("child-1").is_some());
         assert!(store.get("child-1").is_none());
@@ -227,7 +227,7 @@ mod tests {
         for index in 0..3 {
             store.insert(retained_transcript(
                 &format!("child-{index}"),
-                "explorer",
+                "code_reader",
                 vec![message("x")],
                 0,
             ));
@@ -242,7 +242,7 @@ mod tests {
         let mut store = ChildTranscriptStore::new(4, 2_000);
         let messages =
             (0..20).map(|index| message(&format!("message number {index}"))).collect::<Vec<_>>();
-        store.insert(retained_transcript("child-1", "explorer", messages, 1));
+        store.insert(retained_transcript("child-1", "code_reader", messages, 1));
         let stored = store.get("child-1").expect("retained");
         assert!(stored.bytes <= 2_000, "{}", stored.bytes);
         assert!(stored.messages.last().expect("tail").text_content().contains("message number 19"));

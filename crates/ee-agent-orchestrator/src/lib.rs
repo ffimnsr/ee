@@ -268,6 +268,7 @@ pub mod structured_output;
 pub mod stuck;
 pub mod subagent_handoff;
 pub mod subagent_roles;
+mod subagent_synthesis;
 mod subagent_transcripts;
 pub mod subagent_verifier;
 pub mod subagents;

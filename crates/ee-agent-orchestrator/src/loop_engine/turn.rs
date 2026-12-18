@@ -3,6 +3,10 @@
 use super::util::compact_repeated_web_fetch;
 use super::*;
 
+/// Maximum reconciliation notices injected before unresolved subagent conflicts
+/// block final synthesis.
+const MAX_SUBAGENT_RECONCILIATION_REMINDERS: usize = 2;
+
 impl LoopEngine {
     /// Runs the loop, recording the terminal stop event on every path.  The
     /// transcript and per-turn recovery track are borrowed so both survive
@@ -70,6 +74,7 @@ impl LoopEngine {
         let mut empty_responses = 0usize;
         let mut message_seq = 0usize;
         let mut repairs_used = 0usize;
+        let mut reconciliation_reminders = 0usize;
         let mut output_continuations = 0usize;
         let mut measured_prompt_tokens: Option<u64> = None;
         let mut detector = StuckDetector::new(self.config.stuck);
@@ -447,6 +452,21 @@ impl LoopEngine {
                         self.wait_for_background_subagents(transcript, &cancel).await?;
                         continue;
                     }
+                }
+                if let Some(synthesis) = &self.options.subagent_synthesis {
+                    if let Some(notice) = synthesis.unresolved_notice() {
+                        if reconciliation_reminders < MAX_SUBAGENT_RECONCILIATION_REMINDERS {
+                            reconciliation_reminders += 1;
+                            transcript.push_system_notice(notice);
+                            self.capture_checkpoint(transcript, track, task, false).await;
+                            continue;
+                        }
+                        let keys = synthesis.unresolved_keys();
+                        self.events
+                            .record(OrchestratorEvent::SubagentReconciliationBlocked { keys });
+                        return Ok(prompt_result_with_usage(StopReason::Refusal, turn_usage));
+                    }
+                    reconciliation_reminders = 0;
                 }
                 if let Some(config) = self.options.stop_gate.map(StopGateConfig::bounded) {
                     let logged = self

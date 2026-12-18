@@ -774,6 +774,7 @@ async fn turn_waits_for_background_subagents_and_injects_the_notice() {
             crate::background_jobs::BackgroundSubagentStatus::Completed,
             Some("child-1".to_string()),
             Some("child summary with the answer".to_string()),
+            None,
         );
     });
     let (sink, client, _rx) = plumbing();

@@ -14,6 +14,8 @@ use crate::events::OrchestratorEvent;
 use crate::model::{ModelResponse, ModelRole};
 use crate::policy::{PolicyEngine, ToolPolicy};
 use crate::strategy::StrategicInput;
+use crate::subagent_handoff::SubagentHandoff;
+use crate::subagent_verifier::SubagentEvidence;
 use crate::test_support::{
     DELEGATED_HANDOFF_OUTPUT, FakeModel, FakeTool, delegate_then_answer_script,
     endless_tool_loop_script, simple_answer_script, tool_then_answer_script,
@@ -88,6 +90,15 @@ fn subagent_step_event(iteration: usize, advertised_tool_count: usize) -> Orches
         iteration,
         advertised_tool_count,
     }
+}
+
+fn expected_delegated_handoff() -> SubagentHandoff {
+    SubagentHandoff::from_completed_output(
+        "summarizer",
+        "task-2",
+        DELEGATED_HANDOFF_OUTPUT,
+        SubagentEvidence::default(),
+    )
 }
 
 fn stop_gate_event() -> OrchestratorEvent {
@@ -183,3 +194,4 @@ mod core_tests;
 mod fixture_tests;
 mod recovery_tests;
 mod strategic_tests;
+mod subagent_reconciliation_tests;

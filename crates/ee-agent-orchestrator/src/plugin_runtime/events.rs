@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::model_router::TaskKind;
 use crate::strategy::{StrategyReason, TurnStrategy};
+use crate::subagent_handoff::{HandoffOutputFormat, SubagentStatus};
 use crate::tools::{SideEffectClass, ToolDefinition};
 
 /// A turn is about to start.
@@ -207,6 +208,32 @@ impl Event for AgentSubagentFinished {
     const NAME: &'static str = "agent.subagent.finished";
 }
 
+/// A subagent produced its bounded parent-visible handoff.
+///
+/// Payloads carry identity, terminal status, output format, and bounded
+/// counts only; handoff summary text, findings, and cited paths stay on the
+/// parent tool-result surface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSubagentHandoff {
+    pub session_id: String,
+    pub subagent_id: String,
+    pub role: String,
+    pub status: SubagentStatus,
+    pub output_format: HandoffOutputFormat,
+    pub summary_chars: usize,
+    pub finding_count: usize,
+    pub claimed_file_count: usize,
+    pub claimed_tool_count: usize,
+    pub observed_file_count: usize,
+    pub observed_tool_count: usize,
+    pub unresolved_count: usize,
+    pub recommended_action_count: usize,
+}
+
+impl Event for AgentSubagentHandoff {
+    const NAME: &'static str = "agent.subagent.handoff";
+}
+
 /// Validation completed for one command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentValidationCompleted {
@@ -280,6 +307,7 @@ mod tests {
         assert_eq!(AgentStrategySelect::NAME, "agent.strategy.select");
         assert_eq!(AgentSubagentStarted::NAME, "agent.subagent.started");
         assert_eq!(AgentSubagentFinished::NAME, "agent.subagent.finished");
+        assert_eq!(AgentSubagentHandoff::NAME, "agent.subagent.handoff");
         assert_eq!(AgentValidationCompleted::NAME, "agent.validation.completed");
         assert_eq!(AgentSessionCreated::NAME, "agent.session.created");
         assert_eq!(AgentSessionClosed::NAME, "agent.session.closed");

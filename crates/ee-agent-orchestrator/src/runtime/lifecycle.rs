@@ -181,6 +181,13 @@ impl OrchestratorRuntime {
             .expect("tool registry poisoned")
             .register(Arc::new(DelegateTool::new(manager.clone(), policy.clone())))
             .expect("registers delegate_task");
+        tools
+            .lock()
+            .expect("tool registry poisoned")
+            .register(Arc::new(crate::subagent_synthesis::ResolveSubagentConflictTool::new(
+                manager.synthesis(),
+            )))
+            .expect("registers resolve_subagent_conflict");
         let session_logs = SessionLogStore::from_config(&config.session_log);
         let snapshots = crate::workspace_snapshot::WorkspaceSnapshotStore::from_config(
             &config.snapshots,

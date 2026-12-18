@@ -25,6 +25,8 @@ use crate::events::{EventObserver, EventRecorder, OrchestratorEvent};
 use crate::model::{ModelRequest, ModelResponse};
 use crate::policy::{PolicyEngine, ToolPolicy};
 use crate::runtime::OrchestratorRuntime;
+use crate::subagent_handoff::SubagentHandoff;
+use crate::subagent_verifier::SubagentEvidence;
 use crate::tasks::{TaskGraph, TaskId, TaskNode, TaskStatus};
 use crate::test_support::{
     DELEGATED_HANDOFF_OUTPUT, FakeModel, FakeTool, delegate_then_answer_script,
@@ -286,6 +288,15 @@ fn running_root(title: &str) -> TaskNode {
     }
 }
 
+fn expected_delegated_handoff() -> SubagentHandoff {
+    SubagentHandoff::from_completed_output(
+        "summarizer",
+        "task-2",
+        DELEGATED_HANDOFF_OUTPUT,
+        SubagentEvidence::default(),
+    )
+}
+
 fn completed_child() -> TaskNode {
     TaskNode {
         id: TaskId::new("task-2"),
@@ -308,7 +319,7 @@ pub fn simple_answer_replay() -> ReplayScript {
         .with_expected_events(vec![
             OrchestratorEvent::TurnStarted { session_id: "s-1".into(), task_id: "task-1".into() },
             budget_event(1, 1, 0, 0, 0),
-            step_event(1, 1),
+            step_event(1, 2),
             OrchestratorEvent::ModelRequested { iteration: 1 },
             OrchestratorEvent::ModelResponded { iteration: 1 },
             budget_event(1, 1, 0, 0, 11), // "hello world"
@@ -327,7 +338,7 @@ pub fn tool_then_answer_replay() -> ReplayScript {
         .with_expected_events(vec![
             OrchestratorEvent::TurnStarted { session_id: "s-1".into(), task_id: "task-1".into() },
             budget_event(1, 1, 0, 0, 0),
-            step_event(1, 2),
+            step_event(1, 3),
             OrchestratorEvent::ModelRequested { iteration: 1 },
             OrchestratorEvent::ModelResponded { iteration: 1 },
             budget_event(1, 1, 0, 0, 0), // tool intent only
@@ -342,7 +353,7 @@ pub fn tool_then_answer_replay() -> ReplayScript {
                 success: true,
             },
             budget_event(2, 2, 1, 0, 0),
-            step_event(2, 2),
+            step_event(2, 3),
             OrchestratorEvent::ModelRequested { iteration: 2 },
             OrchestratorEvent::ModelResponded { iteration: 2 },
             budget_event(2, 2, 1, 0, 7), // "read it"
@@ -381,7 +392,7 @@ pub fn delegate_then_answer_replay() -> ReplayScript {
         .with_expected_events(vec![
             OrchestratorEvent::TurnStarted { session_id: "s-1".into(), task_id: "task-1".into() },
             budget_event(1, 1, 0, 0, 0),
-            step_event(1, 1),
+            step_event(1, 2),
             OrchestratorEvent::ModelRequested { iteration: 1 },
             OrchestratorEvent::ModelResponded { iteration: 1 },
             budget_event(1, 1, 0, 0, 0),
@@ -405,12 +416,13 @@ pub fn delegate_then_answer_replay() -> ReplayScript {
                 session_id: "test-session".into(),
                 task_id: "task-2".into(),
                 iteration: 1,
-                advertised_tool_count: 1,
+                advertised_tool_count: 2,
             },
             OrchestratorEvent::ModelRequested { iteration: 1 },
             OrchestratorEvent::ModelResponded { iteration: 1 },
             budget_event(1, 1, 0, 0, DELEGATED_HANDOFF_OUTPUT.len()),
             OrchestratorEvent::TurnStopped { stop_reason: "end_turn".into() },
+            OrchestratorEvent::SubagentHandoff { handoff: expected_delegated_handoff() },
             OrchestratorEvent::SubagentFinished { subagent_id: "task-2".into(), success: true },
             OrchestratorEvent::ToolFinished {
                 tool_call_id: "tc-1".into(),
@@ -418,7 +430,7 @@ pub fn delegate_then_answer_replay() -> ReplayScript {
                 success: true,
             },
             budget_event(2, 2, 1, 1, 0),
-            step_event(2, 1),
+            step_event(2, 2),
             OrchestratorEvent::ModelRequested { iteration: 2 },
             OrchestratorEvent::ModelResponded { iteration: 2 },
             budget_event(2, 2, 1, 1, 13), // "parent answer"
@@ -438,7 +450,7 @@ pub fn endless_loop_replay(calls: usize) -> ReplayScript {
         vec![OrchestratorEvent::TurnStarted { session_id: "s-1".into(), task_id: "task-1".into() }];
     for iteration in 1..=3usize {
         events.push(budget_event(iteration, iteration, iteration - 1, 0, 0));
-        events.push(step_event(iteration, 2));
+        events.push(step_event(iteration, 3));
         events.push(OrchestratorEvent::ModelRequested { iteration });
         events.push(OrchestratorEvent::ModelResponded { iteration });
         events.push(budget_event(iteration, iteration, iteration - 1, 0, 0));
