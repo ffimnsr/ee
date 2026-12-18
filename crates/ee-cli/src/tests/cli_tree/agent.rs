@@ -78,13 +78,31 @@ fn canonical_top_level_agent_surface_parses() {
         }))
     ));
 
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "setup"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Setup(args)),
+            ..
+        })) if !args.local && args.user_scope()
+    ));
+
     let cli = crate::Cli::try_parse_from(["ee", "agent", "setup", "--local"]).unwrap();
     assert!(matches!(
         cli.command,
         Some(crate::Commands::Agent(crate::AgentCliArgs {
             command: Some(crate::AgentCommands::Setup(args)),
             ..
-        })) if args.local
+        })) if args.local && !args.user_scope()
+    ));
+
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "setup", "--global"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Setup(args)),
+            ..
+        })) if args.user && args.user_scope()
     ));
 
     let cli = crate::Cli::try_parse_from(["ee", "agent", "serve", "--mcp"]).unwrap();
@@ -157,6 +175,17 @@ fn agent_mcp_commands_and_aliases_parse() {
         ));
     }
 
+    let cli = crate::Cli::try_parse_from(["ee", "agent", "mcp", "setup"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Mcp {
+                command: crate::AgentMcpCommands::Setup(args)
+            }),
+            ..
+        })) if !args.local && args.user_scope()
+    ));
+
     let cli = crate::Cli::try_parse_from(["ee", "agent", "mcp", "setup", "--local"]).unwrap();
     assert!(matches!(
         cli.command,
@@ -165,7 +194,7 @@ fn agent_mcp_commands_and_aliases_parse() {
                 command: crate::AgentMcpCommands::Setup(args)
             }),
             ..
-        })) if args.local
+        })) if args.local && !args.user_scope()
     ));
 
     let cli = crate::Cli::try_parse_from(["ee", "agent", "mcp", "trust", "demo"]).unwrap();

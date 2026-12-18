@@ -201,9 +201,9 @@ pub(crate) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
 #[cfg(feature = "agents")]
 /// Writes one complete agent-server definition to the user config layer.
 ///
-/// Agent setup is deliberately global when the user asks for `--user`:
-/// workspace config must never receive machine-local executable paths or
-/// encrypted secret references.
+/// Agent setup targets this user layer by default so machine-local executable
+/// paths and encrypted secret references are shared across workspaces; the
+/// workspace layer is opt-in through `--local`.
 pub(crate) fn configure_global_agent_server(
     agent_id: &str,
     command: &Path,
