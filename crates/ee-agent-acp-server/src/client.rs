@@ -180,6 +180,12 @@ impl ClientBridge {
     pub fn handle_response(&self, response: Response<Value>) {
         self.inner.pending.handle_response(response);
     }
+
+    /// Pins the negotiated protocol version for a bridge created without a
+    /// running server.
+    pub fn pin_protocol_version_for_test(&self, version: ProtocolVersion) {
+        let _ = self.inner.negotiated.set(version);
+    }
 }
 
 impl ClientBridge {
@@ -187,6 +193,20 @@ impl ClientBridge {
     #[must_use]
     pub fn session_id(&self) -> &SessionId {
         &self.session_id
+    }
+
+    /// The protocol version negotiated for this connection, when pinned.
+    #[must_use]
+    pub fn negotiated_protocol_version(&self) -> Option<ProtocolVersion> {
+        self.inner.negotiated.get().copied()
+    }
+
+    /// Whether this connection negotiated ACP v2. Client filesystem and
+    /// terminal methods were removed in v2, so providers must advertise MCP
+    /// tools instead of the native bridge surface.
+    #[must_use]
+    pub fn is_v2(&self) -> bool {
+        self.negotiated_protocol_version() == Some(ProtocolVersion::V2)
     }
 
     /// Sends one JSON-RPC request and awaits its response, bounded by the
@@ -656,7 +676,10 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn removed_client_methods_fail_closed_on_v2_before_sending() {
         let (bridge, mut outbound_rx) = test_bridge(Duration::from_secs(60));
+        assert!(!bridge.is_v2(), "unset negotiation keeps v1 behavior");
         pin_negotiated(&bridge, ProtocolVersion::V2);
+        assert_eq!(bridge.negotiated_protocol_version(), Some(ProtocolVersion::V2));
+        assert!(bridge.is_v2());
 
         // The entire fs/terminal client surface is removed in v2 (guide).
         for method in

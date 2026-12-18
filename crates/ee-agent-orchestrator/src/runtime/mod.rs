@@ -271,6 +271,7 @@ mod lifecycle;
 mod prompt_views;
 mod resume;
 mod strategic;
+mod tool_slot;
 mod turn;
 
 #[cfg(test)]

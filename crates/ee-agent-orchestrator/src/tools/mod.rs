@@ -14,6 +14,7 @@
 
 mod definition;
 mod executor;
+mod protocol;
 mod registry;
 mod session_tools;
 mod worktree_tools;
@@ -27,6 +28,7 @@ pub use definition::{
 };
 pub use executor::ToolExecutor;
 pub(crate) use executor::emit_tool_outcome;
+pub(crate) use protocol::canonical_tool_definitions_for_protocol;
 pub use registry::{ServerTool, ToolRegistry};
 pub(crate) use registry::{canonical_tool_definitions, read_only_definitions};
 pub(crate) use session_tools::{SessionToolContext, session_tools};

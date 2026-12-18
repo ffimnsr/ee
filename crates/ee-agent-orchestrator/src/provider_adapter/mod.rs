@@ -33,6 +33,7 @@ mod agent_command;
 mod auto_compact;
 mod bootstrap;
 mod command_template;
+mod mcp_cargo_check;
 mod reasoning_config;
 mod session_fork;
 mod session_identity;

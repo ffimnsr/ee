@@ -95,7 +95,7 @@ impl OrchestratorRuntime {
             OrchestratorError::InvalidState(format!("plan emission failed: {error}"))
         })?;
         let session_id = ctx.session_id.to_string();
-        let definitions = self.advertised_definitions();
+        let definitions = self.advertised_definitions(client.is_v2());
         let strategy_context = StrategyContext {
             prompt_text: prompt_text.clone(),
             has_code_changes: false,
@@ -236,7 +236,7 @@ impl OrchestratorRuntime {
         sink.plan_replace(self.plan_entries_for_emission()).map_err(|error| {
             OrchestratorError::InvalidState(format!("plan emission failed: {error}"))
         })?;
-        let definitions = self.advertised_definitions();
+        let definitions = self.advertised_definitions(client.is_v2());
         let strategy_context = StrategyContext {
             prompt_text,
             has_code_changes: false,

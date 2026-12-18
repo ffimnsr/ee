@@ -56,9 +56,9 @@ impl OrchestratorRuntime {
     /// that policy hides. MCP tools appear here only after they are registered
     /// for the prompt.
     #[must_use]
-    pub(crate) fn advertised_tool_names(&self) -> Vec<String> {
+    pub(crate) fn advertised_tool_names(&self, is_v2: bool) -> Vec<String> {
         let policy = self.policy.read().expect("policy poisoned");
-        let definitions = self.advertised_definitions();
+        let definitions = self.advertised_definitions(is_v2);
         definitions
             .into_iter()
             .filter(|definition| policy.check(definition, PolicyContext::default()).allow)
@@ -102,12 +102,12 @@ mod tests {
                 )))
                 .expect("registers tool");
         }
-        let names = runtime.advertised_tool_names();
+        let names = runtime.advertised_tool_names(false);
         assert!(names.contains(&"test_read".to_string()));
         assert!(names.contains(&"test_write".to_string()));
 
         runtime.set_read_only_tools(true);
-        let names = runtime.advertised_tool_names();
+        let names = runtime.advertised_tool_names(false);
         assert!(names.contains(&"test_read".to_string()));
         assert!(!names.contains(&"test_write".to_string()));
     }
@@ -148,6 +148,52 @@ mod tests {
         assert_eq!(delta.sections.len(), 1);
         assert_eq!(delta.sections[0].name, "WORKING_DIRECTORY");
         assert!(!delta.text.contains("sandbox"), "{}", delta.text);
+    }
+
+    #[test]
+    fn v2_advertised_definitions_hide_native_bridge_tools() {
+        let runtime = OrchestratorRuntime::with_policy(
+            OrchestratorConfig::default(),
+            Arc::new(FakeModel::new(Vec::new())),
+            PolicyEngine::default(),
+        );
+        runtime
+            .register_builtins(&ee_agent_protocol::SessionId::new("s-v2"))
+            .expect("builtins register");
+        let names = |is_v2| {
+            runtime
+                .advertised_definitions(is_v2)
+                .into_iter()
+                .map(|definition| definition.name)
+                .collect::<Vec<_>>()
+        };
+        let v1 = names(false);
+        for native in [
+            "read_file",
+            "write_file",
+            "create_terminal",
+            "terminal_output",
+            "wait_for_terminal_exit",
+            "kill_terminal",
+            "release_terminal",
+            "cargo_check",
+        ] {
+            assert!(v1.contains(&native.to_string()), "v1 missing {native}: {v1:?}");
+        }
+        let v2 = names(true);
+        for native in [
+            "read_file",
+            "write_file",
+            "create_terminal",
+            "terminal_output",
+            "wait_for_terminal_exit",
+            "kill_terminal",
+            "release_terminal",
+            "cargo_check",
+        ] {
+            assert!(!v2.contains(&native.to_string()), "v2 leaked {native}: {v2:?}");
+        }
+        assert!(v2.contains(&"ask_user".to_string()), "v2 keeps elicitation: {v2:?}");
     }
 
     #[test]

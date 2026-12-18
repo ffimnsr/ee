@@ -273,6 +273,58 @@ async fn two_agents_stay_separate_and_verified_report_can_feed_root_synthesis() 
 }
 
 #[tokio::test]
+async fn critique_accepts_model_json_with_shared_thought_id_and_final_summary() {
+    let root = ScriptedFake::new(root_script());
+    let clean =
+        serde_json::to_string(&CritiqueReport::clean(CritiqueTarget::Implementation)).unwrap();
+    let final_message_id = format!("{}1", ee_agent_protocol::FINAL_RESPONSE_MESSAGE_ID_PREFIX);
+    let critic = ScriptedFake::new(
+        FakeAgentScript::new()
+            .wait_for("initialize")
+            .respond(json!({
+                "protocolVersion": 1,
+                "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+            }))
+            .wait_for("session/new")
+            .respond(json!({ "sessionId": "critic-s" }))
+            .wait_for("session/prompt")
+            .emit(wire::session_update(
+                "critic-s",
+                json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "messageId": "critic-m",
+                    "content": { "type": "text", "text": "draft {\"not\":\"the report\"}" }
+                }),
+            ))
+            .emit(wire::session_update("critic-s", wire::agent_message_chunk("critic-m", &clean)))
+            .emit(wire::session_update(
+                "critic-s",
+                wire::agent_message_chunk(&final_message_id, "{\"ui\":\"summary\"}"),
+            ))
+            .respond(json!({ "stopReason": "end_turn" }))
+            .wait_for("session/close")
+            .respond(json!({})),
+    );
+    let (manager, _) = make_manager(&root, &critic);
+    let broker = CriticAgentBroker::with_timeout(
+        &manager,
+        config(ExternalCriticTrust::SandboxEnforcedReadOnly),
+        Some(TEST_TIMEOUT),
+        revision_observer(),
+    )
+    .unwrap();
+    let (_tx, rx) = watch::channel(false);
+    let outcome = broker.critique(request(false), rx, None).await;
+    let ExternalCritiqueOutcome::Completed(completed) = outcome else {
+        panic!("verified report expected: {outcome:?}");
+    };
+    assert!(completed.report.report().findings.is_empty());
+    let critic_agent = critic.agent().await;
+    manager.shutdown().await;
+    critic_agent.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
 async fn malformed_report_is_quarantined_and_ephemeral_session_closes() {
     let root = ScriptedFake::new(root_script());
     let critic = ScriptedFake::new(

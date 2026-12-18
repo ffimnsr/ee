@@ -597,12 +597,13 @@ impl OrchestratorRuntime {
         self.read_only_tools.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Canonical advertised tool definitions for this session, with the
-    /// read-class restriction applied when plan mode is active.
-    pub(crate) fn advertised_definitions(&self) -> Vec<crate::tools::ToolDefinition> {
-        let definitions = crate::tools::canonical_tool_definitions(
+    /// Canonical model-facing tool definitions for this session and protocol,
+    /// with the read-class restriction applied when plan mode is active.
+    pub(crate) fn advertised_definitions(&self, is_v2: bool) -> Vec<crate::tools::ToolDefinition> {
+        let definitions = crate::tools::canonical_tool_definitions_for_protocol(
             self.tools.lock().expect("tool registry poisoned").definitions(),
             None,
+            is_v2,
         );
         if self.read_only_tools() {
             crate::tools::read_only_definitions(definitions)

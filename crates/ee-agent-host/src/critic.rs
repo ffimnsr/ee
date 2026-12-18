@@ -680,6 +680,11 @@ impl CriticAgentBroker {
             if message.kind != MessageKind::Assistant {
                 continue;
             }
+            if message.message_id.as_deref().is_some_and(|id| {
+                id.starts_with(ee_agent_protocol::FINAL_RESPONSE_MESSAGE_ID_PREFIX)
+            }) {
+                continue;
+            }
             for block in &message.blocks {
                 if let ContentBlock::Text(text) = block {
                     raw.push_str(&text.text);

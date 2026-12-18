@@ -22,14 +22,16 @@ impl LoopEngine {
             mut turn_usage,
             session_id,
             max_iterations,
+            is_v2,
         } = input;
         if *cancel.borrow() {
             return Err(OrchestratorError::Cancellation);
         }
         let tools = {
-            let definitions = crate::tools::canonical_tool_definitions(
+            let definitions = crate::tools::canonical_tool_definitions_for_protocol(
                 self.tools.lock().expect("tool registry poisoned").definitions(),
                 self.options.visible_tool_names.as_ref(),
+                is_v2,
             );
             if self.options.read_only_tools {
                 crate::tools::read_only_definitions(definitions)

@@ -237,7 +237,7 @@ pub(crate) const TOOL_GUIDANCE: &[ToolGuidance] = &[
             "ee_terminal_kill",
             "ee_terminal_release",
         ],
-        text: "Start commands with `ee_terminal_create` and inspect `ee_terminal_output` before concluding anything; `ee_terminal_output_since` returns only new chunks. `ee_terminal_wait` and `ee_terminal_wait_long` block until exit or timeout. `ee_terminal_kill` stops a process and `ee_terminal_release` frees it, so release every terminal before finishing.",
+        text: "Start commands with `ee_terminal_create` and inspect `ee_terminal_output` before concluding anything; `ee_terminal_output_since` returns only new chunks. `ee_terminal_wait` and `ee_terminal_wait_long` block until exit or timeout. `ee_terminal_kill` stops a process and `ee_terminal_release` frees it, so release every terminal before finishing. Run validation commands such as `cargo check` through these terminal tools and report the observed exit status.",
     },
     ToolGuidance {
         slot: &TOOL_BASH,

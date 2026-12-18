@@ -231,7 +231,10 @@ fn apply_terminal_update(thread: &crate::session::ThreadShared, update: &v2::Ter
         state
             .messages
             .iter()
-            .find(|message| message.message_id.as_deref() == Some(message_id.as_str()))
+            .find(|message| {
+                message.kind == MessageKind::Assistant
+                    && message.message_id.as_deref() == Some(message_id.as_str())
+            })
             .map(|message| {
                 message
                     .blocks

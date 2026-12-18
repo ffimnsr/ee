@@ -96,7 +96,11 @@ impl OrchestratorRuntime {
             validation_tools_available: input.validation_tools_available,
             delegation_allowed: self.policy().policy().allow_delegate,
             task_graph: task_graph.clone(),
-            tool_definitions: self.tools.lock().expect("tool registry poisoned").definitions(),
+            tool_definitions: crate::tools::canonical_tool_definitions_for_protocol(
+                self.tools.lock().expect("tool registry poisoned").definitions(),
+                None,
+                client.is_v2(),
+            ),
         };
         let decision = StrategySelector.select(&strategy_ctx);
         events.record(OrchestratorEvent::StrategySelected {

@@ -150,6 +150,7 @@ macro_rules! prompt_method {
                     workspace_roots: &workspace_roots,
                     mode: &mode,
                     mcp_servers: &mcp_server_names,
+                    is_v2: client.is_v2(),
                     global_config_root: global_config_root.as_deref(),
                     background_jobs: background_jobs.as_deref(),
                     remote_instructions: &remote,
@@ -521,6 +522,7 @@ macro_rules! prompt_method {
                                 workspace_roots: &workspace_roots,
                                 mode: &mode,
                                 mcp_servers: &mcp_server_names,
+                                is_v2: client.is_v2(),
                                 global_config_root: global_config_root.as_deref(),
                                 background_jobs: background_jobs.as_deref(),
                                 remote_instructions: &remote,
@@ -661,6 +663,17 @@ macro_rules! prompt_method {
             let mut host_tool_disposers = Vec::new();
             let mcp_plugin = ee_plugin_api::ids::PluginId::new("ee.mcp").ok();
             let definitions = manager.tool_definitions();
+            // On ACP v2 the native terminal bridge is removed. Keep automatic
+            // validation working by swapping the internal cargo_check tool to
+            // an MCP-backed composite for this prompt while canonical filtering
+            // keeps it (and every native bridge tool) out of the model list.
+            let _v2_cargo_check = client.is_v2().then(|| {
+                super::mcp_cargo_check::install_v2_cargo_check(
+                    &runtime,
+                    &definitions,
+                    &manager,
+                )
+            });
             let host_turn =
                 plugin_turn.as_ref().map(|turn| crate::plugin_runtime::services::ToolScope::Turn {
                     session_id: session_id.to_string(),
@@ -719,6 +732,7 @@ macro_rules! prompt_method {
                     workspace_roots: &workspace_roots,
                     mode: &mode,
                     mcp_servers: &mcp_server_names,
+                    is_v2: client.is_v2(),
                     global_config_root: global_config_root.as_deref(),
                     background_jobs: background_jobs.as_deref(),
                     remote_instructions: &remote,

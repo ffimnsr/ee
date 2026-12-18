@@ -256,6 +256,7 @@ struct MaxStepsCall<'a> {
     turn_usage: ModelUsage,
     session_id: &'a str,
     max_iterations: usize,
+    is_v2: bool,
 }
 
 impl LoopEngine {

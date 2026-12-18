@@ -104,6 +104,11 @@ impl StrategyExecutor {
             transcript.prepend_system(format!("Memory facts:\n{facts}"));
         }
         let definitions = self.tools.lock().expect("tool registry poisoned").definitions();
+        let definitions = crate::tools::canonical_tool_definitions_for_protocol(
+            definitions,
+            None,
+            run.client.is_v2(),
+        );
         let definitions = if self.read_only_tools {
             crate::tools::read_only_definitions(definitions)
         } else {
@@ -286,7 +291,11 @@ impl StrategyExecutor {
             budget.emit(&self.events);
             snapshot
         };
-        let tools = self.tools.lock().expect("tool registry poisoned").definitions();
+        let tools = crate::tools::canonical_tool_definitions_for_protocol(
+            self.tools.lock().expect("tool registry poisoned").definitions(),
+            None,
+            run.client.is_v2(),
+        );
         let prepared = crate::prompt_injection::prepare_request(&transcript.request_messages());
         for detection in &prepared.detections {
             self.events.record(OrchestratorEvent::SuspiciousContentDetected {
@@ -449,7 +458,11 @@ impl StrategyExecutor {
                 budget.emit(&self.events);
                 snapshot
             };
-            let tools = self.tools.lock().expect("tool registry poisoned").definitions();
+            let tools = crate::tools::canonical_tool_definitions_for_protocol(
+                self.tools.lock().expect("tool registry poisoned").definitions(),
+                None,
+                run.client.is_v2(),
+            );
             let request =
                 build_review_request(transcript, &context, tools, snapshot, run.task.clone());
             self.events

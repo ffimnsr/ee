@@ -382,3 +382,4 @@ mod branch_tests;
 mod lifecycle_tests;
 mod mcp_tests;
 mod session_tests;
+mod v2_tests;

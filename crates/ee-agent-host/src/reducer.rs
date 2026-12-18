@@ -110,8 +110,10 @@ pub struct SessionState {
     pub tool_calls: BTreeMap<String, ToolCallState>,
     /// The agent's current plan (replaced wholesale on each `plan` update).
     pub plan: Vec<PlanEntry>,
-    /// Derived lookup for streamed message ids (not part of the wire model).
-    message_index: HashMap<String, usize>,
+    /// Derived lookup for streamed `(kind, messageId)` pairs (not part of the
+    /// wire model).  Thought and answer chunks may share one `messageId`, so
+    /// the kind is part of the key.
+    message_index: HashMap<MessageKind, HashMap<String, usize>>,
     last_user_without_id: Option<usize>,
     indexed_messages: usize,
     /// The current session mode, when the agent reported one.
@@ -137,12 +139,20 @@ impl SessionState {
         self.last_user_without_id = None;
         for (index, message) in self.messages.iter().enumerate() {
             if let Some(id) = &message.message_id {
-                self.message_index.entry(id.clone()).or_insert(index);
+                self.message_index
+                    .entry(message.kind)
+                    .or_default()
+                    .entry(id.clone())
+                    .or_insert(index);
             } else if message.kind == MessageKind::User {
                 self.last_user_without_id = Some(index);
             }
         }
         self.indexed_messages = self.messages.len();
+    }
+
+    fn message_position(&self, kind: MessageKind, message_id: &str) -> Option<usize> {
+        self.message_index.get(&kind).and_then(|by_id| by_id.get(message_id).copied())
     }
 
     fn ensure_message_index(&mut self) {
@@ -159,7 +169,7 @@ impl SessionState {
             return;
         }
         if let Some(id) = &message.message_id {
-            self.message_index.entry(id.clone()).or_insert(index);
+            self.message_index.entry(message.kind).or_default().entry(id.clone()).or_insert(index);
         } else if message.kind == MessageKind::User {
             self.last_user_without_id = Some(index);
         }
@@ -266,11 +276,10 @@ pub fn apply_whole_message(
     blocks: Option<Vec<ContentBlock>>,
 ) {
     state.ensure_message_index();
-    let mut index = state.message_index.get(message_id).copied().filter(|index| {
-        state
-            .messages
-            .get(*index)
-            .is_some_and(|message| message.message_id.as_deref() == Some(message_id))
+    let mut index = state.message_position(kind, message_id).filter(|index| {
+        state.messages.get(*index).is_some_and(|message| {
+            message.kind == kind && message.message_id.as_deref() == Some(message_id)
+        })
     });
     // The v2 `user_message` echo carries the id for the prompt the host
     // already reduced optimistically; adopt that row instead of appending a
@@ -317,7 +326,7 @@ fn append_chunk(
     let key = message_id.map(|id| id.0.to_string());
     if let Some(key) = &key {
         state.ensure_message_index();
-        if let Some(&index) = state.message_index.get(key.as_str()) {
+        if let Some(index) = state.message_position(kind, key) {
             state.messages[index].blocks.push(block);
             return;
         }
@@ -550,6 +559,42 @@ mod tests {
         assert_eq!(state.messages.len(), 2);
         assert_eq!(state.messages[0].message_id.as_deref(), Some("m1"));
         assert_eq!(state.messages[1].message_id.as_deref(), Some("m2"));
+    }
+
+    #[test]
+    fn same_message_id_in_different_kinds_stays_separate() {
+        let mut state = SessionState::default();
+        let mut order = SessionUpdateOrder::new();
+
+        apply(&mut state, &mut order, chunk(MessageKind::Thought, "reasoning", Some("m1")));
+        apply(&mut state, &mut order, chunk(MessageKind::Assistant, "answer", Some("m1")));
+        apply(&mut state, &mut order, chunk(MessageKind::Thought, " continues", Some("m1")));
+
+        assert_eq!(state.messages.len(), 2);
+        assert_eq!(state.messages[0].kind, MessageKind::Thought);
+        assert_eq!(state.messages[0].blocks.len(), 2);
+        assert_eq!(state.messages[1].kind, MessageKind::Assistant);
+        assert_eq!(state.messages[1].blocks.len(), 1);
+
+        apply_whole_message(
+            &mut state,
+            MessageKind::Thought,
+            "m1",
+            Some(vec![ContentBlock::Text(TextContent::new("whole thought"))]),
+        );
+        apply_whole_message(
+            &mut state,
+            MessageKind::Assistant,
+            "m1",
+            Some(vec![ContentBlock::Text(TextContent::new("whole answer"))]),
+        );
+        assert_eq!(state.messages.len(), 2);
+        assert_eq!(state.messages[0].kind, MessageKind::Thought);
+        assert_eq!(state.messages[1].kind, MessageKind::Assistant);
+
+        apply_whole_message(&mut state, MessageKind::Assistant, "m1", None);
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(state.messages[0].kind, MessageKind::Thought);
     }
 
     #[test]
