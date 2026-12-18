@@ -716,7 +716,7 @@ fn streamed_agent_chunks_replay_as_one_message_per_turn() {
         ]
     );
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_surfaces_recoverable_interruption_and_manual_resume() {
     let model = Arc::new(DelayedModel::new(
         std::time::Duration::from_millis(5_000),
@@ -767,7 +767,7 @@ async fn provider_adapter_surfaces_recoverable_interruption_and_manual_resume() 
     handle.shutdown(task).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_auto_resumes_once_and_completes() {
     let model = Arc::new(DelayedModel::new(
         std::time::Duration::from_millis(5_000),
@@ -798,7 +798,7 @@ async fn provider_adapter_auto_resumes_once_and_completes() {
     handle.shutdown(task).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_discard_command_clears_checkpoint() {
     let model = Arc::new(DelayedModel::new(
         std::time::Duration::from_millis(5_000),
@@ -828,7 +828,7 @@ async fn provider_adapter_discard_command_clears_checkpoint() {
     handle.shutdown(task).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_resume_command_requires_fresh_prompt_after_durable_redaction() {
     let model = Arc::new(DelayedModel::new(
         std::time::Duration::from_millis(5_000),
@@ -856,7 +856,7 @@ async fn provider_adapter_resume_command_requires_fresh_prompt_after_durable_red
 
     handle.shutdown(task).await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_resume_command_without_pending_is_ordinary_prompt() {
     let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("ok").completed()]));
     let provider = recovery_provider(
@@ -883,7 +883,7 @@ async fn provider_adapter_resume_command_without_pending_is_ordinary_prompt() {
 
     handle.shutdown(task).await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_session_resume_restores_pending_turn_without_replay() {
     let dir = tempfile::TempDir::new().expect("checkpoint dir");
     let model = Arc::new(DelayedModel::new(
@@ -923,7 +923,7 @@ async fn provider_adapter_session_resume_restores_pending_turn_without_replay() 
     handle_b.shutdown(task_b).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_session_resume_without_pending_state_is_rejected() {
     let dir = tempfile::TempDir::new().expect("checkpoint dir");
     let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("done").completed()]));
@@ -967,7 +967,7 @@ async fn provider_adapter_session_resume_without_pending_state_is_rejected() {
     handle_b.shutdown(task_b).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_load_after_crash_replays_checkpoint_transcript() {
     let dir = tempfile::TempDir::new().expect("checkpoint dir");
     let model = Arc::new(DelayedModel::new(
@@ -1040,7 +1040,7 @@ async fn provider_adapter_load_after_crash_replays_checkpoint_transcript() {
     handle_b.shutdown(task_b).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_initialize_advertises_resume_capability_only_with_durable_recovery() {
     let plain = Arc::new(FakeModel::new(Vec::new()));
     let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), plain.clone());
@@ -1093,7 +1093,7 @@ async fn provider_adapter_initialize_advertises_resume_capability_only_with_dura
     handle.shutdown(task).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_adapter_new_session_avoids_durable_checkpoint_collision() {
     let dir = tempfile::TempDir::new().expect("checkpoint dir");
     let model = Arc::new(DelayedModel::new(
