@@ -113,6 +113,24 @@
 - add `scripts/language-catalog/sync.sh` + `generate.py` pipeline emitting `references/language-catalog.json` and checked-in Rust catalogs
 - add runtime catalog validation tests for git-pinned grammar sources and detection data
 
+## 0.11.25 - 2026-12-19
+
+### Features
+
+- update rubber duck gaps (`eb1d1994`)
+
+
+### Fixes
+
+- wire subagent admission, structured handoff, and root reconciliation (`e64aec39`)
+- stabilize provider adapter recovery tests under CI load (`f41a3b00`)
+
+
+### Tests
+
+- update to clearly lock the config in userspace (`a91bdb87`)
+
+
 ## 0.11.24 - 2026-12-17
 
 ### Features
