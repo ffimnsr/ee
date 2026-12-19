@@ -1088,6 +1088,7 @@ mod tests {
             arguments: serde_json::Value::Null,
             success,
             summary: summary.to_string(),
+            structured_output: None,
         }
     }
 

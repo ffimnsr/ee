@@ -83,6 +83,8 @@ fn effects_apply_in_order_and_record_owner() {
             call_id: "call-1".to_owned(),
             is_error: false,
             content: json!({"done": true}),
+            view_id: None,
+            result_kind: None,
         }),
         Effect::Noop,
     ];
@@ -189,9 +191,7 @@ impl EffectSink for PanicSink {
 
     fn effect_emit_agent_tool_result(
         &mut self,
-        _call_id: &str,
-        _is_error: bool,
-        _content: &serde_json::Value,
+        _result: &AgentToolResult,
     ) -> Result<(), PluginError> {
         Ok(())
     }

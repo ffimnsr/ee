@@ -150,12 +150,22 @@ impl HostUi {
                 call_id: kind.to_owned(),
                 is_error: false,
                 content: payload,
+                view_id: None,
+                result_kind: None,
             },
         )]);
     }
 
-    pub fn show_agent_tool_result(&self, _view: ViewId, kind: &str, payload: Value) {
-        self.emit_agent_tool_result(kind, payload);
+    pub fn show_agent_tool_result(&self, view: ViewId, kind: &str, payload: Value) {
+        let _ = self.ui.submit(vec![Effect::EmitAgentToolResult(
+            ee_plugin_api::effect::AgentToolResult {
+                call_id: kind.to_owned(),
+                is_error: false,
+                content: payload,
+                view_id: Some(view),
+                result_kind: Some(kind.to_owned()),
+            },
+        )]);
     }
 
     pub fn submit_effects(&self, effects: Vec<Effect>) -> Result<(), PluginError> {

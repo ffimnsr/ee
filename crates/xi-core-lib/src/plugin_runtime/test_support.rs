@@ -432,14 +432,12 @@ impl EffectSink for MemoryEditor {
 
     fn effect_emit_agent_tool_result(
         &mut self,
-        call_id: &str,
-        is_error: bool,
-        content: &serde_json::Value,
+        result: &ee_plugin_api::effect::AgentToolResult,
     ) -> Result<(), PluginError> {
         self.agent_results.lock().expect("agent result lock poisoned").push((
-            call_id.to_owned(),
-            is_error,
-            content.clone(),
+            result.call_id.clone(),
+            result.is_error,
+            result.content.clone(),
         ));
         Ok(())
     }

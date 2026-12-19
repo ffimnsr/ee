@@ -744,6 +744,23 @@ fn document_symbols_emit_command_notification() {
 }
 
 #[test]
+fn plugin_command_for_view_targets_requested_view() {
+    let (tx, rx) = mpsc::channel();
+    let (_backend_tx, backend_rx) = mpsc::channel();
+    let client = BufferManager::test_new(tx, backend_rx, String::from("view-id-1"));
+
+    client
+        .send_plugin_command_for_view("lsp.agent_document_symbols", json!({}), "view-id-7")
+        .expect("view-targeted plugin command should send");
+
+    let message = rx.recv().expect("message should be sent");
+    let value: Value = serde_json::from_str(&message).expect("message should be json");
+    assert_eq!(value["method"], "command");
+    assert_eq!(value["params"]["id"], "lsp.agent_document_symbols");
+    assert_eq!(value["params"]["view_id"], "view-id-7");
+}
+
+#[test]
 fn workspace_symbols_emit_command_notification() {
     let (tx, rx) = mpsc::channel();
     let (_backend_tx, backend_rx) = mpsc::channel();

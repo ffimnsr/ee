@@ -580,9 +580,13 @@ impl LoopEngine {
                 for (intent, executed) in intents.into_iter().zip(outcomes) {
                     let class = Some(SideEffectClass::Read);
                     if let Some(log) = &self.options.execution_log {
-                        let (success, summary) = match &executed {
-                            Ok(result) => (result.success, result.summary_text()),
-                            Err(_) => (false, String::new()),
+                        let (success, summary, structured_output) = match &executed {
+                            Ok(result) => (
+                                result.success,
+                                result.summary_text(),
+                                result.structured_output.clone(),
+                            ),
+                            Err(_) => (false, String::new(), None),
                         };
                         log.lock().expect("execution log poisoned").push(ToolExecutionLogEntry {
                             tool_call_id: intent.tool_call_id.clone(),
@@ -591,6 +595,7 @@ impl LoopEngine {
                             arguments: intent.arguments.clone(),
                             success,
                             summary,
+                            structured_output,
                         });
                     }
                     let executed = match executed {
@@ -626,6 +631,7 @@ impl LoopEngine {
                         result,
                         &intent.name,
                         SideEffectClass::Read.as_str(),
+                        &intent.arguments,
                         path.as_deref(),
                     );
                     if succeeded {
@@ -712,9 +718,13 @@ impl LoopEngine {
                         success,
                     });
                     if !reused && let Some(log) = &self.options.execution_log {
-                        let (success, summary) = match &executed {
-                            Ok(result) => (result.success, result.summary_text()),
-                            Err(_) => (false, String::new()),
+                        let (success, summary, structured_output) = match &executed {
+                            Ok(result) => (
+                                result.success,
+                                result.summary_text(),
+                                result.structured_output.clone(),
+                            ),
+                            Err(_) => (false, String::new(), None),
                         };
                         log.lock().expect("execution log poisoned").push(ToolExecutionLogEntry {
                             tool_call_id: intent.tool_call_id.clone(),
@@ -723,6 +733,7 @@ impl LoopEngine {
                             arguments: intent.arguments.clone(),
                             success,
                             summary,
+                            structured_output,
                         });
                     }
                     let mut result = match executed {
@@ -770,6 +781,7 @@ impl LoopEngine {
                                 result,
                                 &intent.name,
                                 class.as_str(),
+                                &intent.arguments,
                                 path.as_deref(),
                             );
                         }

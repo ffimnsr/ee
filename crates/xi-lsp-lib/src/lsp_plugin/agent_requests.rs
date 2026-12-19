@@ -24,15 +24,29 @@ impl LspPlugin {
         };
         core.show_agent_tool_result(view_id, kind, payload);
     }
+
+    /// Answer an agent-tool request with a structured error so the waiting
+    /// proxy returns immediately instead of timing out.
+    pub(super) fn publish_agent_tool_error(
+        &self,
+        view_id: ViewId,
+        kind: &str,
+        message: impl Into<String>,
+    ) {
+        let Some(core) = self.core.as_ref() else {
+            return;
+        };
+        core.show_agent_tool_result(view_id, kind, json!({ "error": message.into() }));
+    }
+
     pub(super) fn request_agent_document_symbols(&mut self, view: &mut PluginView) {
         let view_id = view.get_id();
         let file_path = match view.get_path() {
             Some(path) => path.to_string_lossy().to_string(),
             None => {
-                self.record_view_failure(
-                    view,
-                    String::from("document symbols failed: missing file path"),
-                );
+                let message = String::from("document symbols failed: missing file path");
+                self.record_view_failure(view, message.clone());
+                self.publish_agent_tool_error(view_id, "document_symbols", message);
                 return;
             }
         };
@@ -86,16 +100,22 @@ impl LspPlugin {
                                 payload,
                             ),
                             Err(err) => {
-                                ls_client.record_server_failure(format!(
-                                    "document symbols failed: {err:?}"
-                                ));
+                                let message = format!("document symbols failed: {err:?}");
+                                ls_client.record_server_failure(message.clone());
+                                ls_client.core.show_agent_tool_result(
+                                    view_id,
+                                    "document_symbols",
+                                    json!({ "error": message }),
+                                );
                             }
                         }
                     })
                     .map_err(|err| err.to_string())
             });
         if let Err(err) = request {
-            self.record_view_failure(view, format!("document symbols failed: {err}"));
+            let message = format!("document symbols failed: {err}");
+            self.record_view_failure(view, message.clone());
+            self.publish_agent_tool_error(view_id, "document_symbols", message);
         }
     }
 
@@ -104,7 +124,9 @@ impl LspPlugin {
         let position = match self.current_position(view) {
             Ok(position) => position,
             Err(err) => {
-                self.record_view_failure(view, format!("references failed: {err:?}"));
+                let message = format!("references failed: {err:?}");
+                self.record_view_failure(view, message.clone());
+                self.publish_agent_tool_error(view_id, "references", message);
                 return;
             }
         };
@@ -147,15 +169,22 @@ impl LspPlugin {
                                 payload,
                             ),
                             Err(err) => {
-                                ls_client
-                                    .record_server_failure(format!("references failed: {err:?}"));
+                                let message = format!("references failed: {err:?}");
+                                ls_client.record_server_failure(message.clone());
+                                ls_client.core.show_agent_tool_result(
+                                    view_id,
+                                    "references",
+                                    json!({ "error": message }),
+                                );
                             }
                         }
                     })
                     .map_err(|err| err.to_string())
             });
         if let Err(err) = request {
-            self.record_view_failure(view, format!("references failed: {err}"));
+            let message = format!("references failed: {err}");
+            self.record_view_failure(view, message.clone());
+            self.publish_agent_tool_error(view_id, "references", message);
         }
     }
 
@@ -164,7 +193,9 @@ impl LspPlugin {
         let range = match self.current_range(view) {
             Ok(range) => range,
             Err(err) => {
-                self.record_view_failure(view, format!("code actions failed: {err:?}"));
+                let message = format!("code actions failed: {err:?}");
+                self.record_view_failure(view, message.clone());
+                self.publish_agent_tool_error(view_id, "list_code_actions", message);
                 return;
             }
         };
@@ -241,14 +272,23 @@ impl LspPlugin {
                                 "list_code_actions",
                                 payload,
                             ),
-                            Err(err) => ls_client
-                                .record_server_failure(format!("code actions failed: {err:?}")),
+                            Err(err) => {
+                                let message = format!("code actions failed: {err:?}");
+                                ls_client.record_server_failure(message.clone());
+                                ls_client.core.show_agent_tool_result(
+                                    view_id,
+                                    "list_code_actions",
+                                    json!({ "error": message }),
+                                );
+                            }
                         }
                     })
                     .map_err(|err| err.to_string())
             });
         if let Err(err) = request {
-            self.record_view_failure(view, format!("code actions failed: {err}"));
+            let message = format!("code actions failed: {err}");
+            self.record_view_failure(view, message.clone());
+            self.publish_agent_tool_error(view_id, "list_code_actions", message);
         }
     }
 
@@ -293,14 +333,22 @@ impl LspPlugin {
                                 payload,
                             ),
                             Err(err) => {
-                                ls_client.record_server_failure(format!("format failed: {err:?}"))
+                                let message = format!("format failed: {err:?}");
+                                ls_client.record_server_failure(message.clone());
+                                ls_client.core.show_agent_tool_result(
+                                    view_id,
+                                    "format_preview",
+                                    json!({ "error": message }),
+                                );
                             }
                         }
                     })
                     .map_err(|err| err.to_string())
             });
         if let Err(err) = request {
-            self.record_view_failure(view, format!("format failed: {err}"));
+            let message = format!("format failed: {err}");
+            self.record_view_failure(view, message.clone());
+            self.publish_agent_tool_error(view_id, "format_preview", message);
         }
     }
 
@@ -309,7 +357,9 @@ impl LspPlugin {
         let position = match self.current_position(view) {
             Ok(position) => position,
             Err(err) => {
-                self.record_view_failure(view, format!("rename failed: {err:?}"));
+                let message = format!("rename failed: {err:?}");
+                self.record_view_failure(view, message.clone());
+                self.publish_agent_tool_error(view_id, "preview_rename", message);
                 return;
             }
         };
@@ -345,14 +395,22 @@ impl LspPlugin {
                                 payload,
                             ),
                             Err(err) => {
-                                ls_client.record_server_failure(format!("rename failed: {err:?}"))
+                                let message = format!("rename failed: {err:?}");
+                                ls_client.record_server_failure(message.clone());
+                                ls_client.core.show_agent_tool_result(
+                                    view_id,
+                                    "preview_rename",
+                                    json!({ "error": message }),
+                                );
                             }
                         }
                     })
                     .map_err(|err| err.to_string())
             });
         if let Err(err) = request {
-            self.record_view_failure(view, format!("rename failed: {err}"));
+            let message = format!("rename failed: {err}");
+            self.record_view_failure(view, message.clone());
+            self.publish_agent_tool_error(view_id, "preview_rename", message);
         }
     }
 }

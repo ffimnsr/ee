@@ -15,6 +15,7 @@ use super::super::*;
 use super::app_search::paths_equivalent;
 use super::approval::{ApprovalKind, WriteExpectation};
 use super::prompt::ApprovalPrompt;
+use super::read::OpenBufferWholeText;
 
 /// Diff context lines kept around each change group.
 const DIFF_CONTEXT_RADIUS: usize = 3;
@@ -83,7 +84,7 @@ impl App {
     /// Attaches a bounded diff preview to a queued write prompt.  Runs only
     /// when the prompt actually reaches the UI; every failure leaves the
     /// preview unset so the plain `path (N bytes)` prompt still works.
-    pub(super) fn attach_write_diff_preview(&self, prompt: &mut ApprovalPrompt) {
+    pub(super) fn attach_write_diff_preview(&mut self, prompt: &mut ApprovalPrompt) {
         if prompt.diff_preview.is_some() {
             return;
         }
@@ -116,7 +117,7 @@ impl App {
     /// Current baseline for a write preview: the open buffer wins over disk so
     /// unsaved text is never misrepresented.  Unreadable baselines are treated
     /// as missing; oversized ones skip the diff.
-    fn write_preview_baseline(&self, path: &Path) -> WriteBaseline {
+    fn write_preview_baseline(&mut self, path: &Path) -> WriteBaseline {
         if let Some(buf) = self
             .backend
             .all_bufs()
@@ -127,14 +128,24 @@ impl App {
             if buf.is_vlf {
                 return WriteBaseline::Missing;
             }
-            let bytes = buf.lines.iter().map(String::len).sum::<usize>();
-            if bytes > MAX_DIFF_BYTES {
-                return WriteBaseline::TooLarge;
+            if buf.is_fully_cached() {
+                let bytes = buf.lines.iter().map(String::len).sum::<usize>();
+                if bytes > MAX_DIFF_BYTES {
+                    return WriteBaseline::TooLarge;
+                }
             }
-            return match buf.whole_text() {
-                Some(text) => WriteBaseline::Content(text),
-                None => WriteBaseline::Missing,
-            };
+        }
+        match self.resolve_open_buffer_whole_text(path) {
+            Ok(OpenBufferWholeText::Content(text)) => {
+                return if text.len() > MAX_DIFF_BYTES {
+                    WriteBaseline::TooLarge
+                } else {
+                    WriteBaseline::Content(text)
+                };
+            }
+            Ok(OpenBufferWholeText::Vlf) => return WriteBaseline::Missing,
+            Ok(OpenBufferWholeText::Missing) => {}
+            Err(_) => return WriteBaseline::Missing,
         }
         if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_DIFF_BYTES as u64) {
             return WriteBaseline::TooLarge;

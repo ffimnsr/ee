@@ -60,11 +60,7 @@ pub fn apply_effects(
                 Some(tasks) => tasks.run_request(&request),
                 None => Err(unsupported("background tasks")),
             },
-            Effect::EmitAgentToolResult(result) => sink.effect_emit_agent_tool_result(
-                &result.call_id,
-                result.is_error,
-                &result.content,
-            ),
+            Effect::EmitAgentToolResult(result) => sink.effect_emit_agent_tool_result(&result),
             Effect::Noop => Ok(()),
         }));
 

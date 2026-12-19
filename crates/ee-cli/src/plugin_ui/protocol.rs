@@ -102,12 +102,29 @@ impl PluginUiEventKind {
 }
 
 impl BufferManager {
-    /// Send `command { id, args }` to the backend.
+    /// Send `command { id, args, view_id }` to the backend for the active view.
     pub(crate) fn send_plugin_command(&self, id: &str, args: Value) -> io::Result<()> {
+        let view_id = self.active().view_id.clone();
+        self.send_plugin_command_for_view(id, args, &view_id)
+    }
+
+    /// Send `command { id, args, view_id }` targeting one specific view so
+    /// multi-buffer sessions route to the intended plugin view instead of the
+    /// core's first-view fallback.
+    pub(crate) fn send_plugin_command_for_view(
+        &self,
+        id: &str,
+        args: Value,
+        view_id: &str,
+    ) -> io::Result<()> {
         if id.trim().is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty plugin command id"));
         }
-        send_rpc_notification(&self.tx, "command", json!({ "id": id, "args": args }))
+        let mut params = json!({ "id": id, "args": args });
+        if !view_id.is_empty() {
+            params["view_id"] = Value::String(view_id.to_owned());
+        }
+        send_rpc_notification(&self.tx, "command", params)
     }
 
     /// Send one `ui_event` for a declarative contribution.

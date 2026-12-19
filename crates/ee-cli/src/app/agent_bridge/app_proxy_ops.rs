@@ -13,9 +13,8 @@ use super::app_search::{
 };
 use super::approval::{PreparedWrite, ProxyWriteSpec, WriteExpectation, WriteReplyKind};
 use super::prompt::ApprovalPrompt;
-use super::write::{
-    apply_planned_text_edits_to_content, buffer_revision_id, buffer_saved_state, text_revision_id,
-};
+use super::read::OpenBufferWholeText;
+use super::write::{apply_planned_text_edits_to_content, buffer_saved_state, text_revision_id};
 
 impl App {
     pub(super) fn proxy_git_status(&self) -> Result<serde_json::Value, AgentError> {
@@ -255,21 +254,37 @@ impl App {
     }
 
     pub(super) fn current_proxy_edit_result(
-        &self,
+        &mut self,
         path: &Path,
         edit_count: u32,
     ) -> Result<ee_mcp::EditTextResult, AgentError> {
-        if let Some(buf) = self.backend.all_bufs().iter().find(|buf| {
-            buf.path.as_deref().is_some_and(|candidate| paths_equivalent(candidate, path))
-        }) {
-            let content = buf.whole_text().unwrap_or_default();
+        let open_state = self
+            .backend
+            .all_bufs()
+            .iter()
+            .find(|buf| {
+                buf.path.as_deref().is_some_and(|candidate| paths_equivalent(candidate, path))
+            })
+            .map(|buf| (!buf.pristine, buffer_saved_state(buf)));
+        if let Some((dirty, saved)) = open_state {
+            let content = match self.resolve_open_buffer_whole_text(path)? {
+                OpenBufferWholeText::Content(content) => content,
+                OpenBufferWholeText::Vlf => {
+                    return Err(AgentError::invalid_params(
+                        "full-buffer access is not supported for very large file buffers",
+                    ));
+                }
+                OpenBufferWholeText::Missing => std::fs::read_to_string(path).map_err(|error| {
+                    AgentError::Io(format!("cannot read {}: {error}", path.display()))
+                })?,
+            };
             return Ok(ee_mcp::EditTextResult {
                 changed_file: path.display().to_string(),
                 byte_count: u64::try_from(content.len()).unwrap_or(u64::MAX),
                 edit_count,
-                new_revision: buffer_revision_id(buf),
-                saved: buffer_saved_state(buf),
-                dirty: !buf.pristine,
+                new_revision: text_revision_id(&content),
+                saved,
+                dirty,
             });
         }
         let content = std::fs::read_to_string(path)
@@ -327,9 +342,9 @@ impl App {
         let path = PathBuf::from(path);
         match self.prepare_planned_file_write(&path, &cached.edits) {
             Ok(prepared) => {
-                if prepared.content
-                    == self.read_current_text(&path).map(|(text, _)| text).unwrap_or_default()
-                {
+                let unchanged =
+                    self.read_current_text(&path).is_ok_and(|(text, _)| prepared.content == text);
+                if unchanged {
                     let result = self.current_proxy_edit_result(&path, prepared.proxy_edit_count);
                     let _ = reply
                         .send(result.map(|value| ClientRequestResponse::ProxyValue(json!(value))));

@@ -558,5 +558,6 @@ fn log_execution(
         arguments: intent.arguments.clone(),
         success: success.unwrap_or(false),
         summary: summary.to_string(),
+        structured_output: None,
     });
 }

@@ -83,6 +83,7 @@ async fn repair_uses_fresh_host_context_and_stops_before_second_model_call_on_st
         arguments: json!({"path": "/work/src/lib.rs"}),
         success: true,
         summary: "written".into(),
+        structured_output: None,
     }]));
     let (sink, client, _rx) = plumbing();
     let (_cancel_tx, cancel) = watch::channel(false);

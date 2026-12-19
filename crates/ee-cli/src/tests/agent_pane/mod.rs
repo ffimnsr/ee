@@ -46,6 +46,7 @@ use crate::registers::RegisterName;
 use crate::tests::helpers::*;
 use crate::ui::ui;
 
+mod acp_native_evidence_tests;
 mod archive_tests;
 mod flaky_regressions;
 

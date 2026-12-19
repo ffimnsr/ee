@@ -184,6 +184,63 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn queue_acp_native_proxy_write_approval_for_test(
+        &mut self,
+        path: PathBuf,
+        content: &str,
+    ) -> oneshot::Receiver<ClientRequestResult> {
+        let invocation = self
+            .mcp_invocation_for_tool(
+                "ee_replace_text",
+                json!({ "path": path }),
+                ProxyRoute::AcpNative,
+            )
+            .expect("ee_replace_text must have exact MCP identity");
+        let spec = ProxyWriteSpec {
+            title: String::from("ee_replace_text"),
+            detail: path.display().to_string(),
+            prepared: PreparedWrite {
+                path,
+                content: content.to_string(),
+                tool_call_id: None,
+                expectation: WriteExpectation::Blind,
+                reply_kind: WriteReplyKind::ProxyStructured,
+                proxy_edit_count: 1,
+            },
+        };
+        let (reply, receiver) = oneshot::channel();
+        self.request_bridge_approval(ApprovalPrompt::proxy_write(
+            spec,
+            Some(invocation),
+            true,
+            reply,
+        ));
+        receiver
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_acp_native_terminal_approval_for_test(
+        &mut self,
+    ) -> oneshot::Receiver<ClientRequestResult> {
+        let request = CreateTerminalRequest::new(SessionId::new("proxy"), "true");
+        let always_allowed = self.command_invocation_for_request(&request).is_ok();
+        let mcp =
+            self.mcp_invocation_for_tool("ee_terminal_create", json!({}), ProxyRoute::AcpNative);
+        let (reply, receiver) = oneshot::channel();
+        let mut prompt = ApprovalPrompt::terminal(
+            None,
+            None,
+            &request.session_id,
+            &request,
+            reply,
+            always_allowed,
+        );
+        prompt.mcp = mcp;
+        self.request_bridge_approval(prompt);
+        receiver
+    }
+
+    #[cfg(test)]
     pub(crate) fn reset_web_dispatch_count_for_test() {
         WEB_DISPATCH_TEST_COUNT.store(0, Ordering::SeqCst);
     }
@@ -275,7 +332,7 @@ impl App {
     /// This captures the real buffer state at the same reduction boundary as a
     /// user edit; tests never construct `TurnObservation` values themselves.
     #[cfg(test)]
-    pub(super) fn observe_post_write_test_revision(&self, session_id: &str, paths: &[PathBuf]) {
+    pub(super) fn observe_post_write_test_revision(&mut self, session_id: &str, paths: &[PathBuf]) {
         if let Ok(revision) = self.evidence_revision_for_paths(paths) {
             self.observe_active_turn(session_id, TurnObservation::Revision { revision });
         }
@@ -306,6 +363,6 @@ use std::collections::BTreeSet;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
-use super::approval::ProxyWriteSpec;
+use super::approval::{PreparedWrite, ProxyWriteSpec, WriteExpectation, WriteReplyKind};
 #[cfg(test)]
 use tokio::sync::oneshot;

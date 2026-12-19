@@ -16,6 +16,7 @@
 //! The gate is deterministic and replay-safe: it reads only the execution log
 //! and its own repair counter.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -25,8 +26,10 @@ use crate::completion::{
     CompletionState, derive_completion,
 };
 use crate::evidence_classification::{
-    is_diagnostics_log_entry, is_diff_review_log_entry, is_validation_log_entry,
-    validation_command_for_entry,
+    TerminalWaitObservation, command_is_validation, is_diagnostics_log_entry,
+    is_diff_review_log_entry, is_terminal_create_tool, is_terminal_wait_tool,
+    is_validation_tool_name, terminal_command, terminal_created_id, terminal_wait_id,
+    terminal_wait_observation, validation_command_for_entry,
 };
 use crate::final_response::{
     ChangedFile, ValidationOutcome, ValidationRecord, changed_files_from_log,
@@ -326,30 +329,81 @@ fn completion_evidence_into(
 }
 
 /// Builds selected validation records from loop-observed validation tools.
+///
+/// A terminal validation command records its outcome when its terminal exits,
+/// not when the spawn succeeds: asynchronous `ee_terminal_create` returning an
+/// id is not evidence that `cargo test` passed.
 #[must_use]
 pub fn validation_records_from_log(log: &[ToolExecutionLogEntry]) -> Vec<ValidationRecord> {
-    log.iter()
-        .enumerate()
-        .filter(|(_, entry)| is_validation_log_entry(entry))
-        .map(|(index, entry)| {
-            ValidationRecord::evidence(
-                format!("validation-log-{index}"),
+    let mut records = Vec::new();
+    let mut terminal_commands: HashMap<String, String> = HashMap::new();
+    for (index, entry) in log.iter().enumerate() {
+        if is_terminal_create_tool(&entry.tool_name) {
+            if entry.success
+                && let Some(command) = terminal_command(entry)
+                && command_is_validation(&command)
+                && let Some(terminal_id) = terminal_created_id(entry)
+            {
+                terminal_commands.insert(terminal_id, command);
+            }
+            continue;
+        }
+        if is_terminal_wait_tool(&entry.tool_name) {
+            let Some(terminal_id) = terminal_wait_id(entry) else {
+                continue;
+            };
+            let Some(command) = terminal_commands.get(&terminal_id).cloned() else {
+                continue;
+            };
+            let (outcome, exit_status) = match terminal_wait_observation(entry) {
+                TerminalWaitObservation::Running => continue,
+                TerminalWaitObservation::Exited(Some(0)) => (ValidationOutcome::Passed, Some(0)),
+                TerminalWaitObservation::Exited(code) => (ValidationOutcome::Failed, code),
+                TerminalWaitObservation::Failed => (ValidationOutcome::Failed, None),
+            };
+            terminal_commands.remove(&terminal_id);
+            records.push(validation_record_from_log(index, entry, command, outcome, exit_status));
+            continue;
+        }
+        if is_validation_tool_name(&entry.tool_name) {
+            let outcome =
+                if entry.success { ValidationOutcome::Passed } else { ValidationOutcome::Failed };
+            records.push(validation_record_from_log(
+                index,
+                entry,
                 validation_command_for_entry(entry),
-                if entry.success { ValidationOutcome::Passed } else { ValidationOutcome::Failed },
-                Some(entry.tool_name.clone()),
+                outcome,
                 None,
-                None,
-                Vec::new(),
-                0,
-                entry.summary.len() > MAX_REPAIR_INSTRUCTION_CHARS,
-                None,
-                Some(LOOP_EVIDENCE_REVISION.into()),
-                true,
-                false,
-                entry.success.then(|| entry.summary.clone()),
-            )
-        })
-        .collect()
+            ));
+        }
+    }
+    records
+}
+
+fn validation_record_from_log(
+    index: usize,
+    entry: &ToolExecutionLogEntry,
+    command: String,
+    outcome: ValidationOutcome,
+    exit_status: Option<i32>,
+) -> ValidationRecord {
+    let passed = outcome == ValidationOutcome::Passed;
+    ValidationRecord::evidence(
+        format!("validation-log-{index}"),
+        command,
+        outcome,
+        Some(entry.tool_name.clone()),
+        exit_status,
+        None,
+        Vec::new(),
+        0,
+        entry.summary.len() > MAX_REPAIR_INSTRUCTION_CHARS,
+        None,
+        Some(LOOP_EVIDENCE_REVISION.into()),
+        true,
+        false,
+        passed.then(|| entry.summary.clone()),
+    )
 }
 
 /// Whether the tool name identifies a diagnostics-producing tool.
@@ -401,6 +455,7 @@ mod tests {
             arguments: serde_json::json!({"path": "/work/src/lib.rs"}),
             success,
             summary: "done".into(),
+            structured_output: None,
         }
     }
 
@@ -508,11 +563,33 @@ mod tests {
         assert!(decision.report.is_verified());
     }
 
+    fn terminal_create_with_shell_argv() -> ToolExecutionLogEntry {
+        let mut create = entry("ee_terminal_create", SideEffectClass::Execute, true);
+        create.arguments = serde_json::json!({
+            "command": "bash",
+            "args": ["-lc", "cd /work && cargo fmt --all -- --check && cargo test --quiet"],
+        });
+        create.summary = "term-1".into();
+        create
+    }
+
+    fn terminal_wait_with_exit_code(code: i64) -> ToolExecutionLogEntry {
+        let mut wait = entry("ee_terminal_wait_long", SideEffectClass::Read, true);
+        wait.arguments = serde_json::json!({ "terminal_id": "term-1", "timeout_ms": 120000 });
+        wait.structured_output = Some(serde_json::json!({
+            "completed": true,
+            "exitStatus": { "exitCode": code },
+        }));
+        wait
+    }
+
     #[test]
     fn terminal_validation_counts_when_editor_evidence_is_unavailable() {
-        let mut validation = entry("create_terminal", SideEffectClass::Execute, true);
-        validation.arguments = serde_json::json!({ "command": "cargo test --quiet" });
-        let log = vec![entry("write_file", SideEffectClass::Write, true), validation];
+        let log = vec![
+            entry("write_file", SideEffectClass::Write, true),
+            terminal_create_with_shell_argv(),
+            terminal_wait_with_exit_code(0),
+        ];
         let decision = StopGate.evaluate_with_capabilities(
             StopGateConfig::default(),
             &task(),
@@ -523,6 +600,65 @@ mod tests {
         );
         assert_eq!(decision.outcome, StopGateOutcome::Allow);
         assert!(decision.report.is_verified());
+        let records = validation_records_from_log(&log);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, ValidationOutcome::Passed);
+        assert_eq!(records[0].exit_status, Some(0));
+        assert!(records[0].command.contains("cargo test --quiet"));
+    }
+
+    #[test]
+    fn terminal_spawn_without_wait_is_not_validation_evidence() {
+        let log = vec![
+            entry("write_file", SideEffectClass::Write, true),
+            terminal_create_with_shell_argv(),
+        ];
+        assert!(validation_records_from_log(&log).is_empty());
+        let decision = StopGate.evaluate_with_capabilities(
+            StopGateConfig::default(),
+            &task(),
+            &log,
+            0,
+            None,
+            EvidenceCapabilities { diagnostics: false, diff_review: false },
+        );
+        assert_eq!(decision.outcome, StopGateOutcome::Repair);
+    }
+
+    #[test]
+    fn terminal_wait_nonzero_exit_fails_validation() {
+        let log = vec![
+            entry("write_file", SideEffectClass::Write, true),
+            terminal_create_with_shell_argv(),
+            terminal_wait_with_exit_code(101),
+        ];
+        let decision = StopGate.evaluate_with_capabilities(
+            StopGateConfig::default(),
+            &task(),
+            &log,
+            0,
+            None,
+            EvidenceCapabilities { diagnostics: false, diff_review: false },
+        );
+        assert_eq!(decision.outcome, StopGateOutcome::Repair);
+        assert!(decision.report.blocker.expect("blocker").contains("validation failed"));
+        let records = validation_records_from_log(&log);
+        assert_eq!(records[0].outcome, ValidationOutcome::Failed);
+        assert_eq!(records[0].exit_status, Some(101));
+    }
+
+    #[test]
+    fn builtin_terminal_validation_uses_wait_result() {
+        let mut create = entry("create_terminal", SideEffectClass::Execute, true);
+        create.arguments = serde_json::json!({ "command": "cargo test --quiet" });
+        create.structured_output = Some(serde_json::json!({ "terminal_id": "term-9" }));
+        let mut wait = entry("wait_for_terminal_exit", SideEffectClass::Read, true);
+        wait.arguments = serde_json::json!({ "terminal_id": "term-9" });
+        wait.structured_output = Some(serde_json::json!({ "exitCode": 0 }));
+        let log = vec![entry("write_file", SideEffectClass::Write, true), create, wait];
+        let records = validation_records_from_log(&log);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, ValidationOutcome::Passed);
     }
 
     #[test]

@@ -464,6 +464,7 @@ mod tests {
             arguments: serde_json::json!({ "path": path }),
             success: true,
             summary: "content".into(),
+            structured_output: None,
         }
     }
 
@@ -478,6 +479,7 @@ mod tests {
                 arguments: serde_json::json!({}),
                 success: true,
                 summary: "hits".into(),
+                structured_output: None,
             },
         ])
     }
@@ -503,6 +505,7 @@ mod tests {
                 arguments: serde_json::json!({ "path": "/work/b.rs", "content": "x" }),
                 success: true,
                 summary: "written".into(),
+                structured_output: None,
             },
         ];
         let evidence = SubagentEvidence::from_execution_log(&log);

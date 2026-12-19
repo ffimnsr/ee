@@ -51,7 +51,7 @@ pub fn cache_key(
 }
 
 /// Canonical JSON serialization: object keys sorted recursively.
-fn canonical_json(value: &serde_json::Value) -> String {
+pub(crate) fn canonical_json(value: &serde_json::Value) -> String {
     serde_json::to_string(&canonical_value(value)).unwrap_or_else(|_| "{}".into())
 }
 

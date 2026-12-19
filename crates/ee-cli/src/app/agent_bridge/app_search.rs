@@ -427,7 +427,12 @@ impl App {
         mut match_line: impl FnMut(&Path, u32, &str) -> Result<Option<ee_mcp::TextMatch>, AgentError>,
     ) -> Result<Vec<ee_mcp::TextMatch>, AgentError> {
         let mut matches = Vec::new();
-        let mut seen_open_paths = HashSet::new();
+        let mut seen_paths = HashSet::new();
+        // Duplicate views can hold the same path (for example restored splits
+        // or duplicate opens); search one authoritative view per canonical
+        // path, preferring dirty and fully cached content.
+        let mut open_buffers: Vec<&crate::buffer::BufState> = Vec::new();
+        let mut open_index: BTreeMap<PathBuf, usize> = BTreeMap::new();
         for buf in self.backend.all_bufs() {
             let Some(path) = &buf.path else {
                 continue;
@@ -441,12 +446,26 @@ impl App {
                     path.display()
                 )));
             }
-            // Canonicalize once per open buffer instead of canonicalizing both
-            // sides for every walked file (files × open_buffers syscalls).
-            seen_open_paths.insert(path.clone());
-            if let Ok(canonical) = std::fs::canonicalize(path) {
-                seen_open_paths.insert(canonical);
+            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            if let Some(&index) = open_index.get(&canonical) {
+                let current = open_buffers[index];
+                let current_rank =
+                    (current.is_fully_cached() && !current.pristine, current.is_fully_cached());
+                let candidate_rank =
+                    (buf.is_fully_cached() && !buf.pristine, buf.is_fully_cached());
+                if candidate_rank > current_rank {
+                    open_buffers[index] = buf;
+                }
+                continue;
             }
+            open_index.insert(canonical, open_buffers.len());
+            open_buffers.push(buf);
+        }
+        for buf in open_buffers {
+            let path = buf.path.as_deref().expect("path-backed open buffer");
+            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            seen_paths.insert(canonical);
+            seen_paths.insert(path.to_path_buf());
             if !buf.is_fully_cached() {
                 // A pristine partial buffer matches disk; search the file
                 // directly so hidden/ignored open buffers are covered without
@@ -495,8 +514,10 @@ impl App {
                 let path = entry.into_path();
                 // Roots are canonical and the walker does not follow symlinks,
                 // so walked paths already have canonical form; open-buffer
-                // raw and canonical paths were both inserted above.
-                if seen_open_paths.contains(&path) {
+                // raw and canonical paths were inserted above. Inserting every
+                // walked path also deduplicates nested/overlapping workspace
+                // roots.
+                if !seen_paths.insert(path.clone()) {
                     continue;
                 }
                 let content = match std::fs::read_to_string(&path) {

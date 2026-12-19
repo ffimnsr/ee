@@ -44,6 +44,7 @@ struct ScriptedAcpHost {
     rx: mpsc::UnboundedReceiver<OutboundEvent>,
     inner_results: HashMap<String, Value>,
     call_results: HashMap<String, Value>,
+    call_delays: HashMap<String, Duration>,
     fail_connect: bool,
     hang_methods: HashSet<String>,
     log: Arc<StdMutex<Vec<String>>>,
@@ -56,6 +57,7 @@ impl ScriptedAcpHost {
             rx,
             inner_results: HashMap::new(),
             call_results: HashMap::new(),
+            call_delays: HashMap::new(),
             fail_connect: false,
             hang_methods: HashSet::new(),
             log: Arc::new(StdMutex::new(Vec::new())),
@@ -68,6 +70,29 @@ impl ScriptedAcpHost {
 
     fn answer_call(&mut self, tool_name: &str, result: Value) {
         self.call_results.insert(tool_name.to_string(), result);
+    }
+
+    fn delay_call(&mut self, tool_name: &str, delay: Duration) {
+        self.call_delays.insert(tool_name.to_string(), delay);
+    }
+
+    fn frame_delay(&self, frame: &OutboundEvent) -> Option<Duration> {
+        let OutboundEvent::ClientRequest { frame } = frame else {
+            return None;
+        };
+        let RawJsonRpcMessage::Request(request) = frame else {
+            return None;
+        };
+        if request.method.to_string() != "mcp/message" {
+            return None;
+        }
+        let params = match &request.params {
+            None => Value::Null,
+            Some(RawJsonRpcParams::Object(map)) => Value::Object(map.clone()),
+            Some(RawJsonRpcParams::Array(array)) => Value::Array(array.clone()),
+        };
+        let tool_name = params.pointer("/params/name").and_then(Value::as_str)?;
+        self.call_delays.get(tool_name).copied()
     }
 
     /// Marks an outer method as never-answered (hanging host).
@@ -155,6 +180,9 @@ impl ScriptedAcpHost {
                 _ = &mut stop => break,
                 frame = self.rx.recv() => {
                     let Some(frame) = frame else { break };
+                    if let Some(delay) = self.frame_delay(&frame) {
+                        tokio::time::sleep(delay).await;
+                    }
                     self.handle(frame);
                 }
             }
@@ -612,6 +640,34 @@ async fn call_tool_protocol_error_fails_closed_without_crashing() {
     let result = manager.call_tool("ee_workspace_roots", json!({})).await;
     assert!(!result.success, "{result:?}");
     assert_eq!(result.error_kind, Some(ToolErrorKind::Backend));
+
+    manager.shutdown().await;
+    let _ = stop_host(host_task, stop, log).await;
+}
+
+#[tokio::test]
+async fn call_tool_long_terminal_wait_honors_requested_timeout() {
+    let (descriptors, cancel) = ee_entries();
+    let (mut host, bridge) = standard_acp_host(json!([tool("ee_terminal_wait_long")]));
+    host.answer_call(
+        "ee_terminal_wait_long",
+        json!({
+            "resultType": "complete",
+            "content": [{ "type": "text", "text": "done" }],
+        }),
+    );
+    host.delay_call("ee_terminal_wait_long", Duration::from_millis(180));
+    let log = host.log.clone();
+    let (host_task, stop) = spawn_host(host).await;
+    let policy = McpToolPolicy { request_timeout_ms: 50, ..McpToolPolicy::default() };
+    let manager = McpSessionManager::new(descriptors, bridge, cancel, policy);
+    manager.discover_all().await;
+
+    let result = manager
+        .call_tool("ee_terminal_wait_long", json!({ "terminal_id": "term-1", "timeout_ms": 400 }))
+        .await;
+    assert!(result.success, "long wait was cut at the base timeout: {result:?}");
+    assert!(result.text_output.contains("done"), "{result:?}");
 
     manager.shutdown().await;
     let _ = stop_host(host_task, stop, log).await;

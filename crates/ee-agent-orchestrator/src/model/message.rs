@@ -42,6 +42,8 @@ pub const PROVIDER_EXECUTED_RESULT_PROVIDER_KEY: &str = "provider_executed_provi
 pub const TOOL_SIDE_EFFECT_METADATA_KEY: &str = "tool_side_effect";
 /// Message metadata key: the primary path argument of a read/write tool.
 pub const TOOL_PATH_METADATA_KEY: &str = "tool_path";
+/// Message metadata key: canonicalized tool arguments for read results.
+pub const TOOL_ARGUMENTS_METADATA_KEY: &str = "tool_arguments";
 /// Message metadata key marking a cacheable prompt-prefix boundary.
 ///
 /// Providers that support explicit prompt caching (Anthropic `cache_control`,

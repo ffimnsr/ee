@@ -14,8 +14,9 @@ use crate::trust::TrustLevel;
 
 use super::{
     ModelContent, ModelMessage, ModelResponse, ModelRole, PROVIDER_EXECUTED_METADATA_PREFIX,
-    PROVIDER_EXECUTED_RESULT_KEY, PROVIDER_EXECUTED_RESULT_PROVIDER_KEY, TOOL_NAME_METADATA_KEY,
-    TOOL_PATH_METADATA_KEY, TOOL_SIDE_EFFECT_METADATA_KEY,
+    PROVIDER_EXECUTED_RESULT_KEY, PROVIDER_EXECUTED_RESULT_PROVIDER_KEY,
+    TOOL_ARGUMENTS_METADATA_KEY, TOOL_NAME_METADATA_KEY, TOOL_PATH_METADATA_KEY,
+    TOOL_SIDE_EFFECT_METADATA_KEY,
 };
 
 /// How much context was dropped by the last memory-limit enforcement.
@@ -359,6 +360,7 @@ impl Transcript {
         mut result: ToolResult,
         tool_name: &str,
         side_effect: &str,
+        arguments: &serde_json::Value,
         path: Option<&str>,
     ) {
         crate::tool_output::apply_to_result(&mut result, self.tool_output, self.log.as_deref());
@@ -366,6 +368,12 @@ impl Transcript {
             (TOOL_NAME_METADATA_KEY.to_string(), tool_name.to_string()),
             (TOOL_SIDE_EFFECT_METADATA_KEY.to_string(), side_effect.to_string()),
         ];
+        if side_effect == "read" {
+            entries.push((
+                TOOL_ARGUMENTS_METADATA_KEY.to_string(),
+                crate::tool_cache::canonical_json(arguments),
+            ));
+        }
         if let Some(path) = path {
             entries.push((TOOL_PATH_METADATA_KEY.to_string(), path.to_string()));
         }

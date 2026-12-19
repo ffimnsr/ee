@@ -488,4 +488,7 @@ pub struct ToolExecutionLogEntry {
     pub success: bool,
     /// Bounded one-line outcome summary.
     pub summary: String,
+    /// Optional structured result payload, used for terminal evidence parsing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<serde_json::Value>,
 }

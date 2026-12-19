@@ -411,7 +411,7 @@ impl App {
 
     pub(super) fn proxy_open_buffers(&mut self) -> Result<serde_json::Value, AgentError> {
         let active_id = self.backend.active().id;
-        let snapshot = self
+        let entries = self
             .backend
             .all_bufs()
             .iter()
@@ -422,6 +422,7 @@ impl App {
                     + buf.get_line(line).map(|text| buf.cursor_col.min(text.len())).unwrap_or(0);
                 Some((
                     buf.view_id.clone(),
+                    path.clone(),
                     path.display().to_string(),
                     !buf.pristine,
                     buffer_revision_id(buf),
@@ -432,31 +433,32 @@ impl App {
                 ))
             })
             .collect::<Vec<_>>();
-        let buffers = snapshot
-            .into_iter()
-            .map(
-                |(
-                    view_id,
-                    path,
-                    dirty,
-                    revision_id,
-                    cursor_summary,
-                    language_id,
-                    active,
-                    cursor,
-                )| {
-                    ee_mcp::OpenBufferEntry {
-                        path,
-                        dirty,
-                        revision_id,
-                        cursor_summary,
-                        selection_summary: self.buffer_selection_summary(&view_id, cursor),
-                        language_id,
-                        active,
-                    }
-                },
-            )
-            .collect();
+        let mut buffers = Vec::with_capacity(entries.len());
+        for (
+            view_id,
+            path,
+            path_text,
+            dirty,
+            fallback_revision,
+            cursor_summary,
+            language_id,
+            active,
+            cursor,
+        ) in entries
+        {
+            let revision_id =
+                self.current_text_revision(&path).ok().flatten().unwrap_or(fallback_revision);
+            let selection_summary = self.buffer_selection_summary(&view_id, cursor);
+            buffers.push(ee_mcp::OpenBufferEntry {
+                path: path_text,
+                dirty,
+                revision_id,
+                cursor_summary,
+                selection_summary,
+                language_id,
+                active,
+            });
+        }
         serde_json::to_value(ee_mcp::OpenBuffersResult { buffers })
             .map_err(|error| AgentError::HandlerError(error.to_string()))
     }

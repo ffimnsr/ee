@@ -24,7 +24,59 @@ pub(crate) const BRIDGE_READ_MAX_LINES: usize = 100_000;
 /// Hard cap on bytes served by one unbounded `fs/read_text_file`.
 pub(crate) const BRIDGE_READ_MAX_BYTES: usize = 1024 * 1024;
 
+/// Authoritative whole text resolution for an open buffer path.
+pub(super) enum OpenBufferWholeText {
+    /// No open buffer matches, or a pristine partial cache should fall back to
+    /// the authoritative on-disk bytes.
+    Missing,
+    /// The matching buffer is in VLF mode; full text is unavailable by design.
+    Vlf,
+    /// Fully loaded in-memory buffer text.
+    Content(String),
+}
+
 impl App {
+    /// Resolves the authoritative whole text for an open buffer matching `path`.
+    ///
+    /// A pristine partial buffer returns `Missing` so callers fall back to disk
+    /// bytes; a dirty partial buffer first syncs the whole document from xi-core
+    /// so unsaved edits outside the viewport are included. Incomplete caches
+    /// fail instead of being silently replaced with empty/truncated text.
+    pub(super) fn resolve_open_buffer_whole_text(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<OpenBufferWholeText, AgentError> {
+        let Some((buf_id, is_vlf, pristine, fully_cached)) = self
+            .backend
+            .all_bufs()
+            .iter()
+            .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
+            .map(|buf| (buf.id, buf.is_vlf, buf.pristine, buf.is_fully_cached()))
+        else {
+            return Ok(OpenBufferWholeText::Missing);
+        };
+        if is_vlf {
+            return Ok(OpenBufferWholeText::Vlf);
+        }
+        if !fully_cached {
+            if pristine {
+                return Ok(OpenBufferWholeText::Missing);
+            }
+            self.backend.sync_pending_events_for_whole_document().map_err(|error| {
+                AgentError::Io(format!("cannot load open buffer {}: {error}", path.display()))
+            })?;
+        }
+        let Some(buf) = self.backend.all_bufs().iter().find(|buf| buf.id == buf_id) else {
+            return Ok(OpenBufferWholeText::Missing);
+        };
+        match buf.whole_text() {
+            Some(text) => Ok(OpenBufferWholeText::Content(text)),
+            None => Err(AgentError::HandlerError(format!(
+                "open buffer is not fully loaded: {}",
+                path.display()
+            ))),
+        }
+    }
     pub(super) fn session_thread(&self, session_id: &SessionId) -> Option<usize> {
         self.agents.thread_index(session_id.0.as_ref())
     }

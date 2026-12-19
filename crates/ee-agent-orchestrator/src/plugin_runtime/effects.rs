@@ -267,6 +267,8 @@ mod tests {
                 call_id: "call-1".to_owned(),
                 is_error: false,
                 content: serde_json::json!({"ok": true}),
+                view_id: None,
+                result_kind: None,
             },
         ))
         .expect("converts");

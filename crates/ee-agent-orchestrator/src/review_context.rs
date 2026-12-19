@@ -225,6 +225,7 @@ mod tests {
             arguments: serde_json::json!({ "path": "/tmp/out.rs" }),
             success: true,
             summary: "file written".into(),
+            structured_output: None,
         }];
         let mut validation = ValidationRecorder::new();
         validation.record("cargo check", ValidationOutcome::Passed, Some("clean".into()), None);

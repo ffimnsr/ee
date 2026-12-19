@@ -38,7 +38,7 @@ pub fn is_diff_review_tool_name(name: &str) -> bool {
 #[must_use]
 pub fn is_validation_log_entry(entry: &ToolExecutionLogEntry) -> bool {
     is_validation_tool_name(&entry.tool_name)
-        || terminal_command(entry).is_some_and(command_is_validation)
+        || terminal_command(entry).is_some_and(|command| command_is_validation(&command))
 }
 
 /// Returns whether an execution log entry observes diagnostics.
@@ -51,16 +51,92 @@ pub fn is_diagnostics_log_entry(entry: &ToolExecutionLogEntry) -> bool {
 #[must_use]
 pub fn is_diff_review_log_entry(entry: &ToolExecutionLogEntry) -> bool {
     is_diff_review_tool_name(&entry.tool_name)
-        || terminal_command(entry).is_some_and(command_is_diff_review)
+        || terminal_command(entry).is_some_and(|command| command_is_diff_review(&command))
+}
+
+/// Returns whether the tool starts an agent terminal.
+#[must_use]
+pub(crate) fn is_terminal_create_tool(name: &str) -> bool {
+    matches!(name, "create_terminal" | "ee_terminal_create")
+}
+
+/// Returns whether the tool waits for an agent terminal to exit.
+#[must_use]
+pub(crate) fn is_terminal_wait_tool(name: &str) -> bool {
+    matches!(name, "wait_for_terminal_exit" | "ee_terminal_wait" | "ee_terminal_wait_long")
+}
+
+/// Returns the terminal id a wait request targets.
+#[must_use]
+pub(crate) fn terminal_wait_id(entry: &ToolExecutionLogEntry) -> Option<String> {
+    entry.arguments.get("terminal_id").and_then(serde_json::Value::as_str).map(str::to_owned)
+}
+
+/// Returns the terminal id created by a successful create call. The ee MCP
+/// tool returns the id as its result text; the native bridge tool returns it
+/// inside structured output.
+#[must_use]
+pub(crate) fn terminal_created_id(entry: &ToolExecutionLogEntry) -> Option<String> {
+    if let Some(id) = entry
+        .structured_output
+        .as_ref()
+        .and_then(|value| value.get("terminal_id").or_else(|| value.get("terminalId")))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Some(id.to_owned());
+    }
+    let trimmed = entry.summary.trim();
+    (!trimmed.is_empty() && !trimmed.chars().any(char::is_whitespace)).then(|| trimmed.to_owned())
+}
+
+/// Terminal wait lifecycle observed in the execution log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalWaitObservation {
+    /// The wait returned without terminal exit (for example a bounded timeout).
+    Running,
+    /// The terminal exited, with its code when reported.
+    Exited(Option<i32>),
+    /// The wait tool itself failed or reported a timed-out cleanup.
+    Failed,
+}
+
+/// Parses one terminal wait entry's structured result or JSON summary.
+#[must_use]
+pub(crate) fn terminal_wait_observation(entry: &ToolExecutionLogEntry) -> TerminalWaitObservation {
+    if !entry.success {
+        return TerminalWaitObservation::Failed;
+    }
+    let value = entry
+        .structured_output
+        .clone()
+        .or_else(|| serde_json::from_str::<serde_json::Value>(&entry.summary).ok());
+    let Some(value) = value else {
+        return TerminalWaitObservation::Running;
+    };
+    if value.get("timed_out").or_else(|| value.get("timedOut")).and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        return TerminalWaitObservation::Failed;
+    }
+    if value.get("completed").and_then(serde_json::Value::as_bool) == Some(false) {
+        return TerminalWaitObservation::Running;
+    }
+    let status = value.get("exitStatus").or_else(|| value.get("exit_status")).unwrap_or(&value);
+    let exit_code = status
+        .get("exitCode")
+        .or_else(|| status.get("exit_code"))
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|code| i32::try_from(code).ok());
+    TerminalWaitObservation::Exited(exit_code)
 }
 
 /// Returns the command that produced validation evidence.
 ///
-/// Terminal entries use the executed command string; server-side validation
-/// tools fall back to their stable tool name.
+/// Terminal entries join the executable and explicit argv; server-side
+/// validation tools fall back to their stable tool name.
 #[must_use]
 pub fn validation_command_for_entry(entry: &ToolExecutionLogEntry) -> String {
-    terminal_command(entry).unwrap_or(entry.tool_name.as_str()).to_string()
+    terminal_command(entry).unwrap_or_else(|| entry.tool_name.clone())
 }
 
 /// Returns whether a terminal command is a validation command.
@@ -146,11 +222,21 @@ pub fn command_is_diff_review(command: &str) -> bool {
             .any(|pair| basename(&pair[0]) == "git" && matches!(pair[1].as_str(), "diff" | "show"))
 }
 
-fn terminal_command(entry: &ToolExecutionLogEntry) -> Option<&str> {
-    if !matches!(entry.tool_name.as_str(), "create_terminal" | "ee_terminal_create") {
+pub(crate) fn terminal_command(entry: &ToolExecutionLogEntry) -> Option<String> {
+    if !is_terminal_create_tool(&entry.tool_name) {
         return None;
     }
-    entry.arguments.get("command").and_then(serde_json::Value::as_str)
+    let command = entry.arguments.get("command").and_then(serde_json::Value::as_str)?;
+    let args = entry
+        .arguments
+        .get("args")
+        .and_then(serde_json::Value::as_array)
+        .map(|values| values.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if args.is_empty() {
+        return Some(command.to_owned());
+    }
+    Some(format!("{command} {}", args.join(" ")))
 }
 
 fn name_tokens(name: &str) -> impl Iterator<Item = &str> {
@@ -216,6 +302,7 @@ mod tests {
             arguments,
             success: true,
             summary: "done".into(),
+            structured_output: None,
         }
     }
 
@@ -229,6 +316,57 @@ mod tests {
             "ee_terminal_create",
             json!({ "command": "cd crates/ee && cargo test --quiet some_test" }),
         )));
+        assert!(is_validation_log_entry(&entry(
+            "ee_terminal_create",
+            json!({
+                "command": "bash",
+                "args": ["-lc", "cd /work && cargo fmt --all -- --check && cargo test --quiet"],
+            }),
+        )));
+    }
+
+    #[test]
+    fn terminal_shell_argv_is_reconstructed_for_commands() {
+        let validation = entry(
+            "ee_terminal_create",
+            json!({
+                "command": "bash",
+                "args": ["-lc", "cargo fmt --all && cargo clippy --all-targets && cargo test --quiet"],
+            }),
+        );
+        assert_eq!(
+            validation_command_for_entry(&validation),
+            "bash -lc cargo fmt --all && cargo clippy --all-targets && cargo test --quiet"
+        );
+        let non_validation =
+            entry("ee_terminal_create", json!({ "command": "bash", "args": ["-lc", "ls"] }));
+        assert!(!is_validation_log_entry(&non_validation));
+        let diff = entry(
+            "ee_terminal_create",
+            json!({ "command": "bash", "args": ["-c", "git diff -- src/lib.rs"] }),
+        );
+        assert!(is_diff_review_log_entry(&diff));
+    }
+
+    #[test]
+    fn terminal_wait_observation_reads_structured_exit_state() {
+        let mut wait = entry(
+            "ee_terminal_wait_long",
+            json!({ "terminal_id": "term-1", "timeout_ms": 30_000 }),
+        );
+        wait.structured_output =
+            Some(json!({ "completed": true, "exitStatus": { "exitCode": 0 } }));
+        assert_eq!(terminal_wait_observation(&wait), TerminalWaitObservation::Exited(Some(0)));
+        wait.structured_output =
+            Some(json!({ "completed": true, "exitStatus": { "exitCode": 101 } }));
+        assert_eq!(terminal_wait_observation(&wait), TerminalWaitObservation::Exited(Some(101)));
+        wait.structured_output = Some(json!({ "completed": false, "exitStatus": null }));
+        assert_eq!(terminal_wait_observation(&wait), TerminalWaitObservation::Running);
+        wait.structured_output = Some(json!({ "timed_out": true }));
+        assert_eq!(terminal_wait_observation(&wait), TerminalWaitObservation::Failed);
+        wait.success = false;
+        wait.structured_output = None;
+        assert_eq!(terminal_wait_observation(&wait), TerminalWaitObservation::Failed);
     }
 
     #[test]

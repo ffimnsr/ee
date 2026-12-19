@@ -1,9 +1,16 @@
 //! LSP plugin tests.
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
-use serde_json::json;
+use ee_plugin_api::context::ServiceCaller;
+use ee_plugin_api::effect::Effect;
+use ee_plugin_api::error::PluginError;
+use ee_plugin_api::ids::ServiceId;
+use ee_plugin_api::model::ViewId;
+use serde_json::{Value, json};
 
 use super::{Config, LanguageMatch, LspPlugin};
+use crate::lsp_plugin::host_ui::HostUi;
 use crate::types::{DisabledLanguageConfig, LanguageConfig};
 
 fn language_config(
@@ -268,4 +275,56 @@ fn bundled_manifest_is_valid_v2() {
     assert!(
         manifest.contributes.commands.iter().any(|command| command.id.as_str() == "lsp.completion")
     );
+}
+
+#[derive(Clone, Default)]
+struct CaptureCaller {
+    effects: Arc<Mutex<Vec<Effect>>>,
+}
+
+impl ServiceCaller for CaptureCaller {
+    fn call_service(
+        &self,
+        _service: ServiceId,
+        _method: &str,
+        _params: Value,
+    ) -> Result<Value, PluginError> {
+        Ok(Value::Null)
+    }
+
+    fn submit_effects(&self, effects: Vec<Effect>) -> Result<(), PluginError> {
+        self.effects.lock().expect("capture effects poisoned").extend(effects);
+        Ok(())
+    }
+}
+
+#[test]
+fn agent_tool_results_keep_target_view_kind_and_error_payload() {
+    let caller = CaptureCaller::default();
+    let effects = caller.effects.clone();
+    let ui = HostUi::new(Arc::new(caller));
+
+    ui.show_agent_tool_result(ViewId(2), "document_symbols", json!({ "symbols": [] }));
+    let mut plugin = LspPlugin::new(Config::bundled());
+    plugin.core = Some(ui);
+    plugin.publish_agent_tool_error(ViewId(3), "references", "boom");
+
+    let captured = effects.lock().expect("capture effects poisoned").clone();
+    assert_eq!(captured.len(), 2);
+    match &captured[0] {
+        Effect::EmitAgentToolResult(result) => {
+            assert_eq!(result.view_id, Some(ViewId(2)));
+            assert_eq!(result.result_kind.as_deref(), Some("document_symbols"));
+            assert_eq!(result.content, json!({ "symbols": [] }));
+        }
+        other => panic!("expected agent tool result effect, got {other:?}"),
+    }
+    match &captured[1] {
+        Effect::EmitAgentToolResult(result) => {
+            assert_eq!(result.view_id, Some(ViewId(3)));
+            assert_eq!(result.result_kind.as_deref(), Some("references"));
+            assert_eq!(result.content, json!({ "error": "boom" }));
+        }
+        other => panic!("expected error agent tool result effect, got {other:?}"),
+    }
 }

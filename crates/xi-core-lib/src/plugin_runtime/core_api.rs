@@ -122,9 +122,7 @@ pub trait EffectSink {
     ) -> Result<(), PluginError>;
     fn effect_emit_agent_tool_result(
         &mut self,
-        call_id: &str,
-        is_error: bool,
-        content: &serde_json::Value,
+        result: &ee_plugin_api::effect::AgentToolResult,
     ) -> Result<(), PluginError>;
 }
 

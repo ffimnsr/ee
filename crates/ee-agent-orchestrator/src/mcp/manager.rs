@@ -46,6 +46,12 @@ use super::policy::McpToolPolicy;
 use super::resolve::{McpToolInfo, ResolvedMcpTool, normalize_call_tool_result, resolve_mcp_tool};
 use super::transport::{OrchestratorClientHandler, cancelled_watch, serve_client, spawn_stdio};
 
+/// Host-side ceiling for `ee_terminal_wait_long`'s explicit wait.
+const TERMINAL_WAIT_LONG_MAX_MS: u64 = 5 * 60 * 1_000;
+/// Slack above the tool's own wait deadline so the proxy can answer with its
+/// bounded `completed: false` result before the manager cancels the call.
+const TERMINAL_WAIT_LONG_SLACK: Duration = Duration::from_secs(5);
+
 /// One bounded, secret-free discovery diagnostic surfaced to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct McpDiscoveryDiagnostic {
@@ -593,6 +599,7 @@ impl McpSessionManager {
             );
         };
         let original_name = target.original_name.clone();
+        let timeout = self.call_timeout(&original_name, &arguments);
         let params = CallToolRequestParams::new(original_name).with_arguments(arguments);
         let cancel = self.cancel.read().expect("mcp cancel poisoned").clone();
         // The per-connection mutex is held across the call so shutdown cannot
@@ -610,10 +617,10 @@ impl McpSessionManager {
             () = cancelled_watch(&cancel) => {
                 return ToolResult::failure(ToolErrorKind::Cancelled, "turn cancelled during MCP call");
             }
-            () = tokio::time::sleep(self.timeout) => {
+            () = tokio::time::sleep(timeout) => {
                 return ToolResult::failure(
                     ToolErrorKind::Timeout,
-                    format!("MCP call {display_name:?} timed out after {:?}", self.timeout),
+                    format!("MCP call {display_name:?} timed out after {timeout:?}"),
                 );
             }
         };
@@ -625,6 +632,24 @@ impl McpSessionManager {
                 format!("MCP call {display_name:?} failed: {error}"),
             ),
         }
+    }
+
+    /// Per-call round-trip bound: the configured manager timeout unless a
+    /// bounded `ee_terminal_wait_long` request needs longer to reach its own
+    /// host-side wait deadline.
+    fn call_timeout(
+        &self,
+        original_name: &str,
+        arguments: &serde_json::Map<String, Value>,
+    ) -> Duration {
+        if original_name == "ee_terminal_wait_long"
+            && let Some(timeout_ms) = arguments.get("timeout_ms").and_then(Value::as_u64)
+        {
+            let wait = Duration::from_millis(timeout_ms.min(TERMINAL_WAIT_LONG_MAX_MS))
+                .saturating_add(TERMINAL_WAIT_LONG_SLACK);
+            return self.timeout.max(wait);
+        }
+        self.timeout
     }
 
     /// Closes every connection: cancels the client services (whose cleanup

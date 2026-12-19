@@ -20,13 +20,15 @@ use crate::policy::is_protected_relative_path;
 use super::app_search::paths_equivalent;
 use super::approval::{ApprovalKind, PreparedWrite, WriteExpectation, WriteReplyKind};
 use super::prompt::ApprovalPrompt;
+use super::read::OpenBufferWholeText;
 use super::write::{
     ActionLogEntry, BridgeWriteOutcome, buffer_revision_id, buffer_saved_state, diff_hunks,
-    fingerprint, split_lines,
+    fingerprint, split_lines, text_revision_id,
 };
 
 impl App {
-    pub(super) fn record_write_lease_rejection(&self, prompt: &ApprovalPrompt) {
+    pub(super) fn record_write_lease_rejection(&mut self, prompt: &ApprovalPrompt) {
+        let evidence_session_id = self.evidence_session_id_for_prompt(prompt);
         let paths = match &prompt.kind {
             ApprovalKind::Write { path, .. } => vec![path.clone()],
             ApprovalKind::WriteBatch { writes, .. } => {
@@ -42,18 +44,18 @@ impl App {
             .evidence_revision_for_paths(&paths)
             .unwrap_or_else(|_| EvidenceRevision::new("unavailable"));
         self.observe_active_turn(
-            &prompt.session_id,
+            &evidence_session_id,
             TurnObservation::Revision { revision: revision.clone() },
         );
         self.observe_active_turn(
-            &prompt.session_id,
+            &evidence_session_id,
             TurnObservation::Write {
                 revision: revision.clone(),
                 outcome: WriteEvidenceOutcome::Conflicted,
             },
         );
         self.observe_transaction_stage(
-            &prompt.session_id,
+            &evidence_session_id,
             revision,
             WriteTransactionStage::Read,
             EvidenceCheck::Failed,
@@ -149,13 +151,17 @@ impl App {
     }
 
     fn write_scope_revisions(
-        &self,
+        &mut self,
         scopes: &[PathBuf],
     ) -> Result<BTreeMap<PathBuf, String>, AgentError> {
-        scopes.iter().map(|path| Ok((path.clone(), self.write_scope_revision(path)?))).collect()
+        let mut revisions = BTreeMap::new();
+        for path in scopes {
+            revisions.insert(path.clone(), self.write_scope_revision(path)?);
+        }
+        Ok(revisions)
     }
 
-    fn write_scope_revision(&self, path: &Path) -> Result<String, AgentError> {
+    fn write_scope_revision(&mut self, path: &Path) -> Result<String, AgentError> {
         let dirty = self.backend.all_bufs().iter().any(|buffer| {
             !buffer.pristine
                 && buffer.path.as_deref().is_some_and(|candidate| paths_equivalent(candidate, path))
@@ -192,7 +198,7 @@ impl App {
     }
 
     pub(super) fn validate_prompt_write_lease(
-        &self,
+        &mut self,
         prompt: &ApprovalPrompt,
     ) -> Result<(), AgentError> {
         let Some(id) = prompt.write_lease else {
@@ -201,10 +207,15 @@ impl App {
         let owner = prompt.write_lease_owner.as_ref().ok_or_else(|| {
             AgentError::PermissionDenied { reason: String::from("write lease owner is missing") }
         })?;
-        let scopes = self.agents.write_leases.scopes(id).ok_or_else(|| {
-            AgentError::PermissionDenied { reason: String::from("write lease is no longer active") }
-        })?;
-        let revisions = self.write_scope_revisions(scopes)?;
+        let scopes = self
+            .agents
+            .write_leases
+            .scopes(id)
+            .ok_or_else(|| AgentError::PermissionDenied {
+                reason: String::from("write lease is no longer active"),
+            })?
+            .to_vec();
+        let revisions = self.write_scope_revisions(&scopes)?;
         self.agents
             .write_leases
             .validate(id, owner, &revisions)
@@ -225,6 +236,7 @@ impl App {
         &mut self,
         prepared: PreparedWrite,
         session_id: &str,
+        evidence_session_id: &str,
         rule_id: Option<&str>,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
@@ -244,7 +256,7 @@ impl App {
             .evidence_revision_for_paths(&paths)
             .unwrap_or_else(|_| EvidenceRevision::new("unavailable"));
         self.observe_active_turn(
-            session_id,
+            evidence_session_id,
             TurnObservation::Revision { revision: pre_write_revision.clone() },
         );
         let blocks_dirty_buffer = self.has_dirty_buffer(&paths)
@@ -253,14 +265,14 @@ impl App {
                 WriteExpectation::Blind | WriteExpectation::MustNotExist
             );
         self.observe_transaction_stage(
-            session_id,
+            evidence_session_id,
             pre_write_revision.clone(),
             WriteTransactionStage::Read,
             if blocks_dirty_buffer { EvidenceCheck::Failed } else { EvidenceCheck::Passed },
         );
         if blocks_dirty_buffer {
             self.observe_active_turn(
-                session_id,
+                evidence_session_id,
                 TurnObservation::Write {
                     revision: pre_write_revision,
                     outcome: WriteEvidenceOutcome::Conflicted,
@@ -272,20 +284,20 @@ impl App {
             return;
         }
         self.observe_transaction_stage(
-            session_id,
+            evidence_session_id,
             pre_write_revision.clone(),
             WriteTransactionStage::Preview,
             EvidenceCheck::Passed,
         );
         self.observe_active_turn(
-            session_id,
+            evidence_session_id,
             TurnObservation::Write {
                 revision: pre_write_revision.clone(),
                 outcome: WriteEvidenceOutcome::Approved,
             },
         );
         self.observe_transaction_stage(
-            session_id,
+            evidence_session_id,
             pre_write_revision,
             WriteTransactionStage::Approval,
             EvidenceCheck::Passed,
@@ -329,11 +341,11 @@ impl App {
                     .evidence_revision_for_paths(&paths)
                     .unwrap_or_else(|_| EvidenceRevision::new(&outcome.new_revision));
                 self.observe_active_turn(
-                    session_id,
+                    evidence_session_id,
                     TurnObservation::Revision { revision: post_write_revision.clone() },
                 );
                 self.observe_active_turn(
-                    session_id,
+                    evidence_session_id,
                     TurnObservation::Write {
                         revision: post_write_revision.clone(),
                         outcome: if changed {
@@ -344,7 +356,7 @@ impl App {
                     },
                 );
                 self.observe_transaction_stage(
-                    session_id,
+                    evidence_session_id,
                     post_write_revision,
                     WriteTransactionStage::Apply,
                     EvidenceCheck::Passed,
@@ -352,14 +364,18 @@ impl App {
                 if changed {
                     #[cfg(test)]
                     self.run_pre_write_verification_test_hook();
-                    self.collect_post_write_verification(session_id, &paths, diagnostics_before);
+                    self.collect_post_write_verification(
+                        evidence_session_id,
+                        &paths,
+                        diagnostics_before,
+                    );
                     #[cfg(test)]
                     {
                         self.run_post_write_test_hook();
-                        self.observe_post_write_test_revision(session_id, &paths);
+                        self.observe_post_write_test_revision(evidence_session_id, &paths);
                     }
                 }
-                if let Some(thread) = self.session_thread_by_id(session_id) {
+                if let Some(thread) = self.session_thread_by_id(evidence_session_id) {
                     self.agents.threads[thread]
                         .push_turn_notice(format!("agent wrote: {}", path.display()));
                 }
@@ -375,21 +391,21 @@ impl App {
                     WriteEvidenceOutcome::Failed
                 };
                 self.observe_active_turn(
-                    session_id,
+                    evidence_session_id,
                     TurnObservation::Revision { revision: revision.clone() },
                 );
                 self.observe_active_turn(
-                    session_id,
+                    evidence_session_id,
                     TurnObservation::Write { revision: revision.clone(), outcome },
                 );
                 self.observe_transaction_stage(
-                    session_id,
+                    evidence_session_id,
                     revision.clone(),
                     WriteTransactionStage::Apply,
                     EvidenceCheck::Failed,
                 );
                 self.observe_transaction_stage(
-                    session_id,
+                    evidence_session_id,
                     revision,
                     WriteTransactionStage::RollbackSafety,
                     EvidenceCheck::Unavailable,
@@ -404,6 +420,7 @@ impl App {
         writes: Vec<PreparedWrite>,
         total_edit_count: u32,
         session_id: &str,
+        evidence_session_id: &str,
         rule_id: Option<&str>,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
@@ -431,18 +448,18 @@ impl App {
             .evidence_revision_for_paths(&paths)
             .unwrap_or_else(|_| EvidenceRevision::new("unavailable"));
         self.observe_active_turn(
-            session_id,
+            evidence_session_id,
             TurnObservation::Revision { revision: pre_write_revision.clone() },
         );
         self.observe_transaction_stage(
-            session_id,
+            evidence_session_id,
             pre_write_revision.clone(),
             WriteTransactionStage::Read,
             if blocks_dirty_buffer { EvidenceCheck::Failed } else { EvidenceCheck::Passed },
         );
         if blocks_dirty_buffer {
             self.observe_active_turn(
-                session_id,
+                evidence_session_id,
                 TurnObservation::Write {
                     revision: pre_write_revision,
                     outcome: WriteEvidenceOutcome::Conflicted,
@@ -454,20 +471,20 @@ impl App {
             return;
         }
         self.observe_transaction_stage(
-            session_id,
+            evidence_session_id,
             pre_write_revision.clone(),
             WriteTransactionStage::Preview,
             EvidenceCheck::Passed,
         );
         self.observe_active_turn(
-            session_id,
+            evidence_session_id,
             TurnObservation::Write {
                 revision: pre_write_revision.clone(),
                 outcome: WriteEvidenceOutcome::Approved,
             },
         );
         self.observe_transaction_stage(
-            session_id,
+            evidence_session_id,
             pre_write_revision,
             WriteTransactionStage::Approval,
             EvidenceCheck::Passed,
@@ -506,22 +523,22 @@ impl App {
                         WriteEvidenceOutcome::Failed
                     };
                     self.observe_active_turn(
-                        session_id,
+                        evidence_session_id,
                         TurnObservation::Revision { revision: revision.clone() },
                     );
                     self.observe_active_turn(
-                        session_id,
+                        evidence_session_id,
                         TurnObservation::Write { revision: revision.clone(), outcome },
                     );
                     self.observe_transaction_stage(
-                        session_id,
+                        evidence_session_id,
                         revision.clone(),
                         WriteTransactionStage::Apply,
                         EvidenceCheck::Failed,
                     );
                     if !files.is_empty() {
                         self.observe_transaction_stage(
-                            session_id,
+                            evidence_session_id,
                             revision,
                             WriteTransactionStage::RollbackSafety,
                             EvidenceCheck::Unavailable,
@@ -536,11 +553,11 @@ impl App {
             .evidence_revision_for_paths(&paths)
             .unwrap_or_else(|_| EvidenceRevision::new("unavailable"));
         self.observe_active_turn(
-            session_id,
+            evidence_session_id,
             TurnObservation::Revision { revision: post_write_revision.clone() },
         );
         self.observe_active_turn(
-            session_id,
+            evidence_session_id,
             TurnObservation::Write {
                 revision: post_write_revision.clone(),
                 outcome: if changed {
@@ -551,7 +568,7 @@ impl App {
             },
         );
         self.observe_transaction_stage(
-            session_id,
+            evidence_session_id,
             post_write_revision,
             WriteTransactionStage::Apply,
             EvidenceCheck::Passed,
@@ -559,11 +576,11 @@ impl App {
         if changed {
             #[cfg(test)]
             self.run_pre_write_verification_test_hook();
-            self.collect_post_write_verification(session_id, &paths, diagnostics_before);
+            self.collect_post_write_verification(evidence_session_id, &paths, diagnostics_before);
             #[cfg(test)]
             {
                 self.run_post_write_test_hook();
-                self.observe_post_write_test_revision(session_id, &paths);
+                self.observe_post_write_test_revision(evidence_session_id, &paths);
             }
         }
         if let Some(rule_id) = rule_id {
@@ -594,9 +611,6 @@ impl App {
                 AgentError::Io(format!("cannot open {}: {error}", path.display()))
             })?,
         };
-        let snapshot = |backend: &crate::buffer::BufferManager| -> Option<String> {
-            backend.all_bufs().iter().find(|buf| buf.id == buf_id).and_then(|buf| buf.whole_text())
-        };
         if let Some(buf) = self.backend.all_bufs().iter().find(|buf| buf.id == buf_id)
             && buf.is_vlf
         {
@@ -607,7 +621,21 @@ impl App {
         self.backend
             .flush_buffer_edits(buf_id)
             .map_err(|error| AgentError::Io(format!("flush failed: {error}")))?;
-        let old_content = snapshot(&self.backend).unwrap_or_default();
+        let old_content = match self.resolve_open_buffer_whole_text(path)? {
+            OpenBufferWholeText::Content(content) => content,
+            OpenBufferWholeText::Vlf => {
+                return Err(AgentError::invalid_params(
+                    "writes are not supported for very large file buffers",
+                ));
+            }
+            OpenBufferWholeText::Missing => match std::fs::read_to_string(path) {
+                Ok(content) => content,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => {
+                    return Err(AgentError::Io(format!("cannot read {}: {error}", path.display())));
+                }
+            },
+        };
 
         // Line edits target the active view only, so transiently switch to
         // the target buffer and restore the previous one afterwards.  The
@@ -618,8 +646,7 @@ impl App {
                 AgentError::Io(format!("cannot switch to {}: {error}", path.display()))
             })?;
         }
-        let result =
-            self.apply_bridge_write_edits(&target_lines, buf_id, path, &snapshot, &old_content);
+        let result = self.apply_bridge_write_edits(&target_lines, buf_id, path, &old_content);
         if self.backend.current_idx() != previous_idx {
             self.backend.switch_to_idx(previous_idx);
         }
@@ -627,10 +654,14 @@ impl App {
         let Some(buf) = self.backend.all_bufs().iter().find(|buf| buf.id == buf_id) else {
             return Err(AgentError::HandlerError(String::from("buffer disappeared after save")));
         };
+        let new_revision = match buf.whole_text() {
+            Some(text) => text_revision_id(&text),
+            None => buffer_revision_id(buf),
+        };
         Ok(BridgeWriteOutcome {
             old_content,
             byte_count: u64::try_from(content.len()).unwrap_or(u64::MAX),
-            new_revision: buffer_revision_id(buf),
+            new_revision,
             saved: buffer_saved_state(buf),
             dirty: !buf.pristine,
         })
@@ -643,7 +674,6 @@ impl App {
         target_lines: &[String],
         buf_id: crate::buffer::BufferId,
         path: &Path,
-        snapshot: &impl Fn(&crate::buffer::BufferManager) -> Option<String>,
         old_content: &str,
     ) -> Result<(), AgentError> {
         let mut current_content = old_content.to_string();
@@ -668,7 +698,31 @@ impl App {
             self.backend
                 .drain_events()
                 .map_err(|error| AgentError::Io(format!("drain failed: {error}")))?;
-            current_content = snapshot(&self.backend).unwrap_or_default();
+            let current = self
+                .backend
+                .all_bufs()
+                .iter()
+                .find(|buf| buf.id == buf_id)
+                .and_then(|buf| buf.whole_text());
+            current_content = match current {
+                Some(content) => content,
+                None => {
+                    self.backend
+                        .sync_pending_events_for_whole_document()
+                        .map_err(|error| AgentError::Io(format!("sync failed: {error}")))?;
+                    self.backend
+                        .all_bufs()
+                        .iter()
+                        .find(|buf| buf.id == buf_id)
+                        .and_then(|buf| buf.whole_text())
+                        .ok_or_else(|| {
+                            AgentError::HandlerError(format!(
+                                "open buffer is not fully loaded: {}",
+                                path.display()
+                            ))
+                        })?
+                }
+            };
         }
         if split_lines(&current_content) != target_lines {
             return Err(AgentError::invalid_params(
@@ -729,7 +783,7 @@ impl App {
     /// Captures one explicitly selected, primary-workspace context file.
     /// Open buffers win so unsaved user edits are the snapshot sent to agent.
     pub(crate) fn agent_context_file_snapshot(
-        &self,
+        &mut self,
         relative_path: &Path,
         max_bytes: usize,
     ) -> Result<(PathBuf, String, String), String> {
@@ -761,21 +815,21 @@ impl App {
             return Err(format!("context path is not a regular file: {relative}"));
         }
 
-        let content = if let Some(buffer) = self.backend.all_bufs().iter().find(|buffer| {
-            buffer.path.as_deref().is_some_and(|path| paths_equivalent(path, &canonical))
-        }) {
-            if buffer.is_vlf {
+        let content = match self.resolve_open_buffer_whole_text(&canonical) {
+            Ok(OpenBufferWholeText::Content(content)) => content,
+            Ok(OpenBufferWholeText::Vlf) => {
                 return Err(format!("context file is too large to snapshot: {relative}"));
             }
-            buffer
-                .whole_text()
-                .ok_or_else(|| format!("cannot snapshot context file: {relative}"))?
-        } else {
-            if metadata.len() > u64::try_from(max_bytes).unwrap_or(u64::MAX) {
-                return Err(format!("context file exceeds {max_bytes} byte limit: {relative}"));
+            Ok(OpenBufferWholeText::Missing) => {
+                if metadata.len() > u64::try_from(max_bytes).unwrap_or(u64::MAX) {
+                    return Err(format!("context file exceeds {max_bytes} byte limit: {relative}"));
+                }
+                std::fs::read_to_string(&canonical)
+                    .map_err(|error| format!("cannot read context file {relative}: {error}"))?
             }
-            std::fs::read_to_string(&canonical)
-                .map_err(|error| format!("cannot read context file {relative}: {error}"))?
+            Err(error) => {
+                return Err(format!("cannot snapshot context file {relative}: {error}"));
+            }
         };
         if content.len() > max_bytes {
             return Err(format!("context file exceeds {max_bytes} byte limit: {relative}"));

@@ -404,16 +404,30 @@ impl EffectSink for CoreState {
 
     fn effect_emit_agent_tool_result(
         &mut self,
-        call_id: &str,
-        is_error: bool,
-        content: &serde_json::Value,
+        result: &ee_plugin_api::effect::AgentToolResult,
     ) -> Result<(), PluginError> {
-        if let Some(view_id) = self.views.keys().next().copied() {
-            self.peer.agent_tool_result(
-                view_id,
-                "plugin",
-                json!({"call_id": call_id, "is_error": is_error, "content": content}),
-            );
+        let view_id = match result.view_id {
+            Some(view_id) => Some(core_view(view_id)),
+            None => self.views.keys().next().copied(),
+        };
+        let Some(view_id) = view_id else {
+            return Ok(());
+        };
+        match result.result_kind.as_deref() {
+            Some(kind) => {
+                self.peer.agent_tool_result(view_id, kind, result.content.clone());
+            }
+            None => {
+                self.peer.agent_tool_result(
+                    view_id,
+                    "plugin",
+                    json!({
+                        "call_id": result.call_id,
+                        "is_error": result.is_error,
+                        "content": result.content,
+                    }),
+                );
+            }
         }
         Ok(())
     }

@@ -343,6 +343,82 @@ fn proxy_read_and_search_see_lines_outside_open_buffer_viewport() {
     settle(&mut app);
     let buffer_reply = proxy_recv(&mut stream);
     assert_eq!(buffer_reply["result"]["value"], json!("line-20\nline-21\nline-22"));
+
+    proxy_send(&mut stream, 4, json!({ "method": "search_text", "query": "line-35" }));
+    settle(&mut app);
+    let literal_reply = proxy_recv(&mut stream);
+    let literal_matches = literal_reply["result"]["value"]["matches"].as_array().unwrap();
+    assert_eq!(literal_matches.len(), 1, "literal search reply: {literal_reply}");
+    assert_eq!(literal_matches[0]["line"], json!(35));
+}
+
+#[test]
+fn proxy_search_deduplicates_duplicate_open_buffers() {
+    let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
+    open_pane_and_wait_ready(&mut app);
+
+    let target = temp.path().join("duplicate.rs");
+    fs::write(&target, "needle\n").unwrap();
+    let first = app.backend.open_buffer(Some(target.clone())).unwrap();
+    let second = app.backend.open_buffer(Some(target.clone())).unwrap();
+    assert_ne!(first, second, "fixture must create two views of the same path");
+
+    let mut stream = connect_proxy(&app);
+    proxy_send(&mut stream, 1, json!({ "method": "search_text_regex", "pattern": "needle" }));
+    settle(&mut app);
+    let regex_reply = proxy_recv(&mut stream);
+    let regex_matches = regex_reply["result"]["value"]["matches"].as_array().unwrap();
+    assert_eq!(
+        regex_matches.len(),
+        1,
+        "duplicate views must not duplicate regex matches: {regex_reply}"
+    );
+
+    proxy_send(&mut stream, 2, json!({ "method": "search_text", "query": "needle" }));
+    settle(&mut app);
+    let literal_reply = proxy_recv(&mut stream);
+    let literal_matches = literal_reply["result"]["value"]["matches"].as_array().unwrap();
+    assert_eq!(
+        literal_matches.len(),
+        1,
+        "duplicate views must not duplicate literal matches: {literal_reply}"
+    );
+}
+
+#[test]
+fn proxy_overwrite_partial_open_buffer_fails_closed_when_disk_unavailable() {
+    let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
+    open_pane_and_wait_ready(&mut app);
+
+    let target = temp.path().join("partial-deleted.txt");
+    let lines: Vec<String> = (1..=40).map(|i| format!("line-{i}")).collect();
+    fs::write(&target, format!("{}\n", lines.join("\n"))).unwrap();
+    let id = app.backend.open_buffer(Some(target.clone())).unwrap();
+    app.backend.switch_to_id(id).unwrap();
+    wait_until(&mut app, "partial open buffer loaded", |app| {
+        app.backend.active().lines.first().is_some_and(|line| line == "line-1")
+    });
+    assert!(!app.backend.active().is_fully_cached(), "fixture must stay partially cached");
+    fs::remove_file(&target).unwrap();
+
+    let mut stream = connect_proxy(&app);
+    proxy_send(
+        &mut stream,
+        1,
+        json!({
+            "method": "overwrite_text_file",
+            "path": target.display().to_string(),
+            "content": "replacement\n"
+        }),
+    );
+    settle(&mut app);
+    let reply = proxy_recv(&mut stream);
+    let message = reply["result"]["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("cannot read"),
+        "disk-unavailable partial buffer must fail closed: {reply}"
+    );
+    assert!(app.agents.approvals.is_empty(), "unsound partial revision must not queue approval");
 }
 
 #[test]

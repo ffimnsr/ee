@@ -137,6 +137,15 @@ pub struct AgentToolResult {
     pub is_error: bool,
     #[schemars(skip)]
     pub content: Value,
+    /// Target editor view for view-scoped results (for example LSP agent
+    /// tools). When absent the host keeps its legacy first-view behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_id: Option<ViewId>,
+    /// Result channel expected by the waiting consumer. When set, `content`
+    /// is delivered raw under this kind; when absent the legacy `"plugin"`
+    /// call envelope is emitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_kind: Option<String>,
 }
 
 /// A state change requested by a plugin.
@@ -259,6 +268,8 @@ mod tests {
                 call_id: "call-1".to_owned(),
                 is_error: false,
                 content: serde_json::json!({}),
+                view_id: None,
+                result_kind: None,
             }),
             Effect::Noop,
         ]

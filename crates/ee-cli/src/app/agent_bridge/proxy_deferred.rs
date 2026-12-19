@@ -125,7 +125,7 @@ impl App {
             path: PathBuf::from(path),
             line: None,
             character: None,
-            method: "ee.agent.document_symbols",
+            method: "lsp.agent_document_symbols",
             kind: "document_symbols",
             params: Some(json!({})),
             payload: None,
@@ -144,7 +144,7 @@ impl App {
             path: PathBuf::from(path),
             line: Some(line),
             character: Some(character),
-            method: "ee.agent.references",
+            method: "lsp.agent_references",
             kind: "references",
             params: Some(json!({})),
             payload: None,
@@ -163,7 +163,7 @@ impl App {
             path: PathBuf::from(path),
             line: Some(line),
             character: Some(character),
-            method: "ee.agent.list_code_actions",
+            method: "lsp.agent_code_actions",
             kind: "list_code_actions",
             params: Some(json!({})),
             payload: None,
@@ -186,7 +186,7 @@ impl App {
             path: PathBuf::from(path),
             line: Some(line),
             character: Some(character),
-            method: "ee.agent.preview_rename",
+            method: "lsp.agent_rename_preview",
             kind: "preview_rename",
             params: Some(json!({ "new_name": new_name })),
             payload: None,
@@ -204,7 +204,7 @@ impl App {
             path: PathBuf::from(path),
             line: None,
             character: None,
-            method: "ee.agent.format_preview",
+            method: "lsp.agent_format_preview",
             kind: "format_preview",
             params: Some(json!({})),
             payload: None,
@@ -230,7 +230,7 @@ impl App {
             path: PathBuf::from(path),
             line: Some(line),
             character: Some(character),
-            method: "ee.agent.preview_rename",
+            method: "lsp.agent_rename_preview",
             kind: "preview_rename",
             params: Some(json!({ "new_name": new_name })),
             payload: None,
@@ -342,7 +342,11 @@ impl App {
             Ok(Some(value)) => {
                 let payload = request.payload.take().expect("proxy payload present");
                 self.restore_proxy_payload_state(&payload);
-                self.complete_proxy_payload(request.completion, Ok(value));
+                let result = match value.get("error").and_then(serde_json::Value::as_str) {
+                    Some(message) => Err(AgentError::HandlerError(message.to_owned())),
+                    None => Ok(value),
+                };
+                self.complete_proxy_payload(request.completion, result);
                 None
             }
             Err(error) => {
@@ -378,7 +382,7 @@ impl App {
                     &path,
                     None,
                     None,
-                    "ee.agent.document_symbols",
+                    "lsp.agent_document_symbols",
                     "document_symbols",
                     json!({}),
                 ) {
@@ -471,7 +475,7 @@ impl App {
                 let params = payload.params.take().expect("params present");
                 if let Err(error) = self
                     .backend
-                    .send_edit(method, params)
+                    .send_plugin_command_for_view(method, params, &payload.view_id)
                     .map_err(|error| AgentError::Io(format!("{method} failed: {error}")))
                 {
                     self.restore_proxy_payload_state(&payload);
@@ -496,9 +500,11 @@ impl App {
                         .map_err(|error| AgentError::Io(format!("drain failed: {error}")))?;
                     if self.backend.cursor_line == *target_line || Instant::now() >= *deadline {
                         let params = payload.params.take().expect("cursor params present");
-                        self.backend.send_edit(payload.method, params).map_err(|error| {
-                            AgentError::Io(format!("{} failed: {error}", payload.method))
-                        })?;
+                        self.backend
+                            .send_plugin_command_for_view(payload.method, params, &payload.view_id)
+                            .map_err(|error| {
+                                AgentError::Io(format!("{} failed: {error}", payload.method))
+                            })?;
                         payload.phase =
                             ProxyPayloadPhase::Result { deadline: Instant::now() + RESULT_WAIT };
                     } else {

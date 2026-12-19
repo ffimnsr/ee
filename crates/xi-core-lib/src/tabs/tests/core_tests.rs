@@ -395,3 +395,66 @@ fn plugin_status_effects_forward_plugin_ui_updates() {
         .expect("remove status effect should forward a plugin_ui_update");
     assert_eq!(removal["key"], "lsp:rust:routes");
 }
+
+#[test]
+fn agent_tool_result_routes_to_requested_view_and_kind() {
+    use crate::plugin_runtime::core_api::EffectSink;
+    use ee_plugin_api::effect::AgentToolResult;
+    use ee_plugin_api::model::ViewId as ApiViewId;
+
+    let peer = RecordingPeer::default();
+    let ctx = RpcCtx::new(Box::new(peer.clone()));
+    let mut core = crate::XiCore::new();
+    core.handle_notification(
+        &ctx,
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+            workspace_root: None,
+        },
+    );
+
+    let first = tempfile::NamedTempFile::new().unwrap();
+    let second = tempfile::NamedTempFile::new().unwrap();
+    let first_view: ViewId =
+        serde_json::from_value(core.inner().do_new_view(Some(first.path().to_path_buf())).unwrap())
+            .unwrap();
+    core.inner().do_new_view(Some(second.path().to_path_buf())).unwrap();
+    peer.take_notifications();
+
+    let result = AgentToolResult {
+        call_id: String::from("call-42"),
+        is_error: false,
+        content: json!({ "symbols": [] }),
+        view_id: Some(ApiViewId(2)),
+        result_kind: Some(String::from("document_symbols")),
+    };
+    core.inner().effect_emit_agent_tool_result(&result).unwrap();
+    let notifications = peer.take_notifications();
+    let (_, routed) = notifications
+        .iter()
+        .find(|(method, _)| method == "agent_tool_result")
+        .expect("routed agent_tool_result notification");
+    assert_eq!(routed["kind"], json!("document_symbols"));
+    assert_eq!(routed["payload"], json!({ "symbols": [] }));
+    assert_eq!(routed["view_id"], serde_json::to_value(ViewId(2)).unwrap());
+    assert_ne!(routed["view_id"], serde_json::to_value(first_view).unwrap());
+
+    let legacy = AgentToolResult {
+        call_id: String::from("call-legacy"),
+        is_error: false,
+        content: json!({ "ok": true }),
+        view_id: None,
+        result_kind: None,
+    };
+    core.inner().effect_emit_agent_tool_result(&legacy).unwrap();
+    let notifications = peer.take_notifications();
+    let (_, fallback) = notifications
+        .iter()
+        .find(|(method, _)| method == "agent_tool_result")
+        .expect("legacy agent_tool_result notification");
+    assert_eq!(fallback["kind"], json!("plugin"));
+    assert_eq!(fallback["payload"]["call_id"], json!("call-legacy"));
+    assert_eq!(fallback["payload"]["content"], json!({ "ok": true }));
+}

@@ -537,6 +537,7 @@ mod tests {
             arguments: serde_json::json!({ "path": path, "content": "x" }),
             success,
             summary: if success { "file written".into() } else { "denied".into() },
+            structured_output: None,
         }
     }
 
@@ -548,6 +549,7 @@ mod tests {
             arguments: serde_json::json!({ "path": "/tmp/x" }),
             success: true,
             summary: "file contents".into(),
+            structured_output: None,
         }
     }
 
@@ -668,6 +670,7 @@ mod tests {
                 arguments: serde_json::json!({ "content": "no path" }),
                 success: true,
                 summary: "file written".into(),
+                structured_output: None,
             },
             write_entry("/tmp/a.rs", true),
         ];

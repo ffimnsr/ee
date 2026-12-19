@@ -280,7 +280,8 @@ impl App {
             return;
         };
         if let Err(error) = self.persist_mcp_server_candidate(candidate) {
-            self.record_denied_write(&prompt.session_id, &prompt.kind);
+            let evidence_session_id = self.evidence_session_id_for_prompt(&prompt);
+            self.record_denied_write(&evidence_session_id, &prompt.kind);
             self.release_prompt_write_lease(&mut prompt);
             let _ = prompt.reply.send(Err(AgentError::PermissionDenied {
                 reason: format!("MCP server trust unavailable: {error}"),
@@ -318,7 +319,8 @@ impl App {
         let rule_id = match self.persist_always_candidate(&candidate) {
             Ok(rule_id) => rule_id,
             Err(error) => {
-                self.record_denied_write(&prompt.session_id, &prompt.kind);
+                let evidence_session_id = self.evidence_session_id_for_prompt(&prompt);
+                self.record_denied_write(&evidence_session_id, &prompt.kind);
                 self.release_prompt_write_lease(&mut prompt);
                 let _ = prompt.reply.send(Err(AgentError::PermissionDenied {
                     reason: format!("always-allow approval unavailable: {error}"),

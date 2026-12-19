@@ -373,6 +373,8 @@ pub(crate) struct TerminalCompletion {
 /// verification revision. It never contains terminal output or model claims.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TerminalValidationRun {
+    /// Host ACP session whose turn evidence receives this validation result.
+    pub(super) evidence_session_id: String,
     pub(super) revision: EvidenceRevision,
     pub(super) selector: String,
     pub(super) diagnostics_before: Option<u32>,

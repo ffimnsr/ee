@@ -21,6 +21,16 @@ use super::approval::{
 use super::prompt::ApprovalPrompt;
 use super::write::ActionLogEntry;
 
+struct TrustedTerminalDispatch<'a> {
+    request: &'a CreateTerminalRequest,
+    session_id: &'a str,
+    evidence_session_id: &'a str,
+    agent_id: Option<&'a str>,
+    rule_id: Option<String>,
+    reply: oneshot::Sender<ClientRequestResult>,
+    sandboxed: bool,
+}
+
 impl App {
     pub(super) fn resolve_policy_deny(
         &mut self,
@@ -37,8 +47,9 @@ impl App {
                 .map(|rule_id| format!("blocked by workspace deny rule {rule_id}"))
                 .unwrap_or_else(|| format!("operation denied ({})", decision.reason.as_str()))
         };
-        self.record_denied_write(&prompt.session_id, &prompt.kind);
-        self.record_denied_validation(&prompt.session_id, &prompt.kind);
+        let evidence_session_id = self.evidence_session_id_for_prompt(&prompt);
+        self.record_denied_write(&evidence_session_id, &prompt.kind);
+        self.record_denied_validation(&evidence_session_id, &prompt.kind);
         if let ApprovalKind::Network { current_host, call, .. } = &prompt.kind {
             let action = match call {
                 WebApprovalCall::Search { .. } => "search",
@@ -87,8 +98,9 @@ impl App {
     }
 
     fn resolve_persistent_deny_choice(&mut self, mut prompt: ApprovalPrompt) {
-        self.record_denied_write(&prompt.session_id, &prompt.kind);
-        self.record_denied_validation(&prompt.session_id, &prompt.kind);
+        let evidence_session_id = self.evidence_session_id_for_prompt(&prompt);
+        self.record_denied_write(&evidence_session_id, &prompt.kind);
+        self.record_denied_validation(&evidence_session_id, &prompt.kind);
         if let ApprovalKind::Network { current_host, call, .. } = &prompt.kind {
             let action = match call {
                 WebApprovalCall::Search { .. } => "search",
@@ -249,8 +261,9 @@ impl App {
         }
         let allow = choice.allows();
         if !allow {
-            self.record_denied_write(&prompt.session_id, &prompt.kind);
-            self.record_denied_validation(&prompt.session_id, &prompt.kind);
+            let evidence_session_id = self.evidence_session_id_for_prompt(&prompt);
+            self.record_denied_write(&evidence_session_id, &prompt.kind);
+            self.record_denied_validation(&evidence_session_id, &prompt.kind);
             if let ApprovalKind::Network { current_host, call, .. } = &prompt.kind {
                 let action = match call {
                     WebApprovalCall::Search { .. } => "search",
@@ -277,6 +290,7 @@ impl App {
         }
         let write_lease = prompt.write_lease.take();
         prompt.write_lease_owner = None;
+        let evidence_session_id = self.evidence_session_id_for_prompt(&prompt);
         match prompt.kind {
             ApprovalKind::Write {
                 path,
@@ -296,6 +310,7 @@ impl App {
                         proxy_edit_count,
                     },
                     &prompt.session_id,
+                    &evidence_session_id,
                     None,
                     prompt.reply,
                 );
@@ -305,19 +320,21 @@ impl App {
                     writes,
                     total_edit_count,
                     &prompt.session_id,
+                    &evidence_session_id,
                     None,
                     prompt.reply,
                 );
             }
             ApprovalKind::TerminalCreate { request } => {
-                self.spawn_trusted_terminal(
-                    &request,
-                    &prompt.session_id,
-                    prompt.agent_id.as_deref(),
-                    None,
-                    prompt.reply,
-                    prompt.auto_sandboxed,
-                );
+                self.spawn_trusted_terminal(TrustedTerminalDispatch {
+                    request: &request,
+                    session_id: &prompt.session_id,
+                    evidence_session_id: &evidence_session_id,
+                    agent_id: prompt.agent_id.as_deref(),
+                    rule_id: None,
+                    reply: prompt.reply,
+                    sandboxed: prompt.auto_sandboxed,
+                });
             }
             ApprovalKind::Filesystem { operation } => {
                 self.apply_proxy_filesystem(operation, prompt.reply);
@@ -354,6 +371,7 @@ impl App {
     /// dispatch consumes one rule use.
     pub(super) fn resolve_persistent_allow(&mut self, mut prompt: ApprovalPrompt, rule_id: String) {
         let session_id = prompt.session_id.clone();
+        let evidence_session_id = self.evidence_session_id_for_prompt(&prompt);
         match &prompt.kind {
             ApprovalKind::TerminalCreate { .. } => {
                 if !self.terminal_auto_dispatch_allowed(&prompt) {
@@ -365,14 +383,17 @@ impl App {
                     return;
                 }
                 match prompt.kind {
-                    ApprovalKind::TerminalCreate { request } => self.spawn_trusted_terminal(
-                        &request,
-                        &session_id,
-                        prompt.agent_id.as_deref(),
-                        Some(rule_id),
-                        prompt.reply,
-                        true,
-                    ),
+                    ApprovalKind::TerminalCreate { request } => {
+                        self.spawn_trusted_terminal(TrustedTerminalDispatch {
+                            request: &request,
+                            session_id: &session_id,
+                            evidence_session_id: &evidence_session_id,
+                            agent_id: prompt.agent_id.as_deref(),
+                            rule_id: Some(rule_id),
+                            reply: prompt.reply,
+                            sandboxed: true,
+                        });
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -432,6 +453,7 @@ impl App {
             return;
         }
         let session_id = prompt.session_id.clone();
+        let evidence_session_id = self.evidence_session_id_for_prompt(&prompt);
         let write_lease = prompt.write_lease.take();
         prompt.write_lease_owner = None;
         match prompt.kind {
@@ -452,6 +474,7 @@ impl App {
                     proxy_edit_count,
                 },
                 &session_id,
+                &evidence_session_id,
                 rule_id.as_deref(),
                 prompt.reply,
             ),
@@ -460,6 +483,7 @@ impl App {
                     writes,
                     total_edit_count,
                     &session_id,
+                    &evidence_session_id,
                     rule_id.as_deref(),
                     prompt.reply,
                 );
@@ -787,15 +811,16 @@ impl App {
 
     /// Spawns an approved terminal through the existing pipeline and records
     /// the matched persistent rule use only after a successful spawn.
-    fn spawn_trusted_terminal(
-        &mut self,
-        request: &CreateTerminalRequest,
-        session_id: &str,
-        agent_id: Option<&str>,
-        rule_id: Option<String>,
-        reply: oneshot::Sender<ClientRequestResult>,
-        sandboxed: bool,
-    ) {
+    fn spawn_trusted_terminal(&mut self, dispatch: TrustedTerminalDispatch<'_>) {
+        let TrustedTerminalDispatch {
+            request,
+            session_id,
+            evidence_session_id,
+            agent_id,
+            rule_id,
+            reply,
+            sandboxed,
+        } = dispatch;
         // A request without a cwd runs in the active workspace, matching the
         // safeguard inspection above. Inheriting the process-global cwd is not
         // safe: tests and embedded hosts can change or remove it concurrently.
@@ -803,7 +828,7 @@ impl App {
         if request.cwd.is_none() {
             request.cwd = Some(self.current_workspace_root());
         }
-        let validation = self.validation_run_for_terminal(session_id, &request);
+        let validation = self.validation_run_for_terminal(evidence_session_id, &request);
         let terminal_policy = &self.config.agents.sandbox.terminal;
         let sandbox_mode = terminal_policy.mode;
         let mut sandboxed =
@@ -873,7 +898,7 @@ impl App {
                 }
             }
             (Err(_), Some(validation)) => {
-                self.record_unavailable_validation(session_id, &request, validation);
+                self.record_unavailable_validation(evidence_session_id, &request, validation);
             }
             _ => {}
         }

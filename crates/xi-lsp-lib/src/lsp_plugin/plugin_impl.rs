@@ -96,10 +96,9 @@ impl Plugin for LspPlugin {
             "lsp.agent_format_preview" => self.request_agent_format_preview(&mut view),
             "lsp.agent_rename_preview" => {
                 let Some(new_name) = request.args.get("new_name").and_then(Value::as_str) else {
-                    self.record_view_failure(
-                        &mut view,
-                        String::from("rename failed: missing new_name"),
-                    );
+                    let message = String::from("rename failed: missing new_name");
+                    self.record_view_failure(&mut view, message.clone());
+                    self.publish_agent_tool_error(view_id, "preview_rename", message);
                     return Ok(Vec::new());
                 };
                 self.request_agent_preview_rename(&mut view, new_name.to_owned());

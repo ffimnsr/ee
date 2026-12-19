@@ -298,6 +298,7 @@ mod tests {
                 arguments: serde_json::json!({}),
                 success: true,
                 summary: "ok".into(),
+                structured_output: None,
             },
             ToolExecutionLogEntry {
                 tool_call_id: "tc-2".into(),
@@ -306,6 +307,7 @@ mod tests {
                 arguments: serde_json::json!({}),
                 success: false,
                 summary: ToolErrorKind::Backend.as_str().into(),
+                structured_output: None,
             },
         ];
         let mut validation = ValidationRecorder::new();

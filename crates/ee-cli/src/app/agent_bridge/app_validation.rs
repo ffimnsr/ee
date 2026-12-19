@@ -14,10 +14,39 @@ use super::super::*;
 use super::app_search::paths_equivalent;
 use super::app_web::sha256_hex;
 use super::approval::{ApprovalKind, WriteExpectation};
+use super::prompt::ApprovalPrompt;
+use super::read::OpenBufferWholeText;
 use super::terminal::{TerminalCompletion, TerminalValidationRun, terminal_command_line};
 use super::write::{buffer_revision_id, text_revision_id};
 
 impl App {
+    /// Resolves the host evidence session for one approval prompt.
+    ///
+    /// Native ACP file and terminal requests carry their exact session id.
+    /// ACP-native MCP proxy calls carry only the MCP connection scope, so when
+    /// this connection owns exactly one active ACP turn the proxy write is
+    /// attributed to that turn; concurrent turns stay fail-closed rather than
+    /// borrowing each other's evidence.
+    pub(super) fn evidence_session_id_for_prompt(&self, prompt: &ApprovalPrompt) -> String {
+        if self.session_thread_by_id(&prompt.session_id).is_some() {
+            return prompt.session_id.clone();
+        }
+        if prompt
+            .mcp
+            .as_ref()
+            .is_some_and(|mcp| mcp.transport == crate::policy::TransportKind::McpAcp)
+        {
+            let mut active =
+                self.agents.threads.iter().filter(|thread| thread.host.active_turn_key().is_some());
+            if let Some(thread) = active.next()
+                && active.next().is_none()
+            {
+                return thread.session_id.clone();
+            }
+        }
+        prompt.session_id.clone()
+    }
+
     /// Appends one host-owned observation only while this exact ACP session
     /// owns an active turn. Generic stdio MCP proxy calls use the synthetic
     /// `proxy` session and deliberately cannot borrow a pane turn's evidence.
@@ -50,6 +79,7 @@ impl App {
             (thread.verification_revision.clone()?, thread.verification_paths.clone())
         };
         Some(TerminalValidationRun {
+            evidence_session_id: session_id.to_string(),
             revision,
             selector: terminal_command_line(request),
             diagnostics_before: self.refresh_diagnostic_error_count(&scope).ok(),
@@ -143,7 +173,7 @@ impl App {
         );
     }
 
-    pub(super) fn record_denied_write(&self, session_id: &str, kind: &ApprovalKind) {
+    pub(super) fn record_denied_write(&mut self, session_id: &str, kind: &ApprovalKind) {
         let paths = match kind {
             ApprovalKind::Write { path, .. } => vec![path.clone()],
             ApprovalKind::WriteBatch { writes, .. } => {
@@ -176,7 +206,7 @@ impl App {
     /// Hashes current buffer/disk revisions for exactly the write sequence.
     /// Raw paths and buffer contents never enter the evidence store.
     pub(super) fn evidence_revision_for_paths(
-        &self,
+        &mut self,
         paths: &[PathBuf],
     ) -> Result<EvidenceRevision, AgentError> {
         let mut members = Vec::with_capacity(paths.len());
@@ -206,7 +236,7 @@ impl App {
     /// awaited, so even write-less turns reduce to a precise missing-evidence
     /// blocker instead of `MissingRevision`. Turns with no path-backed open
     /// buffers observe nothing and fail closed exactly as before.
-    pub(crate) fn workspace_baseline_revision(&self) -> Option<EvidenceRevision> {
+    pub(crate) fn workspace_baseline_revision(&mut self) -> Option<EvidenceRevision> {
         let paths: Vec<PathBuf> =
             self.backend.all_bufs().iter().filter_map(|buffer| buffer.path.clone()).collect();
         if paths.is_empty() {
@@ -368,7 +398,8 @@ impl App {
         let Some(validation) = completion.validation else {
             return;
         };
-        let Some(index) = self.session_thread_by_id(&completion.session_id) else {
+        let evidence_session_id = validation.evidence_session_id.clone();
+        let Some(index) = self.session_thread_by_id(&evidence_session_id) else {
             return;
         };
         let scope = self.agents.threads[index].verification_paths.clone();
@@ -384,7 +415,7 @@ impl App {
                 _ => (EvidenceCheck::Unavailable, 0),
             };
         self.observe_active_turn(
-            &completion.session_id,
+            &evidence_session_id,
             TurnObservation::Diagnostics {
                 revision: validation.revision.clone(),
                 outcome: diagnostics_outcome,
@@ -400,7 +431,7 @@ impl App {
             EvidenceCheck::Unavailable
         };
         self.observe_active_turn(
-            &completion.session_id,
+            &evidence_session_id,
             TurnObservation::ValidationRecord {
                 revision: validation.revision.clone(),
                 selected: true,
@@ -421,7 +452,7 @@ impl App {
             },
         );
         self.observe_transaction_stage(
-            &completion.session_id,
+            &evidence_session_id,
             validation.revision,
             WriteTransactionStage::Validation,
             outcome,
@@ -522,14 +553,32 @@ impl App {
         }
     }
 
-    pub(super) fn current_text_revision(&self, path: &Path) -> Result<Option<String>, AgentError> {
-        if let Some(buf) = self
-            .backend
-            .all_bufs()
-            .iter()
-            .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
-        {
-            return Ok(Some(buffer_revision_id(buf)));
+    pub(super) fn current_text_revision(
+        &mut self,
+        path: &Path,
+    ) -> Result<Option<String>, AgentError> {
+        let had_open_buffer = self.buffer_id_for_path(path).is_some();
+        match self.resolve_open_buffer_whole_text(path)? {
+            OpenBufferWholeText::Content(content) => {
+                return Ok(Some(text_revision_id(&content)));
+            }
+            OpenBufferWholeText::Vlf => {
+                let revision = self
+                    .backend
+                    .all_bufs()
+                    .iter()
+                    .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
+                    .map(buffer_revision_id);
+                return Ok(revision);
+            }
+            OpenBufferWholeText::Missing => {}
+        }
+        if had_open_buffer {
+            // A pristine partial cache delegates to the authoritative on-disk
+            // bytes. Never fall back to a partial cache revision when that
+            // disk read fails, and never read outside the allowed workspace.
+            let content = self.read_authoritative_disk_text(path)?;
+            return Ok(Some(text_revision_id(&content)));
         }
         if !path.exists() {
             return Ok(None);
@@ -546,7 +595,7 @@ impl App {
     }
 
     pub(super) fn validate_write_expectation(
-        &self,
+        &mut self,
         path: &Path,
         expectation: &WriteExpectation,
     ) -> Result<(), AgentError> {
@@ -583,31 +632,47 @@ impl App {
         if !path.is_absolute() {
             return Err(AgentError::invalid_params("path must be absolute"));
         }
-        if let Some(buf) = self
-            .backend
-            .all_bufs()
-            .iter()
-            .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
-        {
-            if buf.is_vlf {
+        let had_open_buffer = self.buffer_id_for_path(path).is_some();
+        match self.resolve_open_buffer_whole_text(path)? {
+            OpenBufferWholeText::Content(content) => {
+                let revision = text_revision_id(&content);
+                return Ok((content, revision));
+            }
+            OpenBufferWholeText::Vlf => {
                 return Err(AgentError::invalid_params(
                     "full-buffer edits are not supported for very large file buffers",
                 ));
             }
-            let content = buf.whole_text().unwrap_or_default();
-            let revision = text_revision_id(&content);
-            return Ok((content, revision));
+            OpenBufferWholeText::Missing => {}
         }
+        let content = if had_open_buffer {
+            self.read_authoritative_disk_text(path)?
+        } else {
+            if !self.path_in_effective_workspace(path) {
+                return Err(AgentError::invalid_params(format!(
+                    "path outside allowed workspace: {}",
+                    path.display()
+                )));
+            }
+            std::fs::read_to_string(path).map_err(|error| {
+                AgentError::Io(format!("cannot read {}: {error}", path.display()))
+            })?
+        };
+        let revision = text_revision_id(&content);
+        Ok((content, revision))
+    }
+
+    /// Reads authoritative on-disk text only for a path inside the allowed
+    /// workspace; used when an open-buffer cache cannot supply whole text.
+    fn read_authoritative_disk_text(&self, path: &Path) -> Result<String, AgentError> {
         if !self.path_in_effective_workspace(path) {
             return Err(AgentError::invalid_params(format!(
                 "path outside allowed workspace: {}",
                 path.display()
             )));
         }
-        let content = std::fs::read_to_string(path)
-            .map_err(|error| AgentError::Io(format!("cannot read {}: {error}", path.display())))?;
-        let revision = text_revision_id(&content);
-        Ok((content, revision))
+        std::fs::read_to_string(path)
+            .map_err(|error| AgentError::Io(format!("cannot read {}: {error}", path.display())))
     }
 
     pub(super) fn prepare_replace_text(

@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 use crate::memory::MemoryStore;
 use crate::memory_compaction::{CompactionReport, MemoryCompactionConfig, compact_memory};
 use crate::model::{
-    ModelContent, ModelMessage, ModelRole, TOOL_PATH_METADATA_KEY, TOOL_SIDE_EFFECT_METADATA_KEY,
+    ModelContent, ModelMessage, ModelRole, TOOL_ARGUMENTS_METADATA_KEY, TOOL_NAME_METADATA_KEY,
+    TOOL_PATH_METADATA_KEY, TOOL_SIDE_EFFECT_METADATA_KEY,
 };
 use crate::tasks::TaskGraph;
 
@@ -101,8 +102,9 @@ pub trait CompactionStrategy {
     fn plan(&self, input: &CompactionInput<'_>) -> CompactPlan;
 }
 
-/// The default strategy: preserve current behavior unless a read result is a
-/// duplicate or was superseded by a later read of the same path.
+/// The default strategy: preserve current behavior unless a successful read
+/// result is a duplicate or was superseded by a later read of the same path,
+/// tool, and arguments.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DefaultCompactionStrategy;
 
@@ -290,35 +292,37 @@ fn decoded_base64_len(encoded: &str) -> usize {
     (encoded.len() / 4).saturating_mul(3).saturating_sub(padding)
 }
 
-/// Rewrites only read-only tool results that are exact duplicates or were
-/// superseded by a later read of the same path.
+/// Rewrites only successful read-only tool results that are exact duplicates
+/// (same tool, arguments, and result) or were superseded by a later read of
+/// the same path, tool, and arguments.
 fn prune_read_only_results(messages: Vec<ModelMessage>) -> (Vec<ModelMessage>, PruningCounts) {
-    let mut latest_by_path: HashMap<String, usize> = HashMap::new();
-    let mut latest_by_content: HashMap<String, usize> = HashMap::new();
+    let mut latest_by_read: HashMap<ReadIdentity, usize> = HashMap::new();
+    let mut latest_by_content: HashMap<ContentIdentity, usize> = HashMap::new();
     for (index, message) in messages.iter().enumerate() {
-        if !is_read_only_result(message) {
+        if !is_successful_read_only_result(message) {
             continue;
         }
-        if let Some(path) = message.metadata.get(TOOL_PATH_METADATA_KEY) {
-            latest_by_path.insert(path.clone(), index);
+        if let Some(identity) = read_identity(message) {
+            latest_by_read.insert(identity, index);
         }
-        latest_by_content.insert(result_key(message), index);
+        latest_by_content.insert(content_identity(message), index);
     }
 
     let mut counts = PruningCounts::default();
     let mut output = Vec::with_capacity(messages.len());
     for (index, message) in messages.into_iter().enumerate() {
-        if !is_read_only_result(&message) {
+        if !is_successful_read_only_result(&message) {
             output.push(message);
             continue;
         }
-        let superseded_path = message
-            .metadata
-            .get(TOOL_PATH_METADATA_KEY)
-            .is_some_and(|path| latest_by_path.get(path).is_some_and(|last| *last > index));
-        let superseded_content =
-            latest_by_content.get(&result_key(&message)).is_some_and(|last| *last > index);
-        if superseded_path || superseded_content {
+        let superseded_read = read_identity(&message)
+            .and_then(|identity| latest_by_read.get(&identity).copied())
+            .is_some_and(|last| last > index);
+        let superseded_content = latest_by_content
+            .get(&content_identity(&message))
+            .copied()
+            .is_some_and(|last| last > index);
+        if superseded_read || superseded_content {
             counts.pruned += 1;
             if superseded_content {
                 counts.deduped += 1;
@@ -331,10 +335,40 @@ fn prune_read_only_results(messages: Vec<ModelMessage>) -> (Vec<ModelMessage>, P
     (output, counts)
 }
 
-fn is_read_only_result(message: &ModelMessage) -> bool {
+/// Identity for superseding reads of the same path: tool name, path, and
+/// normalized arguments so different tools or ranges never elide each other.
+type ReadIdentity = (String, String, String);
+
+/// Identity for exact duplicate results: tool name, normalized arguments, and
+/// the serialized result. Path is deliberately omitted to keep the existing
+/// cross-path exact-duplicate behavior; arguments distinguish terminal calls
+/// and ranged reads whose payloads happen to be identical.
+type ContentIdentity = (String, String, String);
+
+fn tool_name(message: &ModelMessage) -> &str {
+    message.metadata.get(TOOL_NAME_METADATA_KEY).map(String::as_str).unwrap_or("")
+}
+
+fn normalized_arguments(message: &ModelMessage) -> &str {
+    message.metadata.get(TOOL_ARGUMENTS_METADATA_KEY).map(String::as_str).unwrap_or("")
+}
+
+fn read_identity(message: &ModelMessage) -> Option<ReadIdentity> {
+    let path = message.metadata.get(TOOL_PATH_METADATA_KEY)?.clone();
+    Some((tool_name(message).to_owned(), path, normalized_arguments(message).to_owned()))
+}
+
+fn content_identity(message: &ModelMessage) -> ContentIdentity {
+    (tool_name(message).to_owned(), normalized_arguments(message).to_owned(), result_key(message))
+}
+
+fn is_successful_read_only_result(message: &ModelMessage) -> bool {
     message.role == crate::model::ModelRole::Tool
         && message.metadata.get(TOOL_SIDE_EFFECT_METADATA_KEY).map(String::as_str) == Some("read")
-        && message.content.iter().any(|block| matches!(block, ModelContent::ToolResult { .. }))
+        && message
+            .content
+            .iter()
+            .any(|block| matches!(block, ModelContent::ToolResult { result, .. } if result.success))
 }
 
 fn result_key(message: &ModelMessage) -> String {
@@ -366,9 +400,11 @@ mod tests {
     use crate::budget::BudgetSnapshot;
     use crate::events::OrchestratorEvent;
     use crate::memory::MemoryItem;
-    use crate::model::{ModelMessage, ModelRole, TOOL_NAME_METADATA_KEY};
+    use crate::model::{
+        ModelMessage, ModelRole, TOOL_ARGUMENTS_METADATA_KEY, TOOL_NAME_METADATA_KEY,
+    };
     use crate::tasks::TaskId;
-    use crate::tools::ToolResult;
+    use crate::tools::{ToolErrorKind, ToolResult};
 
     fn budget() -> BudgetSnapshot {
         BudgetSnapshot {
@@ -404,6 +440,22 @@ mod tests {
         if let Some(path) = path {
             message.metadata.insert(TOOL_PATH_METADATA_KEY.to_string(), path.to_string());
         }
+        message
+    }
+
+    fn tool_message_with_args(
+        call: &str,
+        name: &str,
+        class: &str,
+        path: Option<&str>,
+        arguments: serde_json::Value,
+        text: &str,
+    ) -> ModelMessage {
+        let mut message = tool_message(call, name, class, path, text);
+        message.metadata.insert(
+            TOOL_ARGUMENTS_METADATA_KEY.to_string(),
+            crate::tool_cache::canonical_json(&arguments),
+        );
         message
     }
 
@@ -472,6 +524,94 @@ mod tests {
             &plan.messages[1].content[0],
             ModelContent::ToolResult { result, .. } if result.text_output == "new"
         ));
+    }
+
+    #[test]
+    fn failed_read_result_is_never_pruned_or_superseding() {
+        let memory = MemoryStore::new(4_096);
+        let failed =
+            ModelMessage::tool_result("tc-2", ToolResult::failure(ToolErrorKind::Backend, "boom"))
+                .with_metadata([
+                    (TOOL_NAME_METADATA_KEY.to_string(), "read_file".to_string()),
+                    (TOOL_SIDE_EFFECT_METADATA_KEY.to_string(), "read".to_string()),
+                    (TOOL_PATH_METADATA_KEY.to_string(), "a.rs".to_string()),
+                ]);
+        let messages = vec![tool_message("tc-1", "read_file", "read", Some("a.rs"), "old"), failed];
+        let plan = plan(&messages, &memory);
+        assert_eq!(plan.counts.pruned_tool_results, 0);
+        assert!(matches!(
+            &plan.messages[0].content[0],
+            ModelContent::ToolResult { result, .. } if result.text_output == "old"
+        ));
+        assert!(matches!(
+            &plan.messages[1].content[0],
+            ModelContent::ToolResult { result, .. }
+                if !result.success && result.text_output == "boom"
+        ));
+    }
+
+    #[test]
+    fn different_read_tools_same_path_and_content_do_not_elide() {
+        let memory = MemoryStore::new(4_096);
+        let messages = vec![
+            tool_message("tc-1", "read_file", "read", Some("a.rs"), "same"),
+            tool_message("tc-2", "document_symbols", "read", Some("a.rs"), "same"),
+        ];
+        let plan = plan(&messages, &memory);
+        assert_eq!(plan.counts.pruned_tool_results, 0);
+        assert_eq!(plan.messages.len(), 2);
+    }
+
+    #[test]
+    fn different_read_windows_same_path_and_content_do_not_elide() {
+        let memory = MemoryStore::new(4_096);
+        let messages = vec![
+            tool_message_with_args(
+                "tc-1",
+                "read_file",
+                "read",
+                Some("a.rs"),
+                serde_json::json!({ "line": 1, "limit": 10 }),
+                "same",
+            ),
+            tool_message_with_args(
+                "tc-2",
+                "read_file",
+                "read",
+                Some("a.rs"),
+                serde_json::json!({ "line": 11, "limit": 10 }),
+                "same",
+            ),
+        ];
+        let plan = plan(&messages, &memory);
+        assert_eq!(plan.counts.pruned_tool_results, 0);
+        assert_eq!(plan.messages.len(), 2);
+    }
+
+    #[test]
+    fn terminal_waits_with_same_result_different_sessions_do_not_elide() {
+        let memory = MemoryStore::new(4_096);
+        let messages = vec![
+            tool_message_with_args(
+                "tc-1",
+                "ee_terminal_wait_long",
+                "read",
+                None,
+                serde_json::json!({ "terminal_id": "term-1", "timeout_ms": 30000 }),
+                "{\"completed\":true,\"exitStatus\":{\"exitCode\":0}}",
+            ),
+            tool_message_with_args(
+                "tc-2",
+                "ee_terminal_wait_long",
+                "read",
+                None,
+                serde_json::json!({ "terminal_id": "term-2", "timeout_ms": 30000 }),
+                "{\"completed\":true,\"exitStatus\":{\"exitCode\":0}}",
+            ),
+        ];
+        let plan = plan(&messages, &memory);
+        assert_eq!(plan.counts.pruned_tool_results, 0);
+        assert_eq!(plan.messages.len(), 2);
     }
 
     #[test]
