@@ -2,24 +2,8 @@
 use super::agents_transcript::highlight_response_line;
 use super::*;
 
-/// Hard cap for expanded tool detail rendered into rows. Persisted transcripts
-/// from before detail caps may still carry oversized values; never wrap them
-/// unbounded on a draw.
-const MAX_TOOL_DETAIL_DISPLAY_BYTES: usize = 64 * 1024;
-
-fn bounded_tool_detail(detail: &str) -> std::borrow::Cow<'_, str> {
-    if detail.len() <= MAX_TOOL_DETAIL_DISPLAY_BYTES {
-        return std::borrow::Cow::Borrowed(detail);
-    }
-    let mut end = MAX_TOOL_DETAIL_DISPLAY_BYTES;
-    while !detail.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut text = String::with_capacity(end + 32);
-    text.push_str(&detail[..end]);
-    text.push_str("\n… [truncated]");
-    std::borrow::Cow::Owned(text)
-}
+#[cfg(feature = "agents")]
+mod tool_detail;
 
 /// Selection metadata for one rendered transcript row.
 #[cfg(feature = "agents")]
@@ -112,32 +96,15 @@ pub(super) fn transcript_lines_with_info(
             }
         }
         TranscriptItem::ToolCall { title, status, detail, at, .. } => {
-            let time = fmt_hhmm(*at);
-            lines.push(Line::from(vec![
-                Span::styled(format!("[{time}]"), dim),
-                Span::styled(" * ", Style::default().fg(theme::FG_WARNING)),
-                Span::styled(format!("{title} [{status}]"), Style::default().fg(theme::FG_WARNING)),
-            ]));
-            if show_tool_detail {
-                let detail = bounded_tool_detail(detail);
-                let mut section = ToolDetailSection::Meta;
-                for segment in preformatted_rows(detail.as_ref(), text_width) {
-                    let trimmed = segment.trim_end();
-                    let style = if trimmed == "input:" {
-                        section = ToolDetailSection::Input;
-                        Style::default().fg(theme::FG_KEY).add_modifier(Modifier::BOLD)
-                    } else if trimmed == "output:" {
-                        section = ToolDetailSection::Output;
-                        Style::default().fg(theme::FG_INFO).add_modifier(Modifier::BOLD)
-                    } else {
-                        section.style(dim)
-                    };
-                    lines.push(Line::from(vec![
-                        Span::raw(" ".repeat(indent)),
-                        Span::styled(segment, style),
-                    ]));
-                }
-            }
+            lines.extend(tool_detail::tool_call_lines(
+                title,
+                status,
+                detail,
+                *at,
+                show_tool_detail,
+                indent,
+                text_width,
+            ));
         }
 
         TranscriptItem::Permission { title, preview, at, .. } => {
@@ -236,41 +203,6 @@ fn system_notice_rows(text: &str, width: usize) -> Vec<String> {
         }
     }
     rows
-}
-
-/// Preformatted tool-detail rows: JSON indentation is preserved, and overlong
-/// lines hard-wrap without collapsing internal spaces.
-#[cfg(feature = "agents")]
-fn preformatted_rows(text: &str, width: usize) -> Vec<String> {
-    let mut rows = Vec::new();
-    for line in text.split('\n') {
-        if UnicodeWidthStr::width(line) <= width {
-            rows.push(line.to_string());
-        } else {
-            rows.extend(crate::text::wrap_text_hard(line, width));
-        }
-    }
-    rows
-}
-
-/// Which tool-detail section the current row belongs to.
-#[cfg(feature = "agents")]
-#[derive(Clone, Copy)]
-enum ToolDetailSection {
-    Meta,
-    Input,
-    Output,
-}
-
-#[cfg(feature = "agents")]
-impl ToolDetailSection {
-    fn style(self, dim: Style) -> Style {
-        match self {
-            Self::Meta => dim,
-            Self::Input => Style::default().fg(theme::FG_KEY),
-            Self::Output => Style::default().fg(theme::FG_TEXT),
-        }
-    }
 }
 
 /// Line-only wrapper for renderer unit tests.

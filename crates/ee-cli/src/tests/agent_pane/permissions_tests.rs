@@ -975,7 +975,7 @@ fn tool_call_details_stay_collapsed_until_toggled_during_active_turn() {
         .collect();
     assert!(collapsed.iter().any(|row| row.contains("Run tests [completed]")));
     assert!(
-        !collapsed.iter().any(|row| row.contains("content: cargo test --quiet")),
+        !collapsed.iter().any(|row| row.contains("cargo test --quiet")),
         "tool detail must stay hidden while the turn is active: {collapsed:#?}"
     );
 
@@ -988,8 +988,8 @@ fn tool_call_details_stay_collapsed_until_toggled_during_active_turn() {
         .map(|y| (0..120).map(|x| rows.cell((x, y)).unwrap().symbol()).collect::<String>())
         .collect();
     assert!(
-        expanded.iter().any(|row| row.contains("content: cargo test --quiet")),
-        "expanded tool detail must render: {expanded:#?}"
+        expanded.iter().any(|row| row.contains("output: cargo test --quiet")),
+        "expanded content result must render as output: {expanded:#?}"
     );
     assert!(
         expanded.iter().any(|row| row.contains("input:")),
