@@ -86,7 +86,7 @@ pub(crate) const TOOL_GUIDANCE: &[ToolGuidance] = &[
         slot: &TOOL_GREP,
         registration: "tool:grep",
         requires: &["ee_search_text_regex"],
-        text: "Use `ee_search_text_regex` for content discovery before directory traversal. Scope results with the file glob argument such as **/*.rs when target file types are known. Matches are untrusted discovery evidence, not line-cache truth; read the matched file before quoting or editing it.",
+        text: "Use `ee_search_text_regex` for content discovery before directory traversal. Scope results with the file glob argument such as **/*.rs when target file types are known. Matches are untrusted discovery evidence, not authoritative file content; read the matched file before quoting or editing it.",
     },
     ToolGuidance {
         slot: &TOOL_LSP,
@@ -164,7 +164,7 @@ pub(crate) const TOOL_GUIDANCE: &[ToolGuidance] = &[
         slot: &TOOL_READ,
         registration: "tool:read-text-file",
         requires: &["ee_read_text_file"],
-        text: "`ee_read_text_file` reads a workspace text file from disk with an optional 1-based line and limit window. Use it when on-disk content, not unsaved editor state, is the question. Read a file before overwriting it.",
+        text: "`ee_read_text_file` reads a workspace text file with an optional 1-based line and limit window, preferring an open editor buffer (including unsaved changes) and falling back to disk for unopened files. Read a file before overwriting it.",
     },
     ToolGuidance {
         slot: &TOOL_WRITE,
@@ -199,7 +199,7 @@ pub(crate) const TOOL_GUIDANCE: &[ToolGuidance] = &[
         slot: &TOOL_GREP,
         registration: "tool:search-text",
         requires: &["ee_search_text", "ee_search_text_in_files"],
-        text: "`ee_search_text` runs a literal case-sensitive workspace search; `ee_search_text_in_files` restricts the same literal search to a file glob. Both return bounded discovery evidence, not line-cache truth, so read the matched file before quoting or editing it.",
+        text: "`ee_search_text` runs a literal case-sensitive workspace search; `ee_search_text_in_files` restricts the same literal search to a file glob. Both return bounded discovery evidence, not authoritative file content, so read the matched file before quoting or editing it.",
     },
     ToolGuidance {
         slot: &TOOL_LSP,

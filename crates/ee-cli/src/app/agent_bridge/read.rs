@@ -6,6 +6,8 @@ use ee_agent_host::{AgentError, ClientRequestResponse, ClientRequestResult};
 use ee_agent_protocol::{ReadTextFileRequest, ReadTextFileResponse, SessionId};
 use tokio::sync::oneshot;
 
+use crate::backend::LineSlot;
+
 use super::super::*;
 
 use super::app_search::paths_equivalent;
@@ -52,34 +54,31 @@ impl App {
             return;
         }
 
-        // Open buffer first: the in-memory snapshot is authoritative.
-        if let Some(buf) = self
-            .backend
-            .all_bufs()
-            .iter()
-            .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, &request.path)))
-        {
-            let session_id = request.session_id.0.to_string();
-            match self.read_from_buffer(buf, request) {
-                Ok((content, bytes)) => {
-                    self.agents.action_log.push(ActionLogEntry::Read {
-                        path: request.path.clone(),
-                        bytes,
-                        session_id: session_id.clone(),
-                    });
-                    if let Some(thread) = self.session_thread(&request.session_id) {
-                        self.agents.threads[thread]
-                            .push_turn_notice(format!("agent read: {}", request.path.display()));
-                    }
-                    let _ = reply.send(Ok(ClientRequestResponse::ReadTextFile(
-                        ReadTextFileResponse::new(content),
-                    )));
+        // Open buffer first: the in-memory snapshot is authoritative when its
+        // line cache covers the request. Pristine partial caches fall through
+        // to disk; dirty partial caches sync from the core before reading.
+        match self.read_open_buffer_window(&request.path, request.line, request.limit) {
+            Ok(Some((content, bytes))) => {
+                let session_id = request.session_id.0.to_string();
+                self.agents.action_log.push(ActionLogEntry::Read {
+                    path: request.path.clone(),
+                    bytes,
+                    session_id: session_id.clone(),
+                });
+                if let Some(thread) = self.session_thread(&request.session_id) {
+                    self.agents.threads[thread]
+                        .push_turn_notice(format!("agent read: {}", request.path.display()));
                 }
-                Err(error) => {
-                    let _ = reply.send(Err(error));
-                }
+                let _ = reply.send(Ok(ClientRequestResponse::ReadTextFile(
+                    ReadTextFileResponse::new(content),
+                )));
+                return;
             }
-            return;
+            Ok(None) => {}
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
         }
 
         // Disk fallback after containment check above: stream only the
@@ -102,6 +101,53 @@ impl App {
         }
     }
 
+    /// Reads an open buffer window when cached text is authoritative.
+    ///
+    /// A pristine buffer with a partial line cache falls through to disk (the
+    /// on-disk bytes are authoritative); a dirty partial buffer syncs the whole
+    /// document from the core so unsaved edits outside the viewport are not
+    /// replaced by empty cached slots.
+    pub(super) fn read_open_buffer_window(
+        &mut self,
+        path: &std::path::Path,
+        line: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<Option<(String, usize)>, AgentError> {
+        let Some(index) = self
+            .backend
+            .all_bufs()
+            .iter()
+            .position(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
+        else {
+            return Ok(None);
+        };
+        let (is_vlf, pristine, fully_cached) = {
+            let buf = &self.backend.all_bufs()[index];
+            (buf.is_vlf, buf.pristine, buf.is_fully_cached())
+        };
+        if !is_vlf && !fully_cached {
+            if pristine {
+                return Ok(None);
+            }
+            self.backend.sync_pending_events_for_whole_document().map_err(|error| {
+                AgentError::Io(format!("cannot load open buffer {}: {error}", path.display()))
+            })?;
+        }
+        let Some(buf) = self
+            .backend
+            .all_bufs()
+            .iter()
+            .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
+        else {
+            return Ok(None);
+        };
+        let mut request = ReadTextFileRequest::new(SessionId::new("proxy"), path.to_path_buf());
+        request.line = line;
+        request.limit = limit;
+        let (content, bytes) = self.read_from_buffer(buf, &request)?;
+        Ok(Some((content, bytes)))
+    }
+
     /// Serves a read from an open buffer, applying ACP line/limit semantics
     /// (1-based `line`, optional `limit`, both enforced against caps).
     pub(super) fn read_from_buffer(
@@ -111,13 +157,17 @@ impl App {
     ) -> Result<(String, usize), AgentError> {
         let raw_line_count = buf.line_count();
         // Match `split_lines(whole_text())`: a trailing empty editor line
-        // produced by a final newline is not a phantom readable line.
-        let line_count =
-            if raw_line_count > 1 && buf.get_line(raw_line_count - 1).is_some_and(str::is_empty) {
-                raw_line_count - 1
-            } else {
-                raw_line_count
-            };
+        // produced by a final newline is not a phantom readable line. Only a
+        // loaded empty line counts; an invalid cache slot must stay missing.
+        let line_count = if raw_line_count > 1
+            && matches!(
+                buf.line_slot(raw_line_count - 1),
+                Some(LineSlot::Known(line)) if line.text.is_empty()
+            ) {
+            raw_line_count - 1
+        } else {
+            raw_line_count
+        };
         let start = validate_read_window(request.line, request.limit, Some(line_count))?;
         if buf.is_vlf {
             if request.line.is_none() && request.limit.is_none() {
@@ -155,7 +205,12 @@ impl App {
             if index > start {
                 content.push('\n');
             }
-            content.push_str(buf.get_line(index).unwrap_or_default());
+            let Some(LineSlot::Known(line)) = buf.line_slot(index) else {
+                return Err(AgentError::invalid_params(format!(
+                    "requested range is not loaded in the editor buffer: {start}..{end}"
+                )));
+            };
+            content.push_str(&line.text);
             if request.limit.is_none() && content.len() > BRIDGE_READ_MAX_BYTES {
                 truncate_to_char_boundary(&mut content, BRIDGE_READ_MAX_BYTES);
                 break;
@@ -233,10 +288,10 @@ pub(super) fn read_disk_text_window(
     line: Option<u32>,
     limit: Option<u32>,
 ) -> Result<String, AgentError> {
+    let start = validate_read_window(line, limit, None)?;
     let file = std::fs::File::open(path)
         .map_err(|error| AgentError::Io(format!("cannot read {}: {error}", path.display())))?;
     let mut reader = std::io::BufReader::new(file);
-    let start = line.map(|line| (line - 1) as usize).unwrap_or(0);
     let max_lines = limit.map(|limit| limit as usize).unwrap_or(BRIDGE_READ_MAX_LINES);
     let mut text = String::new();
     let mut buffer = Vec::new();

@@ -447,6 +447,22 @@ fn tool_result_prune_keeps_head_marker_and_tail() {
 }
 
 #[test]
+fn tool_result_prune_keeps_complete_lines_around_marker() {
+    let line = |index: usize| format!("line-{index:04}-{}", "x".repeat(40));
+    let text = (0..400).map(|index| format!("{}\n", line(index))).collect::<String>();
+    let pruned = prune_tool_result_text(&text).expect("oversized result prunes");
+    let (head, tail) = pruned.split_once(TOOL_RESULT_PRUNE_MARKER).expect("marker present");
+    assert!(head.ends_with('\n'), "head ends at a complete line: {head:?}");
+    assert!(!tail.starts_with(' '), "tail starts at a complete line: {tail:?}");
+    for kept in head.lines().chain(tail.lines()) {
+        assert!(
+            kept.starts_with("line-") && kept.len() == line(0).len(),
+            "partial line survived: {kept:?}"
+        );
+    }
+}
+
+#[test]
 fn tool_result_prune_leaves_threshold_untouched() {
     let text = "x".repeat(TOOL_RESULT_PRUNE_THRESHOLD);
     assert!(prune_tool_result_text(&text).is_none());

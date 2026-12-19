@@ -172,3 +172,50 @@ fn vlf_unbounded_read_is_rejected() {
     let reason = response["error"]["data"]["reason"].as_str().unwrap_or_default();
     assert!(reason.contains("very large"), "reason: {reason}");
 }
+
+#[test]
+fn ranged_read_uses_disk_for_pristine_partial_open_buffer() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("long.txt");
+    let lines: Vec<String> = (1..=40).map(|i| format!("line-{i}")).collect();
+    fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+    let path = file.to_string_lossy().to_string();
+    let script = base_script().emit(read_text_file_with_range(104, "s1", &path, 20, 5));
+    let (mut app, fake) = agents_app_in(&temp, script);
+    open_buffer_and_wait(&mut app, &file);
+    wait_until(&mut app, "viewport lines loaded", |app| {
+        app.backend.lines.first().is_some_and(|line| line == "line-1")
+    });
+    assert!(!app.backend.active().is_fully_cached(), "fixture must stay partially cached");
+    open_pane_and_wait_ready(&mut app);
+
+    wait_until(&mut app, "ranged read answered", |_| fake.agent().response_with_id(104).is_some());
+    let response = fake.agent().response_with_id(104).expect("response");
+    let content = response["result"]["content"].as_str().expect("content");
+    assert_eq!(content, lines[19..24].join("\n"));
+}
+
+#[test]
+fn ranged_read_syncs_dirty_partial_open_buffer() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("long.txt");
+    let lines: Vec<String> = (1..=40).map(|i| format!("line-{i}")).collect();
+    fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+    let path = file.to_string_lossy().to_string();
+    let script = base_script().emit(read_text_file_with_range(104, "s1", &path, 20, 5));
+    let (mut app, fake) = agents_app_in(&temp, script);
+    open_buffer_and_wait(&mut app, &file);
+    wait_until(&mut app, "viewport lines loaded", |app| {
+        app.backend.lines.first().is_some_and(|line| line == "line-1")
+    });
+    assert!(!app.backend.active().is_fully_cached(), "fixture must stay partially cached");
+    app.backend.replace_line_range(0, 0, &[String::from("edited-first")]).unwrap();
+    app.backend.flush_all_pending_edits().unwrap();
+    wait_until(&mut app, "buffer dirty", |app| !app.backend.active().pristine);
+    open_pane_and_wait_ready(&mut app);
+
+    wait_until(&mut app, "dirty read answered", |_| fake.agent().response_with_id(104).is_some());
+    let response = fake.agent().response_with_id(104).expect("response");
+    let content = response["result"]["content"].as_str().expect("content");
+    assert_eq!(content, lines[19..24].join("\n"));
+}

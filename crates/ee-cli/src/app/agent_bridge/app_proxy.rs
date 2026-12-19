@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use ee_agent_host::{AgentError, ClientRequestResponse, ClientRequestResult};
-use ee_agent_protocol::{ReadTextFileRequest, SessionId};
 use tokio::sync::oneshot;
 
 use super::super::*;
@@ -354,16 +353,8 @@ impl App {
         line: Option<u32>,
         limit: Option<u32>,
     ) -> Result<serde_json::Value, AgentError> {
-        let mut request = ReadTextFileRequest::new(SessionId::new("proxy"), path.to_path_buf());
-        request.line = line;
-        request.limit = limit;
-        let text = if let Some(buf) = self
-            .backend
-            .all_bufs()
-            .iter()
-            .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
-        {
-            self.read_from_buffer(buf, &request)?.0
+        let text = if let Some((text, _)) = self.read_open_buffer_window(path, line, limit)? {
+            text
         } else {
             if !path.is_absolute() {
                 return Err(AgentError::invalid_params("path must be absolute"));

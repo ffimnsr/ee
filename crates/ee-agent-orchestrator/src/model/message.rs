@@ -296,13 +296,31 @@ impl ModelMessage {
 }
 
 /// Prunes the middle of one oversized tool-result string by characters.
+///
+/// Head and tail cuts land on line boundaries when the text has them, so the
+/// model sees complete lines around the marker instead of split lines; one
+/// unbroken line keeps the exact character budget.
 #[must_use]
 pub(crate) fn prune_tool_result_text(text: &str) -> Option<String> {
     if text.chars().count() <= TOOL_RESULT_PRUNE_THRESHOLD {
         return None;
     }
-    let head: String = text.chars().take(TOOL_RESULT_PRUNE_HEAD).collect();
-    let tail: String =
-        text.chars().rev().take(TOOL_RESULT_PRUNE_TAIL).collect::<String>().chars().rev().collect();
+    let mut head_end =
+        text.char_indices().nth(TOOL_RESULT_PRUNE_HEAD).map_or(text.len(), |(index, _)| index);
+    if !text[..head_end].ends_with('\n')
+        && let Some(newline) = text[..head_end].rfind('\n')
+    {
+        head_end = newline + 1;
+    }
+    let mut tail_start =
+        text.char_indices().rev().nth(TOOL_RESULT_PRUNE_TAIL - 1).map_or(0, |(index, _)| index);
+    if tail_start > 0
+        && text.as_bytes().get(tail_start - 1) != Some(&b'\n')
+        && let Some(newline) = text[tail_start..].find('\n')
+    {
+        tail_start += newline + 1;
+    }
+    let head = &text[..head_end];
+    let tail = &text[tail_start..];
     Some(format!("{head}{TOOL_RESULT_PRUNE_MARKER}{tail}"))
 }

@@ -309,10 +309,14 @@ impl App {
         }
     }
 
-    pub(super) fn proxy_search_text(&self, query: &str) -> Result<serde_json::Value, AgentError> {
+    pub(super) fn proxy_search_text(
+        &mut self,
+        query: &str,
+    ) -> Result<serde_json::Value, AgentError> {
         if query.is_empty() {
             return Err(AgentError::invalid_params("query must not be empty"));
         }
+        self.prepare_open_buffers_for_search()?;
         let matches = self.collect_text_matches(|path, line_number, line| {
             Ok(line.contains(query).then(|| ee_mcp::TextMatch {
                 path: path.display().to_string(),
@@ -328,12 +332,13 @@ impl App {
     }
 
     pub(super) fn proxy_search_text_regex(
-        &self,
+        &mut self,
         pattern: &str,
         file_glob: Option<&str>,
     ) -> Result<serde_json::Value, AgentError> {
         let regex = compile_search_regex(pattern)?;
         let matcher = file_glob.map(build_path_matcher).transpose()?;
+        self.prepare_open_buffers_for_search()?;
         let roots = self.canonical_workspace_roots();
         let deadline = Instant::now() + PROXY_SEARCH_REGEX_TIMEOUT;
         let matches = self.collect_text_matches(|path, line_number, line| {
@@ -364,7 +369,7 @@ impl App {
     }
 
     pub(super) fn proxy_search_text_in_files(
-        &self,
+        &mut self,
         query: &str,
         file_glob: &str,
     ) -> Result<serde_json::Value, AgentError> {
@@ -372,6 +377,7 @@ impl App {
             return Err(AgentError::invalid_params("query must not be empty"));
         }
         let matcher = build_path_matcher(file_glob)?;
+        self.prepare_open_buffers_for_search()?;
         let roots = self.canonical_workspace_roots();
         let matches = self.collect_text_matches(|path, line_number, line| {
             let rel = roots.iter().find_map(|root| path.strip_prefix(root).ok()).unwrap_or(path);
@@ -391,6 +397,31 @@ impl App {
         .map_err(|error| AgentError::HandlerError(error.to_string()))
     }
 
+    /// Ensures live edits in open buffers are searchable beyond the viewport.
+    ///
+    /// Pristine buffers with partial line caches are searched from disk by the
+    /// walker below instead of loading their whole document. Dirty partial
+    /// buffers are synced from the core so unsaved edits stay searchable.
+    fn prepare_open_buffers_for_search(&mut self) -> Result<(), AgentError> {
+        let needs_sync = self.backend.all_bufs().iter().any(|buf| {
+            buf.path.is_some() && !buf.is_vlf && !buf.pristine && !buf.is_fully_cached()
+        });
+        if !needs_sync {
+            return Ok(());
+        }
+        self.backend
+            .sync_pending_events_for_whole_document()
+            .map_err(|error| AgentError::Io(format!("cannot load open editor buffers: {error}")))?;
+        if let Some(buf) = self.backend.all_bufs().iter().find(|buf| {
+            buf.path.is_some() && !buf.is_vlf && !buf.pristine && !buf.is_fully_cached()
+        }) {
+            let path =
+                buf.path.as_deref().map(|path| path.display().to_string()).unwrap_or_default();
+            return Err(AgentError::Io(format!("open editor buffer is not fully loaded: {path}")));
+        }
+        Ok(())
+    }
+
     fn collect_text_matches(
         &self,
         mut match_line: impl FnMut(&Path, u32, &str) -> Result<Option<ee_mcp::TextMatch>, AgentError>,
@@ -404,13 +435,41 @@ impl App {
             if buf.is_vlf || !self.path_in_workspace(path) {
                 continue;
             }
+            if !buf.is_fully_cached() && !buf.pristine {
+                return Err(AgentError::Io(format!(
+                    "open editor buffer is not fully loaded: {}",
+                    path.display()
+                )));
+            }
             // Canonicalize once per open buffer instead of canonicalizing both
             // sides for every walked file (files × open_buffers syscalls).
             seen_open_paths.insert(path.clone());
             if let Ok(canonical) = std::fs::canonicalize(path) {
                 seen_open_paths.insert(canonical);
             }
-            for (index, line) in buf.lines.iter().enumerate() {
+            if !buf.is_fully_cached() {
+                // A pristine partial buffer matches disk; search the file
+                // directly so hidden/ignored open buffers are covered without
+                // loading the whole document into the editor cache.
+                let Ok(content) = std::fs::read_to_string(path) else {
+                    continue;
+                };
+                for (index, line) in content.lines().enumerate() {
+                    if let Some(text_match) =
+                        match_line(path, u32::try_from(index + 1).unwrap_or(u32::MAX), line)?
+                    {
+                        matches.push(text_match);
+                        if matches.len() >= PROXY_SEARCH_TEXT_LIMIT {
+                            return Ok(matches);
+                        }
+                    }
+                }
+                continue;
+            }
+            for (index, (line, slot)) in buf.lines.iter().zip(&buf.line_cache).enumerate() {
+                if !matches!(slot, crate::backend::LineSlot::Known(_)) {
+                    continue;
+                }
                 if let Some(text_match) =
                     match_line(path, u32::try_from(index + 1).unwrap_or(u32::MAX), line)?
                 {

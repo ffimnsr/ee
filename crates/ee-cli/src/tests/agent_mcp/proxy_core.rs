@@ -293,6 +293,59 @@ fn proxy_phase1_extras_return_structured_results() {
 }
 
 #[test]
+fn proxy_read_and_search_see_lines_outside_open_buffer_viewport() {
+    let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
+    open_pane_and_wait_ready(&mut app);
+
+    let target = temp.path().join("long-lines.txt");
+    let lines: Vec<String> = (1..=40).map(|i| format!("line-{i}")).collect();
+    fs::write(&target, format!("{}\n", lines.join("\n"))).unwrap();
+    let id = app.backend.open_buffer(Some(target.clone())).unwrap();
+    app.backend.switch_to_id(id).unwrap();
+    wait_until(&mut app, "partial open buffer loaded", |app| {
+        app.backend.active().lines.first().is_some_and(|line| line == "line-1")
+    });
+    assert!(!app.backend.active().is_fully_cached(), "fixture must stay partially cached");
+
+    let mut stream = connect_proxy(&app);
+    proxy_send(&mut stream, 1, json!({ "method": "search_text_regex", "pattern": "^line-35$" }));
+    settle(&mut app);
+    let search_reply = proxy_recv(&mut stream);
+    let matches = search_reply["result"]["value"]["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1, "search reply: {search_reply}");
+    assert_eq!(matches[0]["line"], json!(35));
+    assert_eq!(matches[0]["context"], json!("line-35"));
+
+    proxy_send(
+        &mut stream,
+        2,
+        json!({
+            "method": "read_text_file",
+            "path": target.display().to_string(),
+            "line": 20,
+            "limit": 3,
+        }),
+    );
+    settle(&mut app);
+    let read_reply = proxy_recv(&mut stream);
+    assert_eq!(read_reply["result"]["value"], json!("line-20\nline-21\nline-22"));
+
+    proxy_send(
+        &mut stream,
+        3,
+        json!({
+            "method": "read_buffer_lines",
+            "path": target.display().to_string(),
+            "line": 20,
+            "limit": 3,
+        }),
+    );
+    settle(&mut app);
+    let buffer_reply = proxy_recv(&mut stream);
+    assert_eq!(buffer_reply["result"]["value"], json!("line-20\nline-21\nline-22"));
+}
+
+#[test]
 fn proxy_phase1_path_tools_reject_outside_workspace_when_denied() {
     let (mut app, _temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
