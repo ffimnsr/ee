@@ -421,13 +421,6 @@ impl ConfigManager {
             .resolve()
     }
 
-    /// Returns the raw config `Table` for a plugin, if one has been loaded.
-    #[allow(dead_code)]
-    pub(crate) fn get_plugin_config(&self, plugin_name: &str) -> Option<&Table> {
-        let domain = ConfigDomain::PluginConfig(plugin_name.to_owned());
-        self.configs.get(&domain).and_then(|pair| pair.user.as_deref())
-    }
-
     /// Set the available `LanguageDefinition`s. Overrides any previous values.
     /// Returns per-buffer config changes caused by language set updates.
     pub fn set_languages(&mut self, languages: Languages) -> Vec<(BufferId, Table)> {
@@ -679,15 +672,6 @@ impl LanguageTag {
         let before = self.resolve();
         self.detected = detected;
         before != self.resolve()
-    }
-
-    /// Set the user-specified language. Returns `true` if this changes
-    /// the resolved language.
-    #[allow(dead_code)]
-    fn set_user(&mut self, new_lang: Option<LanguageId>) -> bool {
-        let has_changed = self.user != new_lang;
-        self.user = new_lang;
-        has_changed
     }
 }
 

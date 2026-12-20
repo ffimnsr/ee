@@ -115,7 +115,6 @@ impl AlwaysRuleCandidate {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_prefix(
         workspace: super::WorkspaceIdentity,
         operation: WriteOperationKind,
@@ -159,7 +158,6 @@ impl AlwaysRuleCandidate {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn network_exact_read(
         workspace: super::WorkspaceIdentity,
         scheme: NetworkScheme,

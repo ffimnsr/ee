@@ -191,6 +191,7 @@ impl AgentTerminals {
     ///
     /// Fails when the command is empty, the cwd is relative, spawning fails,
     /// the owner is at its terminal cap, or the generated id already exists.
+    #[cfg(test)]
     pub(crate) fn spawn(
         &self,
         request: &CreateTerminalRequest,
@@ -696,6 +697,7 @@ impl AgentTerminals {
         }
     }
 
+    #[cfg(test)]
     fn output_response(snapshot: TerminalOutputSnapshot) -> TerminalOutputResponse {
         let mut response =
             TerminalOutputResponse::new(snapshot.combined_output, snapshot.truncated);

@@ -56,20 +56,22 @@ pub(crate) fn run(command: AgentCommands) -> io::Result<Outcome> {
                     allow_remote,
                 )?;
             }
-            run_serve(
+            run_serve(AgentServeCommand {
                 mcp,
-                stdio,
-                listen,
-                token_file,
-                static_dir,
-                static_file,
-                allow_remote,
-                allow_roots,
-                permission_mode,
-                audit_log,
-                session_log_dir,
-                headless_elicitation,
-            )?;
+                options: crate::serve_cmd::ServeOptions {
+                    stdio,
+                    listen,
+                    token_file,
+                    static_dir,
+                    static_file,
+                    allow_remote,
+                    allow_roots,
+                    permission_mode,
+                    audit_log,
+                    session_log_dir,
+                    headless_elicitation,
+                },
+            })?;
             Ok(Outcome::Handled)
         }
 
@@ -234,23 +236,28 @@ fn run_sessions(command: AgentSessionsCommands) -> io::Result<()> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_serve(
+struct AgentServeCommand {
     mcp: bool,
-    stdio: bool,
-    listen: Option<std::net::SocketAddr>,
-    token_file: Option<std::path::PathBuf>,
-    static_dir: Option<std::path::PathBuf>,
-    static_file: Option<std::path::PathBuf>,
-    allow_remote: bool,
-    allow_roots: Vec<std::path::PathBuf>,
-    permission_mode: Option<String>,
-    audit_log: Option<std::path::PathBuf>,
-    session_log_dir: Option<std::path::PathBuf>,
-    headless_elicitation: Option<String>,
-) -> io::Result<()> {
+    options: crate::serve_cmd::ServeOptions,
+}
+
+fn run_serve(command: AgentServeCommand) -> io::Result<()> {
     #[cfg(feature = "agents")]
     {
+        let AgentServeCommand { mcp, options } = command;
+        let crate::serve_cmd::ServeOptions {
+            stdio,
+            listen,
+            token_file,
+            static_dir,
+            static_file,
+            allow_remote,
+            allow_roots,
+            permission_mode,
+            audit_log,
+            session_log_dir,
+            headless_elicitation,
+        } = options;
         if mcp {
             crate::mcp_cmd::run(
                 allow_roots,
@@ -279,19 +286,7 @@ fn run_serve(
     }
     #[cfg(not(feature = "agents"))]
     {
-        let _ = (
-            stdio,
-            listen,
-            token_file,
-            static_dir,
-            static_file,
-            allow_remote,
-            allow_roots,
-            permission_mode,
-            audit_log,
-            session_log_dir,
-            headless_elicitation,
-        );
+        let _ = command;
         eprintln!(
             "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
         );

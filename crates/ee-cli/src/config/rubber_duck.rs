@@ -75,13 +75,6 @@ impl RubberDuckTarget {
             _ => None,
         }
     }
-
-    pub(crate) fn model_id(&self) -> Option<&str> {
-        match self {
-            Self::Model(id) => Some(id),
-            _ => None,
-        }
-    }
 }
 
 fn validate_target_id(kind: &str, value: &str) -> Result<(), String> {

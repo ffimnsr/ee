@@ -22,7 +22,7 @@ use xi_rpc::{self, RpcPeer};
 
 use crate::syntax::LanguageId;
 use crate::tabs::ViewId;
-use crate::vlf::search::VlfMatchRange;
+use crate::vlf::search::VlfSearchStatus;
 use crate::width_cache::{WidthReq, WidthResponse};
 use ee_plugin_api::model::{
     CodeAction as CodeActionDescriptor, CompletionSuggestion, Diagnostic, NavigationTarget,
@@ -300,26 +300,17 @@ impl Client {
         );
     }
 
-    pub(crate) fn vlf_search_status(
-        &self,
-        view_id: ViewId,
-        query: &str,
-        scanned_bytes: u64,
-        total_bytes: u64,
-        complete: bool,
-        stored_match_count: usize,
-        ranges: &[VlfMatchRange],
-    ) {
+    pub(crate) fn vlf_search_status(&self, view_id: ViewId, status: &VlfSearchStatus) {
         self.0.send_rpc_notification(
             "vlf_search_status",
             &json!({
                 "view_id": view_id,
-                "query": query,
-                "scanned_bytes": scanned_bytes,
-                "total_bytes": total_bytes,
-                "complete": complete,
-                "stored_match_count": stored_match_count,
-                "ranges": ranges,
+                "query": &status.query,
+                "scanned_bytes": status.scanned_bytes,
+                "total_bytes": status.total_bytes,
+                "complete": status.complete,
+                "stored_match_count": status.stored_match_count,
+                "ranges": &status.ranges,
             }),
         );
     }

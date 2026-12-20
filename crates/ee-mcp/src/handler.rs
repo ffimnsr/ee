@@ -268,13 +268,6 @@ impl ElicitationBroker {
     }
 }
 
-/// List-changed notifications flow through handler callbacks above; no raw
-/// `ServerNotification` handling exists in ee-owned code.
-#[allow(dead_code)]
-fn _notification_type_note() {
-    let _ = "notifications handled via ClientHandler callbacks";
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

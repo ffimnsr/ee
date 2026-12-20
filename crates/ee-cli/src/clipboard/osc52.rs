@@ -25,7 +25,7 @@ pub(crate) enum Osc52Error {
     /// No controlling terminal to write to.
     NoTerminal,
     /// The terminal rejected the write.
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg(not(test))]
     Write,
 }
 
@@ -37,6 +37,7 @@ impl Osc52Error {
                 "clipboard text too large for OSC 52 ({len} > {cap} bytes) — not copied to the terminal"
             ),
             Self::NoTerminal => String::from("no terminal available for OSC 52 clipboard copy"),
+            #[cfg(not(test))]
             Self::Write => String::from("failed to write the OSC 52 clipboard sequence"),
         }
     }

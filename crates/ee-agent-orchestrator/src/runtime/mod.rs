@@ -37,7 +37,8 @@ pub(crate) use crate::final_response::{
     changed_files_from_log,
 };
 pub(crate) use crate::loop_engine::{
-    CompactToolHook, CompactToolOutcome, LoopEngine, LoopOptions, UntilPredicate,
+    CompactToolHook, CompactToolOutcome, LoopEngine, LoopOptions, TranscriptRunRequest,
+    UntilPredicate,
 };
 pub(crate) use crate::memory::{MemoryItem, MemoryStore};
 pub(crate) use crate::metrics::OrchestratorMetrics;
@@ -75,8 +76,8 @@ pub(crate) use crate::tools::{ServerTool, ToolExecutionLogEntry, ToolExecutor, T
 pub(crate) use crate::user_agents::UserAgentRegistry;
 pub(crate) use crate::user_commands::UserCommandRegistry;
 pub(crate) use crate::validation::{
-    ValidationPlanner, ValidationPlanningContext, ValidationResult, ValidationRunner,
-    WorkspaceValidationConfig, finalize_validation_tasks,
+    ValidationPlanner, ValidationPlanningContext, ValidationResult, ValidationRunContext,
+    ValidationRunner, WorkspaceValidationConfig, finalize_validation_tasks,
 };
 
 const MAX_TASK_TITLE_CHARS: usize = 120;
@@ -114,6 +115,77 @@ struct RecoveryTurnMetadata {
     context_plan: Option<ContextPlan>,
     checkpoint_context: CheckpointContextProvenance,
     evidence_refs: Vec<crate::observability::RedactedEvidenceRef>,
+}
+
+/// Core turn inputs shared by recoverable and guided runtime paths.
+struct TurnInputs {
+    ctx: PromptContext,
+    sink: UpdateSink,
+    client: ClientBridge,
+    cancel: watch::Receiver<bool>,
+    prompt: PromptBundle,
+}
+
+/// Recovery turn inputs together with provider identity and prepared metadata.
+struct RecoveryTurnRequest<'a> {
+    inputs: TurnInputs,
+    provider: &'a str,
+    metadata: RecoveryTurnMetadata,
+}
+
+/// Complete input for one bounded loop run.
+struct LoopTurnRequest {
+    ctx: PromptContext,
+    sink: UpdateSink,
+    client: ClientBridge,
+    cancel: watch::Receiver<bool>,
+    task: TaskNode,
+    prompt: Option<PromptBundle>,
+    history: Vec<ModelMessage>,
+    task_context: Option<ContextPlan>,
+    events: EventRecorder,
+    options: LoopOptions,
+}
+
+/// Complete input for one compaction turn; `nested` marks a tool-initiated run.
+struct CompactTurnRequest {
+    ctx: PromptContext,
+    sink: UpdateSink,
+    cancel: watch::Receiver<bool>,
+    instructions: Option<String>,
+    prompt: Option<PromptBundle>,
+    recent_messages: Vec<ModelMessage>,
+    events: EventRecorder,
+    nested: bool,
+}
+
+/// Complete input for one bounded repair cycle.
+struct RepairRunRequest<'a> {
+    ctx: &'a PromptContext,
+    task: &'a TaskNode,
+    execution_log: Arc<Mutex<Vec<ToolExecutionLogEntry>>>,
+    validation: PostWriteValidation,
+    sink: UpdateSink,
+    client: ClientBridge,
+    cancel: watch::Receiver<bool>,
+    prompt: Option<PromptBundle>,
+    session_id: &'a str,
+    provider: &'a str,
+}
+
+/// Complete input for one repair loop iteration.
+struct RepairLoopRequest<'a> {
+    ctx: PromptContext,
+    task: TaskNode,
+    sink: UpdateSink,
+    client: ClientBridge,
+    cancel: watch::Receiver<bool>,
+    prompt: Option<PromptBundle>,
+    repair_context: String,
+    context_plan: ContextPlan,
+    execution_log: Arc<Mutex<Vec<ToolExecutionLogEntry>>>,
+    session_id: &'a str,
+    provider: &'a str,
 }
 
 /// Server-side orchestrator runtime.

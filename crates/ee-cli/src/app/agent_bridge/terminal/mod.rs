@@ -70,6 +70,7 @@ pub(crate) struct TerminalOpenRequest {
 
 impl TerminalOpenRequest {
     /// Creates a PTY open request with default shell/geometry/output caps.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn new(session_id: SessionId) -> Self {
         Self {

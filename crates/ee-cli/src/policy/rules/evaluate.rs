@@ -69,6 +69,7 @@ impl TrustRule {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn scope_mut(&mut self) -> &mut TrustRuleScope {
         match self {
             TrustRule::Command(rule) => &mut rule.scope,

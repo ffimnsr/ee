@@ -122,6 +122,7 @@ impl McpTrustStore {
     }
 
     /// Replaces the `[mcp]` section atomically.
+    #[cfg(test)]
     pub(crate) fn save(&self, trust: &McpServerTrust) -> Result<(), TrustStoreError> {
         let replacement = trust.clone();
         self.update_trust(move |current| {
@@ -215,6 +216,7 @@ impl McpTrustStore {
 
     /// Removes terminal-execution pins for one server transport, preserving
     /// the rest of the grant. Returns how many pins were removed.
+    #[cfg(test)]
     pub(crate) fn revoke_execute(
         &self,
         server: &str,
@@ -251,6 +253,7 @@ impl McpTrustStore {
 
     /// Removes every terminal-execution pin for `server` across transports,
     /// preserving the other pinned tools. Returns how many pins were removed.
+    #[cfg(test)]
     pub(crate) fn revoke_execute_server(&self, server: &str) -> Result<usize, TrustStoreError> {
         let server = server.to_string();
         self.update_trust_optional(move |trust| {
@@ -280,6 +283,7 @@ impl McpTrustStore {
 
     /// Removes every grant document for this workspace. Used by explicit
     /// `/permissions reset confirm`.
+    #[cfg(test)]
     pub(crate) fn clear(&self) -> Result<(), TrustStoreError> {
         self.update_trust_optional(|trust| {
             if trust.grants().is_empty() {

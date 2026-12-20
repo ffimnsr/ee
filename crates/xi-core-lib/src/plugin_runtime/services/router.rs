@@ -22,6 +22,22 @@ use crate::plugin_runtime::services::{
     ui::UiRenderRequest,
 };
 
+/// Cohesive service handles required to assemble an [`EditorServiceRouter`].
+pub struct EditorServices {
+    pub(crate) document: Arc<DocumentService>,
+    pub(crate) document_edit: Arc<DocumentEditService>,
+    pub(crate) views: Arc<ViewsService>,
+    pub(crate) selection: Arc<SelectionService>,
+    pub(crate) commands: Arc<EditorCommandRegistry>,
+    pub(crate) syntax: Arc<SyntaxService>,
+    pub(crate) lsp: Arc<LspService>,
+    pub(crate) decorations: Arc<DecorationService>,
+    pub(crate) ui: Arc<UiService>,
+    pub(crate) tasks: Arc<TaskService>,
+    pub(crate) fs: Arc<FsService>,
+    pub(crate) config: Arc<ConfigService>,
+}
+
 /// Routes external `plugin/request` calls to editor services.
 #[derive(Clone)]
 pub struct EditorServiceRouter {
@@ -41,21 +57,21 @@ pub struct EditorServiceRouter {
 }
 
 impl EditorServiceRouter {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        document: Arc<DocumentService>,
-        document_edit: Arc<DocumentEditService>,
-        views: Arc<ViewsService>,
-        selection: Arc<SelectionService>,
-        commands: Arc<EditorCommandRegistry>,
-        syntax: Arc<SyntaxService>,
-        lsp: Arc<LspService>,
-        decorations: Arc<DecorationService>,
-        ui: Arc<UiService>,
-        tasks: Arc<TaskService>,
-        fs: Arc<FsService>,
-        config: Arc<ConfigService>,
-    ) -> Self {
+    pub fn new(services: EditorServices) -> Self {
+        let EditorServices {
+            document,
+            document_edit,
+            views,
+            selection,
+            commands,
+            syntax,
+            lsp,
+            decorations,
+            ui,
+            tasks,
+            fs,
+            config,
+        } = services;
         Self {
             document,
             document_edit,

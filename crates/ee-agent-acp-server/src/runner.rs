@@ -20,6 +20,17 @@ use crate::server::{ActivePrompts, OutboundEvent};
 use crate::session::SessionStore;
 use crate::updates::UpdateSink;
 
+/// Connection-wide dependencies for constructing one [`PromptRunner`].
+pub(crate) struct PromptRunnerContext<P> {
+    pub(crate) provider: Arc<P>,
+    pub(crate) sessions: Arc<SessionStore>,
+    pub(crate) active_prompts: Arc<ActivePrompts>,
+    pub(crate) outbound_tx: tokio::sync::mpsc::UnboundedSender<OutboundEvent>,
+    pub(crate) client_factory: ClientBridgeFactory,
+    pub(crate) inbox: Arc<PromptInbox>,
+    pub(crate) negotiated: Arc<OnceLock<ProtocolVersion>>,
+}
+
 /// Shared prompt execution state.
 pub(crate) struct PromptRunner<P> {
     provider: Arc<P>,
@@ -32,16 +43,16 @@ pub(crate) struct PromptRunner<P> {
 }
 
 impl<P: AgentProvider> PromptRunner<P> {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        provider: Arc<P>,
-        sessions: Arc<SessionStore>,
-        active_prompts: Arc<ActivePrompts>,
-        outbound_tx: tokio::sync::mpsc::UnboundedSender<OutboundEvent>,
-        client_factory: ClientBridgeFactory,
-        inbox: Arc<PromptInbox>,
-        negotiated: Arc<OnceLock<ProtocolVersion>>,
-    ) -> Arc<Self> {
+    pub(crate) fn new(context: PromptRunnerContext<P>) -> Arc<Self> {
+        let PromptRunnerContext {
+            provider,
+            sessions,
+            active_prompts,
+            outbound_tx,
+            client_factory,
+            inbox,
+            negotiated,
+        } = context;
         Arc::new(Self {
             provider,
             sessions,

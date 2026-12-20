@@ -18,8 +18,33 @@ use crate::app::agents_mcp::ProxyRoute;
 use super::WEB_DISPATCH_TEST_COUNT;
 
 use super::approval::{ApprovalPolicy, WebApprovalCall};
-use super::prompt::ApprovalPrompt;
+use super::prompt::{ApprovalPrompt, WebApprovalPrompt};
 use super::write::ActionLogEntry;
+
+/// One dispatched web call after any preapproval checks have resolved.
+pub(super) struct WebDispatchRequest {
+    pub(super) route: ProxyRoute,
+    pub(super) network_session_id: String,
+    pub(super) requested_host: String,
+    pub(super) call: WebApprovalCall,
+    pub(super) approved_hosts: BTreeSet<String>,
+    pub(super) cancellation: CancellationToken,
+    pub(super) reply: oneshot::Sender<ClientRequestResult>,
+}
+
+/// Compact, redacted metadata retained for one web result.
+pub(super) struct WebSourceRecord<'a> {
+    pub(super) network_session_id: &'a str,
+    pub(super) action: &'a str,
+    pub(super) url: String,
+    pub(super) retrieved_at: String,
+    pub(super) sha256: Option<String>,
+    pub(super) byte_count: usize,
+    pub(super) result_count: usize,
+    pub(super) cached: bool,
+    pub(super) truncated: bool,
+    pub(super) provenance: String,
+}
 
 pub(super) static NEXT_WEB_LIFECYCLE_ID: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(1);
@@ -119,17 +144,16 @@ impl App {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn dispatch_web_call(
-        &mut self,
-        route: ProxyRoute,
-        network_session_id: String,
-        requested_host: String,
-        call: WebApprovalCall,
-        approved_hosts: BTreeSet<String>,
-        cancellation: CancellationToken,
-        reply: oneshot::Sender<ClientRequestResult>,
-    ) {
+    pub(super) fn dispatch_web_call(&mut self, request: WebDispatchRequest) {
+        let WebDispatchRequest {
+            route,
+            network_session_id,
+            requested_host,
+            call,
+            approved_hosts,
+            cancellation,
+            reply,
+        } = request;
         #[cfg(test)]
         WEB_DISPATCH_TEST_COUNT.fetch_add(1, Ordering::SeqCst);
 
@@ -167,18 +191,18 @@ impl App {
                             .map(|time| time.to_rfc3339())
                             .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
                         let provenance = response.provenance.identity();
-                        self.record_web_source(
-                            &network_session_id,
-                            "search",
-                            source_url,
+                        self.record_web_source(WebSourceRecord {
+                            network_session_id: &network_session_id,
+                            action: "search",
+                            url: source_url,
                             retrieved_at,
-                            None,
-                            0,
-                            response.results.len(),
-                            response.cached,
-                            response.truncated,
+                            sha256: None,
+                            byte_count: 0,
+                            result_count: response.results.len(),
+                            cached: response.cached,
+                            truncated: response.truncated,
                             provenance,
-                        );
+                        });
                         let _ = reply.send(
                             Self::web_search_value(query, response)
                                 .map(ClientRequestResponse::ProxyValue),
@@ -192,17 +216,17 @@ impl App {
                             let _ = reply.send(Err(web_context_agent_error(error)));
                             return;
                         };
-                        self.request_web_approval(ApprovalPrompt::web(
+                        self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
                             route,
                             network_session_id,
                             requested_host,
-                            host,
-                            Some(provider_label),
-                            WebApprovalCall::Search { query },
+                            current_host: host,
+                            provider_label: Some(provider_label.to_owned()),
+                            call: WebApprovalCall::Search { query },
                             approved_hosts,
                             cancellation,
                             reply,
-                        ));
+                        }));
                     }
                     Err(error) => {
                         let host = error.host.as_deref().unwrap_or("configured search");
@@ -238,18 +262,18 @@ impl App {
                             .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
                             .map(|time| time.to_rfc3339())
                             .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-                        self.record_web_source(
-                            &network_session_id,
-                            "fetch",
-                            response.final_url.clone(),
-                            retrieved_at.clone(),
-                            Some(sha256.clone()),
-                            response.text.len(),
-                            1,
-                            response.cached,
-                            response.truncated,
-                            response.final_url.clone(),
-                        );
+                        self.record_web_source(WebSourceRecord {
+                            network_session_id: &network_session_id,
+                            action: "fetch",
+                            url: response.final_url.clone(),
+                            retrieved_at: retrieved_at.clone(),
+                            sha256: Some(sha256.clone()),
+                            byte_count: response.text.len(),
+                            result_count: 1,
+                            cached: response.cached,
+                            truncated: response.truncated,
+                            provenance: response.final_url.clone(),
+                        });
                         let _ = reply.send(
                             Self::web_fetch_value(response, sha256, retrieved_at)
                                 .map(ClientRequestResponse::ProxyValue),
@@ -263,17 +287,17 @@ impl App {
                             let _ = reply.send(Err(web_context_agent_error(error)));
                             return;
                         };
-                        self.request_web_approval(ApprovalPrompt::web(
+                        self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
                             route,
                             network_session_id,
                             requested_host,
-                            host,
-                            None,
-                            WebApprovalCall::Fetch { url },
+                            current_host: host,
+                            provider_label: None,
+                            call: WebApprovalCall::Fetch { url },
                             approved_hosts,
                             cancellation,
                             reply,
-                        ));
+                        }));
                     }
                     Err(error) => {
                         let host = error.host.as_deref().unwrap_or("requested host");
@@ -307,18 +331,18 @@ impl App {
                         let byte_count =
                             serde_json::to_vec(&response.result).map_or(0, |result| result.len());
                         let retrieved_at = chrono::Utc::now().to_rfc3339();
-                        self.record_web_source(
-                            &network_session_id,
+                        self.record_web_source(WebSourceRecord {
+                            network_session_id: &network_session_id,
                             action,
-                            response.requested_url.clone(),
+                            url: response.requested_url.clone(),
                             retrieved_at,
-                            None,
+                            sha256: None,
                             byte_count,
-                            1,
-                            false,
-                            response.truncated,
-                            String::from("cloudflare_browser_run"),
-                        );
+                            result_count: 1,
+                            cached: false,
+                            truncated: response.truncated,
+                            provenance: String::from("cloudflare_browser_run"),
+                        });
                         let _ = reply.send(
                             serde_json::to_value(response)
                                 .map(ClientRequestResponse::ProxyValue)
@@ -333,17 +357,17 @@ impl App {
                             let _ = reply.send(Err(web_context_agent_error(error)));
                             return;
                         };
-                        self.request_web_approval(ApprovalPrompt::web(
+                        self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
                             route,
                             network_session_id,
                             requested_host,
-                            host,
-                            Some("Cloudflare Browser Run"),
-                            WebApprovalCall::BrowserRun { request },
+                            current_host: host,
+                            provider_label: Some(String::from("Cloudflare Browser Run")),
+                            call: WebApprovalCall::BrowserRun { request },
                             approved_hosts,
                             cancellation,
                             reply,
-                        ));
+                        }));
                     }
                     Err(error) => {
                         let host = error.host.as_deref().unwrap_or("requested host");
@@ -357,20 +381,19 @@ impl App {
 
     /// Retains one compact source record and lifecycle row without copying
     /// untrusted remote bytes or agent-supplied query text into local state.
-    #[allow(clippy::too_many_arguments)]
-    fn record_web_source(
-        &mut self,
-        network_session_id: &str,
-        action: &str,
-        url: String,
-        retrieved_at: String,
-        sha256: Option<String>,
-        byte_count: usize,
-        result_count: usize,
-        cached: bool,
-        truncated: bool,
-        provenance: String,
-    ) {
+    fn record_web_source(&mut self, source: WebSourceRecord<'_>) {
+        let WebSourceRecord {
+            network_session_id,
+            action,
+            url,
+            retrieved_at,
+            sha256,
+            byte_count,
+            result_count,
+            cached,
+            truncated,
+            provenance,
+        } = source;
         let host = ee_agent_host::web_context::validate_https_url(&url)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))

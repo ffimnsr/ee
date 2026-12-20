@@ -42,8 +42,8 @@ mod keychain;
 pub(crate) mod resolve;
 mod vault;
 
-pub(crate) use host_binding::{HostBinding, VaultMetadata};
-pub(crate) use keychain::{Keychain, VaultKey};
+pub(crate) use host_binding::HostBinding;
+pub(crate) use keychain::Keychain;
 // `default_vault_path` feeds the agents trust pipeline (phase 4+); the
 // default build has no agents code, so the re-export may go unused.
 #[allow(unused_imports)]
@@ -170,8 +170,6 @@ impl std::error::Error for SecretReferenceError {}
 /// digests, or raw machine identifiers.
 #[derive(Debug)]
 pub enum SecretStoreError {
-    /// A [`SecretName`] violates the canonical grammar.
-    InvalidName(SecretNameError),
     /// A [`SecretReference`] violates the exact `secret://<name>` grammar.
     InvalidReference(SecretReferenceError),
     /// The requested secret does not exist.
@@ -202,7 +200,6 @@ pub enum SecretStoreError {
 impl fmt::Display for SecretStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidName(e) => write!(f, "invalid secret name: {e}"),
             Self::InvalidReference(e) => write!(f, "invalid secret reference: {e}"),
             Self::NotFound => write!(f, "secret not found"),
             Self::KeychainUnavailable => write!(f, "OS secure storage is unavailable"),
@@ -234,7 +231,6 @@ impl fmt::Display for SecretStoreError {
 impl std::error::Error for SecretStoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::InvalidName(e) => Some(e),
             Self::InvalidReference(e) => Some(e),
             Self::Io(e) => Some(e),
             _ => None,
@@ -247,7 +243,6 @@ impl std::error::Error for SecretStoreError {
 impl PartialEq for SecretStoreError {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::InvalidName(a), Self::InvalidName(b)) => a == b,
             (Self::InvalidReference(a), Self::InvalidReference(b)) => a == b,
             (Self::NotFound, Self::NotFound) => true,
             (Self::KeychainUnavailable, Self::KeychainUnavailable) => true,
@@ -454,29 +449,9 @@ impl SecretStore {
         self.keychain.as_ref()
     }
 
-    /// The host binding the vault is bound to.
-    pub(crate) fn binding(&self) -> &HostBinding {
-        &self.binding
-    }
-
     /// The vault file path.
     pub(crate) fn vault_path(&self) -> &Path {
         &self.vault_path
-    }
-
-    /// Loads or creates the vault key after verifying the current host binding
-    /// against vault metadata.
-    ///
-    /// `metadata` must be the vault's authenticated metadata (phase 3: the
-    /// AEAD decryption result); a binding mismatch fails closed here, before
-    /// any key material is loaded or created. No recovery, export, fingerprint
-    /// override, or host-migration bypass exists.
-    pub(crate) fn open_vault(
-        &self,
-        metadata: &VaultMetadata,
-    ) -> Result<VaultKey, SecretStoreError> {
-        metadata.verify_host_binding(&self.binding)?;
-        VaultKey::load_or_create(self.keychain())
     }
 }
 
@@ -800,9 +775,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let vault_path = dir.path().join("v1.json");
         let binding = test_binding();
-        let store = SecretStore::new(Box::new(keychain), binding.clone(), vault_path.clone());
+        let store = SecretStore::new(Box::new(keychain), binding, vault_path.clone());
 
-        assert_eq!(store.binding(), &binding);
         assert_eq!(store.vault_path(), vault_path);
         assert_eq!(loads.load(Ordering::Relaxed), 0, "construction loads nothing");
         assert_eq!(stores.load(Ordering::Relaxed), 0, "construction stores nothing");

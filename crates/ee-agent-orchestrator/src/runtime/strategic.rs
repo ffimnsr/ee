@@ -41,15 +41,11 @@ impl OrchestratorRuntime {
         let mut metadata = recovery_turn_metadata(&recovery.input);
         metadata.history = history;
         match self
-            .run_turn_recoverable_with_metadata(
-                ctx,
-                sink,
-                client,
-                cancel,
-                recovery.prompt,
-                &recovery.provider,
+            .run_turn_recoverable_with_metadata(RecoveryTurnRequest {
+                inputs: TurnInputs { ctx, sink, client, cancel, prompt: recovery.prompt },
+                provider: &recovery.provider,
                 metadata,
-            )
+            })
             .await?
         {
             TurnOutcome::Completed(prompt_result) => {
@@ -78,15 +74,11 @@ impl OrchestratorRuntime {
         self.set_validation_planning_input(&recovery.input);
         let metadata = recovery_turn_metadata(&recovery.input);
         match self
-            .resume_turn_with_metadata(
-                ctx,
-                sink,
-                client,
-                cancel,
-                recovery.prompt,
-                &recovery.provider,
+            .resume_turn_with_metadata(RecoveryTurnRequest {
+                inputs: TurnInputs { ctx, sink, client, cancel, prompt: recovery.prompt },
+                provider: &recovery.provider,
                 metadata,
-            )
+            })
             .await?
         {
             TurnOutcome::Completed(prompt_result) => {
@@ -213,7 +205,18 @@ impl OrchestratorRuntime {
             .with_model_id(Some(DEFAULT_MODEL_ID.to_string()));
             let mut runner = ValidationRunner::new(executor, self.events.clone());
             results = runner
-                .run_plan(&plan, &task_ids, &sink, &client, cancel, task, &[], &mut validation)
+                .run_plan(
+                    &plan,
+                    &task_ids,
+                    &mut validation,
+                    ValidationRunContext {
+                        sink: &sink,
+                        client: &client,
+                        cancel,
+                        task,
+                        transcript: &[],
+                    },
+                )
                 .await?;
             let mut graph = self.tasks.lock().expect("task graph poisoned");
             finalize_validation_tasks(&mut graph, &task_ids, &results)?;
@@ -229,20 +232,22 @@ impl OrchestratorRuntime {
     /// validation, diagnostic, or conflict-diff failure. Each attempt refreshes
     /// read-only host facts first, reuses this turn's root task and budgets, and
     /// never converts server observations into host completion evidence.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_bounded_repair(
         &self,
-        ctx: &PromptContext,
-        task: &TaskNode,
-        execution_log: Arc<Mutex<Vec<ToolExecutionLogEntry>>>,
-        mut validation: PostWriteValidation,
-        sink: UpdateSink,
-        client: ClientBridge,
-        cancel: watch::Receiver<bool>,
-        prompt: Option<PromptBundle>,
-        session_id: &str,
-        provider: &str,
+        request: RepairRunRequest<'_>,
     ) -> Result<(), OrchestratorError> {
+        let RepairRunRequest {
+            ctx,
+            task,
+            execution_log,
+            mut validation,
+            sink,
+            client,
+            cancel,
+            prompt,
+            session_id,
+            provider,
+        } = request;
         let mut controller = RepairController::new(self.config.repair);
         let mut previous_write_count =
             successful_write_count(&execution_log.lock().expect("execution log poisoned"));
@@ -294,19 +299,19 @@ impl OrchestratorRuntime {
             let repair_context = repair_system_context(&snapshot, &attempt);
             let repair_log_start = execution_log.lock().expect("execution log poisoned").len();
             let outcome = self
-                .run_repair_loop(
-                    ctx.clone(),
-                    task.clone(),
-                    sink.clone(),
-                    client.clone(),
-                    cancel.clone(),
-                    prompt.clone(),
+                .run_repair_loop(RepairLoopRequest {
+                    ctx: ctx.clone(),
+                    task: task.clone(),
+                    sink: sink.clone(),
+                    client: client.clone(),
+                    cancel: cancel.clone(),
+                    prompt: prompt.clone(),
                     repair_context,
-                    plan,
-                    execution_log.clone(),
+                    context_plan: plan,
+                    execution_log: execution_log.clone(),
                     session_id,
                     provider,
-                )
+                })
                 .await;
             match outcome {
                 Ok(()) => {}
@@ -449,21 +454,23 @@ impl OrchestratorRuntime {
     /// Runs a repair loop against the existing root task and shared counters.
     /// The primary turn deadline remains in force; only the remaining duration
     /// is given to this loop's outer timeout.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_repair_loop(
         &self,
-        ctx: PromptContext,
-        task: TaskNode,
-        sink: UpdateSink,
-        client: ClientBridge,
-        cancel: watch::Receiver<bool>,
-        prompt: Option<PromptBundle>,
-        repair_context: String,
-        context_plan: ContextPlan,
-        execution_log: Arc<Mutex<Vec<ToolExecutionLogEntry>>>,
-        session_id: &str,
-        provider: &str,
+        request: RepairLoopRequest<'_>,
     ) -> Result<(), OrchestratorError> {
+        let RepairLoopRequest {
+            ctx,
+            task,
+            sink,
+            client,
+            cancel,
+            prompt,
+            repair_context,
+            context_plan,
+            execution_log,
+            session_id,
+            provider,
+        } = request;
         let remaining = self.budget.lock().expect("budget tracker poisoned").deadline_remaining();
         if remaining.is_some_and(|remaining| remaining.is_zero()) {
             return Err(OrchestratorError::DeadlineExceeded(

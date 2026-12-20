@@ -371,6 +371,18 @@ pub struct DelegationPreflight {
     budget: DelegationBudget,
 }
 
+/// Mutable accounting carried across one preflight assessment.
+#[derive(Default)]
+struct PreflightState {
+    ids: BTreeSet<String>,
+    work_keys: BTreeSet<String>,
+    owners: BTreeMap<PathBuf, String>,
+    accepted_count: usize,
+    input_tokens: u64,
+    output_tokens: u64,
+    cost: u64,
+}
+
 impl DelegationPreflight {
     /// Builds a preflight evaluator from explicit root limits.
     #[must_use]
@@ -385,50 +397,30 @@ impl DelegationPreflight {
     pub fn assess(&self, proposals: Vec<DelegationProposal>) -> DelegationPreflightResult {
         let mut accepted = Vec::new();
         let mut rejected = Vec::new();
-        let mut ids = BTreeSet::new();
-        let mut work_keys = BTreeSet::new();
-        let mut owners: BTreeMap<PathBuf, String> = BTreeMap::new();
-        let mut input_tokens = 0u64;
-        let mut output_tokens = 0u64;
-        let mut cost = 0u64;
+        let mut state = PreflightState::default();
 
         for proposal in proposals {
-            let reason = self.reject_reason(
-                &proposal,
-                &mut ids,
-                &mut work_keys,
-                &owners,
-                accepted.len(),
-                input_tokens,
-                output_tokens,
-                cost,
-            );
-            if let Some(reason) = reason {
+            if let Some(reason) = self.reject_reason(&proposal, &mut state) {
                 rejected.push(RejectedDelegation { id: proposal.id, reason });
                 continue;
             }
             for path in &proposal.write_scope {
-                owners.insert(path.clone(), proposal.id.clone());
+                state.owners.insert(path.clone(), proposal.id.clone());
             }
-            input_tokens = input_tokens.saturating_add(proposal.estimate.input_tokens);
-            output_tokens = output_tokens.saturating_add(proposal.estimate.output_tokens);
-            cost = cost.saturating_add(proposal.estimate.estimated_cost_microusd);
+            state.input_tokens = state.input_tokens.saturating_add(proposal.estimate.input_tokens);
+            state.output_tokens =
+                state.output_tokens.saturating_add(proposal.estimate.output_tokens);
+            state.cost = state.cost.saturating_add(proposal.estimate.estimated_cost_microusd);
+            state.accepted_count += 1;
             accepted.push(proposal);
         }
         DelegationPreflightResult { accepted, rejected }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn reject_reason(
         &self,
         proposal: &DelegationProposal,
-        ids: &mut BTreeSet<String>,
-        work_keys: &mut BTreeSet<String>,
-        owners: &BTreeMap<PathBuf, String>,
-        accepted_count: usize,
-        input_tokens: u64,
-        output_tokens: u64,
-        cost: u64,
+        state: &mut PreflightState,
     ) -> Option<String> {
         if proposal.id.trim().is_empty()
             || proposal.role.trim().is_empty()
@@ -436,10 +428,10 @@ impl DelegationPreflight {
         {
             return Some("delegation requires id, role, and work key".into());
         }
-        if !ids.insert(proposal.id.clone()) {
+        if !state.ids.insert(proposal.id.clone()) {
             return Some("duplicate delegation id".into());
         }
-        if !work_keys.insert(proposal.work_key.clone()) {
+        if !state.work_keys.insert(proposal.work_key.clone()) {
             return Some("duplicate work key; work is not independent".into());
         }
         if proposal.depth > self.budget.max_depth {
@@ -448,7 +440,7 @@ impl DelegationPreflight {
                 proposal.depth, self.budget.max_depth
             ));
         }
-        if accepted_count >= self.budget.max_subagents {
+        if state.accepted_count >= self.budget.max_subagents {
             return Some(format!("subagent count exceeds max {}", self.budget.max_subagents));
         }
         if proposal.estimate.expected_information_gain < self.budget.min_information_gain {
@@ -461,23 +453,25 @@ impl DelegationPreflight {
             return Some(format!("write scope must be absolute: {}", path.display()));
         }
         for path in &proposal.write_scope {
-            if let Some(owner) =
-                owners.iter().find_map(|(held, owner)| paths_overlap(held, path).then_some(owner))
+            if let Some(owner) = state
+                .owners
+                .iter()
+                .find_map(|(held, owner)| paths_overlap(held, path).then_some(owner))
             {
                 return Some(format!("write scope overlaps root-owned proposal {owner}"));
             }
         }
-        if input_tokens.saturating_add(proposal.estimate.input_tokens)
+        if state.input_tokens.saturating_add(proposal.estimate.input_tokens)
             > self.budget.max_input_tokens
         {
             return Some("aggregate input token budget exceeded".into());
         }
-        if output_tokens.saturating_add(proposal.estimate.output_tokens)
+        if state.output_tokens.saturating_add(proposal.estimate.output_tokens)
             > self.budget.max_output_tokens
         {
             return Some("aggregate output token budget exceeded".into());
         }
-        if cost.saturating_add(proposal.estimate.estimated_cost_microusd)
+        if state.cost.saturating_add(proposal.estimate.estimated_cost_microusd)
             > self.budget.max_cost_microusd
         {
             return Some("aggregate cost budget exceeded".into());

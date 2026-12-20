@@ -1,7 +1,6 @@
 //! Prompt inbox flows: mid-turn steer, queue promotion, cancellation of
 //! not-yet-promoted items, and the disabled/bounded surfaces.
 
-#[allow(dead_code)]
 mod common;
 
 use ee_agent_protocol::RawJsonRpcMessage;

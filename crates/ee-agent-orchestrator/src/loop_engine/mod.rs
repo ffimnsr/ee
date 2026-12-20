@@ -33,9 +33,9 @@ use tokio::sync::watch;
 
 use crate::budget::BudgetTracker;
 use crate::checkpoint::{
-    CheckpointCaptureOrigin, CompletedToolCall, IdGeneratorState, InFlightOperation,
-    OrchestratorCheckpoint, ResumeState, SubagentTreeState, TranscriptSummary, current_unix_millis,
-    tool_call_fingerprint,
+    CheckpointCaptureOrigin, CheckpointParts, CheckpointRecovery, CompletedToolCall,
+    IdGeneratorState, InFlightOperation, OrchestratorCheckpoint, ResumeState, SubagentTreeState,
+    TranscriptSummary, current_unix_millis, tool_call_fingerprint,
 };
 use crate::checkpoint_store::CheckpointHandle;
 use crate::config::OrchestratorConfig;
@@ -246,6 +246,28 @@ pub(crate) struct LoopEngine {
     resume_state: Option<ResumeState>,
 }
 
+/// Inputs for running one bounded model/tool loop over a prepared transcript.
+pub(crate) struct TranscriptRunRequest {
+    pub(crate) session_id: String,
+    pub(crate) sink: UpdateSink,
+    pub(crate) client: ClientBridge,
+    pub(crate) cancel: watch::Receiver<bool>,
+    pub(crate) task: TaskNode,
+    pub(crate) steer: Option<SteerInbox>,
+}
+
+/// Inputs for the outer loop wrapper that records turn start/stop events.
+struct LoopRunRequest<'a> {
+    transcript: &'a mut Transcript,
+    track: Arc<Mutex<ResumeState>>,
+    session_id: String,
+    sink: UpdateSink,
+    client: ClientBridge,
+    cancel: watch::Receiver<bool>,
+    task: TaskNode,
+    steer: Option<SteerInbox>,
+}
+
 /// Borrowed state for the final text-only call at the iteration cap.
 struct MaxStepsCall<'a> {
     transcript: &'a mut Transcript,
@@ -346,12 +368,14 @@ impl LoopEngine {
         context.apply_to_transcript(&mut transcript, Transcript::from_prompt(&ctx).messages);
         self.run_transcript(
             &mut transcript,
-            ctx.session_id.to_string(),
-            sink,
-            client,
-            cancel,
-            task,
-            steer,
+            TranscriptRunRequest {
+                session_id: ctx.session_id.to_string(),
+                sink,
+                client,
+                cancel,
+                task,
+                steer,
+            },
         )
         .await
     }
@@ -364,17 +388,12 @@ impl LoopEngine {
     /// captures even when the turn fails (deadline, timeout, cancellation,
     /// or an ordinary error).  When recovery is wired, deadline and timeout
     /// stops persist a recovery checkpoint before the error is returned.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run_transcript(
         &self,
         transcript: &mut Transcript,
-        session_id: String,
-        sink: UpdateSink,
-        client: ClientBridge,
-        cancel: watch::Receiver<bool>,
-        task: TaskNode,
-        steer: Option<SteerInbox>,
+        request: TranscriptRunRequest,
     ) -> Result<PromptResult, OrchestratorError> {
+        let TranscriptRunRequest { session_id, sink, client, cancel, task, steer } = request;
         // Per-turn mutable recovery state: in-flight marker, completed tools,
         // and the resume counters.  Shared with the loop so the interruption
         // capture (which runs after the loop future is dropped on timeout)
@@ -404,16 +423,16 @@ impl LoopEngine {
         if let Some(checkpoint) = self.options.compaction_checkpoint.as_ref() {
             transcript.ensure_compaction_checkpoint(checkpoint);
         }
-        let turn = self.run_loop(
+        let turn = self.run_loop(LoopRunRequest {
             transcript,
-            track.clone(),
-            session_id.clone(),
+            track: track.clone(),
+            session_id: session_id.clone(),
             sink,
             client,
             cancel,
-            task.clone(),
+            task: task.clone(),
             steer,
-        );
+        });
         let outcome = if let Some(limit) = self.config.turn_timeout {
             match tokio::time::timeout(limit, turn).await {
                 Ok(outcome) => outcome,

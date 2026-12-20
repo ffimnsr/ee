@@ -94,7 +94,6 @@ enum ProxyPayloadCompletion {
         reply: oneshot::Sender<ClientRequestResult>,
     },
     RenameSymbol {
-        path: PathBuf,
         tool_path: String,
         line: u32,
         character: u32,
@@ -235,7 +234,6 @@ impl App {
             params: Some(json!({ "new_name": new_name })),
             payload: None,
             completion: ProxyPayloadCompletion::RenameSymbol {
-                path: PathBuf::from(path),
                 tool_path: path.to_string(),
                 line,
                 character,
@@ -633,7 +631,6 @@ impl App {
                 self.finish_proxy_format_file(payload, path, tool_path, route, reply);
             }
             ProxyPayloadCompletion::RenameSymbol {
-                path: _,
                 tool_path,
                 line,
                 character,

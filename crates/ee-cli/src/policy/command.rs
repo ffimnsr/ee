@@ -217,6 +217,7 @@ pub(crate) fn parse_terminal_command(
 /// under a shell (quotes, escapes, expansions, redirections, pipes,
 /// separators, globs, comments, control characters) is rejected so the
 /// request falls back to an explicit prompt.
+#[cfg(test)]
 pub(crate) fn split_simple_shell_command(command: &str) -> Result<(String, Vec<String>), String> {
     let (executable, argv) = split_simple_shell_tokens(command)?;
     validate_command_tokens(&executable, &argv)?;

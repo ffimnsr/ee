@@ -122,7 +122,6 @@ impl App {
                         self.agents.remote_sessions.push(RemoteAgentSession {
                             agent_id: agent_id.clone(),
                             session_id,
-                            cwd: info.cwd,
                             title: info.title,
                             updated_at: info.updated_at,
                         });

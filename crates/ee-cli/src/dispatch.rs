@@ -158,17 +158,17 @@ pub(crate) fn run(cli: &Cli, command: Option<Commands>) -> io::Result<DispatchOu
                 }) => {
                     let mut languages = languages;
                     languages.extend(positional_languages);
-                    cmd_runtime_build(
-                        &languages,
-                        all,
-                        source_root.as_deref(),
-                        output_root.as_deref(),
+                    cmd_runtime_build(crate::runtime_cmd::RuntimeBuildRequest {
+                        languages: &languages,
+                        include_all: all,
+                        source_root: source_root.as_deref(),
+                        output_root: output_root.as_deref(),
                         force,
                         skip_load,
                         strict,
                         verbose,
                         trust_workspace,
-                    )
+                    })
                 }
                 Some(RuntimeCommands::Install { all, languages, pack, sha256, force, verbose }) => {
                     cmd_runtime_install(

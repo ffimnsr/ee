@@ -211,17 +211,6 @@ impl<'a, W: WriteTransport> Drop for PanicGuard<'a, W> {
     }
 }
 
-#[allow(dead_code)]
-trait IdleProc: Send {
-    fn call(self: Box<Self>, token: usize);
-}
-
-impl<F: Send + FnOnce(usize)> IdleProc for F {
-    fn call(self: Box<F>, token: usize) {
-        (*self)(token)
-    }
-}
-
 enum ResponseHandler {
     Chan(mpsc::Sender<Result<Value, Error>>),
     Callback(Box<dyn Callback>),

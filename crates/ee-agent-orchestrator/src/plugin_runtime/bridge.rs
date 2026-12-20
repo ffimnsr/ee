@@ -29,8 +29,8 @@ use crate::plugin_runtime::events::{
 use crate::plugin_runtime::services::context::ContextCollectRequest;
 use crate::plugin_runtime::services::policy::ApprovalRequest;
 use crate::plugin_runtime::services::{
-    ContextCollection, ContextContribution, ContextService, PolicyService, SessionService,
-    StrategyService,
+    AgentServiceRouter, ContextCollection, ContextContribution, ContextService, PolicyService,
+    SessionService, StrategyService,
 };
 use crate::policy::{PolicyContext, PolicyDecision};
 use crate::strategy::{
@@ -80,23 +80,19 @@ pub struct AgentBridge {
 }
 
 impl AgentBridge {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         events: EventBus,
         manager: Arc<Mutex<PluginManager>>,
-        policy: Arc<PolicyService>,
-        context: Arc<ContextService>,
-        strategies: Arc<StrategyService>,
-        sessions: Arc<SessionService>,
+        services: &AgentServiceRouter,
         effects: Arc<AgentEffectQueue>,
     ) -> Self {
         Self {
             events,
             manager,
-            policy,
-            context,
-            strategies,
-            sessions,
+            policy: Arc::clone(&services.policy),
+            context: Arc::clone(&services.context),
+            strategies: Arc::clone(&services.strategies),
+            sessions: Arc::clone(&services.sessions),
             effects,
             revision: Arc::new(AtomicU64::new(1)),
         }

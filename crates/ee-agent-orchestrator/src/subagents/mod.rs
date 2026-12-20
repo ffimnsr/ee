@@ -47,7 +47,7 @@ pub(crate) use crate::decision_log::DecisionLog;
 
 pub(crate) use crate::error::OrchestratorError;
 pub(crate) use crate::events::{EventRecorder, OrchestratorEvent};
-pub(crate) use crate::loop_engine::{LoopEngine, LoopOptions};
+pub(crate) use crate::loop_engine::{LoopEngine, LoopOptions, TranscriptRunRequest};
 pub(crate) use crate::memory::{MemoryItem, MemoryStore};
 pub(crate) use crate::metrics::OrchestratorMetrics;
 pub(crate) use crate::model::{ModelAdapter, ModelMessage, ModelRole, Transcript};

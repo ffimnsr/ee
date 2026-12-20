@@ -22,6 +22,7 @@ use super::{
 };
 
 /// Version of the application-owned profile registry.
+#[cfg(test)]
 pub(crate) const PROFILE_REGISTRY_VERSION: u64 = 4;
 
 /// Built-in terminal profile for safe direct workspace inspection. `pwd` and
@@ -191,7 +192,6 @@ pub(crate) struct CuratedProfile {
 #[derive(Debug)]
 pub(crate) struct ProfileMatch<'a> {
     pub(crate) profile: &'static str,
-    pub(crate) entry: &'static ProfileEntry,
     pub(crate) path_operands: Vec<&'a str>,
 }
 
@@ -499,15 +499,11 @@ pub(crate) fn match_profile_candidates<'a>(
             }
             let trailing = &argv[entry.argv.len()..];
             if trailing.is_empty() {
-                matches.push(ProfileMatch {
-                    profile: profile.id,
-                    entry,
-                    path_operands: Vec::new(),
-                });
+                matches.push(ProfileMatch { profile: profile.id, path_operands: Vec::new() });
                 continue;
             }
             if let Some(path_operands) = match_trailing(entry.args, trailing) {
-                matches.push(ProfileMatch { profile: profile.id, entry, path_operands });
+                matches.push(ProfileMatch { profile: profile.id, path_operands });
             }
         }
     }

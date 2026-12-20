@@ -32,7 +32,6 @@ use crate::tree_sitter_support::{
 /// Returns the line-comment token for `language_name` from shared language
 /// metadata, or `None` if the language is unknown or has no single-line
 /// comment form.
-#[allow(dead_code)]
 pub(crate) fn line_comment_token(language_name: &str) -> Option<&'static str> {
     match language_metadata_for_name(language_name)?.line_comment {
         LineCommentStyle::Unsupported => None,
@@ -60,7 +59,6 @@ pub(crate) fn block_comment_tokens(language_name: &str) -> Option<(&'static str,
 /// Returns `None` when:
 /// - `language_name` has no known line-comment token, or
 /// - the text would not change (e.g. all lines are blank).
-#[allow(dead_code)]
 pub(crate) fn toggle_comment(
     text: &Rope,
     line_ranges: &[(usize, usize)],

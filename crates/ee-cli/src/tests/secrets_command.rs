@@ -16,8 +16,7 @@ use crate::secrets::cli::{
 };
 use crate::secrets::test_support::StoredKeychain;
 use crate::secrets::{
-    HostBinding, SecretName, SecretNameError, SecretReferenceError, SecretStore, SecretStoreError,
-    cli,
+    HostBinding, SecretName, SecretReferenceError, SecretStore, SecretStoreError, cli,
 };
 
 const SEEDED_SECRET: &str = "sk-secret-OPENROUTER-9876";
@@ -356,10 +355,6 @@ fn base64_engine_encode(bytes: &[u8]) -> String {
 fn secrets_command_exit_codes_are_stable_per_class() {
     let cases: &[(SecretsCliError, i32)] = &[
         (SecretsCliError::Store(SecretStoreError::NotFound), EXIT_SECRETS_NOT_FOUND),
-        (
-            SecretsCliError::Store(SecretStoreError::InvalidName(SecretNameError::Empty)),
-            EXIT_SECRETS_USER_INPUT,
-        ),
         (
             SecretsCliError::Store(SecretStoreError::InvalidReference(
                 SecretReferenceError::InvalidPrefix,

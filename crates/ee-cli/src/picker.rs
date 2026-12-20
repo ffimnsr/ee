@@ -64,7 +64,6 @@ pub(crate) struct PickerItem {
     /// Primary text rendered in the list row.
     pub(crate) label: String,
     /// Short annotation rendered on the right side (directory, match context).
-    #[allow(dead_code)]
     pub(crate) detail: Option<String>,
     /// Filesystem path for file / grep results.
     pub(crate) path: Option<PathBuf>,

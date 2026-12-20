@@ -25,19 +25,13 @@
 //! JSON-RPC `invalid params` error.
 
 use agent_client_protocol::schema::v1::{
-    AGENT_METHOD_NAMES, AuthenticateRequest, AuthenticateResponse, CLIENT_METHOD_NAMES,
-    CancelNotification, CloseSessionRequest, CloseSessionResponse, CompleteElicitationNotification,
-    CreateElicitationRequest, CreateElicitationResponse, CreateTerminalRequest,
-    CreateTerminalResponse, DeleteSessionRequest, DeleteSessionResponse, ElicitationMode,
-    InitializeRequest, InitializeResponse, KillTerminalRequest, KillTerminalResponse,
-    ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
-    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, ReadTextFileRequest,
-    ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
-    RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
-    ResumeSessionResponse, SessionNotification, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse,
-    TerminalOutputRequest, TerminalOutputResponse, WaitForTerminalExitRequest,
-    WaitForTerminalExitResponse, WriteTextFileRequest, WriteTextFileResponse,
+    AGENT_METHOD_NAMES, AuthenticateRequest, CLIENT_METHOD_NAMES, CancelNotification,
+    CloseSessionRequest, CompleteElicitationNotification, CreateElicitationRequest,
+    CreateTerminalRequest, DeleteSessionRequest, ElicitationMode, InitializeRequest,
+    KillTerminalRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
+    ReadTextFileRequest, ReleaseTerminalRequest, RequestPermissionRequest, ResumeSessionRequest,
+    SessionNotification, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    TerminalOutputRequest, WaitForTerminalExitRequest, WriteTextFileRequest,
 };
 use serde_json::Value;
 
@@ -532,32 +526,6 @@ impl AgentNotificationMethod {
         result.map_err(|err| invalid_params(self.name(), self.params_type_name(), err))
     }
 }
-
-// ── Unused result types referenced for the registry contract ─────────────────
-
-#[allow(dead_code)]
-type RegistryResultTypes = (
-    InitializeResponse,
-    AuthenticateResponse,
-    NewSessionResponse,
-    LoadSessionResponse,
-    ListSessionsResponse,
-    DeleteSessionResponse,
-    ResumeSessionResponse,
-    CloseSessionResponse,
-    SetSessionModeResponse,
-    SetSessionConfigOptionResponse,
-    PromptResponse,
-    RequestPermissionResponse,
-    ReadTextFileResponse,
-    WriteTextFileResponse,
-    CreateTerminalResponse,
-    TerminalOutputResponse,
-    WaitForTerminalExitResponse,
-    KillTerminalResponse,
-    ReleaseTerminalResponse,
-    CreateElicitationResponse,
-);
 
 #[cfg(test)]
 mod tests {

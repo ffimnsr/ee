@@ -23,6 +23,8 @@ pub(crate) use regex::RegexBuilder;
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use serde_json::{Value, json};
 
+#[cfg(test)]
+pub(crate) use self::render::LineEncodeInput;
 pub(crate) use crate::annotations::ToAnnotation;
 pub(crate) use crate::client::{Client, Update, UpdateOp};
 pub(crate) use crate::edit_types::ViewEvent;
@@ -48,6 +50,16 @@ pub(crate) use crate::vlf::search::{VlfMatchRange, VlfSearchState, VlfSearchStat
 pub(crate) use crate::width_cache::WidthCache;
 pub(crate) use crate::word_boundaries::WordCursor;
 pub(crate) use xi_rope::{Cursor, Interval, LinesMetric, Rope, RopeDelta, RopeError};
+
+/// Cohesive inputs for rendering a view update.
+#[derive(Clone, Copy)]
+pub struct RenderContext<'a> {
+    pub text: &'a dyn RenderSource,
+    pub client: &'a Client,
+    pub pristine: bool,
+    pub language_name: &'a str,
+    pub syntax_enabled: bool,
+}
 
 /// A flag used to indicate when legacy actions should modify selections
 const FLAG_SELECT: u64 = 2;

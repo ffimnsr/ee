@@ -1,6 +1,16 @@
 //! `impl CoreState` methods: contexts.
 use super::*;
 
+pub(super) struct SubstitutePreviewRequest {
+    view_id: ViewId,
+    start_line: usize,
+    end_line: usize,
+    pattern: String,
+    replacement: String,
+    global: bool,
+    case_sensitive: bool,
+}
+
 impl CoreState {
     /// Creates an `EventContext` for the provided `ViewId`. This context
     /// holds references to the `Editor` and `View` backing this `ViewId`,
@@ -58,15 +68,15 @@ impl CoreState {
                 replacement,
                 global,
                 case_sensitive,
-            } => self.do_substitute_preview(
+            } => self.do_substitute_preview(SubstitutePreviewRequest {
                 view_id,
                 start_line,
                 end_line,
-                &pattern,
-                &replacement,
+                pattern,
+                replacement,
                 global,
                 case_sensitive,
-            ),
+            }),
             FilterSelectionsPreview { view_id, pattern, remove } => {
                 self.do_filter_selections_preview(view_id, &pattern, remove)
             }
@@ -486,22 +496,16 @@ impl CoreState {
 
     pub(super) fn do_substitute_preview(
         &mut self,
-        view_id: ViewId,
-        start_line: usize,
-        end_line: usize,
-        pattern: &str,
-        replacement: &str,
-        global: bool,
-        case_sensitive: bool,
+        preview: SubstitutePreviewRequest,
     ) -> Result<Value, RemoteError> {
-        let ctx = self.make_context(view_id).ok_or_not_found("view not found")?;
+        let ctx = self.make_context(preview.view_id).ok_or_not_found("view not found")?;
         Ok(json!(ctx.preview_substitute(
-            start_line,
-            end_line,
-            pattern,
-            replacement,
-            global,
-            case_sensitive,
+            preview.start_line,
+            preview.end_line,
+            &preview.pattern,
+            &preview.replacement,
+            preview.global,
+            preview.case_sensitive,
         )?))
     }
 

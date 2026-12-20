@@ -496,7 +496,6 @@ pub fn timed_open_to_first_render(path: &Path) -> (App, Duration) {
     (app, start.elapsed())
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct OpenToFirstRenderBreakdown {
     pub open: Duration,
@@ -667,8 +666,14 @@ pub fn report_open_to_first_render_breakdown(label: &str, line_builder: fn(usize
     let (_warm_app, warm) = timed_open_to_first_render_breakdown(&path);
     fs::remove_file(&path).unwrap();
 
-    eprintln!("cold {label} breakdown: {cold:#?}");
-    eprintln!("warm {label} breakdown: {warm:#?}");
+    eprintln!(
+        "cold {label} breakdown: open={:?} draw={:?} total={:?} startup={:?}",
+        cold.open, cold.draw, cold.total, cold.startup
+    );
+    eprintln!(
+        "warm {label} breakdown: open={:?} draw={:?} total={:?} startup={:?}",
+        warm.open, warm.draw, warm.total, warm.startup
+    );
 }
 
 // ── App test helpers ──────────────────────────────────────────────────────────

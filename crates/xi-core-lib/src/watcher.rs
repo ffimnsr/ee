@@ -350,7 +350,6 @@ mod tests {
     }
 
     // from https://github.com/passcod/notify/blob/master/tests/utils/mod.rs
-    #[allow(dead_code)]
     pub trait TestHelpers {
         /// Return path relative to the TempDir. Directory separator must
         /// be a forward slash, and will be converted to the platform's
@@ -359,12 +358,6 @@ mod tests {
         /// Create file or directory. Directories must contain the phrase
         /// "dir" otherwise they will be interpreted as files.
         fn create(&self, p: &str);
-        /// Create all files and directories in the `paths` list.
-        /// Directories must contain the phrase "dir" otherwise they
-        /// will be interpreted as files.
-        fn create_all(&self, paths: Vec<&str>);
-        /// Rename file or directory.
-        fn rename(&self, a: &str, b: &str);
         ///// Toggle "other" rights on linux and os x and "readonly" on windows
         //fn chmod(&self, p: &str);
         /// Write some data to a file
@@ -396,18 +389,6 @@ mod tests {
                 }
                 fs::File::create(path).expect("failed to create file");
             }
-        }
-
-        fn create_all(&self, paths: Vec<&str>) {
-            for p in paths {
-                self.create(p);
-            }
-        }
-
-        fn rename(&self, a: &str, b: &str) {
-            let path_a = self.mkpath(a);
-            let path_b = self.mkpath(b);
-            fs::rename(&path_a, &path_b).expect("failed to rename file or directory");
         }
 
         fn write(&self, p: &str) {

@@ -99,7 +99,7 @@ struct Inner {
     config: Mutex<ClipboardConfig>,
     /// SSH/multiplexer facts, detected once at construction. Read only by the
     /// non-test worker path.
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg(not(test))]
     environment: ClipboardEnvironment,
     /// Last value this process wrote or read, used when a read cannot reach the
     /// platform clipboard within its bounded wait.
@@ -130,11 +130,14 @@ impl ClipboardHandle {
         config: ClipboardConfig,
         environment: ClipboardEnvironment,
     ) -> Self {
+        #[cfg(test)]
+        let _ = environment;
         Self {
             inner: Arc::new(Inner {
                 #[cfg(not(test))]
                 worker: OnceLock::new(),
                 config: Mutex::new(config),
+                #[cfg(not(test))]
                 environment,
                 cache: Mutex::new(HashMap::new()),
                 errors: Arc::new(ErrorSlot::default()),

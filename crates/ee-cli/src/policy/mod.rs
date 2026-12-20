@@ -76,8 +76,8 @@ pub(crate) use clock::PolicyClock;
 pub(crate) use command::{
     CommandInvocation, SHELL_WRAPPERS, generate_command_rule_id, is_bare_executable,
     is_env_assignment, is_shell_wrapper, parse_terminal_command, resolve_command_cwd,
-    split_simple_shell_command, split_terminal_policy_command, terminal_operand_stays_in_workspace,
-    validate_argv_tokens, validate_command_tokens, validate_executable,
+    split_terminal_policy_command, terminal_operand_stays_in_workspace, validate_argv_tokens,
+    validate_command_tokens, validate_executable,
 };
 #[allow(unused_imports)]
 pub(crate) use evaluator::{
@@ -89,20 +89,24 @@ pub(crate) use manager::RuleMutation;
 pub(crate) use mcp::{McpInvocation, generate_mcp_rule_id};
 #[allow(unused_imports)]
 pub(crate) use mcp_server_trust::{
-    McpGrantOrigin, McpGrantSpec, McpServerGrant, McpServerToolGrant, McpServerTrust,
-    McpServerTrustCandidate, builtin_auto_follow_grants, generate_mcp_server_grant_id,
-    merge_builtin_auto_follow, pinned_execution_tools, pinned_server_tools,
-    pinned_unrestricted_execution_tools,
+    ExternalGrantOptions, McpGrantOrigin, McpGrantSpec, McpServerGrant, McpServerToolGrant,
+    McpServerTrust, McpServerTrustCandidate, builtin_auto_follow_grants,
+    generate_mcp_server_grant_id, merge_builtin_auto_follow, pinned_server_tools,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use mcp_server_trust::{pinned_execution_tools, pinned_unrestricted_execution_tools};
 #[allow(unused_imports)]
 pub(crate) use paths::is_protected_relative_path;
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use profiles::PROFILE_REGISTRY_VERSION;
 #[allow(unused_imports)]
 pub(crate) use profiles::{
-    CuratedProfile, EE_MCP_SAFE_READ_PROFILE, EE_MCP_SAFE_READ_TOOL_SCHEMA_VERSION,
-    PROFILE_REGISTRY_VERSION, PROFILES, ProfileArgPolicy, ProfileEntry, ProfileMatch,
-    SAFE_READ_PROFILE, TERMINAL_READONLY_PROFILE, auto_follow_rules, is_known_mcp_read_profile,
-    is_known_profile, is_safe_read_profile, match_profile_candidates, match_profile_entry,
-    mcp_read_profile_matches,
+    CuratedProfile, EE_MCP_SAFE_READ_PROFILE, EE_MCP_SAFE_READ_TOOL_SCHEMA_VERSION, PROFILES,
+    ProfileArgPolicy, ProfileEntry, ProfileMatch, SAFE_READ_PROFILE, TERMINAL_READONLY_PROFILE,
+    auto_follow_rules, is_known_mcp_read_profile, is_known_profile, is_safe_read_profile,
+    match_profile_candidates, match_profile_entry, mcp_read_profile_matches,
 };
 #[allow(unused_imports)]
 pub(crate) use rules::{
@@ -113,12 +117,14 @@ pub(crate) use rules::{
     generate_filesystem_rule_id, generate_network_rule_id, generate_tool_rule_id,
     generate_write_rule_id,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use safeguards::SAFEGUARD_REGISTRY_VERSION;
 #[allow(unused_imports)]
 pub(crate) use safeguards::{
     ARGUMENT_SUMMARY_RULE_ID, CATASTROPHIC_DELETE_RULE_ID, PROTECTED_STATE_RULE_ID,
-    SAFEGUARD_REGISTRY_VERSION, SafeguardCategory, SafeguardMatch, inspect_mutation_target,
-    inspect_path_escape, inspect_protected_state_path, inspect_special_file,
-    inspect_terminal_command,
+    SafeguardCategory, SafeguardMatch, inspect_mutation_target, inspect_path_escape,
+    inspect_protected_state_path, inspect_special_file, inspect_terminal_command,
 };
 #[allow(unused_imports)]
 pub(crate) use session::{SessionChoice, SessionPolicy};

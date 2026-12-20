@@ -5,7 +5,6 @@
 //! The v1 surface is unaffected and stays covered by `server_flows.rs`,
 //! `client_requests.rs`, and the conformance/hardening suites.
 
-#[allow(dead_code)]
 mod common;
 
 use ee_agent_protocol::RawJsonRpcMessage;

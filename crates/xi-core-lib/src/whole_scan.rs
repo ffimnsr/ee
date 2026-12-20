@@ -113,7 +113,7 @@ impl WholeScanTask {
     }
 
     /// Returns `true` when a background task is currently running.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn is_in_progress(&self) -> bool {
         self.handle.as_ref().is_some_and(|h| !h.is_finished())
     }

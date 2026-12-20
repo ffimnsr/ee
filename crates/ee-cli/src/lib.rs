@@ -27,14 +27,12 @@ fn terminal_runtime_language_name(language: &str) -> String {
 }
 
 mod acp_permissions;
-#[allow(dead_code)]
 mod agent_bootstrap;
 #[cfg(feature = "agents")]
 mod agent_discovery;
 #[cfg(feature = "agents")]
 mod agent_headless;
 #[cfg(feature = "agents")]
-#[allow(dead_code)]
 mod agent_launch;
 #[cfg(feature = "agents")]
 mod agent_manage_cmd;
@@ -50,105 +48,74 @@ mod agent_sessions_cmd;
 mod agent_setup;
 #[cfg(feature = "agents")]
 mod agent_setup_prompt;
-#[allow(dead_code)]
 mod app;
 mod args;
 #[cfg(feature = "agents")]
 mod ask_cmd;
-#[allow(dead_code)]
 mod backend;
-#[allow(dead_code)]
 mod bench_alloc;
-#[allow(dead_code)]
 mod buffer;
 #[cfg(feature = "agents")]
 mod cli_agent_cmd;
 mod cli_error;
-#[allow(dead_code)]
 mod clipboard;
-#[allow(dead_code)]
 mod config;
 mod config_cmd;
 mod dispatch;
 mod doctor;
-#[allow(dead_code)]
 mod effective_authority;
 mod entry;
 mod file_cmd;
-#[allow(dead_code)]
 mod folds;
-#[allow(dead_code)]
 mod git;
 #[cfg(feature = "agents")]
-#[allow(dead_code)]
 mod harness_adopt_cmd;
 #[cfg(feature = "agents")]
-#[allow(dead_code)]
 mod harness_cmd;
 #[cfg(feature = "agents")]
-#[allow(dead_code)]
 mod harness_sweep_cmd;
-#[allow(dead_code)]
 mod highlight;
-#[allow(dead_code)]
 mod keymap;
 mod language_cmd;
-#[allow(dead_code)]
 mod logs;
 #[cfg(feature = "agents")]
-#[allow(dead_code)]
 mod mcp_cmd;
 #[cfg(feature = "agents")]
 mod mcp_manage_cmd;
 mod mcp_resolver;
 #[cfg(feature = "agents")]
 mod mcp_setup;
-#[allow(dead_code)]
 mod mcp_trust;
 mod mode_vocabulary;
 pub mod perf;
-#[allow(dead_code)]
 mod picker;
-#[allow(dead_code)]
 pub(crate) mod plugin_ui;
 mod plugins_cmd;
-#[allow(dead_code)]
 mod policy;
-#[allow(dead_code)]
 mod quickfix;
-#[allow(dead_code)]
 mod registers;
-#[allow(dead_code)]
 mod render_metrics;
 mod runtime_cmd;
 #[cfg(feature = "runtime-packs")]
 mod runtime_pack;
 mod schema_cmd;
-#[allow(dead_code)]
 mod secrets;
 mod secrets_cmd;
 #[cfg(feature = "agents")]
-#[allow(dead_code)]
 mod serve_cmd;
-#[allow(dead_code)]
 mod session;
 #[cfg(feature = "agents")]
 mod setup_prompt;
-#[allow(dead_code)]
 mod terminal;
-#[allow(dead_code)]
 mod text;
 mod theme;
 mod trust_cmd;
 mod trust_notice;
 mod trust_status_cmd;
-#[allow(dead_code)]
 mod ui;
 pub mod vlf_bench_support;
-#[allow(dead_code)]
 mod window;
 mod workspace_root;
-#[allow(dead_code)]
 mod workspace_trust;
 
 #[cfg(test)]

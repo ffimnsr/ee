@@ -151,8 +151,28 @@ fn facade_render_matches_rope_on_scroll_selection_request() {
 
     // 4. out-of-viewport request: plan.request_lines re-inserts requested
     //    segments even though the visible plan is unchanged.
-    view_rope.request_lines(&store, &client_rope, 0, 3, true, "", false);
-    view_facade.request_lines(&fake, &client_facade, 0, 3, true, "", false);
+    view_rope.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client_rope,
+            pristine: true,
+            language_name: "",
+            syntax_enabled: false,
+        },
+        0,
+        3,
+    );
+    view_facade.request_lines(
+        RenderContext {
+            text: &fake,
+            client: &client_facade,
+            pristine: true,
+            language_name: "",
+            syntax_enabled: false,
+        },
+        0,
+        3,
+    );
     assert_eq!(update_ops(&peer_facade), update_ops(&peer_rope), "request_lines render");
 }
 

@@ -91,7 +91,7 @@ impl VlfStore {
     }
 
     /// Return recorded overlay delta for `undo_group`, if present.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn overlay_delta_for_undo_group(
         &self,
         undo_group: usize,

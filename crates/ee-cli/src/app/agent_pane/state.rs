@@ -49,14 +49,10 @@ impl AgentPaneLayout {
 pub(crate) struct PermissionPrompt {
     pub(crate) session_id: String,
     pub(crate) request_id: PermissionRequestId,
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) tool_title: String,
     pub(crate) options: Vec<PermissionOption>,
     pub(crate) selected: usize,
-    /// ee-validated operation identity computed when the request was
-    /// presented; `None` means the payload could not be normalized and the
-    /// bridge always prompts for the follow-up execution.
-    pub(crate) agent_permission_key: Option<crate::app::agent_bridge::AgentOperationKey>,
     /// Every identity the agent's approval covers (primary plus a companion
     /// `Patch` key for write payloads carrying an ordered edit list).
     pub(crate) agent_permission_keys: Vec<crate::app::agent_bridge::AgentOperationKey>,
@@ -167,7 +163,6 @@ pub(super) struct PendingFork {
 pub(crate) struct RemoteAgentSession {
     pub(crate) agent_id: String,
     pub(crate) session_id: String,
-    pub(crate) cwd: PathBuf,
     pub(crate) title: Option<String>,
     pub(crate) updated_at: Option<String>,
 }
@@ -277,10 +272,6 @@ pub(crate) struct WorkspaceTrustCacheEntry {
 pub(crate) enum WorkspaceTrustResume {
     /// Open the detected-agent or configured-server picker.
     OpenPicker,
-    /// Start a session for this configured agent.
-    StartSession(String),
-    /// Nothing pending; only record the decision.
-    Idle,
 }
 
 /// All agents-pane UI state; `Default` is the closed, inert startup state.
@@ -361,6 +352,7 @@ pub(crate) struct AgentPaneState {
     pub(crate) test_config_home: Option<PathBuf>,
     /// Test-only override for the sandbox backend probe, so matrix tests can
     /// exercise unavailable-backend paths without depending on the host.
+    #[cfg(test)]
     pub(crate) test_sandbox_available: Option<bool>,
     /// Pending elicitation requests, FIFO within each session. Empty-string key
     /// represents connection-scoped requests without ACP session identity.
@@ -548,6 +540,7 @@ impl Default for AgentPaneState {
             external_read_roots: BTreeSet::new(),
             test_reference_cache_base: None,
             test_config_home: None,
+            #[cfg(test)]
             test_sandbox_available: None,
             elicitations: BTreeMap::new(),
             approvals: VecDeque::new(),

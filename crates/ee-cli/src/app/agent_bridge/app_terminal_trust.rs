@@ -93,21 +93,6 @@ impl App {
         self.trusted_mode_allows(session_id) && self.terminal_auto_dispatch_allowed(prompt)
     }
 
-    /// Common gates for unrestricted terminal grants (workspace `--unrestricted` and
-    /// MCP unrestricted execute pins): auto gates plus a workspace-contained
-    /// cwd, because these paths skip command-shape validation.
-    pub(super) fn unrestricted_terminal_gates_allow(
-        &self,
-        session_id: &str,
-        prompt: &ApprovalPrompt,
-    ) -> bool {
-        let ApprovalKind::TerminalCreate { request } = &prompt.kind else {
-            return false;
-        };
-        self.terminal_auto_gates_allow(session_id, prompt)
-            && self.terminal_cwd_within_primary(request)
-    }
-
     /// Whether a terminal request's cwd stays inside the primary workspace.
     /// Used by unrestricted grants that skip command-shape validation.
     pub(super) fn terminal_cwd_within_primary(&self, request: &CreateTerminalRequest) -> bool {

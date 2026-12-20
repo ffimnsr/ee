@@ -59,7 +59,6 @@ fn agents_pane_rect(root_area: Rect, app: &App) -> Option<Rect> {
 }
 
 /// The pane rect within a full terminal `area` (mouse hit-testing).
-#[allow(dead_code)]
 pub(crate) fn agents_pane_rect_for(area: Rect, app: &App) -> Option<Rect> {
     split_root_areas(area, app).agents_area
 }

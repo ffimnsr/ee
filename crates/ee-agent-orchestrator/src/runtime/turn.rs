@@ -32,28 +32,18 @@ impl OrchestratorRuntime {
         prompt: PromptBundle,
         provider: &str,
     ) -> Result<TurnOutcome, OrchestratorError> {
-        self.run_turn_recoverable_with_metadata(
-            ctx,
-            sink,
-            client,
-            cancel,
-            prompt,
+        self.run_turn_recoverable_with_metadata(RecoveryTurnRequest {
+            inputs: TurnInputs { ctx, sink, client, cancel, prompt },
             provider,
-            RecoveryTurnMetadata::default(),
-        )
+            metadata: RecoveryTurnMetadata::default(),
+        })
         .await
     }
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_turn_recoverable_with_metadata(
         &self,
-        ctx: PromptContext,
-        sink: UpdateSink,
-        client: ClientBridge,
-        cancel: watch::Receiver<bool>,
-        prompt: PromptBundle,
-        provider: &str,
-        metadata: RecoveryTurnMetadata,
+        request: RecoveryTurnRequest<'_>,
     ) -> Result<TurnOutcome, OrchestratorError> {
+        let RecoveryTurnRequest { inputs, provider, metadata } = request;
         *self.last_turn_changed_files.lock().expect("last turn changed files poisoned") =
             Vec::new();
         *self.last_turn_validation.lock().expect("last turn validation poisoned") =
@@ -63,11 +53,10 @@ impl OrchestratorRuntime {
         *self.last_repair_stop.lock().expect("last repair stop poisoned") = None;
         self.subagents.synthesis().reset();
         if !self.config.recovery.enabled {
-            let result = self
-                .run_turn_guided_without_recovery(ctx, sink, client, cancel, prompt, metadata)
-                .await?;
+            let result = self.run_turn_guided_without_recovery(inputs, metadata).await?;
             return Ok(TurnOutcome::Completed(result));
         }
+        let TurnInputs { ctx, sink, client, cancel, prompt } = inputs;
         // Agent-advertised slash commands arrive as ordinary prompt text;
         // `/compact` takes the compaction path before any task or tool work.
         let prompt_text = prompt_text(&ctx);
@@ -75,16 +64,16 @@ impl OrchestratorRuntime {
             && command.name == COMPACT_COMMAND_NAME
         {
             let result = self
-                .run_compact_turn_recording(
+                .run_compact_turn_recording(CompactTurnRequest {
                     ctx,
                     sink,
                     cancel,
-                    command.instructions,
-                    Some(prompt),
-                    metadata.history,
-                    self.events.clone(),
-                    false,
-                )
+                    instructions: command.instructions,
+                    prompt: Some(prompt),
+                    recent_messages: metadata.history,
+                    events: self.events.clone(),
+                    nested: false,
+                })
                 .await?;
             return Ok(TurnOutcome::Completed(result));
         }
@@ -126,17 +115,17 @@ impl OrchestratorRuntime {
         let validation_cancel = cancel.clone();
         let validation_task = task.clone();
         let outcome = self
-            .run_loop_with_options(
-                ctx.clone(),
+            .run_loop_with_options(LoopTurnRequest {
+                ctx: ctx.clone(),
                 sink,
                 client,
                 cancel,
                 task,
-                Some(prompt.clone()),
-                metadata.history.clone(),
-                metadata.context_plan.clone(),
-                self.events.clone(),
-                LoopOptions {
+                prompt: Some(prompt.clone()),
+                history: metadata.history.clone(),
+                task_context: metadata.context_plan.clone(),
+                events: self.events.clone(),
+                options: LoopOptions {
                     read_first: guidance.decision.strategy
                         == crate::strategy::TurnStrategy::ResearchThenEdit,
                     graph: Some(self.tasks.clone()),
@@ -154,7 +143,7 @@ impl OrchestratorRuntime {
                     middleware: self.middleware_spec(),
                     ..LoopOptions::default()
                 },
-            )
+            })
             .await;
         match outcome {
             Ok(result) => {
@@ -169,18 +158,18 @@ impl OrchestratorRuntime {
                         validation_cancel.clone(),
                     )
                     .await?;
-                self.run_bounded_repair(
-                    &ctx,
-                    &validation_task,
+                self.run_bounded_repair(RepairRunRequest {
+                    ctx: &ctx,
+                    task: &validation_task,
                     execution_log,
                     validation,
-                    validation_sink,
-                    validation_client,
-                    validation_cancel,
-                    Some(prompt),
-                    &session_id,
+                    sink: validation_sink,
+                    client: validation_client,
+                    cancel: validation_cancel,
+                    prompt: Some(prompt),
+                    session_id: &session_id,
                     provider,
-                )
+                })
                 .await?;
                 self.checkpoints.delete_session(&session_id);
                 Ok(TurnOutcome::Completed(result))
@@ -202,31 +191,27 @@ impl OrchestratorRuntime {
     /// applying bounded capability-aware strategy guidance and host-provided
     /// untrusted task context. It deliberately reuses `LoopEngine`; guidance
     /// never bypasses tool policy, approval, or budget gates.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_turn_guided_without_recovery(
         &self,
-        ctx: PromptContext,
-        sink: UpdateSink,
-        client: ClientBridge,
-        cancel: watch::Receiver<bool>,
-        prompt: PromptBundle,
+        inputs: TurnInputs,
         metadata: RecoveryTurnMetadata,
     ) -> Result<PromptResult, OrchestratorError> {
+        let TurnInputs { ctx, sink, client, cancel, prompt } = inputs;
         let prompt_text = prompt_text(&ctx);
         if let Some(command) = parse_slash_command(&prompt_text)
             && command.name == COMPACT_COMMAND_NAME
         {
             return self
-                .run_compact_turn_recording(
+                .run_compact_turn_recording(CompactTurnRequest {
                     ctx,
                     sink,
                     cancel,
-                    command.instructions,
-                    Some(prompt),
-                    metadata.history,
-                    self.events.clone(),
-                    false,
-                )
+                    instructions: command.instructions,
+                    prompt: Some(prompt),
+                    recent_messages: metadata.history,
+                    events: self.events.clone(),
+                    nested: false,
+                })
                 .await;
         }
         self.subagents.synthesis().reset();
@@ -256,17 +241,17 @@ impl OrchestratorRuntime {
         let budget = self.budget.lock().expect("budget tracker poisoned").snapshot();
         let guidance_text = turn_guidance_with_plan(&guidance.text, self.todo_plan_prompt());
         append_turn_guidance(&mut prompt, &guidance_text, Some(&budget));
-        self.run_loop_with_options(
+        self.run_loop_with_options(LoopTurnRequest {
             ctx,
             sink,
             client,
             cancel,
             task,
-            Some(prompt),
-            metadata.history,
-            metadata.context_plan,
-            self.events.clone(),
-            LoopOptions {
+            prompt: Some(prompt),
+            history: metadata.history,
+            task_context: metadata.context_plan,
+            events: self.events.clone(),
+            options: LoopOptions {
                 read_first: guidance.decision.strategy
                     == crate::strategy::TurnStrategy::ResearchThenEdit,
                 graph: Some(self.tasks.clone()),
@@ -281,7 +266,7 @@ impl OrchestratorRuntime {
                 middleware: self.middleware_spec(),
                 ..LoopOptions::default()
             },
-        )
+        })
         .await
     }
 }

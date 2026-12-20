@@ -162,6 +162,12 @@ pub(crate) struct McpServerGrant {
     pub(crate) trust_mode: ee_mcp::trust::ExternalTrustMode,
 }
 
+/// Trailing options for external grant construction.
+pub(crate) struct ExternalGrantOptions {
+    pub(crate) manifest_digest: String,
+    pub(crate) trust_mode: ee_mcp::trust::ExternalTrustMode,
+}
+
 /// Raw parts of one grant used by constructors and document loading.
 pub(crate) struct McpGrantSpec {
     pub id: String,
@@ -199,6 +205,7 @@ impl McpServerGrant {
     }
 
     /// Builds an external stdio/Streamable HTTP grant from a pinned tool list.
+    #[cfg(test)]
     pub(crate) fn new_external(
         id: String,
         workspace: WorkspaceIdentity,
@@ -215,14 +222,15 @@ impl McpServerGrant {
             transport_identity,
             granted_at,
             tools,
-            manifest_digest,
-            ee_mcp::trust::ExternalTrustMode::Pinned,
+            ExternalGrantOptions {
+                manifest_digest,
+                trust_mode: ee_mcp::trust::ExternalTrustMode::Pinned,
+            },
         )
     }
 
     /// Builds an external grant with an explicit trust mode. `Unrestricted`
     /// grants may carry zero pins.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_external_with_mode(
         id: String,
         workspace: WorkspaceIdentity,
@@ -230,9 +238,9 @@ impl McpServerGrant {
         transport_identity: String,
         granted_at: String,
         tools: Vec<McpServerToolGrant>,
-        manifest_digest: String,
-        trust_mode: ee_mcp::trust::ExternalTrustMode,
+        options: ExternalGrantOptions,
     ) -> Result<Self, String> {
+        let ExternalGrantOptions { manifest_digest, trust_mode } = options;
         Self::from_spec(McpGrantSpec {
             id,
             workspace,
@@ -542,6 +550,7 @@ impl McpServerTrustCandidate {
 
     /// Builds the pinned grant that adds the explicit terminal-execution
     /// opt-in for built-in terminal tools on one MCP transport.
+    #[cfg(test)]
     pub(crate) fn for_execution_invocation(invocation: &McpInvocation) -> Result<Self, String> {
         if invocation.server != "ee" {
             return Err("server trust is available only for the pinned ee manifest".to_string());
@@ -721,6 +730,7 @@ fn write_tool_category(tool: &str) -> TrustCategory {
 /// `ee_terminal_open`). Shell wrappers and external cwd stay outside because
 /// the app still validates the command shape before either offering or
 /// applying execution trust.
+#[cfg(test)]
 pub(crate) fn pinned_execution_tools(transport: ee_mcp::ToolTransport) -> Vec<McpServerToolGrant> {
     ["ee_terminal_create", "ee_terminal_open"]
         .into_iter()
@@ -743,6 +753,7 @@ pub(crate) fn pinned_execution_tools(transport: ee_mcp::ToolTransport) -> Vec<Mc
 /// Only built-in terminal execute tools qualify; the host still requires an
 /// explicit workspace-local grant, a non-read-only mode, and the terminal
 /// sandbox.
+#[cfg(test)]
 pub(crate) fn pinned_unrestricted_execution_tools(
     transport: ee_mcp::ToolTransport,
 ) -> Vec<McpServerToolGrant> {

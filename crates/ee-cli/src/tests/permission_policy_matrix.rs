@@ -346,16 +346,16 @@ fn rule_for(fixture: &Fixture, effect: TrustEffect, id: &str) -> TrustRule {
                 )
                 .expect("network allow")
             } else {
-                NetworkRule::deny(
-                    id.into(),
+                NetworkRule::deny(crate::policy::rules::NetworkDenySpec {
+                    id: id.into(),
                     scope,
-                    NetworkScheme::Https,
-                    "api.example.test".into(),
-                    HostMatchMode::Exact,
-                    443,
-                    NetworkMethodClass::Read,
-                    BrowserActionClass::Fetch,
-                )
+                    scheme: NetworkScheme::Https,
+                    host: "api.example.test".into(),
+                    host_match: HostMatchMode::Exact,
+                    port: 443,
+                    method: NetworkMethodClass::Read,
+                    browser_action: BrowserActionClass::Fetch,
+                })
                 .expect("network reducing rule")
             };
             rule.effect = effect;

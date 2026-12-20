@@ -12,8 +12,8 @@ use std::path::Path;
 
 use crate::args::McpTrustTransport;
 use crate::policy::{
-    McpGrantOrigin, McpServerGrant, McpServerToolGrant, TrustCategory,
-    generate_mcp_server_grant_id, pinned_server_tools,
+    McpServerGrant, McpServerToolGrant, TrustCategory, generate_mcp_server_grant_id,
+    pinned_server_tools,
 };
 use crate::workspace_trust::{WorkspaceTrustDecision, WorkspaceTrustStore};
 use ee_mcp::trust::ExternalTrustMode;
@@ -242,8 +242,7 @@ fn write_external_grant_discovered(
         discovered.transport_identity.clone(),
         crate::policy::mcp_server_trust::granted_at_now(),
         std::mem::take(&mut pins),
-        manifest,
-        mode,
+        crate::policy::ExternalGrantOptions { manifest_digest: manifest, trust_mode: mode },
     )?;
     if mode == ExternalTrustMode::Pinned
         && let Some(existing) = existing.find(server, &discovered.transport_identity)
@@ -489,82 +488,6 @@ pub(crate) fn cmd_mcp_trust_revoke(server: &str, transport: McpTrustTransport) -
     Ok(())
 }
 
-pub(crate) fn cmd_mcp_trust_status(server: Option<&str>, json: bool) -> io::Result<()> {
-    let workspace = crate::workspace_trust::workspace_root_for_cli()?;
-    let decision = WorkspaceTrustStore::default_for(&workspace)
-        .map_err(io::Error::other)?
-        .decision()
-        .map_err(io::Error::other)?;
-    let store = McpTrustStore::default_for(&workspace).map_err(io::Error::other)?;
-    let trust = store.load().map_err(io::Error::other)?;
-    let label = match decision {
-        Some(WorkspaceTrustDecision::Trusted) => "trusted",
-        Some(WorkspaceTrustDecision::Untrusted) => "untrusted",
-        None => "undecided",
-    };
-    if json {
-        let grants = trust
-            .grants()
-            .iter()
-            .filter(|grant| server.is_none_or(|filter| filter == grant.server))
-            .map(|grant| {
-                serde_json::json!({
-                    "id": grant.id,
-                    "server": grant.server,
-                    "origin": grant.origin.as_str(),
-                    "transport": grant.transport_identity,
-                    "tools": grant.tool_count(),
-                    "mode": grant.trust_mode.as_str(),
-                    "execute": grant.includes_execution(),
-                    "terminal_unrestricted": grant.includes_unrestricted_execution(),
-                    "granted_at": grant.granted_at,
-                })
-            })
-            .collect::<Vec<_>>();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "workspace": workspace.display().to_string(),
-                "decision": label,
-                "grants": grants,
-                "store": store.path().display().to_string(),
-            }))
-            .map_err(io::Error::other)?
-        );
-        return Ok(());
-    }
-    println!("workspace: {}", workspace.display());
-    println!("workspace trust: {label}");
-    println!("mcp trust: {} grant(s)", trust.grants().len());
-    for grant in trust.grants() {
-        if server.is_some_and(|filter| filter != grant.server) {
-            continue;
-        }
-        println!(
-            "  {} server={} origin={} transport={} mode={} tools={} execute={} terminal-unrestricted={} granted_at={}",
-            grant.id,
-            grant.server,
-            grant.origin.as_str(),
-            grant.transport_identity,
-            grant.trust_mode.as_str(),
-            grant.tool_count(),
-            grant.includes_execution(),
-            grant.includes_unrestricted_execution(),
-            grant.granted_at
-        );
-        for line in grant_detail_lines(grant) {
-            println!("{line}");
-        }
-    }
-    println!("host-local store: {}", store.path().display());
-    if decision != Some(WorkspaceTrustDecision::Trusted) {
-        println!(
-            "server grants are inert until the workspace is trusted (`ee trust workspace grant`)"
-        );
-    }
-    Ok(())
-}
-
 struct TierSelections<'a> {
     read: &'a [String],
     create: &'a [String],
@@ -742,41 +665,6 @@ fn optional_hint(value: Option<bool>) -> &'static str {
         Some(true) => "true",
         Some(false) => "false",
         None => "unset",
-    }
-}
-
-/// Status detail lines. Builtin grants keep the pre-existing single tool-list
-/// line; external grants add transport kind, manifest digest, and exact pins.
-fn grant_detail_lines(grant: &McpServerGrant) -> Vec<String> {
-    if grant.origin != McpGrantOrigin::External {
-        return vec![format!(
-            "    tools: {}",
-            grant.tools.iter().map(|tool| tool.tool.as_str()).collect::<Vec<_>>().join(", ")
-        )];
-    }
-    let mut lines = vec![
-        format!("    transport_kind: {}", transport_kind_label(&grant.transport_identity)),
-        format!("    mode: {}", grant.trust_mode.as_str()),
-        format!("    manifest: {}", grant.manifest_digest.as_deref().unwrap_or("none")),
-    ];
-    for tool in &grant.tools {
-        lines.push(format!(
-            "      tool: {} category={} schema={}",
-            tool.tool,
-            tool.category.as_str(),
-            tool.schema_digest.as_deref().unwrap_or("none")
-        ));
-    }
-    lines
-}
-
-fn transport_kind_label(transport_identity: &str) -> &'static str {
-    if transport_identity.starts_with("external-stdio:") {
-        "stdio"
-    } else if transport_identity.starts_with("external-http:") {
-        "streamable_http"
-    } else {
-        "builtin"
     }
 }
 

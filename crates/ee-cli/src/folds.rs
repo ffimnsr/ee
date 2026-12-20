@@ -75,7 +75,7 @@ impl FoldStore {
     }
 
     /// `true` when `line_idx` is inside a closed fold body (not the header).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn is_hidden(&self, buf_id: BufferId, line_idx: usize) -> bool {
         self.get(buf_id).iter().any(|&(s, e)| line_idx > s && line_idx <= e)
     }

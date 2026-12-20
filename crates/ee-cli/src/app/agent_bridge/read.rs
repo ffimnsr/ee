@@ -302,7 +302,7 @@ pub(super) fn validate_read_window(
 }
 
 /// Applies ACP read-window semantics and unbounded-read caps to `content`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn read_text_window(
     content: &str,
     line: Option<u32>,

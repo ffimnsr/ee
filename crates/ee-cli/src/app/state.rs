@@ -43,7 +43,6 @@ pub(crate) enum Mode {
     /// Awaiting confirmation before retrying a failed save with privilege escalation.
     PrivilegeConfirm,
     /// Focused agents pane input (feature `agents`; unreachable without it).
-    #[cfg_attr(not(feature = "agents"), allow(dead_code))]
     Agent,
 }
 

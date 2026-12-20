@@ -17,7 +17,19 @@ fn align_it_expands_contiguous_matching_block_from_caret() {
     let text: Rope = "a=1\nbbb=22\nskip\nz=3".into();
     let regions = [SelRegion::new(0, 0)];
 
-    let delta = align_it(&text, &regions, 4, "=", false, 1, false, "", None);
+    let delta = align_it(
+        &text,
+        &regions,
+        AlignItParams {
+            tab_size: 4,
+            pattern: "=",
+            regex: false,
+            occurrence: 1,
+            all: false,
+            format: "",
+            line_range: None,
+        },
+    );
 
     assert_eq!(String::from(delta.apply(&text)), "a   = 1\nbbb = 22\nskip\nz=3");
 }
@@ -27,7 +39,19 @@ fn align_it_uses_selected_lines_and_skips_unmatched_lines() {
     let text: Rope = "a=1\nskip\nbb=2".into();
     let regions = [SelRegion::new(0, text.len())];
 
-    let delta = align_it(&text, &regions, 4, "=", false, 1, false, "", None);
+    let delta = align_it(
+        &text,
+        &regions,
+        AlignItParams {
+            tab_size: 4,
+            pattern: "=",
+            regex: false,
+            occurrence: 1,
+            all: false,
+            format: "",
+            line_range: None,
+        },
+    );
 
     assert_eq!(String::from(delta.apply(&text)), "a  = 1\nskip\nbb = 2");
 }
@@ -37,7 +61,19 @@ fn align_it_supports_regex_and_explicit_line_ranges() {
     let text: Rope = "apple=1\nbanana += 22\npear ||= 3\nend".into();
     let regions = [SelRegion::new(0, 0)];
 
-    let delta = align_it(&text, &regions, 4, r"\|\|=|\+=|=", true, 1, false, "", Some((0, 2)));
+    let delta = align_it(
+        &text,
+        &regions,
+        AlignItParams {
+            tab_size: 4,
+            pattern: r"\|\|=|\+=|=",
+            regex: true,
+            occurrence: 1,
+            all: false,
+            format: "",
+            line_range: Some((0, 2)),
+        },
+    );
 
     assert_eq!(String::from(delta.apply(&text)), "apple    = 1\nbanana  += 22\npear   ||= 3\nend");
 }
@@ -47,7 +83,19 @@ fn align_it_supports_nth_match_selection() {
     let text: Rope = "a = 1 => foo\nlong_name = 22 => bar".into();
     let regions = [SelRegion::new(0, 0)];
 
-    let delta = align_it(&text, &regions, 4, r"=>|=", true, 2, false, "", None);
+    let delta = align_it(
+        &text,
+        &regions,
+        AlignItParams {
+            tab_size: 4,
+            pattern: r"=>|=",
+            regex: true,
+            occurrence: 2,
+            all: false,
+            format: "",
+            line_range: None,
+        },
+    );
 
     assert_eq!(String::from(delta.apply(&text)), "a = 1          => foo\nlong_name = 22 => bar");
 }
@@ -57,7 +105,19 @@ fn align_it_supports_all_matches_with_tabular_format() {
     let text: Rope = "abc,def,ghi\na,b\na,b,c".into();
     let regions = [SelRegion::new(0, text.len())];
 
-    let delta = align_it(&text, &regions, 4, ",", false, 1, true, "r1c1l0", None);
+    let delta = align_it(
+        &text,
+        &regions,
+        AlignItParams {
+            tab_size: 4,
+            pattern: ",",
+            regex: false,
+            occurrence: 1,
+            all: true,
+            format: "r1c1l0",
+            line_range: None,
+        },
+    );
 
     assert_eq!(String::from(delta.apply(&text)), "abc , def, ghi\n  a , b\n  a , b  ,  c");
 }
@@ -67,7 +127,19 @@ fn align_it_supports_custom_spacing_format() {
     let text: Rope = "a=1\nbbb=22".into();
     let regions = [SelRegion::new(0, text.len())];
 
-    let delta = align_it(&text, &regions, 4, "=", false, 1, false, "l0r0l0", None);
+    let delta = align_it(
+        &text,
+        &regions,
+        AlignItParams {
+            tab_size: 4,
+            pattern: "=",
+            regex: false,
+            occurrence: 1,
+            all: false,
+            format: "l0r0l0",
+            line_range: None,
+        },
+    );
 
     assert_eq!(String::from(delta.apply(&text)), "a  =1\nbbb=22");
 }

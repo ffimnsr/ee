@@ -302,8 +302,10 @@ fn missing_trust_mode_loads_as_pinned_and_unrestricted_replacement_drops_execute
         identity,
         crate::policy::mcp_server_trust::granted_at_now(),
         Vec::new(),
-        ee_mcp::trust::manifest_digest(&[]).unwrap(),
-        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        crate::policy::ExternalGrantOptions {
+            manifest_digest: ee_mcp::trust::manifest_digest(&[]).unwrap(),
+            trust_mode: ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        },
     )
     .unwrap();
     store.add_grant(unrestricted).unwrap();
@@ -617,8 +619,10 @@ fn unrestricted_external_grant_round_trips_and_accepts_zero_pins() {
         identity,
         crate::policy::mcp_server_trust::granted_at_now(),
         Vec::new(),
-        manifest,
-        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        crate::policy::ExternalGrantOptions {
+            manifest_digest: manifest,
+            trust_mode: ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        },
     )
     .expect("unrestricted grant");
     store.add_grant(grant).unwrap();

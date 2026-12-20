@@ -705,10 +705,10 @@ impl App {
             PermissionPrompt {
                 session_id: session_id.0.to_string(),
                 request_id: request.request_id,
+                #[cfg(test)]
                 tool_title,
                 options,
                 selected: 0,
-                agent_permission_key,
                 agent_permission_keys,
                 agent_permission_class,
                 preview,

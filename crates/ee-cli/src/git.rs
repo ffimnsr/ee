@@ -212,7 +212,6 @@ pub(crate) struct GitStatusReport {
 }
 
 /// Bounded unified diff output.
-#[allow(dead_code)] // `staged_diff` keeps this shared type ready for optional future exposure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GitDiff {
     pub(crate) text: String,
@@ -232,7 +231,6 @@ fn branch_from_repository(repository: &Repository) -> Result<Option<String>, git
         .flatten())
 }
 
-#[allow(dead_code)]
 fn render_git_diff(diff: &Diff<'_>, byte_limit: usize) -> Result<GitDiff, git2::Error> {
     let mut text = String::new();
     let mut truncated = false;

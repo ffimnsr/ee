@@ -36,8 +36,8 @@ pub enum IndentDirection {
 }
 
 pub use align::{
-    align_it, align_selections, expand_tabs_in_lines, reflow_lines, reverse_selection_contents,
-    rotate_selection_contents, sort_lines, transform_text, transpose,
+    AlignItParams, align_it, align_selections, expand_tabs_in_lines, reflow_lines,
+    reverse_selection_contents, rotate_selection_contents, sort_lines, transform_text, transpose,
 };
 pub use change::{capitalize_text, change_number};
 pub(crate) use delete::{

@@ -1,8 +1,8 @@
 use ee_agent_orchestrator::{
     AppliedWrite, BufferOwnership, CompletionReport, CompletionState, RollbackSafetyCheck,
     SourceRevision, TransactionDiagnostics, TransactionFinalDiff, TransactionValidation,
-    ValidationOutcome, ValidationRecord, WriteApproval, WritePreview, WriteTransaction,
-    WriteTransactionState,
+    ValidationEvidence, ValidationOutcome, ValidationRecord, WriteApproval, WritePreview,
+    WriteTransaction, WriteTransactionState,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -177,22 +177,22 @@ fn fresh_diff_and_selected_validation_complete_transaction() {
         "detail": null,
     }));
     transaction.record_final_diff(final_diff).expect("diff");
-    let record = ValidationRecord::evidence(
-        "validation-2",
-        "cargo test --quiet",
-        ValidationOutcome::Passed,
-        Some("terminal".into()),
-        Some(0),
-        Some(10),
-        Vec::new(),
-        0,
-        false,
-        None,
-        Some("workspace-2".into()),
-        true,
-        false,
-        None,
-    );
+    let record = ValidationRecord::evidence(ValidationEvidence {
+        evidence_id: "validation-2".into(),
+        command: "cargo test --quiet".into(),
+        outcome: ValidationOutcome::Passed,
+        tool: Some("terminal".into()),
+        exit_status: Some(0),
+        elapsed_ms: Some(10),
+        affected_tests: Vec::new(),
+        diagnostics_delta: 0,
+        output_truncated: false,
+        skip_reason: None,
+        revision: Some("workspace-2".into()),
+        selected: true,
+        denied: false,
+        detail: None,
+    });
     let validation: TransactionValidation = decode(json!({
         "transaction_id": "tx-integration",
         "record": record,

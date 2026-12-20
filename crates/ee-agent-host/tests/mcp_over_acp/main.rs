@@ -208,8 +208,7 @@ impl ClientRequestHandler for ScriptedHandler {
 /// A connected host plus its event stream.
 struct TestHost {
     connection: AgentConnection,
-    #[allow(dead_code)]
-    events: mpsc::UnboundedReceiver<ee_agent_host::AgentEvent>,
+    _events: mpsc::UnboundedReceiver<ee_agent_host::AgentEvent>,
 }
 
 struct OneTransportFactory(Mutex<Option<FakeAgentTransport>>);
@@ -290,7 +289,7 @@ async fn spawn_host_v2(
         transport,
     )
     .expect("connect over fake v2 transport");
-    (fake, TestHost { connection, events: events_rx })
+    (fake, TestHost { connection, _events: events_rx })
 }
 
 /// An `mcp/disconnect` request for the captured connection id.
@@ -341,7 +340,7 @@ async fn spawn_host_with_profile(
         transport,
     )
     .expect("connect over fake transport");
-    (fake, TestHost { connection, events: events_rx })
+    (fake, TestHost { connection, _events: events_rx })
 }
 
 async fn spawn_manager_host_with_memory(
@@ -401,7 +400,7 @@ async fn spawn_manager_host_with_memory_at(
         },
     );
     let connection = manager.connection(agent_id).await.expect("manager connection");
-    (fake, TestHost { connection, events: events_rx })
+    (fake, TestHost { connection, _events: events_rx })
 }
 
 /// Polls the fake's log for the host's response to the request with `id`.

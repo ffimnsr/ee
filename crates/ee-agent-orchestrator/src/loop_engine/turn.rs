@@ -7,22 +7,28 @@ use super::*;
 /// block final synthesis.
 const MAX_SUBAGENT_RECONCILIATION_REMINDERS: usize = 2;
 
+/// Borrowed per-iteration inputs for one loop run.
+struct LoopIterationRequest<'a> {
+    transcript: &'a mut Transcript,
+    track: &'a Mutex<ResumeState>,
+    sink: &'a UpdateSink,
+    client: &'a ClientBridge,
+    cancel: watch::Receiver<bool>,
+    task: &'a TaskNode,
+    session_id: &'a str,
+    steer: Option<SteerInbox>,
+}
+
 impl LoopEngine {
     /// Runs the loop, recording the terminal stop event on every path.  The
     /// transcript and per-turn recovery track are borrowed so both survive
     /// errors.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_loop(
         &self,
-        transcript: &mut Transcript,
-        track: Arc<Mutex<ResumeState>>,
-        session_id: String,
-        sink: UpdateSink,
-        client: ClientBridge,
-        cancel: watch::Receiver<bool>,
-        task: TaskNode,
-        steer: Option<SteerInbox>,
+        request: LoopRunRequest<'_>,
     ) -> Result<PromptResult, OrchestratorError> {
+        let LoopRunRequest { transcript, track, session_id, sink, client, cancel, task, steer } =
+            request;
         self.events.record(OrchestratorEvent::TurnStarted {
             session_id: session_id.clone(),
             task_id: task.id.as_str().to_string(),
@@ -32,7 +38,16 @@ impl LoopEngine {
             let _ = log.record_turn_started(task.id.as_str());
         }
         let outcome = self
-            .run_loop_inner(transcript, &track, &sink, &client, cancel, &task, &session_id, steer)
+            .run_loop_inner(LoopIterationRequest {
+                transcript,
+                track: &track,
+                sink: &sink,
+                client: &client,
+                cancel,
+                task: &task,
+                session_id: &session_id,
+                steer,
+            })
             .await;
         let stop_reason = match &outcome {
             Ok(result) => {
@@ -59,18 +74,20 @@ impl LoopEngine {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_loop_inner(
         &self,
-        transcript: &mut Transcript,
-        track: &Mutex<ResumeState>,
-        sink: &UpdateSink,
-        client: &ClientBridge,
-        cancel: watch::Receiver<bool>,
-        task: &TaskNode,
-        session_id: &str,
-        steer: Option<SteerInbox>,
+        request: LoopIterationRequest<'_>,
     ) -> Result<PromptResult, OrchestratorError> {
+        let LoopIterationRequest {
+            transcript,
+            track,
+            sink,
+            client,
+            cancel,
+            task,
+            session_id,
+            steer,
+        } = request;
         let mut empty_responses = 0usize;
         let mut message_seq = 0usize;
         let mut repairs_used = 0usize;

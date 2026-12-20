@@ -10,6 +10,7 @@ use crate::lang_features;
 use crate::rpc::LineReplacement;
 use crate::selection::{InsertDrift, SelRegion, Selection};
 use crate::tree_sitter_support::syntax_feature_availability;
+use crate::view::RenderContext;
 use ee_plugin_api::model::SelectionRange;
 
 use super::{
@@ -46,25 +47,29 @@ impl<'a> EventContext<'a> {
             // frontend can never refill the rows.
             view.invalidate_shadow_range(first, last);
             view.request_lines(
-                store.as_ref(),
-                self.client,
+                RenderContext {
+                    text: store.as_ref(),
+                    client: self.client,
+                    pristine: ed.is_pristine(),
+                    language_name: self.language.as_ref(),
+                    syntax_enabled,
+                },
                 first,
                 last,
-                ed.is_pristine(),
-                self.language.as_ref(),
-                syntax_enabled,
             );
             return;
         }
         let store = ed.text_store_snapshot();
         view.request_lines(
-            &store,
-            self.client,
+            RenderContext {
+                text: &store,
+                client: self.client,
+                pristine: ed.is_pristine(),
+                language_name: self.language.as_ref(),
+                syntax_enabled,
+            },
             first,
             last,
-            ed.is_pristine(),
-            self.language.as_ref(),
-            syntax_enabled,
         )
     }
 

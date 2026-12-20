@@ -26,6 +26,7 @@ pub(crate) struct SessionPolicy {
 impl SessionPolicy {
     /// Auto-decision for `(session_id, fingerprint)`, if recorded; a deny
     /// always wins over an allow for the same key.
+    #[cfg(test)]
     pub(crate) fn lookup(&self, session_id: &str, fingerprint: &str) -> Option<SessionChoice> {
         if self.is_denied(session_id, fingerprint) {
             return Some(SessionChoice::Deny);
@@ -68,6 +69,7 @@ impl SessionPolicy {
         self.allowed.contains(&(session_id.to_string(), fingerprint.to_string()))
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.allowed.is_empty() && self.denied.is_empty()
     }

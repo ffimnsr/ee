@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rmcp::service::RoleClient;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
@@ -354,14 +353,6 @@ async fn driver(script: FakeMcpScript, stream: DuplexStream, log: Arc<Mutex<Vec<
         // next iteration can match it against Respond steps.
         line = trimmed;
     }
-}
-
-/// In-memory transport note (the combined `AsyncRead + AsyncWrite` impl
-/// makes a bare `DuplexStream` a valid rmcp transport).
-#[allow(dead_code)]
-fn _adapter_note() {
-    fn assert_transport<T: rmcp::transport::IntoTransport<RoleClient, std::io::Error, ()>>() {}
-    let _ = "DuplexStream implements AsyncRead + AsyncWrite, so the combined";
 }
 
 #[cfg(test)]

@@ -15,6 +15,15 @@ pub(super) struct OpBlob<'a> {
     used: bool,
 }
 
+/// Cohesive per-line inputs for [`View::encode_line`].
+pub(crate) struct LineEncodeInput<'a> {
+    pub(crate) line: VisualLine,
+    pub(crate) text: Option<&'a dyn RenderSource>,
+    pub(crate) syntax_spans: &'a [VisibleSyntaxSpan],
+    pub(crate) last_pos: usize,
+    pub(crate) logical_line: usize,
+}
+
 /// Encodes one line's spans as a flat `[start, end, scope_id, ..]` array.
 ///
 /// Scope names are interned per update, so a line carries ids only; the scope
@@ -39,14 +48,11 @@ pub(super) fn encode_line_spans(
 impl View {
     pub(super) fn encode_line(
         &self,
-        line: VisualLine,
-        text: Option<&dyn RenderSource>,
-        syntax_spans: &[VisibleSyntaxSpan],
+        input: LineEncodeInput<'_>,
         scopes: &mut ScopeTable,
-        last_pos: usize,
-        logical_line: usize,
         blob: Option<&mut OpBlob<'_>>,
     ) -> Value {
+        let LineEncodeInput { line, text, syntax_spans, last_pos, logical_line } = input;
         let start_pos = line.interval.start;
         let pos = line.interval.end;
         let mut cursors = Vec::new();
@@ -233,14 +239,11 @@ impl View {
 
     pub(super) fn send_update_for_plan(
         &mut self,
-        text: &dyn RenderSource,
-        client: &Client,
+        context: RenderContext<'_>,
         plan: &RenderPlan,
         total_lines: usize,
-        pristine: bool,
-        language_name: &str,
-        syntax_enabled: bool,
     ) {
+        let RenderContext { text, client, pristine, language_name, syntax_enabled } = context;
         let rope = text.as_rope();
 
         // every time current visible range changes, annotations are sent to frontend
@@ -405,12 +408,14 @@ impl View {
                                     .into_iter()
                                     .map(|(l, logical)| {
                                         self.encode_line(
-                                            l,
-                                            /* text = */ None,
-                                            &[],
+                                            LineEncodeInput {
+                                                line: l,
+                                                text: None,
+                                                syntax_spans: &[],
+                                                last_pos: text.len_bytes(),
+                                                logical_line: logical,
+                                            },
                                             &mut scopes,
-                                            text.len_bytes(),
-                                            logical,
                                             None,
                                         )
                                     })
@@ -423,12 +428,14 @@ impl View {
                                             running_logical = n;
                                         }
                                         self.encode_line(
-                                            line,
-                                            Some(text),
-                                            &[],
+                                            LineEncodeInput {
+                                                line,
+                                                text: Some(text),
+                                                syntax_spans: &[],
+                                                last_pos: text.len_bytes(),
+                                                logical_line: running_logical,
+                                            },
                                             &mut scopes,
-                                            text.len_bytes(),
-                                            running_logical,
                                             None,
                                         )
                                     })
@@ -476,12 +483,14 @@ impl View {
                                 .into_iter()
                                 .map(|(l, logical)| {
                                     self.encode_line(
-                                        l,
-                                        Some(text),
-                                        &[],
+                                        LineEncodeInput {
+                                            line: l,
+                                            text: Some(text),
+                                            syntax_spans: &[],
+                                            last_pos: text.len_bytes(),
+                                            logical_line: logical,
+                                        },
                                         &mut scopes,
-                                        text.len_bytes(),
-                                        logical,
                                         op_blob.as_mut(),
                                     )
                                 })
@@ -505,12 +514,14 @@ impl View {
                                         running_logical = n;
                                     }
                                     self.encode_line(
-                                        line,
-                                        Some(text),
-                                        &syntax,
+                                        LineEncodeInput {
+                                            line,
+                                            text: Some(text),
+                                            syntax_spans: &syntax,
+                                            last_pos: text.len_bytes(),
+                                            logical_line: running_logical,
+                                        },
                                         &mut scopes,
-                                        text.len_bytes(),
-                                        running_logical,
                                         op_blob.as_mut(),
                                     )
                                 })
@@ -578,17 +589,10 @@ impl View {
         language_name: &str,
         syntax_enabled: bool,
     ) {
+        let context = RenderContext { text, client, pristine, language_name, syntax_enabled };
         let total_lines = self.clamped_total_lines(text);
         let plan = RenderPlan::create(total_lines, self.first_line, self.height);
-        self.send_update_for_plan(
-            text,
-            client,
-            &plan,
-            total_lines,
-            pristine,
-            language_name,
-            syntax_enabled,
-        );
+        self.send_update_for_plan(context, &plan, total_lines);
         if let Some(new_scroll_pos) = self.scroll_to.take() {
             let (line, col) = match text.as_rope() {
                 Some(rope) => self.offset_to_line_col(rope, new_scroll_pos),
@@ -601,26 +605,14 @@ impl View {
     // Send the requested lines even if they're outside the current scroll region.
     pub fn request_lines(
         &mut self,
-        text: &dyn RenderSource,
-        client: &Client,
+        context: RenderContext<'_>,
         first_line: usize,
         last_line: usize,
-        pristine: bool,
-        language_name: &str,
-        syntax_enabled: bool,
     ) {
-        let total_lines = self.clamped_total_lines(text);
+        let total_lines = self.clamped_total_lines(context.text);
         let mut plan = RenderPlan::create(total_lines, self.first_line, self.height);
         plan.request_lines(first_line, last_line);
-        self.send_update_for_plan(
-            text,
-            client,
-            &plan,
-            total_lines,
-            pristine,
-            language_name,
-            syntax_enabled,
-        );
+        self.send_update_for_plan(context, &plan, total_lines);
     }
 
     /// Clear the frontend-validity claim over `first..last` so the next render

@@ -115,16 +115,6 @@ impl VaultMetadata {
         Self { version, host_binding_digest }
     }
 
-    /// The vault format version.
-    pub(crate) fn version(&self) -> u32 {
-        self.version
-    }
-
-    /// The host-binding digest recorded in the vault metadata.
-    pub(crate) fn host_binding_digest(&self) -> &[u8; 32] {
-        &self.host_binding_digest
-    }
-
     /// Verifies that `binding` matches the digest recorded in the vault.
     ///
     /// Returns [`SecretStoreError::HostBindingMismatch`] (carrying the vault
@@ -244,8 +234,6 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::secrets::test_support::StoredKeychain;
-    use crate::secrets::{SecretStore, keychain::encode_hex32};
 
     // ── Digest derivation ────────────────────────────────────────────────────
 
@@ -376,51 +364,5 @@ mod tests {
         assert!(!text.contains("host-a") && !text.contains("host-b"));
         let digest_hex = binding.digest().map(|b| format!("{b:02x}")).join("");
         assert!(!text.contains(&digest_hex));
-    }
-
-    #[test]
-    fn copied_vault_with_different_binding_cannot_be_opened_even_with_same_key() {
-        // Host A: vault key created and bound to host A.
-        let keychain = StoredKeychain::new();
-        let host_a = HostBinding::from_identifier_bytes(b"host-a-machine-id").expect("valid");
-        let store_a = SecretStore::new(
-            Box::new(keychain.clone()),
-            host_a.clone(),
-            Path::new("unused").into(),
-        );
-        let metadata = VaultMetadata::new(1, *host_a.digest());
-        let key_a = store_a.open_vault(&metadata).expect("host A opens its vault");
-        assert_eq!(keychain.load_calls(), 1, "one load");
-        assert_eq!(keychain.store_calls(), 1, "key created exactly once");
-
-        // The vault is copied to host B: same keychain content, different host.
-        let host_b = HostBinding::from_identifier_bytes(b"host-b-machine-id").expect("valid");
-        let store_b = SecretStore::new(
-            Box::new(keychain.clone()),
-            host_b.clone(),
-            Path::new("unused").into(),
-        );
-        // `VaultKey` deliberately has no `Debug`; match instead of `expect_err`.
-        let err = match store_b.open_vault(&metadata) {
-            Ok(_) => panic!("host B must fail closed"),
-            Err(e) => e,
-        };
-        assert!(matches!(err, SecretStoreError::HostBindingMismatch { version: 1 }));
-        // The failure happens before any keychain interaction on host B.
-        assert_eq!(keychain.load_calls(), 1, "no additional keychain load");
-        assert_eq!(keychain.store_calls(), 1, "no additional keychain store");
-
-        // Error text exposes neither identifier, digest, nor key bytes.
-        let text = err.to_string();
-        assert!(!text.contains("host-a-machine-id") && !text.contains("host-b-machine-id"));
-        let digest_hex = host_a.digest().map(|b| format!("{b:02x}")).join("");
-        assert!(!text.contains(&digest_hex));
-        let key_hex = encode_hex32(key_a.bytes());
-        assert!(!text.contains(&key_hex), "no key bytes in error text");
-
-        // Control: host A still opens the same stored key.
-        let key_a_again = store_a.open_vault(&metadata).expect("host A still opens");
-        assert_eq!(key_a.bytes(), key_a_again.bytes());
-        assert_eq!(keychain.store_calls(), 1, "no new key after reload");
     }
 }

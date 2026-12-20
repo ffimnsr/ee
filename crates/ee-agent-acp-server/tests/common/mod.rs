@@ -1,6 +1,10 @@
 //! Shared test harness for the integration test binaries: a recording fake
 //! provider with per-session prompt behaviors, a server-over-memory-
 //! transport spawner, and frame/response helpers.
+//!
+//! Each integration-test binary compiles this module separately and uses a
+//! different subset, so dead-code tracking is module-wide here.
+#![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};

@@ -164,8 +164,7 @@ impl McpSessionManager {
 
     /// Test-only: routes `server_id`'s stdio spawn through an in-process
     /// fake transport (deterministic, network-free).
-    #[cfg(feature = "test-utils")]
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(all(test, feature = "test-utils"))]
     pub(crate) async fn install_fake_stdio(
         &self,
         server_id: &str,

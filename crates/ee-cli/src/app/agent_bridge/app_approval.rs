@@ -21,14 +21,14 @@ use crate::policy::{
 
 use super::agent_permissions::AgentPermissionAlignment;
 use super::app_trust::TrustEvaluationFlags;
-use super::app_web::{NEXT_WEB_LIFECYCLE_ID, web_context_agent_error};
+use super::app_web::{NEXT_WEB_LIFECYCLE_ID, WebDispatchRequest, web_context_agent_error};
 use super::approval::{
     ApprovalChoice, ApprovalKind, DenyScopePreview, MandatoryConfirmation, PersistentDenyCandidate,
     WebApprovalCall, WorkspaceMemoryApprovalOperation, WorkspaceMemoryApprovalTarget,
     approval_fingerprint,
 };
 use super::bridge_ui::BridgeUiMessage;
-use super::prompt::{ApprovalPrompt, format_expiry_utc};
+use super::prompt::{ApprovalPrompt, WebApprovalPrompt, format_expiry_utc};
 
 impl App {
     /// Queues or dispatches one network tool call. Trusted global hosts bypass
@@ -77,27 +77,27 @@ impl App {
         let network_session_id =
             format!("proxy-network:{}:{approval_scope}", route.transport_identity());
         if preapproved {
-            self.dispatch_web_call(
+            self.dispatch_web_call(WebDispatchRequest {
                 route,
                 network_session_id,
-                host,
+                requested_host: host,
                 call,
-                BTreeSet::new(),
+                approved_hosts: BTreeSet::new(),
                 cancellation,
                 reply,
-            );
+            });
         } else {
-            self.request_web_approval(ApprovalPrompt::web(
+            self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
                 route,
                 network_session_id,
-                host.clone(),
-                host,
-                provider_label.as_deref(),
+                requested_host: host.clone(),
+                current_host: host,
+                provider_label,
                 call,
-                BTreeSet::new(),
+                approved_hosts: BTreeSet::new(),
                 cancellation,
                 reply,
-            ));
+            }));
         }
     }
 
@@ -230,16 +230,16 @@ impl App {
             }
             OperationIdentity::Network { scheme, host, port, method, browser_action } => {
                 let rule = TrustRule::Network(
-                    NetworkRule::deny(
-                        generate_network_rule_id(),
+                    NetworkRule::deny(crate::policy::rules::NetworkDenySpec {
+                        id: generate_network_rule_id(),
                         scope,
-                        *scheme,
-                        host.clone(),
-                        HostMatchMode::Exact,
-                        *port,
-                        *method,
-                        *browser_action,
-                    )
+                        scheme: *scheme,
+                        host: host.clone(),
+                        host_match: HostMatchMode::Exact,
+                        port: *port,
+                        method: *method,
+                        browser_action: *browser_action,
+                    })
                     .ok()?,
                 );
                 (

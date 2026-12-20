@@ -88,16 +88,16 @@ pub(super) fn chunk_syntax_spans_with_depth(
 
     #[cfg(test)]
     let stage_started = Instant::now();
-    let highlighted = apply_highlight_query_spans(
+    let context = ChunkSyntaxContext {
         language_name,
         chunk_text,
         segments,
-        &requested,
-        &tree,
-        &mut per_segment,
+        requested: &requested,
+        tree: &tree,
         limits,
         started_at,
-    );
+    };
+    let highlighted = apply_highlight_query_spans(context, &mut per_segment);
     #[cfg(test)]
     if injection_depth == 0 {
         crate::syntax_span_probe::record(
@@ -130,17 +130,7 @@ pub(super) fn chunk_syntax_spans_with_depth(
     if injection_depth < MAX_VISIBLE_INJECTION_DEPTH {
         #[cfg(test)]
         let stage_started = Instant::now();
-        apply_injection_spans(
-            language_name,
-            chunk_text,
-            segments,
-            &requested,
-            &tree,
-            &mut per_segment,
-            limits,
-            injection_depth,
-            started_at,
-        );
+        apply_injection_spans(context, &mut per_segment, injection_depth);
         #[cfg(test)]
         if injection_depth == 0 {
             crate::syntax_span_probe::record(
@@ -164,6 +154,17 @@ pub(super) fn chunk_syntax_spans_with_depth(
     per_segment
 }
 
+#[derive(Clone, Copy)]
+struct ChunkSyntaxContext<'a> {
+    language_name: &'a str,
+    chunk_text: &'a str,
+    segments: &'a [Range<usize>],
+    requested: &'a Range<usize>,
+    tree: &'a Tree,
+    limits: VisibleSyntaxLimits,
+    started_at: Instant,
+}
+
 #[derive(Debug, Clone)]
 struct InjectionRegion {
     language_name: String,
@@ -179,15 +180,18 @@ struct InjectionSegmentMapping {
 }
 
 fn apply_highlight_query_spans(
-    language_name: &str,
-    chunk_text: &str,
-    segments: &[Range<usize>],
-    requested: &Range<usize>,
-    tree: &Tree,
+    context: ChunkSyntaxContext<'_>,
     per_segment: &mut [Vec<VisibleSyntaxSpan>],
-    limits: VisibleSyntaxLimits,
-    started_at: Instant,
 ) -> bool {
+    let ChunkSyntaxContext {
+        language_name,
+        chunk_text,
+        segments,
+        requested,
+        tree,
+        limits,
+        started_at,
+    } = context;
     if started_at.elapsed() >= limits.timeout {
         return false;
     }
@@ -285,16 +289,19 @@ fn apply_highlight_query_spans(
 }
 
 fn apply_injection_spans(
-    language_name: &str,
-    chunk_text: &str,
-    segments: &[Range<usize>],
-    requested: &Range<usize>,
-    tree: &Tree,
+    context: ChunkSyntaxContext<'_>,
     per_segment: &mut [Vec<VisibleSyntaxSpan>],
-    limits: VisibleSyntaxLimits,
     injection_depth: usize,
-    started_at: Instant,
 ) {
+    let ChunkSyntaxContext {
+        language_name,
+        chunk_text,
+        segments,
+        requested,
+        tree,
+        limits,
+        started_at,
+    } = context;
     if started_at.elapsed() >= limits.timeout {
         return;
     }

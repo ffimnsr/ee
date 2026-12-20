@@ -1,6 +1,5 @@
 //! Agent-side `elicitation/create` flows over v1 and v2 connections.
 
-#[allow(dead_code)]
 mod common;
 
 use ee_agent_protocol::{Error as RpcError, RawJsonRpcMessage};

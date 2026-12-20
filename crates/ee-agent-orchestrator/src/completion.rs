@@ -380,27 +380,29 @@ fn deduplicate(input: impl IntoIterator<Item = String>) -> Vec<String> {
 mod tests {
     use super::*;
 
+    use crate::final_response::ValidationEvidence;
+
     fn file(path: &str) -> ChangedFile {
         ChangedFile { path: path.into(), source_task: None }
     }
 
     fn validation(outcome: ValidationOutcome) -> ValidationRecord {
-        ValidationRecord::evidence(
-            "validation-1",
-            "cargo test --quiet",
+        ValidationRecord::evidence(ValidationEvidence {
+            evidence_id: "validation-1".into(),
+            command: "cargo test --quiet".into(),
             outcome,
-            Some("terminal".into()),
-            Some(0),
-            Some(42),
-            vec!["crate::tests::smoke".into()],
-            0,
-            false,
-            None,
-            Some("rev-1".into()),
-            true,
-            false,
-            None,
-        )
+            tool: Some("terminal".into()),
+            exit_status: Some(0),
+            elapsed_ms: Some(42),
+            affected_tests: vec!["crate::tests::smoke".into()],
+            diagnostics_delta: 0,
+            output_truncated: false,
+            skip_reason: None,
+            revision: Some("rev-1".into()),
+            selected: true,
+            denied: false,
+            detail: None,
+        })
     }
 
     fn complete_evidence() -> CompletionEvidence {

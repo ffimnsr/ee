@@ -587,18 +587,30 @@ pub(crate) fn cmd_runtime_fetch(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cmd_runtime_build(
-    languages: &[String],
-    include_all: bool,
-    source_root: Option<&Path>,
-    output_root: Option<&Path>,
-    force: bool,
-    skip_load: bool,
-    strict: bool,
-    verbose: bool,
-    trust_workspace: bool,
-) {
+pub(crate) struct RuntimeBuildRequest<'a> {
+    pub(crate) languages: &'a [String],
+    pub(crate) include_all: bool,
+    pub(crate) source_root: Option<&'a Path>,
+    pub(crate) output_root: Option<&'a Path>,
+    pub(crate) force: bool,
+    pub(crate) skip_load: bool,
+    pub(crate) strict: bool,
+    pub(crate) verbose: bool,
+    pub(crate) trust_workspace: bool,
+}
+
+pub(crate) fn cmd_runtime_build(request: RuntimeBuildRequest<'_>) {
+    let RuntimeBuildRequest {
+        languages,
+        include_all,
+        source_root,
+        output_root,
+        force,
+        skip_load,
+        strict,
+        verbose,
+        trust_workspace,
+    } = request;
     if let Err(error) = config::configure_runtime_loader_for_file(
         None,
         trust_workspace || crate::workspace_trust::runtime_workspace_trusted(None),
@@ -689,7 +701,6 @@ pub(crate) fn cmd_runtime_build(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn cmd_runtime_install(
     languages: &[String],
     all: bool,

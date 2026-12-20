@@ -58,6 +58,7 @@ impl FrontendCapabilities {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn supports_kind(&self, kind: &str) -> bool {
         self.contribution_kinds.iter().any(|candidate| candidate == kind)

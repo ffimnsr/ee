@@ -10,6 +10,7 @@ use ignore::WalkBuilder;
 
 use super::super::*;
 
+#[cfg(test)]
 use super::write::ActionLogEntry;
 
 /// Cap on entries returned by one `ee_list_directory` call.
@@ -539,8 +540,8 @@ impl App {
         Ok(matches)
     }
 
-    /// The recorded agent file operations (tests, future checkpointing).
-    #[allow(dead_code)]
+    /// The recorded agent file operations (test assertion surface).
+    #[cfg(test)]
     pub(crate) fn agents_action_log(&self) -> &[ActionLogEntry] {
         &self.agents.action_log
     }

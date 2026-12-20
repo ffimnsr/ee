@@ -27,20 +27,6 @@ pub(crate) enum RubberDuckRoute {
 }
 
 impl RubberDuckRoute {
-    pub(crate) fn cross_provider_agent(&self) -> Option<&str> {
-        match self {
-            Self::CrossProvider(agent_id) => Some(agent_id),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn same_provider_model(&self) -> Option<&str> {
-        match self {
-            Self::SameProvider { model_id } => Some(model_id),
-            _ => None,
-        }
-    }
-
     pub(crate) fn display_label(&self) -> String {
         match self {
             Self::Disabled => String::from("off"),

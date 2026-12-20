@@ -2,7 +2,7 @@ use super::*;
 mod prompts;
 mod wire_v2;
 
-use prompts::{dispatch_queued_prompts, start_prompt_task, start_steer_task};
+use prompts::{PromptTaskContext, dispatch_queued_prompts, start_prompt_task, start_steer_task};
 pub(super) use wire_v2::{implementation_to_v1, stop_reason_to_v1};
 use wire_v2::{
     v2_cancel_notification, v2_fork_session_request, v2_fork_session_to_v1, v2_list_sessions_to_v1,
@@ -28,6 +28,18 @@ struct PromptTaskCompletion {
     tx: oneshot::Sender<Result<PromptResponse, AgentError>>,
 }
 
+/// Inputs for the per-connection command driver loop.
+pub(super) struct DriverContext {
+    pub(super) connection: ConnectionTo<AgentRole>,
+    pub(super) commands: mpsc::UnboundedReceiver<ConnectionCommand>,
+    pub(super) terminate: watch::Receiver<bool>,
+    pub(super) state_rx: watch::Receiver<AgentConnectionState>,
+    pub(super) request_timeout: Duration,
+    pub(super) max_concurrent_prompts: usize,
+    pub(super) inner: Arc<AgentConnectionInner>,
+    pub(super) is_v2: bool,
+}
+
 /// Executes connection commands against the SDK connection.
 ///
 /// Prompt requests are tracked separately and polled concurrently, keyed by
@@ -35,17 +47,17 @@ struct PromptTaskCompletion {
 /// also polled concurrently; SDK request ids preserve response attribution.
 /// Connection-wide and mutating session controls remain FIFO. Shutdown closes
 /// intake, resolves bounded tasks, then rejects queued commands.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn driver_loop(
-    connection: ConnectionTo<AgentRole>,
-    mut rx: mpsc::UnboundedReceiver<ConnectionCommand>,
-    mut terminate: watch::Receiver<bool>,
-    state_rx: watch::Receiver<AgentConnectionState>,
-    request_timeout: Duration,
-    max_concurrent_prompts: usize,
-    inner: Arc<AgentConnectionInner>,
-    is_v2: bool,
-) {
+pub(super) async fn driver_loop(context: DriverContext) {
+    let DriverContext {
+        connection,
+        commands: mut rx,
+        mut terminate,
+        state_rx,
+        request_timeout,
+        max_concurrent_prompts,
+        inner,
+        is_v2,
+    } = context;
     let agent_id = inner.agent_id.clone();
     let (prompt_shutdown_tx, prompt_shutdown_rx) = watch::channel(false);
     let (lifecycle_shutdown_tx, lifecycle_shutdown_rx) = watch::channel(false);
@@ -60,18 +72,21 @@ pub(super) async fn driver_loop(
             _ = terminate.changed() => break,
             Some(completion) = prompt_tasks.next(), if !prompt_tasks.is_empty() => {
                 finish_prompt_task(completion, &mut active_prompts);
+                let prompt_ctx = PromptTaskContext {
+                    connection: &connection,
+                    prompt_shutdown: &prompt_shutdown_rx,
+                    state_rx: &state_rx,
+                    agent_id: &agent_id,
+                    inner: &inner,
+                    is_v2,
+                };
                 dispatch_queued_prompts(
-                    &connection,
+                    &prompt_ctx,
                     &mut prompt_tasks,
                     &mut active_prompts,
                     &mut queued_prompts,
                     &mut queued_sessions,
                     max_concurrent_prompts,
-                    &prompt_shutdown_rx,
-                    &state_rx,
-                    &agent_id,
-                    &inner,
-                    is_v2,
                 );
             }
             Some(completion) = steering_tasks.next(), if !steering_tasks.is_empty() => {
@@ -494,27 +509,34 @@ pub(super) async fn driver_loop(
                             });
                             continue;
                         }
+                        let prompt_ctx = PromptTaskContext {
+                            connection: &connection,
+                            prompt_shutdown: &prompt_shutdown_rx,
+                            state_rx: &state_rx,
+                            agent_id: &agent_id,
+                            inner: &inner,
+                            is_v2,
+                        };
                         start_prompt_task(
-                            &connection,
+                            &prompt_ctx,
                             &mut prompt_tasks,
                             &mut active_prompts,
                             PendingPrompt { request, cancel, tx },
-                            &prompt_shutdown_rx,
-                            &state_rx,
-                            &agent_id,
-                            is_v2,
-                            &inner,
                         );
                     }
                     ConnectionCommand::SteerPrompt { request, tx } => {
+                        let prompt_ctx = PromptTaskContext {
+                            connection: &connection,
+                            prompt_shutdown: &prompt_shutdown_rx,
+                            state_rx: &state_rx,
+                            agent_id: &agent_id,
+                            inner: &inner,
+                            is_v2,
+                        };
                         start_steer_task(
-                            &connection,
+                            &prompt_ctx,
                             &mut steering_tasks,
                             PendingPrompt { request, cancel: watch::channel(false).1, tx },
-                            &prompt_shutdown_rx,
-                            &state_rx,
-                            &agent_id,
-                            is_v2,
                         );
                     }
                     ConnectionCommand::CancelSession { session_id } => {

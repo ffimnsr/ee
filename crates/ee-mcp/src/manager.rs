@@ -30,8 +30,7 @@ use crate::registry::{
 };
 use crate::transport::{build_http_transport, spawn_stdio};
 use crate::{
-    DEFAULT_REQUEST_TIMEOUT_MS, HTTP_SSE_GUIDANCE, MCP_PROTOCOL_VERSION, McpError,
-    legacy_fallback_protocol_version, preferred_protocol_versions,
+    HTTP_SSE_GUIDANCE, McpError, legacy_fallback_protocol_version, preferred_protocol_versions,
 };
 
 /// A `subscriptions/listen` stream of notifications from one server.
@@ -877,13 +876,6 @@ fn with_http_guidance(error: McpError) -> McpError {
         }
         other => other,
     }
-}
-
-#[allow(dead_code)]
-fn _protocol_const_note() {
-    // The preferred version constant is exported for callers and tests.
-    let _ = MCP_PROTOCOL_VERSION;
-    let _ = DEFAULT_REQUEST_TIMEOUT_MS;
 }
 
 #[cfg(test)]

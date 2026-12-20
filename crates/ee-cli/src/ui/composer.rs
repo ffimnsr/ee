@@ -676,6 +676,7 @@ fn render_draft_snippet(first_line: &str, total_lines: usize, max_width: usize) 
     Some(snippet)
 }
 
+#[cfg(test)]
 pub(super) fn agents_draft_snippet(draft: &str, max_width: usize) -> Option<String> {
     let (first_line, total_lines) = draft_snippet_parts(draft);
     render_draft_snippet(first_line, total_lines, max_width)

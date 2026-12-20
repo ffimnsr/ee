@@ -31,8 +31,8 @@ use crate::plugin_runtime::effects::{
     SessionControlEffect, ToolResultEffect,
 };
 use crate::plugin_runtime::services::{
-    AgentServiceRouter, ContextService, ModelService, PolicyService, SessionHandle, SessionService,
-    StrategyService, ToolService, TurnScope, ValidationService,
+    AgentServiceRouter, AgentServiceRouterParts, ContextService, ModelService, PolicyService,
+    SessionHandle, SessionService, StrategyService, ToolService, TurnScope, ValidationService,
 };
 use crate::policy::PolicyEngine;
 
@@ -292,15 +292,15 @@ impl AgentPluginHost {
             register(&mut registry, Arc::clone(&validation))?;
         }
 
-        let router = AgentServiceRouter::new(
-            Arc::clone(&tools),
-            Arc::clone(&models),
-            Arc::clone(&strategies),
-            Arc::clone(&policy),
-            Arc::clone(&context),
-            Arc::clone(&sessions),
-            Arc::clone(&validation),
-        );
+        let router = AgentServiceRouter::new(AgentServiceRouterParts {
+            tools: Arc::clone(&tools),
+            models: Arc::clone(&models),
+            strategies: Arc::clone(&strategies),
+            policy: Arc::clone(&policy),
+            context: Arc::clone(&context),
+            sessions: Arc::clone(&sessions),
+            validation: Arc::clone(&validation),
+        });
         let effects = Arc::new(AgentEffectQueue::new());
         let adapter = Arc::new(AgentHostAdapter::new(router.clone(), Arc::clone(&effects)));
 
@@ -313,15 +313,8 @@ impl AgentPluginHost {
                 .with_command_registry(commands.clone())
                 .with_contribution_sink(contributions.clone()),
         ));
-        let bridge = AgentBridge::new(
-            events.clone(),
-            Arc::clone(&manager),
-            Arc::clone(&policy),
-            Arc::clone(&context),
-            Arc::clone(&strategies),
-            Arc::clone(&sessions),
-            Arc::clone(&effects),
-        );
+        let bridge =
+            AgentBridge::new(events.clone(), Arc::clone(&manager), &router, Arc::clone(&effects));
         let host_context = PluginContext::new("agent-host")
             .with_services(Arc::clone(&services))
             .with_events(events)

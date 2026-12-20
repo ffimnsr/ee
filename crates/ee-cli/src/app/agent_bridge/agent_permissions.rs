@@ -507,22 +507,6 @@ pub(crate) struct AgentAlignmentStats {
     pub(crate) prompts_queued: u64,
 }
 
-impl AgentAlignmentStats {
-    /// One-line summary for `/permissions`; counts only, never paths or text.
-    #[must_use]
-    pub(crate) fn summary_line(self, mode: AgentAlignmentMode) -> String {
-        format!(
-            "alignment mode:{} exact-resolved:{} heuristic-resolved:{} heuristic-candidates:{} heuristic-would-resolve:{} bridge-prompts:{}",
-            mode.label(),
-            self.exact_resolved,
-            self.heuristic_resolved,
-            self.heuristic_candidates,
-            self.heuristic_would_resolve,
-            self.prompts_queued,
-        )
-    }
-}
-
 /// Terminal operation key from an agent permission payload (`rawInput`).
 impl App {
     /// Canonical in-workspace path for one agent-proposed path, or `None`

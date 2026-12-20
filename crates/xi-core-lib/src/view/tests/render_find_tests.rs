@@ -14,7 +14,17 @@ fn caret_only_repaint_omits_spans_and_keeps_them_for_renders() {
     let store = RopeTextStore::new(text.clone(), 0);
 
     // Cold render carries spans for the rows it renders.
-    view.request_lines(&store, &client, 0, 39, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        39,
+    );
     let cold = peer.take_notifications();
     let cold_span_rows = count_span_rows(&cold);
     assert!(cold_span_rows > 0, "cold render should carry spans");
@@ -24,7 +34,17 @@ fn caret_only_repaint_omits_spans_and_keeps_them_for_renders() {
     let mut selection = Selection::new();
     selection.add_region(SelRegion::new(120, 120));
     view.set_selection(&text, selection);
-    view.request_lines(&store, &client, 0, 39, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        39,
+    );
     let repaint = peer.take_notifications();
 
     assert_eq!(count_span_rows(&repaint), 0, "caret repaints must not resend spans");
@@ -41,7 +61,17 @@ fn caret_only_repaint_omits_spans_and_keeps_them_for_renders() {
     // Span production is not disabled by the omit-spans branch: rows the plan has
     // no valid cache entry for are still rendered with spans, which is how a
     // frontend that lost a row recovers them.
-    view.request_lines(&store, &client, 160, 199, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        160,
+        199,
+    );
     let fresh_window = peer.take_notifications();
     assert!(
         count_span_rows(&fresh_window) > 0,
@@ -60,7 +90,17 @@ fn selection_drag_repaint_omits_spans() {
     let (client, peer) = recording_client();
     let store = RopeTextStore::new(text.clone(), 0);
 
-    view.request_lines(&store, &client, 0, 39, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        39,
+    );
     let cold = peer.take_notifications();
     assert!(count_span_rows(&cold) > 0, "cold render should carry spans");
 
@@ -70,7 +110,17 @@ fn selection_drag_repaint_omits_spans() {
     let mut selection = Selection::new();
     selection.add_region(SelRegion::new(0, 120));
     view.set_selection(&text, selection);
-    view.request_lines(&store, &client, 0, 39, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        39,
+    );
     let repaint = peer.take_notifications();
 
     assert_eq!(count_span_rows(&repaint), 0, "drag repaints must not resend spans");
@@ -193,12 +243,14 @@ fn encode_line_includes_backend_syntax_spans_with_byte_ranges() {
     let mut scopes = ScopeTable::new();
     let line = VisualLine { interval: Interval::new(0, 10), line_num: Some(1) };
     let encoded = view.encode_line(
-        line,
-        Some(&RopeTextStore::new(text.clone(), 0)),
-        &syntax_spans,
+        LineEncodeInput {
+            line,
+            text: Some(&RopeTextStore::new(text.clone(), 0)),
+            syntax_spans: &syntax_spans,
+            last_pos: text.len(),
+            logical_line: 0,
+        },
         &mut scopes,
-        text.len(),
-        0,
         None,
     );
     let spans: Vec<u32> = encoded["spans"]
@@ -226,12 +278,14 @@ fn encode_line_keeps_line_relative_syntax_spans() {
     let mut scopes = ScopeTable::new();
     let line = VisualLine { interval: Interval::new(6, 16), line_num: Some(2) };
     let encoded = view.encode_line(
-        line,
-        Some(&RopeTextStore::new(text.clone(), 0)),
-        &syntax_spans,
+        LineEncodeInput {
+            line,
+            text: Some(&RopeTextStore::new(text.clone(), 0)),
+            syntax_spans: &syntax_spans,
+            last_pos: text.len(),
+            logical_line: 1,
+        },
         &mut scopes,
-        text.len(),
-        1,
         None,
     );
     let spans = encoded["spans"].as_array().expect("missing spans");
@@ -260,21 +314,25 @@ fn encode_line_reuses_interned_scope_ids_across_lines() {
     let mut scopes = ScopeTable::new();
     let store = RopeTextStore::new(text.clone(), 0);
     let _ = view.encode_line(
-        VisualLine { interval: Interval::new(0, 11), line_num: Some(1) },
-        Some(&store),
-        std::slice::from_ref(&first),
+        LineEncodeInput {
+            line: VisualLine { interval: Interval::new(0, 11), line_num: Some(1) },
+            text: Some(&store),
+            syntax_spans: std::slice::from_ref(&first),
+            last_pos: text.len(),
+            logical_line: 0,
+        },
         &mut scopes,
-        text.len(),
-        0,
         None,
     );
     let encoded = view.encode_line(
-        VisualLine { interval: Interval::new(11, 22), line_num: Some(2) },
-        Some(&store),
-        std::slice::from_ref(&second),
+        LineEncodeInput {
+            line: VisualLine { interval: Interval::new(11, 22), line_num: Some(2) },
+            text: Some(&store),
+            syntax_spans: std::slice::from_ref(&second),
+            last_pos: text.len(),
+            logical_line: 1,
+        },
         &mut scopes,
-        text.len(),
-        1,
         None,
     );
 
@@ -289,12 +347,14 @@ fn encode_line_omits_syntax_spans_when_backend_has_no_data() {
     let line = VisualLine { interval: Interval::new(0, 10), line_num: Some(1) };
 
     let encoded = view.encode_line(
-        line,
-        Some(&RopeTextStore::new(text.clone(), 0)),
-        &[],
+        LineEncodeInput {
+            line,
+            text: Some(&RopeTextStore::new(text.clone(), 0)),
+            syntax_spans: &[],
+            last_pos: text.len(),
+            logical_line: 0,
+        },
         &mut ScopeTable::new(),
-        text.len(),
-        0,
         None,
     );
 
@@ -739,7 +799,17 @@ fn syntax_probe_caret_move(text: &Rope) -> SyntaxProbeRepaint {
     view.set_selection(text, selection);
 
     let started = Instant::now();
-    view.request_lines(&store, &client, 0, 199, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        199,
+    );
     let us = started.elapsed().as_micros();
     syntax_probe_repaint_stats(peer.take_notifications(), us)
 }
@@ -752,7 +822,17 @@ fn syntax_probe_caret_jump(text: &Rope) -> SyntaxProbeRepaint {
     view.set_selection(text, selection);
 
     let started = Instant::now();
-    view.request_lines(&store, &client, 0, 199, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        199,
+    );
     let us = started.elapsed().as_micros();
     syntax_probe_repaint_stats(peer.take_notifications(), us)
 }
@@ -765,7 +845,17 @@ fn syntax_probe_drag_render(text: &Rope) -> SyntaxProbeRepaint {
     view.set_selection(text, selection);
 
     let started = Instant::now();
-    view.request_lines(&store, &client, 0, 199, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        199,
+    );
     let us = started.elapsed().as_micros();
     syntax_probe_repaint_stats(peer.take_notifications(), us)
 }
@@ -775,11 +865,31 @@ fn syntax_probe_drag_render(text: &Rope) -> SyntaxProbeRepaint {
 fn syntax_probe_scroll_back(text: &Rope) -> SyntaxProbeRepaint {
     let (mut view, client, peer, store) = syntax_probe_ready_view(text);
 
-    view.request_lines(&store, &client, 400, 599, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        400,
+        599,
+    );
     let _ = peer.take_notifications();
 
     let started = Instant::now();
-    view.request_lines(&store, &client, 0, 199, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        199,
+    );
     let us = started.elapsed().as_micros();
     syntax_probe_repaint_stats(peer.take_notifications(), us)
 }
@@ -903,7 +1013,17 @@ fn syntax_probe_ready_view(text: &Rope) -> (View, Client, RecordingPeer, RopeTex
     view.debug_force_rewrap_cols(text, 80);
     let (client, peer) = recording_client();
     let store = RopeTextStore::new(text.clone(), 0);
-    view.request_lines(&store, &client, 0, 199, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        199,
+    );
     let cold = peer.take_notifications();
     assert!(!cold.is_empty(), "cold render should emit an update");
     (view, client, peer, store)
@@ -994,7 +1114,17 @@ fn syntax_probe_render(text: &Rope, syntax_enabled: bool) -> (usize, u128, u128)
     let store = RopeTextStore::new(text.clone(), 0);
 
     let started = Instant::now();
-    view.request_lines(&store, &client, 0, 199, true, "rust", syntax_enabled);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled,
+        },
+        0,
+        199,
+    );
     let elapsed_us = started.elapsed().as_micros();
 
     let notifications = peer.take_notifications();

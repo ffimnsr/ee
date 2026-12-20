@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::command::{SHELL_WRAPPERS, is_env_assignment};
 use super::paths::{canonical_or_lexical, lexical_normalize};
 
+#[cfg(test)]
 pub(crate) const SAFEGUARD_REGISTRY_VERSION: u64 = 1;
 
 pub(crate) const CATASTROPHIC_DELETE_RULE_ID: &str = "builtin.v1.catastrophic-recursive-delete";

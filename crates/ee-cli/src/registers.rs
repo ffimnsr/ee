@@ -106,7 +106,7 @@ impl RegisterStore {
     }
 
     /// Current clipboard routing.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn routing(&self) -> ClipboardRouting {
         self.routing
     }
@@ -245,7 +245,7 @@ impl RegisterStore {
     }
 
     /// Update the search register (`/`).  Does not touch unnamed.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn set_search(&mut self, pattern: String) {
         self.search = pattern;
     }

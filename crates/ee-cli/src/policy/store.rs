@@ -110,6 +110,7 @@ pub(crate) enum TrustStoreError {
     /// Another process held the per-document lock past the bounded wait.
     LockFailure(PathBuf),
     /// Owner-only ACL verification unavailable on this platform.
+    #[cfg(not(unix))]
     PlatformAclUnsupported,
 }
 
@@ -144,6 +145,7 @@ impl std::fmt::Display for TrustStoreError {
             TrustStoreError::LockFailure(path) => {
                 write!(formatter, "trust store is busy ({})", path.display())
             }
+            #[cfg(not(unix))]
             TrustStoreError::PlatformAclUnsupported => formatter.write_str(
                 "persistent trust requires verified owner-only access control, unavailable on this platform",
             ),
@@ -190,6 +192,7 @@ impl TrustStore {
     /// mismatch, unsupported schema version, malformed structure, unsafe
     /// path) is a typed error.  Invalid rule entries are rejected
     /// individually — unique valid entries continue loading.
+    #[cfg(test)]
     pub(crate) fn load(&self) -> Result<TrustStoreDocument, TrustStoreError> {
         self.load_at(default_load_time())
     }
@@ -229,6 +232,7 @@ impl TrustStore {
 
     /// Fail-closed effective policy: any load problem yields an empty rule
     /// set with the workspace gate disabled, so every operation prompts.
+    #[cfg(test)]
     pub(crate) fn effective(&self) -> TrustStoreDocument {
         self.effective_at(default_load_time())
     }
@@ -248,6 +252,7 @@ impl TrustStore {
     /// Atomically persists `document`, refusing documents bound to another
     /// workspace, rules scoped to another workspace, and documents with
     /// duplicate or empty rule ids.
+    #[cfg(test)]
     pub(crate) fn write(&self, document: &TrustStoreDocument) -> Result<(), TrustStoreError> {
         if document.workspace != self.workspace {
             return Err(TrustStoreError::IdentityMismatch);
@@ -363,6 +368,7 @@ impl TrustStore {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn reset_at(
         &self,
         now: SystemTime,
@@ -415,6 +421,7 @@ impl TrustStore {
     /// document lock. Saved-permission writes use this to verify the workspace
     /// is still trusted while holding the lock, closing the check/write race
     /// against a concurrent revoke.
+    #[cfg(test)]
     pub(crate) fn update_managed_checked_at<T>(
         &self,
         now: SystemTime,
@@ -483,11 +490,6 @@ fn validate_managed(
         }
     }
     Ok(())
-}
-
-fn format_system_time(time: SystemTime) -> String {
-    let datetime: chrono::DateTime<chrono::Utc> = time.into();
-    datetime.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// Whether one persisted scope is active and safe at `now`.

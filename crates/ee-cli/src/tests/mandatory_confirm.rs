@@ -62,7 +62,6 @@ fn command_rule(workspace: WorkspaceIdentity, id: &str, effect: TrustEffect) -> 
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn decide(
     operation: &TrustOperation,
     rules: &[TrustRule],

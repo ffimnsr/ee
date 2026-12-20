@@ -510,11 +510,9 @@ impl BufferManager {
 }
 
 // Keep these imports satisfied for the test helper.
-#[allow(dead_code)]
 fn _use_normalize(text: Option<String>) -> String {
     normalize_line_text(text)
 }
-#[allow(dead_code)]
 fn _use_nav(_: &NavigationTarget) {}
 
 pub(crate) mod apply;

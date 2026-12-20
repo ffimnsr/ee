@@ -535,6 +535,7 @@ pub(crate) fn serialize_rules_section(
 }
 
 /// Serializes a managed trust document into the `[rules]` section value.
+#[cfg(test)]
 pub(crate) fn serialize_rules_section_for(
     document: &TrustStoreDocument,
 ) -> Result<toml::Value, TrustStoreError> {

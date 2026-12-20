@@ -477,6 +477,7 @@ pub(crate) fn reset_workspace_trust_document_at(
 /// `trusted`. Used by operations that must check workspace trust inside the
 /// same document lock that performs their write. Missing or malformed
 /// decisions fail closed.
+#[cfg(test)]
 pub(crate) fn document_decision_is_trusted(
     value: &toml::Value,
     workspace: WorkspaceIdentity,

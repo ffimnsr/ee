@@ -28,7 +28,7 @@ use tokio::task::JoinHandle;
 
 use crate::client::{ClientBridgeFactory, PendingRequests};
 use crate::config::AcpAgentServerConfig;
-use crate::dispatch::{DispatchOutcome, RequestDispatcher};
+use crate::dispatch::{DispatchOutcome, RequestDispatcher, RequestDispatcherContext};
 use crate::error::{AcpServerError, ProviderError};
 use crate::ids::{MessageIdGenerator, RequestIdGenerator};
 use crate::inbox::PromptInbox;
@@ -636,19 +636,19 @@ impl<P: AgentProvider> AcpAgentServer<P> {
     }
 
     fn dispatcher(&self, request_id: RequestId) -> RequestDispatcher<P> {
-        RequestDispatcher::new(
-            self.provider.clone(),
-            self.config.clone(),
-            self.sessions.clone(),
-            self.active_prompts.clone(),
-            self.inbox.clone(),
-            self.outbound_tx.as_ref().expect("server is running").clone(),
-            self.client_factory.clone(),
-            self.request_cancels.clone(),
-            self.negotiated.clone(),
-            self.message_ids.clone(),
+        RequestDispatcher::new(RequestDispatcherContext {
+            provider: self.provider.clone(),
+            config: self.config.clone(),
+            sessions: self.sessions.clone(),
+            active_prompts: self.active_prompts.clone(),
+            inbox: self.inbox.clone(),
+            outbound_tx: self.outbound_tx.as_ref().expect("server is running").clone(),
+            client_factory: self.client_factory.clone(),
+            request_cancels: self.request_cancels.clone(),
+            negotiated: self.negotiated.clone(),
+            message_ids: self.message_ids.clone(),
             request_id,
-        )
+        })
     }
 
     /// JSON-RPC 2.0 batch handling (required by v2 stdio): dispatches every

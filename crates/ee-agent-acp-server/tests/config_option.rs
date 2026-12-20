@@ -1,7 +1,6 @@
 //! `session/set_config_option`: advertised-option validation, provider
 //! application, state refresh, and running-turn rejection.
 
-#[allow(dead_code)]
 mod common;
 
 use ee_agent_protocol::{SessionConfigOption, SessionConfigSelectOption};

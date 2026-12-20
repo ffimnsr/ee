@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::collections::HashSet;
 
 use ratatui::layout::Rect;
@@ -317,16 +316,6 @@ impl TabManager {
         self.focused
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn focused_tab(&self) -> &TabPage {
-        &self.tabs[self.focused]
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn focused_tab_mut(&mut self) -> &mut TabPage {
-        &mut self.tabs[self.focused]
-    }
-
     pub(crate) fn focused_windows(&self) -> &WindowLayout {
         &self.tabs[self.focused].windows
     }
@@ -382,17 +371,6 @@ impl TabManager {
         self.tabs[self.focused].saved_viewport
     }
 
-    /// Jump to tab at 0-based `idx`.  Returns viewport to restore.
-    #[allow(dead_code)]
-    pub(crate) fn focus_idx(&mut self, idx: usize, active_viewport: Viewport) -> Viewport {
-        if idx >= self.tabs.len() || idx == self.focused {
-            return active_viewport;
-        }
-        self.tabs[self.focused].saved_viewport = active_viewport;
-        self.focused = idx;
-        self.tabs[self.focused].saved_viewport
-    }
-
     /// Iterator over all tabs for UI rendering: yields `(index, &TabPage)`.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (usize, &TabPage)> {
         self.tabs.iter().enumerate()
@@ -416,8 +394,3 @@ impl TabManager {
         }
     }
 }
-
-// Keep HashMap available via the unused helper below so the import doesn't
-// get removed; in practice the module only uses Vec.
-#[allow(dead_code)]
-fn _use_map(_: HashMap<u32, u32>) {}

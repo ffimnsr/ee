@@ -58,7 +58,7 @@ pub use context::{
 };
 pub use models::{ModelService, ModelServiceSnapshot};
 pub use policy::{ApprovalPolicy, ApprovalRequest, MandatoryApprovalGate, PolicyService};
-pub use router::AgentServiceRouter;
+pub use router::{AgentServiceRouter, AgentServiceRouterParts};
 pub use sessions::{SessionHandle, SessionService, SessionState, TurnScope};
 pub use strategies::{StrategyCandidate, StrategyService};
 pub use tools::{ToolScope, ToolService};

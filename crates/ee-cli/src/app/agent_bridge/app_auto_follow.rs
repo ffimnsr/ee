@@ -4,9 +4,7 @@
 //! persisted — and withdraws with the decision through the trust document
 //! gate.
 
-use crate::policy::{
-    McpServerGrant, McpServerTrust, TrustRule, TrustStoreDocument, WorkspaceIdentity,
-};
+use crate::policy::{McpServerTrust, TrustRule, TrustStoreDocument, WorkspaceIdentity};
 
 /// Appends the auto-follow profile rules that no explicit stored rule
 /// already covers, so pre-existing grants win over the synthetic ones.
@@ -30,13 +28,6 @@ pub(super) fn append_auto_follow_rules(
             document.rules.push(rule);
         }
     }
-}
-
-/// Synthetic builtin grants for every transport without a stored grant. The
-/// policy module owns the definition so CLI status, the pane, and the
-/// evaluator all merge the same set.
-pub(super) fn builtin_auto_follow_grants(workspace: WorkspaceIdentity) -> Vec<McpServerGrant> {
-    crate::policy::builtin_auto_follow_grants(workspace)
 }
 
 /// Merges synthetic builtin grants into a loaded trust set for transports

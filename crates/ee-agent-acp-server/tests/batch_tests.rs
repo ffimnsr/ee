@@ -15,7 +15,6 @@
 //! transport unit tests in `src/transport.rs`; the memory transport injects
 //! already-parsed frames, which cannot carry invalid members.
 
-#[allow(dead_code)]
 mod common;
 
 use std::time::Duration;

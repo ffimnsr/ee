@@ -68,8 +68,10 @@ struct GroupIndex {
     /// and grouped system notices.
     selectable: usize,
     /// Thought messages for `response_group_counts`.
+    #[cfg(test)]
     thoughts: usize,
     /// Tool calls for `response_group_counts`.
+    #[cfg(test)]
     tools: usize,
     /// Assistant message positions for `assistant_response_text` and
     /// `completed_assistant_response_groups`.
@@ -127,7 +129,10 @@ impl TranscriptIndexInner {
                     match kind {
                         MessageRenderKind::Thought => {
                             entry.selectable += 1;
-                            entry.thoughts += 1;
+                            #[cfg(test)]
+                            {
+                                entry.thoughts += 1;
+                            }
                         }
                         MessageRenderKind::Assistant => {
                             entry.assistant_positions.insert(index);
@@ -144,7 +149,10 @@ impl TranscriptIndexInner {
                 let entry = self.groups.entry(response_group).or_default();
                 entry.total += 1;
                 entry.selectable += 1;
-                entry.tools += 1;
+                #[cfg(test)]
+                {
+                    entry.tools += 1;
+                }
             }
             ItemKey::Notice { response_group } => {
                 self.rubber_duck_notice = Some(index);
@@ -198,7 +206,10 @@ impl TranscriptIndexInner {
                         match kind {
                             MessageRenderKind::Thought => {
                                 entry.selectable = entry.selectable.saturating_sub(1);
-                                entry.thoughts = entry.thoughts.saturating_sub(1);
+                                #[cfg(test)]
+                                {
+                                    entry.thoughts = entry.thoughts.saturating_sub(1);
+                                }
                             }
                             MessageRenderKind::Assistant => {
                                 entry.assistant_positions.remove(&index);
@@ -224,7 +235,10 @@ impl TranscriptIndexInner {
                 self.remove_group_item(response_group, |entry| {
                     entry.total = entry.total.saturating_sub(1);
                     entry.selectable = entry.selectable.saturating_sub(1);
-                    entry.tools = entry.tools.saturating_sub(1);
+                    #[cfg(test)]
+                    {
+                        entry.tools = entry.tools.saturating_sub(1);
+                    }
                 });
             }
             ItemKey::Notice { response_group } => {
@@ -466,12 +480,9 @@ impl TranscriptIndex {
         text
     }
 
+    #[cfg(test)]
     pub(crate) fn response_group_counts(&self, group: ResponseGroupId) -> (usize, usize) {
         self.inner.borrow().groups.get(&group).map_or((0, 0), |entry| (entry.thoughts, entry.tools))
-    }
-
-    pub(crate) fn is_rubber_duck_group(&self, group: ResponseGroupId) -> bool {
-        self.inner.borrow().rubber_duck_group_counts.get(&group).is_some_and(|count| *count > 0)
     }
 
     pub(crate) fn rubber_duck_groups(&self) -> Vec<ResponseGroupId> {

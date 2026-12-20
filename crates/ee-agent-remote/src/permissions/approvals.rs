@@ -71,6 +71,16 @@ enum ResolveSource {
     Shutdown,
 }
 
+/// One audit decision recorded for an approval resolution.
+struct DecisionRecord<'a> {
+    session_id: &'a str,
+    actor: &'a str,
+    decision: &'a str,
+    request_id: Option<u64>,
+    summary: &'a str,
+    reason: &'a str,
+}
+
 #[derive(Default)]
 struct ApprovalState {
     next_id: u64,
@@ -179,14 +189,14 @@ impl RemoteApprovals {
         if self.inner.mode == RemotePermissionMode::Deny {
             let outcome = outcome_for(&info.options, PermissionDecision::Deny, None);
             let _ = thread.respond_permission(info.request_id, outcome);
-            self.inner.record_decision(
-                info.session_id.0.as_ref(),
-                "rules",
-                "deny",
-                None,
-                &summary,
-                "mode=deny",
-            );
+            self.inner.record_decision(DecisionRecord {
+                session_id: info.session_id.0.as_ref(),
+                actor: "rules",
+                decision: "deny",
+                request_id: None,
+                summary: &summary,
+                reason: "mode=deny",
+            });
             return;
         }
         if self.inner.mode == RemotePermissionMode::Rules {
@@ -216,14 +226,14 @@ impl RemoteApprovals {
             let allow = matches!(decision, PermissionDecision::AllowAlways);
             let outcome = outcome_for(&info.options, decision, None);
             let _ = thread.respond_permission(info.request_id, outcome);
-            self.inner.record_decision(
-                info.session_id.0.as_ref(),
-                "rules",
-                if allow { "allow_always" } else { "deny" },
-                None,
-                &summary,
-                if allow { "rules allow" } else { "rules did not allow; failing closed" },
-            );
+            self.inner.record_decision(DecisionRecord {
+                session_id: info.session_id.0.as_ref(),
+                actor: "rules",
+                decision: if allow { "allow_always" } else { "deny" },
+                request_id: None,
+                summary: &summary,
+                reason: if allow { "rules allow" } else { "rules did not allow; failing closed" },
+            });
             return;
         }
         let (id, deadline) = self.inner.insert(
@@ -259,14 +269,14 @@ impl RemoteApprovals {
         tool_call: &ToolCallUpdate,
         outcome: &RequestPermissionOutcome,
     ) {
-        self.inner.record_decision(
+        self.inner.record_decision(DecisionRecord {
             session_id,
-            "rules",
-            outcome_label(outcome),
-            None,
-            &summarize(tool_call, &self.inner.redactor),
-            "declarative rules",
-        );
+            actor: "rules",
+            decision: outcome_label(outcome),
+            request_id: None,
+            summary: &summarize(tool_call, &self.inner.redactor),
+            reason: "declarative rules",
+        });
     }
 
     /// Settles the remote entry when the host broker resolved it (turn cancel,
@@ -280,14 +290,14 @@ impl RemoteApprovals {
             state.pending.remove(&remote_id).map(|entry| (remote_id, entry))
         };
         if let Some((remote_id, entry)) = removed {
-            self.inner.record_decision(
-                &entry.session_id,
-                "agent",
-                outcome_label(outcome),
-                Some(remote_id),
-                &entry.summary,
-                "resolved by the agent session",
-            );
+            self.inner.record_decision(DecisionRecord {
+                session_id: &entry.session_id,
+                actor: "agent",
+                decision: outcome_label(outcome),
+                request_id: Some(remote_id),
+                summary: &entry.summary,
+                reason: "resolved by the agent session",
+            });
         }
     }
 
@@ -455,14 +465,14 @@ impl RemoteApprovals {
 
     async fn authorize_gate(&self, request: GateRequest) -> GateDecision {
         if self.inner.mode == RemotePermissionMode::Deny {
-            self.inner.record_decision(
-                request.session_id.0.as_ref(),
-                "rules",
-                "deny",
-                None,
-                &request.summary,
-                "mode=deny",
-            );
+            self.inner.record_decision(DecisionRecord {
+                session_id: request.session_id.0.as_ref(),
+                actor: "rules",
+                decision: "deny",
+                request_id: None,
+                summary: &request.summary,
+                reason: "mode=deny",
+            });
             return GateDecision::Deny;
         }
         let summary = bounded_summary(&self.inner.redactor.text(&request.summary));
@@ -484,14 +494,14 @@ impl RemoteApprovals {
                 None => GateDecision::Deny,
             };
             let allow = decision == GateDecision::Allow;
-            self.inner.record_decision(
-                request.session_id.0.as_ref(),
-                "rules",
-                if allow { "allow" } else { "deny" },
-                None,
-                &summary,
-                if allow { "rules allow" } else { "rules did not allow; failing closed" },
-            );
+            self.inner.record_decision(DecisionRecord {
+                session_id: request.session_id.0.as_ref(),
+                actor: "rules",
+                decision: if allow { "allow" } else { "deny" },
+                request_id: None,
+                summary: &summary,
+                reason: if allow { "rules allow" } else { "rules did not allow; failing closed" },
+            });
             return decision;
         }
         let (sender, receiver) = oneshot::channel();
@@ -632,26 +642,25 @@ impl ApprovalsInner {
                 let _ = sender.send(answer);
             }
         }
-        self.record_decision(&entry.session_id, actor, label, Some(id), &entry.summary, reason);
+        self.record_decision(DecisionRecord {
+            session_id: &entry.session_id,
+            actor,
+            decision: label,
+            request_id: Some(id),
+            summary: &entry.summary,
+            reason,
+        });
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn record_decision(
-        &self,
-        session_id: &str,
-        actor: &str,
-        decision: &str,
-        request_id: Option<u64>,
-        summary: &str,
-        reason: &str,
-    ) {
-        let mut entry = AuditEntry::new("permission_decision", actor, "session/request_permission")
-            .decision(decision)
-            .session(session_id)
-            .mode(self.mode.as_str())
-            .detail(format!("{summary} ({reason})"));
-        if let Some(request_id) = request_id {
+    fn record_decision(&self, record: DecisionRecord<'_>) {
+        let mut entry =
+            AuditEntry::new("permission_decision", record.actor, "session/request_permission")
+                .decision(record.decision)
+                .session(record.session_id)
+                .mode(self.mode.as_str())
+                .detail(format!("{} ({})", record.summary, record.reason));
+        if let Some(request_id) = record.request_id {
             entry = entry.request_id(request_id);
         }
         self.audit.record(&entry);

@@ -24,7 +24,7 @@ use crate::events::{EventRecorder, OrchestratorEvent};
 use crate::final_response::{
     FinalResponse, ValidationOutcome, ValidationRecorder, changed_files_from_log,
 };
-use crate::loop_engine::{LoopEngine, LoopMode, LoopOptions};
+use crate::loop_engine::{LoopEngine, LoopMode, LoopOptions, TranscriptRunRequest};
 use crate::model::{ModelAdapter, ModelRequest, Transcript};
 use crate::policy::{PolicyContext, PolicyEngine};
 use crate::reflection::{

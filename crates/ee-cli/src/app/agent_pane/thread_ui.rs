@@ -156,7 +156,6 @@ pub(crate) enum TranscriptChange {
 #[derive(Debug)]
 pub(crate) struct AgentThreadUi {
     /// Stable per-pane channel number (used by tests and channel rendering).
-    #[allow(dead_code)]
     pub(crate) index: usize,
     pub(crate) agent_id: String,
     pub(crate) session_id: String,
@@ -335,7 +334,7 @@ impl AgentThreadUi {
 
     /// Transcript chat messages as `(nick, text)` pairs, in stream order.
     /// (test assertion surface; the renderer walks the raw transcript)
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn message_pairs(&self) -> Vec<(String, String)> {
         self.transcript
             .iter()
@@ -347,7 +346,7 @@ impl AgentThreadUi {
     }
 
     /// System notices in transcript order.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn system_notices(&self) -> Vec<String> {
         self.transcript
             .iter()
@@ -358,22 +357,8 @@ impl AgentThreadUi {
             .collect()
     }
 
-    /// Tool call notices in transcript order.
-    #[allow(dead_code)]
-    pub(crate) fn tool_notices(&self) -> Vec<(String, String)> {
-        self.transcript
-            .iter()
-            .filter_map(|item| match item {
-                TranscriptItem::ToolCall { title, status, .. } => {
-                    Some((title.clone(), status.clone()))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     /// Plan markers in transcript order (`content`, `marker`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn plan_entries(&self) -> Vec<(String, char)> {
         self.current_plan.clone()
     }
@@ -397,7 +382,7 @@ impl AgentThreadUi {
     }
 
     /// Slash command names currently advertised by the agent.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn command_names(&self) -> Vec<String> {
         self.available_commands.iter().map(|command| command.name.clone()).collect()
     }
@@ -800,6 +785,7 @@ impl AgentThreadUi {
         self.transcript_index.assistant_response_text(&self.transcript, group)
     }
 
+    #[cfg(test)]
     pub(crate) fn response_group_counts(&self, group: ResponseGroupId) -> (usize, usize) {
         self.transcript_index.ensure(self);
         self.transcript_index.response_group_counts(group)
@@ -895,6 +881,7 @@ impl AgentThreadUi {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn response_group_change_summary(&self, group: ResponseGroupId) -> Option<String> {
         let mut paths = Vec::new();
         for item in &self.transcript {

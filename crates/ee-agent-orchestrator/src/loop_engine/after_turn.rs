@@ -256,18 +256,22 @@ impl LoopEngine {
             let budget = self.budget.lock().expect("budget tracker poisoned").snapshot();
             let summary = TranscriptSummary::from_transcript(transcript.messages());
             OrchestratorCheckpoint::with_recovery_metadata(
-                "checkpoint",
-                self.config.clone(),
-                handle.session_id(),
-                tasks,
-                memory,
-                summary,
-                budget,
-                SubagentTreeState::new(),
-                IdGeneratorState::new(),
-                handle.provider(),
-                current_unix_millis(),
-                Some(resume),
+                CheckpointParts {
+                    provenance: "checkpoint".into(),
+                    config: self.config.clone(),
+                    session_id: handle.session_id().to_string(),
+                    tasks,
+                    memory,
+                    transcript_summary: summary,
+                    budget,
+                    subagents: SubagentTreeState::new(),
+                    id_generator: IdGeneratorState::new(),
+                },
+                CheckpointRecovery {
+                    provider: handle.provider().to_string(),
+                    created_at_millis: current_unix_millis(),
+                    resume: Some(resume),
+                },
                 handle.capture_metadata(if force {
                     CheckpointCaptureOrigin::Interruption
                 } else {

@@ -40,20 +40,22 @@ async fn repair_uses_fresh_host_context_and_stops_before_second_model_call_on_st
     };
     let mut records = ValidationRecorder::new();
     records.record_evidence(crate::final_response::ValidationRecord::evidence(
-        "validation-cargo_check-task-1",
-        "cargo check",
-        ValidationOutcome::Failed,
-        Some("cargo_check".into()),
-        Some(1),
-        Some(1),
-        Vec::new(),
-        0,
-        false,
-        None,
-        None,
-        false,
-        false,
-        Some("failed".into()),
+        crate::final_response::ValidationEvidence {
+            evidence_id: "validation-cargo_check-task-1".into(),
+            command: "cargo check".into(),
+            outcome: ValidationOutcome::Failed,
+            tool: Some("cargo_check".into()),
+            exit_status: Some(1),
+            elapsed_ms: Some(1),
+            affected_tests: Vec::new(),
+            diagnostics_delta: 0,
+            output_truncated: false,
+            skip_reason: None,
+            revision: None,
+            selected: false,
+            denied: false,
+            detail: Some("failed".into()),
+        },
     ));
     *runtime.last_turn_validation.lock().expect("validation poisoned") = records;
     let validation = PostWriteValidation {
@@ -88,18 +90,18 @@ async fn repair_uses_fresh_host_context_and_stops_before_second_model_call_on_st
     let (sink, client, _rx) = plumbing();
     let (_cancel_tx, cancel) = watch::channel(false);
     runtime
-        .run_bounded_repair(
-            &prompt("repair"),
-            &task,
-            log,
+        .run_bounded_repair(RepairRunRequest {
+            ctx: &prompt("repair"),
+            task: &task,
+            execution_log: log,
             validation,
             sink,
             client,
             cancel,
-            None,
-            "s-1",
-            "test",
-        )
+            prompt: None,
+            session_id: "s-1",
+            provider: "test",
+        })
         .await
         .expect("repair controller returns terminal state");
 

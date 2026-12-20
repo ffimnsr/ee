@@ -16,8 +16,6 @@ use url::Url;
 pub(crate) struct ElicitationFieldUi {
     pub(crate) name: String,
     pub(crate) title: String,
-    #[allow(dead_code)]
-    pub(crate) kind: ElicitationFieldKind,
     pub(crate) value: ElicitationFieldValue,
     /// Set when the schema shape is unsupported; the field is read-only and
     /// the prompt reports it visibly.
@@ -60,14 +58,6 @@ impl ElicitationFieldUi {
             }
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ElicitationFieldKind {
-    Text,
-    Boolean,
-    Enum,
-    Number,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -330,7 +320,6 @@ impl ElicitationFieldUi {
         let unsupported = |reason: String| Self {
             name: name.to_string(),
             title: String::new(),
-            kind: ElicitationFieldKind::Text,
             value: ElicitationFieldValue::Text(String::new()),
             unsupported: Some(reason),
             required,
@@ -346,7 +335,6 @@ impl ElicitationFieldUi {
                     Self {
                         name: name.to_string(),
                         title: schema.title.clone().unwrap_or_default(),
-                        kind: ElicitationFieldKind::Enum,
                         value: ElicitationFieldValue::Enum(default.unwrap_or(0), options),
                         unsupported: None,
                         required,
@@ -355,7 +343,6 @@ impl ElicitationFieldUi {
                     Self {
                         name: name.to_string(),
                         title: schema.title.clone().unwrap_or_default(),
-                        kind: ElicitationFieldKind::Text,
                         value: ElicitationFieldValue::Text(
                             schema.default.clone().unwrap_or_default(),
                         ),
@@ -367,7 +354,6 @@ impl ElicitationFieldUi {
             ElicitationPropertySchema::Boolean(schema) => Self {
                 name: name.to_string(),
                 title: schema.title.clone().unwrap_or_default(),
-                kind: ElicitationFieldKind::Boolean,
                 value: ElicitationFieldValue::Boolean(schema.default.unwrap_or(false)),
                 unsupported: None,
                 required,
@@ -375,7 +361,6 @@ impl ElicitationFieldUi {
             ElicitationPropertySchema::Number(schema) => Self {
                 name: name.to_string(),
                 title: schema.title.clone().unwrap_or_default(),
-                kind: ElicitationFieldKind::Number,
                 value: ElicitationFieldValue::Number(
                     schema.default.map(|value| value.to_string()).unwrap_or_default(),
                 ),
@@ -385,7 +370,6 @@ impl ElicitationFieldUi {
             ElicitationPropertySchema::Integer(schema) => Self {
                 name: name.to_string(),
                 title: schema.title.clone().unwrap_or_default(),
-                kind: ElicitationFieldKind::Number,
                 value: ElicitationFieldValue::Number(
                     schema.default.map(|value| value.to_string()).unwrap_or_default(),
                 ),

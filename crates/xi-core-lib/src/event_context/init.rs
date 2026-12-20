@@ -301,15 +301,7 @@ impl<'a> EventContext<'a> {
         };
 
         if let Some(status) = status {
-            self.client.vlf_search_status(
-                self.view_id,
-                &status.query,
-                status.scanned_bytes,
-                status.total_bytes,
-                status.complete,
-                status.stored_match_count,
-                &status.ranges,
-            );
+            self.client.vlf_search_status(self.view_id, &status);
         }
 
         if self.view.borrow().vlf_find_in_progress() {

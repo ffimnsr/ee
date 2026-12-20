@@ -50,8 +50,6 @@ const DEFAULT_AGENT_MAX_CONCURRENT_PROMPTS: usize = 4;
 pub(super) const MAX_AGENT_MAX_CONCURRENT_PROMPTS: usize = 32;
 /// Maximum named read-only reference sources kept from config.
 pub(crate) const MAX_AGENT_REFERENCES: usize = 16;
-/// Maximum reference-name length.
-const MAX_AGENT_REFERENCE_NAME_CHARS: usize = 64;
 
 /// Agent modes that never receive trusted-workspace write auto-approval.
 /// Read-only modes still get the read-only command allowlist; they only lose
@@ -284,20 +282,6 @@ impl AgentProcessSandboxSettings {
 pub(crate) struct SandboxSettings {
     pub terminal: TerminalSandboxSettings,
     pub agent_process: AgentProcessSandboxSettings,
-}
-
-impl SandboxSettings {
-    /// Terminal containment policy.
-    #[must_use]
-    pub(crate) fn terminal_policy(&self) -> ee_sandbox::SandboxPolicy {
-        self.terminal.policy()
-    }
-
-    /// Agent-process containment policy.
-    #[must_use]
-    pub(crate) fn agent_process_policy(&self) -> ee_sandbox::SandboxPolicy {
-        self.agent_process.policy()
-    }
 }
 
 /// Mutable fields shared by both sandbox scopes.

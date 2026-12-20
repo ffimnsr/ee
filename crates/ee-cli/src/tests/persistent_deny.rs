@@ -300,16 +300,16 @@ fn persistent_deny_matching_network_dispatches_nothing_and_queues_no_approval() 
         &state_dir,
         temp.path(),
         TrustRule::Network(
-            NetworkRule::deny(
-                id.into(),
-                deny_scope(&store, None),
-                NetworkScheme::Https,
-                "deny.example".into(),
-                HostMatchMode::Exact,
-                443,
-                NetworkMethodClass::Read,
-                BrowserActionClass::Fetch,
-            )
+            NetworkRule::deny(crate::policy::rules::NetworkDenySpec {
+                id: id.into(),
+                scope: deny_scope(&store, None),
+                scheme: NetworkScheme::Https,
+                host: "deny.example".into(),
+                host_match: HostMatchMode::Exact,
+                port: 443,
+                method: NetworkMethodClass::Read,
+                browser_action: BrowserActionClass::Fetch,
+            })
             .expect("network deny"),
         ),
     );

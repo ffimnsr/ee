@@ -249,11 +249,13 @@ impl PluginUiState {
         self.diagnostics.push(diagnostic);
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn diagnostics(&self) -> &[PluginDiagnostic] {
         &self.diagnostics
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn status(&self) -> &PluginStatusSnapshot {
         &self.status

@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::*;
 use crate::checkpoint::{
-    IdGeneratorState, OrchestratorCheckpoint, SubagentTreeState, TranscriptSummary,
+    CheckpointParts, IdGeneratorState, OrchestratorCheckpoint, SubagentTreeState, TranscriptSummary,
 };
 
 fn plumbing(
@@ -24,17 +24,17 @@ fn plumbing(
 
 fn save_checkpoint(provider: &OrchestratorProvider, session_id: &str) {
     let runtime = provider.session_runtime(session_id).expect("live runtime");
-    let checkpoint = OrchestratorCheckpoint::new(
-        DEFAULT_IMPLEMENTATION_NAME,
-        runtime.config().clone(),
-        session_id,
-        runtime.tasks(),
-        runtime.memory(),
-        TranscriptSummary::from_transcript(&[]),
-        runtime.budget_snapshot(),
-        SubagentTreeState::new(),
-        IdGeneratorState::new(),
-    )
+    let checkpoint = OrchestratorCheckpoint::new(CheckpointParts {
+        provenance: DEFAULT_IMPLEMENTATION_NAME.into(),
+        config: runtime.config().clone(),
+        session_id: session_id.to_string(),
+        tasks: runtime.tasks(),
+        memory: runtime.memory(),
+        transcript_summary: TranscriptSummary::from_transcript(&[]),
+        budget: runtime.budget_snapshot(),
+        subagents: SubagentTreeState::new(),
+        id_generator: IdGeneratorState::new(),
+    })
     .expect("checkpoint builds");
     runtime.checkpoint_store().save(session_id, &checkpoint).expect("checkpoint saves");
 }

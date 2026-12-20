@@ -40,6 +40,7 @@ impl UsageLedger {
     }
 
     /// Successful uses recorded for one workspace, session, and rule.
+    #[cfg(test)]
     pub(crate) fn used(
         &self,
         workspace: WorkspaceIdentity,
@@ -57,6 +58,7 @@ impl UsageLedger {
         self.used.retain(|(_, session, _), _| session != session_id);
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.used.is_empty()
     }

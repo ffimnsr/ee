@@ -84,6 +84,30 @@ pub(crate) struct ApprovalPrompt {
     pub(crate) reply: oneshot::Sender<ClientRequestResult>,
 }
 
+struct WritePromptInput<'a> {
+    thread_index: Option<usize>,
+    session_id: &'a SessionId,
+    title: String,
+    detail: String,
+    prepared: PreparedWrite,
+    mcp: Option<McpInvocation>,
+    always_allowed: bool,
+    reply: oneshot::Sender<ClientRequestResult>,
+}
+
+/// Inputs for one network approval prompt.
+pub(super) struct WebApprovalPrompt {
+    pub(super) route: ProxyRoute,
+    pub(super) network_session_id: String,
+    pub(super) requested_host: String,
+    pub(super) current_host: String,
+    pub(super) provider_label: Option<String>,
+    pub(super) call: WebApprovalCall,
+    pub(super) approved_hosts: BTreeSet<String>,
+    pub(super) cancellation: CancellationToken,
+    pub(super) reply: oneshot::Sender<ClientRequestResult>,
+}
+
 impl ApprovalPrompt {
     pub(super) fn write(
         thread_index: Option<usize>,
@@ -92,12 +116,12 @@ impl ApprovalPrompt {
         always_allowed: bool,
         reply: oneshot::Sender<ClientRequestResult>,
     ) -> Self {
-        Self::write_with(
+        Self::write_with(WritePromptInput {
             thread_index,
             session_id,
-            String::from("fs/write_text_file"),
-            format!("{} ({} bytes)", request.path.display(), request.content.len()),
-            PreparedWrite {
+            title: String::from("fs/write_text_file"),
+            detail: format!("{} ({} bytes)", request.path.display(), request.content.len()),
+            prepared: PreparedWrite {
                 path: request.path.clone(),
                 content: request.content.clone(),
                 tool_call_id: None,
@@ -105,10 +129,10 @@ impl ApprovalPrompt {
                 reply_kind: WriteReplyKind::FsWrite,
                 proxy_edit_count: 0,
             },
-            None,
+            mcp: None,
             always_allowed,
             reply,
-        )
+        })
     }
 
     /// Attaches the validated MCP invocation behind this prompt.
@@ -237,31 +261,31 @@ impl ApprovalPrompt {
         always_allowed: bool,
         reply: oneshot::Sender<ClientRequestResult>,
     ) -> Self {
-        Self::write_with(
-            None,
-            &SessionId::new("proxy"),
-            spec.title,
-            mcp.as_ref().map(mcp_approval_detail).unwrap_or(spec.detail),
-            spec.prepared,
+        let session_id = SessionId::new("proxy");
+        let detail = mcp.as_ref().map(mcp_approval_detail).unwrap_or(spec.detail);
+        Self::write_with(WritePromptInput {
+            thread_index: None,
+            session_id: &session_id,
+            title: spec.title,
+            detail,
+            prepared: spec.prepared,
             mcp,
             always_allowed,
             reply,
-        )
+        })
     }
 
-    /// Internal constructor shared by the write prompt builders; the
-    /// argument count is inherent to the prompt shape.
-    #[allow(clippy::too_many_arguments)]
-    fn write_with(
-        thread_index: Option<usize>,
-        session_id: &SessionId,
-        title: String,
-        detail: String,
-        prepared: PreparedWrite,
-        mcp: Option<McpInvocation>,
-        always_allowed: bool,
-        reply: oneshot::Sender<ClientRequestResult>,
-    ) -> Self {
+    fn write_with(input: WritePromptInput<'_>) -> Self {
+        let WritePromptInput {
+            thread_index,
+            session_id,
+            title,
+            detail,
+            prepared,
+            mcp,
+            always_allowed,
+            reply,
+        } = input;
         Self {
             thread_index,
             session_id: session_id.0.to_string(),
@@ -336,18 +360,18 @@ impl ApprovalPrompt {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn web(
-        route: ProxyRoute,
-        network_session_id: String,
-        requested_host: String,
-        current_host: String,
-        provider_label: Option<&str>,
-        call: WebApprovalCall,
-        approved_hosts: BTreeSet<String>,
-        cancellation: CancellationToken,
-        reply: oneshot::Sender<ClientRequestResult>,
-    ) -> Self {
+    pub(super) fn web(prompt: WebApprovalPrompt) -> Self {
+        let WebApprovalPrompt {
+            route,
+            network_session_id,
+            requested_host,
+            current_host,
+            provider_label,
+            call,
+            approved_hosts,
+            cancellation,
+            reply,
+        } = prompt;
         let action = match &call {
             WebApprovalCall::Search { .. } => "web search",
             WebApprovalCall::Fetch { .. } => "fetch URL",
@@ -370,7 +394,7 @@ impl ApprovalPrompt {
             write_lease: None,
             write_lease_owner: None,
             title: format!("network/{action}"),
-            detail: match provider_label {
+            detail: match provider_label.as_deref() {
                 Some(provider) => format!("provider: {provider} · host: {current_host}"),
                 None => format!("host: {current_host}"),
             },
@@ -678,17 +702,17 @@ mod tests {
         let query = "private search query";
         let url = "https://docs.example/private/path?token=super-secret";
         let (reply, _receiver) = oneshot::channel();
-        let prompt = ApprovalPrompt::web(
-            ProxyRoute::Stdio,
-            String::from("proxy-network:stdio:ee --mcp-proxy:test"),
-            String::from("docs.example"),
-            String::from("docs.example"),
-            None,
-            WebApprovalCall::Fetch { url: String::from(url) },
-            BTreeSet::new(),
-            CancellationToken::new(),
+        let prompt = ApprovalPrompt::web(WebApprovalPrompt {
+            route: ProxyRoute::Stdio,
+            network_session_id: String::from("proxy-network:stdio:ee --mcp-proxy:test"),
+            requested_host: String::from("docs.example"),
+            current_host: String::from("docs.example"),
+            provider_label: None,
+            call: WebApprovalCall::Fetch { url: String::from(url) },
+            approved_hosts: BTreeSet::new(),
+            cancellation: CancellationToken::new(),
             reply,
-        );
+        });
         let rendered = format!("{prompt:?}");
         assert_eq!(prompt.title, "network/fetch URL");
         assert_eq!(prompt.detail, "host: docs.example");
@@ -702,17 +726,17 @@ mod tests {
     #[test]
     fn network_redirect_prompt_keeps_requested_host_but_scopes_grant_to_current_host() {
         let (reply, _receiver) = oneshot::channel();
-        let prompt = ApprovalPrompt::web(
-            ProxyRoute::Stdio,
-            String::from("proxy-network:stdio:ee --mcp-proxy:test"),
-            String::from("origin.example"),
-            String::from("redirect.example"),
-            Some("Exa"),
-            WebApprovalCall::Search { query: String::from("private") },
-            BTreeSet::from([String::from("origin.example")]),
-            CancellationToken::new(),
+        let prompt = ApprovalPrompt::web(WebApprovalPrompt {
+            route: ProxyRoute::Stdio,
+            network_session_id: String::from("proxy-network:stdio:ee --mcp-proxy:test"),
+            requested_host: String::from("origin.example"),
+            current_host: String::from("redirect.example"),
+            provider_label: Some(String::from("Exa")),
+            call: WebApprovalCall::Search { query: String::from("private") },
+            approved_hosts: BTreeSet::from([String::from("origin.example")]),
+            cancellation: CancellationToken::new(),
             reply,
-        );
+        });
         assert_eq!(prompt.detail, "provider: Exa · host: redirect.example");
         let rendered = format!("{prompt:?}");
         assert!(!rendered.contains("private"));
@@ -734,29 +758,29 @@ mod tests {
     #[test]
     fn network_search_and_fetch_grants_are_scoped_to_their_actions() {
         let (search_reply, _search_receiver) = oneshot::channel();
-        let search = ApprovalPrompt::web(
-            ProxyRoute::Stdio,
-            String::from("proxy-network:stdio:ee --mcp-proxy:test"),
-            String::from("api.exa.ai"),
-            String::from("api.exa.ai"),
-            Some("Exa"),
-            WebApprovalCall::Search { query: String::from("private") },
-            BTreeSet::new(),
-            CancellationToken::new(),
-            search_reply,
-        );
+        let search = ApprovalPrompt::web(WebApprovalPrompt {
+            route: ProxyRoute::Stdio,
+            network_session_id: String::from("proxy-network:stdio:ee --mcp-proxy:test"),
+            requested_host: String::from("api.exa.ai"),
+            current_host: String::from("api.exa.ai"),
+            provider_label: Some(String::from("Exa")),
+            call: WebApprovalCall::Search { query: String::from("private") },
+            approved_hosts: BTreeSet::new(),
+            cancellation: CancellationToken::new(),
+            reply: search_reply,
+        });
         let (fetch_reply, _fetch_receiver) = oneshot::channel();
-        let fetch = ApprovalPrompt::web(
-            ProxyRoute::Stdio,
-            String::from("proxy-network:stdio:ee --mcp-proxy:test"),
-            String::from("api.exa.ai"),
-            String::from("api.exa.ai"),
-            None,
-            WebApprovalCall::Fetch { url: String::from("https://api.exa.ai/source") },
-            BTreeSet::new(),
-            CancellationToken::new(),
-            fetch_reply,
-        );
+        let fetch = ApprovalPrompt::web(WebApprovalPrompt {
+            route: ProxyRoute::Stdio,
+            network_session_id: String::from("proxy-network:stdio:ee --mcp-proxy:test"),
+            requested_host: String::from("api.exa.ai"),
+            current_host: String::from("api.exa.ai"),
+            provider_label: None,
+            call: WebApprovalCall::Fetch { url: String::from("https://api.exa.ai/source") },
+            approved_hosts: BTreeSet::new(),
+            cancellation: CancellationToken::new(),
+            reply: fetch_reply,
+        });
 
         assert_ne!(approval_fingerprint(&search.kind), approval_fingerprint(&fetch.kind));
     }
@@ -765,17 +789,17 @@ mod tests {
     fn network_session_fingerprints_are_route_and_connection_scoped() {
         let make_prompt = |route, scope: &str| {
             let (reply, _receiver) = oneshot::channel();
-            ApprovalPrompt::web(
+            ApprovalPrompt::web(WebApprovalPrompt {
                 route,
-                format!("proxy-network:{}:{scope}", route.transport_identity()),
-                String::from("docs.example"),
-                String::from("docs.example"),
-                Some("Exa"),
-                WebApprovalCall::Search { query: String::from("must stay private") },
-                BTreeSet::new(),
-                CancellationToken::new(),
+                network_session_id: format!("proxy-network:{}:{scope}", route.transport_identity()),
+                requested_host: String::from("docs.example"),
+                current_host: String::from("docs.example"),
+                provider_label: Some(String::from("Exa")),
+                call: WebApprovalCall::Search { query: String::from("must stay private") },
+                approved_hosts: BTreeSet::new(),
+                cancellation: CancellationToken::new(),
                 reply,
-            )
+            })
         };
         let stdio = make_prompt(ProxyRoute::Stdio, "connection-a");
         let second_stdio = make_prompt(ProxyRoute::Stdio, "connection-b");

@@ -121,8 +121,10 @@ fn session_new_forwarding_attaches_unrestricted_and_drops_on_config_change() {
         external_transport_identity(atlas),
         String::from("2026-11-26T00:00:00Z"),
         Vec::new(),
-        ee_mcp::trust::manifest_digest(&[]).unwrap(),
-        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        crate::policy::ExternalGrantOptions {
+            manifest_digest: ee_mcp::trust::manifest_digest(&[]).unwrap(),
+            trust_mode: ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        },
     )
     .expect("unrestricted grant");
     store.add_grant(unrestricted).unwrap();

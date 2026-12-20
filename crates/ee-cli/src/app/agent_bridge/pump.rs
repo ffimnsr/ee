@@ -861,18 +861,17 @@ impl App {
                 );
             }
             crate::app::agents_mcp::ProxyToolCall::VerifyWorkspaceFact {
-                session_id: _,
-                turn_id: _,
-                key: _,
+                session_id,
+                turn_id,
+                key,
             } => {
+                let _ = (session_id, turn_id, key);
                 let _ = reply.send(Err(AgentError::HandlerError(String::from(
                     "evidence_unavailable: workspace fact verification requires ACP-native turn evidence",
                 ))));
             }
-            crate::app::agents_mcp::ProxyToolCall::TurnEvidenceSummary {
-                session_id: _,
-                turn_id: _,
-            } => {
+            crate::app::agents_mcp::ProxyToolCall::TurnEvidenceSummary { session_id, turn_id } => {
+                let _ = (session_id, turn_id);
                 let _ = reply.send(Err(AgentError::HandlerError(String::from(
                     "evidence_unavailable: turn evidence requires ACP-native MCP proxy mode",
                 ))));

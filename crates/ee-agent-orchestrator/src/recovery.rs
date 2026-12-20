@@ -155,7 +155,7 @@ impl From<RecoverableInterruption> for OrchestratorError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checkpoint::TranscriptSummary;
+    use crate::checkpoint::{CheckpointParts, CheckpointRecovery, TranscriptSummary};
     use crate::memory::MemoryStore;
     use crate::tasks::TaskGraph;
 
@@ -182,18 +182,18 @@ mod tests {
             output_tokens_max: config.max_output_tokens,
         };
         OrchestratorCheckpoint::with_recovery(
-            "test",
-            config,
-            "s-1",
-            tasks,
-            memory,
-            TranscriptSummary::from_transcript(&transcript),
-            budget,
-            crate::checkpoint::SubagentTreeState::new(),
-            crate::checkpoint::IdGeneratorState::new(),
-            "provider",
-            1,
-            resume,
+            CheckpointParts {
+                provenance: "test".into(),
+                config,
+                session_id: "s-1".into(),
+                tasks,
+                memory,
+                transcript_summary: TranscriptSummary::from_transcript(&transcript),
+                budget,
+                subagents: crate::checkpoint::SubagentTreeState::new(),
+                id_generator: crate::checkpoint::IdGeneratorState::new(),
+            },
+            CheckpointRecovery { provider: "provider".into(), created_at_millis: 1, resume },
         )
         .expect("checkpoint valid")
     }

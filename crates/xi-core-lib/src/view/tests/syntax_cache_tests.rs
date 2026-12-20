@@ -12,7 +12,17 @@ fn render_span_values(
     first: usize,
     last: usize,
 ) -> Vec<Value> {
-    view.request_lines(store, client, first, last, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: store,
+            client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        first,
+        last,
+    );
     span_values(&peer.take_notifications())
 }
 
@@ -174,14 +184,34 @@ fn language_changes_miss_the_cache() {
     let (client, peer) = recording_client();
     let store = RopeTextStore::new(text.clone(), 0);
 
-    view.request_lines(&store, &client, 0, 0, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        0,
+    );
     let rust = span_values(&peer.take_notifications());
     let (hits_0, misses_0, ..) = view.syntax_cache_stats();
     assert!(!rust.is_empty());
 
     // Same language, dirty shadow: the walk is skipped, and the spans are identical.
     view.set_dirty(&store);
-    view.request_lines(&store, &client, 0, 0, true, "rust", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "rust",
+            syntax_enabled: true,
+        },
+        0,
+        0,
+    );
     let rust_again = span_values(&peer.take_notifications());
     let (hits_1, misses_1, ..) = view.syntax_cache_stats();
     assert_eq!(rust_again, rust, "a cache hit must reproduce the walked spans");
@@ -189,7 +219,17 @@ fn language_changes_miss_the_cache() {
 
     // Different language: a miss, and a walk that produces the new grammar's spans.
     view.set_dirty(&store);
-    view.request_lines(&store, &client, 0, 0, true, "python", true);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: true,
+            language_name: "python",
+            syntax_enabled: true,
+        },
+        0,
+        0,
+    );
     let python = span_values(&peer.take_notifications());
     let (hits_2, misses_2, ..) = view.syntax_cache_stats();
     assert!(misses_2 > misses_1, "a different language must walk");

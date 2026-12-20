@@ -479,10 +479,6 @@ impl App {
                     self.open_agent_server_picker();
                 }
             }
-            WorkspaceTrustResume::StartSession(agent_id) => {
-                self.start_selected_agent_session(agent_id);
-            }
-            WorkspaceTrustResume::Idle => {}
         }
     }
 

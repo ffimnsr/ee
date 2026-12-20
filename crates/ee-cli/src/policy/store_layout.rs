@@ -472,6 +472,7 @@ pub(crate) fn update_section_optional<T>(
 /// as the write. Security-sensitive section writes use this so a concurrent
 /// cross-section change (for example a workspace revoke) cannot slip between
 /// the check and the mutation.
+#[cfg(test)]
 pub(crate) fn update_section_checked<T>(
     path: &Path,
     workspace: &WorkspaceIdentity,
@@ -586,6 +587,7 @@ pub(crate) fn reset_document<T>(
 /// read-modify-write runs under the same document lock and uses an atomic
 /// rename, so concurrent editors and CLI commands cannot lose each other's
 /// grants or observe a partial document.
+#[cfg(test)]
 pub(crate) fn save_section(
     path: &Path,
     workspace: &WorkspaceIdentity,

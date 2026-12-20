@@ -77,6 +77,7 @@ pub struct ContributionRegistry {
 
 impl ContributionRegistry {
     #[must_use]
+    #[cfg(test)]
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -109,11 +110,6 @@ impl ContributionRegistry {
         self.status_items.values()
     }
 
-    #[must_use]
-    pub fn status_item(&self, key: &str) -> Option<&StatusItemContribution> {
-        self.status_items.get(key)
-    }
-
     pub fn panels(&self) -> impl Iterator<Item = &PanelContribution> {
         self.panels.values()
     }
@@ -132,6 +128,7 @@ impl ContributionRegistry {
         self.overlays.get(id)
     }
 
+    #[cfg(test)]
     pub fn pickers(&self) -> impl Iterator<Item = &PickerContribution> {
         self.pickers.values()
     }
@@ -141,6 +138,7 @@ impl ContributionRegistry {
         self.pickers.get(id)
     }
 
+    #[cfg(test)]
     pub fn menu_items(&self) -> impl Iterator<Item = &MenuItemContribution> {
         self.menu_items.values()
     }
@@ -153,17 +151,15 @@ impl ContributionRegistry {
         )
     }
 
-    pub fn keybindings(&self) -> impl Iterator<Item = &KeybindingContribution> {
-        self.keybindings.values().map(|(contribution, _)| contribution)
-    }
-
     /// Owner derived from the first id segment for diagnostics and removal.
+    #[cfg(test)]
     #[must_use]
     pub fn owner_of(&self, id: &ContributionId) -> Option<&str> {
         self.owners.get(id).map(String::as_str)
     }
 
     /// Remove every contribution owned by `owner`.
+    #[cfg(test)]
     pub fn remove_owner(&mut self, owner: &str) -> Vec<ContributionId> {
         let ids = self
             .owners

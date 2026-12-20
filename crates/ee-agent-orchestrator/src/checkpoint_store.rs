@@ -555,8 +555,8 @@ fn seq_from_name(name: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use crate::checkpoint::{
-        CompletedToolCall, IdGeneratorState, ResumeState, SubagentTreeState, TranscriptSummary,
-        tool_call_fingerprint,
+        CheckpointParts, CompletedToolCall, IdGeneratorState, ResumeState, SubagentTreeState,
+        TranscriptSummary, tool_call_fingerprint,
     };
     use crate::config::OrchestratorConfig;
     use crate::memory::MemoryStore;
@@ -591,17 +591,17 @@ mod tests {
             output_tokens_used: None,
             output_tokens_max: config.max_output_tokens,
         };
-        OrchestratorCheckpoint::new(
-            "test",
+        OrchestratorCheckpoint::new(CheckpointParts {
+            provenance: "test".into(),
             config,
-            session_id,
+            session_id: session_id.to_string(),
             tasks,
             memory,
-            TranscriptSummary::from_transcript(&[]),
+            transcript_summary: TranscriptSummary::from_transcript(&[]),
             budget,
-            SubagentTreeState::new(),
-            IdGeneratorState::new(),
-        )
+            subagents: SubagentTreeState::new(),
+            id_generator: IdGeneratorState::new(),
+        })
         .expect("sample checkpoint is valid")
     }
 

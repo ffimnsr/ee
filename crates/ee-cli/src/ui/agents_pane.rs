@@ -240,7 +240,7 @@ pub(crate) fn agents_pane_rows(app: &App, area: Rect) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-#[cfg(feature = "agents")]
+#[cfg(all(test, feature = "agents"))]
 pub(crate) fn agent_transcript_lines(
     app: &App,
     thread: &crate::app::AgentThreadUi,
@@ -263,26 +263,6 @@ pub(crate) enum TranscriptRowAction {
     ToggleCollapse(crate::app::ResponseGroupId),
     /// Tool-call row: toggle this tool's input/output detail only.
     ToggleToolDetail { group: crate::app::ResponseGroupId, tool_call_id: String },
-}
-
-/// Rendered transcript plus, for every line, the mouse action it maps to
-/// (plain content rows map to `None`). Emitted line-for-line identically to
-/// `agent_transcript_lines` so mouse hit-testing shares the same geometry.
-#[cfg(feature = "agents")]
-pub(crate) fn agent_transcript_lines_with_actions(
-    app: &App,
-    thread: &crate::app::AgentThreadUi,
-    width: usize,
-) -> (Vec<Line<'static>>, Vec<Option<TranscriptRowAction>>, Vec<TranscriptRowInfo>) {
-    let base = cached_agent_transcript_render(app, thread, width);
-    let (mut lines, mut row_info, mut row_action_at) = base.full_rows();
-    apply_thread_range_highlight(app, thread, &mut lines, &row_info, width, 0);
-    if let Some(line) = thinking_line(thread) {
-        lines.push(line);
-        row_info.push(TranscriptRowInfo::Chrome);
-        row_action_at.push(None);
-    }
-    (lines, row_action_at, row_info)
 }
 
 /// Cached base render used by selection hit-testing without cloning all rows.
@@ -438,6 +418,7 @@ impl AgentTranscriptRender {
         segment.action.clone()
     }
 
+    #[cfg(test)]
     fn full_rows(
         &self,
     ) -> (Vec<Line<'static>>, Vec<TranscriptRowInfo>, Vec<Option<TranscriptRowAction>>) {

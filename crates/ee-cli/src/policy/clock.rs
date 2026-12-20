@@ -6,10 +6,11 @@
 //! Production uses [`PolicyClock::System`]; tests use a deterministic
 //! [`PolicyClock::Fake`] whose time advances only on demand.
 
-use std::sync::{Arc, Mutex};
 #[cfg(test)]
-use std::time::UNIX_EPOCH;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+#[cfg(test)]
+use std::time::{Duration, UNIX_EPOCH};
 
 /// Injectable clock for trust-policy time reads.
 #[derive(Debug, Clone)]
@@ -17,6 +18,7 @@ pub(crate) enum PolicyClock {
     /// Real wall clock (production).
     System,
     /// Deterministic fake clock for tests; advances only via [`Self::advance`].
+    #[cfg(test)]
     Fake(Arc<Mutex<SystemTime>>),
 }
 
@@ -45,6 +47,7 @@ pub(crate) fn fixture_now() -> SystemTime {
 
 impl PolicyClock {
     /// Fake clock starting at `start` (tests).
+    #[cfg(test)]
     pub(crate) fn fake_at(start: SystemTime) -> Self {
         PolicyClock::Fake(Arc::new(Mutex::new(start)))
     }
@@ -53,11 +56,13 @@ impl PolicyClock {
     pub(crate) fn now(&self) -> SystemTime {
         match self {
             PolicyClock::System => SystemTime::now(),
+            #[cfg(test)]
             PolicyClock::Fake(inner) => *inner.lock().expect("fake clock poisoned"),
         }
     }
 
     /// Advances a fake clock by `duration`; a no-op for the system clock.
+    #[cfg(test)]
     pub(crate) fn advance(&self, duration: Duration) {
         if let PolicyClock::Fake(inner) = self {
             *inner.lock().expect("fake clock poisoned") += duration;

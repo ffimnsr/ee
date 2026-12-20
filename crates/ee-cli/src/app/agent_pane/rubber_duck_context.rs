@@ -24,6 +24,7 @@ fn diff_text(value: &Option<serde_json::Value>) -> Option<&str> {
 }
 
 impl App {
+    #[cfg(test)]
     pub(crate) fn external_critic_context(
         &mut self,
     ) -> Result<(String, ReportEvidence, String, bool), String> {

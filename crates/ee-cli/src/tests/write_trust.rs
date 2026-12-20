@@ -122,7 +122,6 @@ fn decide(
 /// `finite` optionally bundles an expiry and use budget; `None` yields an
 /// always-allow rule. Invalid-variant cases clone the base record and mutate
 /// one field.
-#[allow(clippy::too_many_arguments)]
 fn raw_write_rule(
     id: &str,
     operation: WriteOperationKind,

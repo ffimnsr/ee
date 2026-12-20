@@ -16,7 +16,7 @@
 use crate::rope::{BaseMetric, Rope, RopeInfo};
 use crate::tree::Cursor;
 
-#[allow(dead_code)]
+#[cfg(target_arch = "x86_64")]
 const SSE_STRIDE: usize = 16;
 
 /// Given two 16-byte slices, returns a bitmask where the 1 bits indicate
@@ -63,7 +63,7 @@ pub unsafe fn sse_compare_mask(one: &[u8], two: &[u8]) -> i32 {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(target_arch = "x86_64")]
 const AVX_STRIDE: usize = 32;
 
 /// Like above but with 32 byte slices
@@ -199,14 +199,12 @@ pub unsafe fn ne_idx_rev_sse(one: &[u8], two: &[u8]) -> Option<usize> {
 }
 
 #[inline]
-#[allow(dead_code)]
 #[doc(hidden)]
 pub fn ne_idx_fallback(one: &[u8], two: &[u8]) -> Option<usize> {
     one.iter().zip(two.iter()).position(|(a, b)| a != b)
 }
 
 #[inline]
-#[allow(dead_code)]
 #[doc(hidden)]
 pub fn ne_idx_rev_fallback(one: &[u8], two: &[u8]) -> Option<usize> {
     one.iter().rev().zip(two.iter().rev()).position(|(a, b)| a != b)

@@ -27,12 +27,6 @@ impl AgentThreadUi {
         group
     }
 
-    /// Whether any message in the group is a rubber-duck findings block.
-    pub(crate) fn is_rubber_duck_group(&self, group: ResponseGroupId) -> bool {
-        self.transcript_index.ensure(self);
-        self.transcript_index.is_rubber_duck_group(group)
-    }
-
     /// Response groups reachable by keyboard collapse navigation. Rubber-duck
     /// findings carry no reasoning/tool rows, so `response_group_ids` omits
     /// them; without this they would be clickable but not selectable.

@@ -12,20 +12,8 @@ use super::agents_pane::TranscriptRowInfo;
 use crate::app::Cell;
 
 /// Paints the body-cell range `anchor..=cursor` with the visual selection
-/// colours. Rows without body metadata are skipped entirely.
-pub(crate) fn apply_range_highlight(
-    lines: &mut [Line<'static>],
-    row_info: &[TranscriptRowInfo],
-    anchor: Cell,
-    cursor: Cell,
-    width: usize,
-    tab_width: usize,
-) {
-    apply_range_highlight_window(lines, row_info, anchor, cursor, width, tab_width, 0);
-}
-
-/// Like [`apply_range_highlight`], but for a sliced window whose first row is
-/// `line_offset` in the full rendered transcript.
+/// colours for a sliced window whose first row is `line_offset` in the full
+/// rendered transcript. Rows without body metadata are skipped entirely.
 pub(crate) fn apply_range_highlight_window(
     lines: &mut [Line<'static>],
     row_info: &[TranscriptRowInfo],

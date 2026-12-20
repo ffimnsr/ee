@@ -314,10 +314,11 @@ pub use background_jobs::{
 pub use budget::{BudgetConfig, BudgetSnapshot, BudgetTracker};
 pub use checkpoint::{
     CHECKPOINT_SCHEMA_VERSION, CheckpointCaptureMetadata, CheckpointCaptureOrigin,
-    CheckpointContextProvenance, CompletedToolCall, DEFAULT_CHECKPOINT_PROVENANCE,
-    IdGeneratorState, InFlightOperation, MAX_CHECKPOINT_CONTEXT_SOURCES,
-    MAX_CHECKPOINT_EVIDENCE_REFS, MAX_CHECKPOINT_PROVENANCE_LABEL_CHARS, OrchestratorCheckpoint,
-    RestoreReport, ResumeState, SubagentTreeState, TranscriptSummary, current_unix_millis,
+    CheckpointContextProvenance, CheckpointParts, CheckpointRecovery, CompletedToolCall,
+    DEFAULT_CHECKPOINT_PROVENANCE, IdGeneratorState, InFlightOperation,
+    MAX_CHECKPOINT_CONTEXT_SOURCES, MAX_CHECKPOINT_EVIDENCE_REFS,
+    MAX_CHECKPOINT_PROVENANCE_LABEL_CHARS, OrchestratorCheckpoint, RestoreReport, ResumeState,
+    SubagentTreeState, TranscriptSummary, current_unix_millis,
 };
 pub use checkpoint_store::{CheckpointMeta, CheckpointStore};
 pub use child_registry::{
@@ -399,8 +400,8 @@ pub use evaluation::{
 pub use events::{EventRecorder, OrchestratorEvent};
 pub use fanout_fanin::FanOutFanInCoordinator;
 pub use final_response::{
-    ChangedFile, FinalResponse, FinalResponseBuilder, ValidationOutcome, ValidationRecord,
-    ValidationRecorder, changed_files_from_log,
+    ChangedFile, FinalResponse, FinalResponseBuilder, ValidationEvidence, ValidationOutcome,
+    ValidationRecord, ValidationRecorder, changed_files_from_log,
 };
 pub use generation::{GenerationOptions, MAX_STOP_SEQUENCE_BYTES, MAX_STOP_SEQUENCES};
 pub use issue_integration::{

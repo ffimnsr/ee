@@ -215,12 +215,14 @@ impl StrategyExecutor {
         engine
             .run_transcript(
                 &mut transcript,
-                session_id,
-                run.sink,
-                run.client,
-                run.cancel,
-                run.task,
-                None,
+                TranscriptRunRequest {
+                    session_id,
+                    sink: run.sink,
+                    client: run.client,
+                    cancel: run.cancel,
+                    task: run.task,
+                    steer: None,
+                },
             )
             .await
             .map(|result| (result, transcript))

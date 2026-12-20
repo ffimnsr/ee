@@ -378,7 +378,7 @@ pub(crate) fn generate_tool_rule_id() -> String {
 }
 
 pub(crate) use json::canonicalize_arguments_json;
-pub(crate) use parse::normalize_host;
+pub(crate) use parse::{NetworkDenySpec, normalize_host};
 pub(crate) use raw::{
     RawAcpPermissionRule, RawCommandRule, RawFilesystemRule, RawMcpReadProfileRule, RawMcpReadRule,
     RawMcpRule, RawNetworkRule, RawProfileRule, RawReadPathRule, RawToolRule, RawWriteRule,

@@ -14,7 +14,7 @@ use ee_plugin_api::host::HostKind;
 use ee_plugin_api::ids::CommandId;
 use ee_plugin_api::manifest::HostTarget;
 use ee_plugin_api::model::{BufferId, EditRequest, Range, TextEdit, ViewId};
-use ee_plugin_api::service::Service;
+
 use ee_plugin_runtime::builtin::{BuiltinCatalog, BuiltinDescriptor, builtin_manifest};
 use ee_plugin_runtime::manager::{ManagerStatus, PluginManagerConfig, PluginStatus};
 use serde_json::json;
@@ -200,9 +200,4 @@ pub(crate) fn event(view: ViewId) -> DocumentChanged {
         edit_type: "insert".to_owned(),
         delta: None,
     }
-}
-
-#[allow(dead_code)]
-fn service_id<T: Service>() -> &'static str {
-    T::ID
 }

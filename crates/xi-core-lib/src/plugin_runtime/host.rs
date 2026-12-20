@@ -31,8 +31,9 @@ use crate::plugin_runtime::core_api::{DocumentSnapshot, SharedEditorAccess};
 use crate::plugin_runtime::events::UiEvent;
 use crate::plugin_runtime::services::{
     ConfigService, DecorationService, DocumentEditService, DocumentService, FsService, LspService,
-    SelectionService, SyntaxService, TaskService, UiService, ViewsService, fs::FsScope,
-    router::EditorServiceRouter,
+    SelectionService, SyntaxService, TaskService, UiService, ViewsService,
+    fs::FsScope,
+    router::{EditorServiceRouter, EditorServices},
 };
 
 /// Maximum encoded size of one frontend `ui_event` payload.
@@ -268,20 +269,20 @@ impl EditorPluginHost {
             register_service(&mut registry, Arc::clone(&config))?;
         }
 
-        let router = EditorServiceRouter::new(
+        let router = EditorServiceRouter::new(EditorServices {
             document,
             document_edit,
             views,
             selection,
-            Arc::clone(&commands),
+            commands: Arc::clone(&commands),
             syntax,
-            Arc::clone(&lsp),
-            Arc::clone(&decorations),
-            Arc::clone(&ui),
-            Arc::clone(&tasks),
-            Arc::clone(&fs),
-            Arc::clone(&config),
-        );
+            lsp: Arc::clone(&lsp),
+            decorations: Arc::clone(&decorations),
+            ui: Arc::clone(&ui),
+            tasks: Arc::clone(&tasks),
+            fs: Arc::clone(&fs),
+            config: Arc::clone(&config),
+        });
         let adapter = Arc::new(EditorHostAdapter::new(router.clone()));
 
         let manager = PluginManager::new(adapter.clone(), manager_config)

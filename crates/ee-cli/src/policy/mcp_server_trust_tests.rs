@@ -506,8 +506,10 @@ fn unrestricted_external_grant_covers_live_tools_on_the_canonical_transport() {
         identity.clone(),
         String::from("2026-11-26T00:00:00Z"),
         Vec::new(),
-        manifest,
-        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        crate::policy::ExternalGrantOptions {
+            manifest_digest: manifest,
+            trust_mode: ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        },
     )
     .unwrap();
     let trust = McpServerTrust::new(vec![grant]);
@@ -562,8 +564,10 @@ fn unrestricted_external_grant_honors_explicit_override_pins() {
         identity.clone(),
         String::from("2026-11-26T00:00:00Z"),
         vec![pin],
-        manifest,
-        ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        crate::policy::ExternalGrantOptions {
+            manifest_digest: manifest,
+            trust_mode: ee_mcp::trust::ExternalTrustMode::Unrestricted,
+        },
     )
     .unwrap();
     let trust = McpServerTrust::new(vec![grant]);

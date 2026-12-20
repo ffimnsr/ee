@@ -14,6 +14,7 @@ use crate::policy::{
     WriteOperationKind, is_protected_relative_path,
 };
 
+use super::app_web::WebDispatchRequest;
 use super::approval::{
     ApprovalChoice, ApprovalKind, PreparedWrite, WebApprovalCall, WorkspaceMemoryApprovalTarget,
     WriteExpectation, approval_fingerprint, session_decision,
@@ -356,15 +357,15 @@ impl App {
                 cancellation,
             } => {
                 approved_hosts.insert(current_host);
-                self.dispatch_web_call(
+                self.dispatch_web_call(WebDispatchRequest {
                     route,
-                    prompt.session_id,
+                    network_session_id: prompt.session_id,
                     requested_host,
                     call,
                     approved_hosts,
                     cancellation,
-                    prompt.reply,
-                );
+                    reply: prompt.reply,
+                });
             }
         }
         if let Some(id) = write_lease {
@@ -425,15 +426,15 @@ impl App {
                         &rule_id,
                     );
                     approved_hosts.insert(current_host);
-                    self.dispatch_web_call(
+                    self.dispatch_web_call(WebDispatchRequest {
                         route,
-                        session_id,
+                        network_session_id: session_id,
                         requested_host,
                         call,
                         approved_hosts,
                         cancellation,
-                        prompt.reply,
-                    );
+                        reply: prompt.reply,
+                    });
                 }
                 _ => unreachable!(),
             },

@@ -125,7 +125,7 @@ pub(crate) fn resolve_ts_language(
     runtime_language(language_name, file_path, QueryWarmup::None)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn ts_language_for_path(path: &Path) -> Option<Language> {
     runtime_language(None, Some(path), QueryWarmup::None)
 }

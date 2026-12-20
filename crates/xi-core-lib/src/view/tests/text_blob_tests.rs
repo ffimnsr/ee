@@ -48,7 +48,17 @@ fn render_rows(text: &Rope, binary_capable: bool) -> (Vec<String>, bool, Option<
     let (client, peer) =
         if binary_capable { recording_client_with_binary() } else { recording_client() };
 
-    view.request_lines(&store, &client, 0, 9, false, "rust", false);
+    view.request_lines(
+        RenderContext {
+            text: &store,
+            client: &client,
+            pristine: false,
+            language_name: "rust",
+            syntax_enabled: false,
+        },
+        0,
+        9,
+    );
     let notifications = peer.take_notifications();
     let blob = peer.take_binary_frames().into_iter().next();
     let used_blob = notifications.iter().any(|(_, params)| {
@@ -124,7 +134,17 @@ fn blob_carrier_byte_cost_is_measured_both_ways() {
             let store = RopeTextStore::new(text.clone(), 0);
             let (client, peer) =
                 if binary_capable { recording_client_with_binary() } else { recording_client() };
-            view.request_lines(&store, &client, 0, 199, false, "rust", false);
+            view.request_lines(
+                RenderContext {
+                    text: &store,
+                    client: &client,
+                    pristine: false,
+                    language_name: "rust",
+                    syntax_enabled: false,
+                },
+                0,
+                199,
+            );
             let notifications = peer.take_notifications();
             let json = notifications
                 .iter()

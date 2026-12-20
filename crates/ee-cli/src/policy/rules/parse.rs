@@ -279,8 +279,19 @@ impl WriteRule {
 
 // ── Domain → raw (canonical schema order) ────────────────────────────────────
 
+/// Inputs for one persistent network deny rule.
+pub(crate) struct NetworkDenySpec {
+    pub(crate) id: String,
+    pub(crate) scope: TrustRuleScope,
+    pub(crate) scheme: NetworkScheme,
+    pub(crate) host: String,
+    pub(crate) host_match: HostMatchMode,
+    pub(crate) port: u16,
+    pub(crate) method: NetworkMethodClass,
+    pub(crate) browser_action: BrowserActionClass,
+}
+
 impl NetworkRule {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn allow_exact(
         id: String,
         scope: TrustRuleScope,
@@ -310,17 +321,9 @@ impl NetworkRule {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn deny(
-        id: String,
-        scope: TrustRuleScope,
-        scheme: NetworkScheme,
-        host: String,
-        host_match: HostMatchMode,
-        port: u16,
-        method: NetworkMethodClass,
-        browser_action: BrowserActionClass,
-    ) -> Result<Self, String> {
+    pub(crate) fn deny(spec: NetworkDenySpec) -> Result<Self, String> {
+        let NetworkDenySpec { id, scope, scheme, host, host_match, port, method, browser_action } =
+            spec;
         let id = validate_rule_id(&id)?;
         let host = normalize_host(&host, host_match)?;
         if port == 0 {

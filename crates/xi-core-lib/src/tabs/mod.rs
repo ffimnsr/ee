@@ -140,7 +140,6 @@ pub const OPEN_FILE_EVENT_TOKEN: WatchToken = WatchToken(1);
 #[cfg(feature = "notify")]
 const PLUGIN_EVENT_TOKEN: WatchToken = WatchToken(2);
 
-#[allow(dead_code)]
 pub struct CoreState {
     editors: BTreeMap<BufferId, RefCell<Editor>>,
     views: BTreeMap<ViewId, RefCell<View>>,

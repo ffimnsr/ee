@@ -5,7 +5,6 @@
 //! honours it for deferred client → agent work while ignoring unknown or
 //! already-answered ids.
 
-#[allow(dead_code)]
 mod common;
 
 use ee_agent_protocol::RawJsonRpcMessage;

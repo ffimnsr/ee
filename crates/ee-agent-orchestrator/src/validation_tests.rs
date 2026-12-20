@@ -23,6 +23,15 @@ fn changed_file(path: &str) -> ChangedFile {
     ChangedFile { path: path.into(), source_task: Some(TaskId::new("task-1")) }
 }
 
+fn run_context<'a>(
+    sink: &'a UpdateSink,
+    client: &'a ClientBridge,
+    cancel: watch::Receiver<bool>,
+    task: &'a crate::tasks::TaskNode,
+) -> ValidationRunContext<'a> {
+    ValidationRunContext { sink, client, cancel, task, transcript: &[] }
+}
+
 fn cargo_check_tool() -> Arc<FakeTool> {
     Arc::new(FakeTool::new(
         ToolDefinition::new("cargo_check", "compiles the Rust crate")
@@ -210,12 +219,8 @@ fn validation_runner_records_passed_result_with_timestamp() {
         .block_on(runner.run_entry(
             &plan.entries[0],
             &ids[0],
-            &sink,
-            &client,
-            cancel_rx,
-            &root,
-            &[],
             &mut validation,
+            run_context(&sink, &client, cancel_rx, &root),
         ))
         .expect("runs");
     let after = SystemTime::now();
@@ -264,12 +269,8 @@ fn validation_runner_records_failed_tool_as_failed() {
         .block_on(runner.run_entry(
             &plan.entries[0],
             &ids[0],
-            &sink,
-            &client,
-            cancel_rx,
-            &root,
-            &[],
             &mut validation,
+            run_context(&sink, &client, cancel_rx, &root),
         ))
         .expect("records failure, does not abort");
     assert_eq!(result.status, ValidationOutcome::Failed);
@@ -299,12 +300,8 @@ fn validation_runner_denied_tool_records_failed_without_execution() {
         .block_on(runner.run_entry(
             &plan.entries[0],
             &ids[0],
-            &sink,
-            &client,
-            cancel_rx,
-            &root,
-            &[],
             &mut validation,
+            run_context(&sink, &client, cancel_rx, &root),
         ))
         .expect("policy denial is recorded, not fatal");
     assert_eq!(result.status, ValidationOutcome::Failed);
@@ -333,12 +330,8 @@ fn validation_runner_cancellation_propagates() {
         .block_on(runner.run_entry(
             &plan.entries[0],
             &ids[0],
-            &sink,
-            &client,
-            cancel_rx,
-            &root,
-            &[],
             &mut validation,
+            run_context(&sink, &client, cancel_rx, &root),
         ))
         .expect_err("cancellation propagates");
     assert!(error.is_cancellation());
@@ -366,12 +359,8 @@ fn validation_runner_run_plan_records_all_outcomes_in_order() {
         .block_on(runner.run_plan(
             &plan,
             &ids,
-            &sink,
-            &client,
-            cancel_rx,
-            &root,
-            &[],
             &mut validation,
+            run_context(&sink, &client, cancel_rx, &root),
         ))
         .expect("plan runs");
     assert_eq!(results.len(), 2);
@@ -591,12 +580,8 @@ fn validation_runner_blocks_broader_escalation_after_target_failure() {
         .block_on(runner.run_plan(
             &plan,
             &ids,
-            &sink,
-            &client,
-            cancel_rx,
-            &root,
-            &[],
             &mut validation,
+            run_context(&sink, &client, cancel_rx, &root),
         ))
         .expect("target failure records without aborting plan");
 
@@ -636,12 +621,8 @@ fn validation_runner_retries_only_bounded_transient_failures_and_records_reason(
         .block_on(runner.run_entry(
             &plan.entries[0],
             &ids[0],
-            &sink,
-            &client,
-            cancel_rx,
-            &root,
-            &[],
             &mut validation,
+            run_context(&sink, &client, cancel_rx, &root),
         ))
         .expect("failure records");
 
@@ -675,12 +656,8 @@ fn validation_runner_redacts_and_caps_command_output() {
         .block_on(runner.run_entry(
             &plan.entries[0],
             &ids[0],
-            &sink,
-            &client,
-            cancel_rx,
-            &root,
-            &[],
             &mut validation,
+            run_context(&sink, &client, cancel_rx, &root),
         ))
         .expect("runs");
 

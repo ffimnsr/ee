@@ -9,6 +9,8 @@ use super::super::*;
 use super::WEB_DISPATCH_TEST_COUNT;
 
 use super::approval::ApprovalChoice;
+#[cfg(test)]
+use super::prompt::WebApprovalPrompt;
 
 impl App {
     #[cfg(test)]
@@ -134,17 +136,19 @@ impl App {
         host: &str,
     ) -> oneshot::Receiver<ClientRequestResult> {
         let (reply, receiver) = oneshot::channel();
-        self.request_web_approval(ApprovalPrompt::web(
-            ProxyRoute::Stdio,
-            String::from("proxy-network:stdio:ee --mcp-proxy:persistent-deny-test"),
-            host.to_string(),
-            host.to_string(),
-            None,
-            WebApprovalCall::Fetch { url: format!("https://{host}/blocked") },
-            BTreeSet::new(),
-            CancellationToken::new(),
+        self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
+            route: ProxyRoute::Stdio,
+            network_session_id: String::from(
+                "proxy-network:stdio:ee --mcp-proxy:persistent-deny-test",
+            ),
+            requested_host: host.to_string(),
+            current_host: host.to_string(),
+            provider_label: None,
+            call: WebApprovalCall::Fetch { url: format!("https://{host}/blocked") },
+            approved_hosts: BTreeSet::new(),
+            cancellation: CancellationToken::new(),
             reply,
-        ));
+        }));
         receiver
     }
 

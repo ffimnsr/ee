@@ -127,7 +127,6 @@ fn test_recv_error() {
 
 #[test]
 fn test_recv_invalid_params_error() {
-    #[allow(dead_code)]
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "snake_case")]
     #[serde(tag = "method", content = "params")]
@@ -146,10 +145,12 @@ fn test_recv_invalid_params_error() {
         fn handle_request(
             &mut self,
             _ctx: &RpcCtx,
-            _rpc: Self::Request,
+            rpc: Self::Request,
             _cancel: CancellationToken,
         ) -> Result<Value, RemoteError> {
-            Ok(json!({ "ok": true }))
+            match rpc {
+                StrictRequest::Hullo { words } => Ok(json!({ "words": words })),
+            }
         }
     }
 

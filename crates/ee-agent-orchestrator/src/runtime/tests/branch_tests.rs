@@ -5,18 +5,19 @@ fn save_checkpoint(runtime: &OrchestratorRuntime, session_id: &str) -> String {
     let budget = runtime.budget.lock().expect("budget tracker poisoned").snapshot();
     let tasks = runtime.tasks.lock().expect("task graph poisoned").clone();
     let memory = runtime.memory.lock().expect("memory store poisoned").clone();
-    let checkpoint = crate::checkpoint::OrchestratorCheckpoint::new(
-        "branch-test",
-        runtime.config().clone(),
-        session_id,
-        tasks,
-        memory,
-        crate::checkpoint::TranscriptSummary::from_transcript(&[]),
-        budget,
-        crate::checkpoint::SubagentTreeState::new(),
-        crate::checkpoint::IdGeneratorState::new(),
-    )
-    .expect("checkpoint builds");
+    let checkpoint =
+        crate::checkpoint::OrchestratorCheckpoint::new(crate::checkpoint::CheckpointParts {
+            provenance: "branch-test".into(),
+            config: runtime.config().clone(),
+            session_id: session_id.to_string(),
+            tasks,
+            memory,
+            transcript_summary: crate::checkpoint::TranscriptSummary::from_transcript(&[]),
+            budget,
+            subagents: crate::checkpoint::SubagentTreeState::new(),
+            id_generator: crate::checkpoint::IdGeneratorState::new(),
+        })
+        .expect("checkpoint builds");
     runtime.checkpoint_store().save(session_id, &checkpoint).expect("checkpoint saves")
 }
 

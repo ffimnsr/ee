@@ -46,7 +46,7 @@ use crate::provider::{
     ProviderFuture, SetModeContext, SetModelContext,
 };
 use crate::request_cancel::PendingRequestCancellations;
-use crate::runner::PromptRunner;
+use crate::runner::{PromptRunner, PromptRunnerContext};
 use crate::server::{ActivePromptError, ActivePrompts, OutboundEvent};
 use crate::session::{ServerSession, SessionStore, SessionStoreError};
 use crate::updates::{UpdateSink, UpdateSinkError};
@@ -98,32 +98,47 @@ pub(crate) struct RequestDispatcher<P> {
     request_id: RequestId,
 }
 
+/// Connection-wide dependencies for constructing one [`RequestDispatcher`].
+pub(crate) struct RequestDispatcherContext<P> {
+    pub(crate) provider: Arc<P>,
+    pub(crate) config: Arc<AcpAgentServerConfig>,
+    pub(crate) sessions: Arc<SessionStore>,
+    pub(crate) active_prompts: Arc<ActivePrompts>,
+    pub(crate) inbox: Arc<PromptInbox>,
+    pub(crate) outbound_tx: mpsc::UnboundedSender<OutboundEvent>,
+    pub(crate) client_factory: ClientBridgeFactory,
+    pub(crate) request_cancels: Arc<PendingRequestCancellations>,
+    pub(crate) negotiated: Arc<OnceLock<ProtocolVersion>>,
+    pub(crate) message_ids: Arc<Mutex<MessageIdGenerator>>,
+    pub(crate) request_id: RequestId,
+}
+
 impl<P: AgentProvider> RequestDispatcher<P> {
     // Internal constructor wiring one connection's shared state (provider,
     // store, negotiated version, message ids) into the per-request dispatcher.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        provider: Arc<P>,
-        config: Arc<AcpAgentServerConfig>,
-        sessions: Arc<SessionStore>,
-        active_prompts: Arc<ActivePrompts>,
-        inbox: Arc<PromptInbox>,
-        outbound_tx: mpsc::UnboundedSender<OutboundEvent>,
-        client_factory: ClientBridgeFactory,
-        request_cancels: Arc<PendingRequestCancellations>,
-        negotiated: Arc<OnceLock<ProtocolVersion>>,
-        message_ids: Arc<Mutex<MessageIdGenerator>>,
-        request_id: RequestId,
-    ) -> Self {
-        let runner = PromptRunner::new(
-            provider.clone(),
-            sessions.clone(),
-            active_prompts.clone(),
-            outbound_tx.clone(),
-            client_factory.clone(),
-            inbox.clone(),
-            negotiated.clone(),
-        );
+    pub(crate) fn new(context: RequestDispatcherContext<P>) -> Self {
+        let RequestDispatcherContext {
+            provider,
+            config,
+            sessions,
+            active_prompts,
+            inbox,
+            outbound_tx,
+            client_factory,
+            request_cancels,
+            negotiated,
+            message_ids,
+            request_id,
+        } = context;
+        let runner = PromptRunner::new(PromptRunnerContext {
+            provider: provider.clone(),
+            sessions: sessions.clone(),
+            active_prompts: active_prompts.clone(),
+            outbound_tx: outbound_tx.clone(),
+            client_factory: client_factory.clone(),
+            inbox: inbox.clone(),
+            negotiated: negotiated.clone(),
+        });
         Self {
             provider,
             config,
@@ -656,19 +671,19 @@ mod tests {
             config.request_timeout,
             Arc::new(OnceLock::new()),
         );
-        RequestDispatcher::new(
-            Arc::new(StubProvider),
-            Arc::new(config),
+        RequestDispatcher::new(RequestDispatcherContext {
+            provider: Arc::new(StubProvider),
+            config: Arc::new(config),
             sessions,
-            Arc::new(ActivePrompts::new()),
-            Arc::new(PromptInbox::new(true, 16, 256 * 1024)),
+            active_prompts: Arc::new(ActivePrompts::new()),
+            inbox: Arc::new(PromptInbox::new(true, 16, 256 * 1024)),
             outbound_tx,
             client_factory,
-            Arc::new(crate::request_cancel::PendingRequestCancellations::new()),
-            Arc::new(OnceLock::new()),
-            Arc::new(std::sync::Mutex::new(MessageIdGenerator::new("msg_user"))),
-            RequestId::Number(1),
-        )
+            request_cancels: Arc::new(crate::request_cancel::PendingRequestCancellations::new()),
+            negotiated: Arc::new(OnceLock::new()),
+            message_ids: Arc::new(std::sync::Mutex::new(MessageIdGenerator::new("msg_user"))),
+            request_id: RequestId::Number(1),
+        })
     }
 
     fn known_session_store() -> Arc<SessionStore> {

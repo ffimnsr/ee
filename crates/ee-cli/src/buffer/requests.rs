@@ -269,7 +269,6 @@ impl BufferManager {
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn paste_register(&mut self, chars: &str, before: bool) -> io::Result<()> {
         self.send_edit("paste_register", json!({ "chars": chars, "before": before }))
     }

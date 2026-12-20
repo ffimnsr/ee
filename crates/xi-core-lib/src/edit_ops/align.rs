@@ -148,17 +148,20 @@ pub fn align_selections(base: &Rope, regions: &[SelRegion], tab_size: usize) -> 
     builder.build()
 }
 
-pub fn align_it(
-    base: &Rope,
-    regions: &[SelRegion],
-    tab_size: usize,
-    pattern: &str,
-    regex: bool,
-    occurrence: i64,
-    all: bool,
-    format: &str,
-    line_range: Option<(usize, usize)>,
-) -> RopeDelta {
+/// Parameters for [`align_it`].
+#[derive(Debug, Clone, Copy)]
+pub struct AlignItParams<'a> {
+    pub tab_size: usize,
+    pub pattern: &'a str,
+    pub regex: bool,
+    pub occurrence: i64,
+    pub all: bool,
+    pub format: &'a str,
+    pub line_range: Option<(usize, usize)>,
+}
+
+pub fn align_it(base: &Rope, regions: &[SelRegion], params: AlignItParams<'_>) -> RopeDelta {
+    let AlignItParams { tab_size, pattern, regex, occurrence, all, format, line_range } = params;
     let Some(pattern) = compile_align_it_pattern(pattern, regex) else {
         return identity_delta(base);
     };

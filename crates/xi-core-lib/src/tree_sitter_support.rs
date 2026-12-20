@@ -157,25 +157,23 @@ pub(crate) use self::language::language_supports_semantic_target;
 pub(crate) use self::language::resolve_ts_language;
 pub(crate) use self::language::syntax_feature_availability;
 
+#[cfg(test)]
 use self::parse::QueryWarmup;
+#[cfg(test)]
 use self::parse::parse_tree_with_timeout_and_queries;
+#[cfg(test)]
 use self::parse::runtime_language;
 use self::visible::chunk_syntax_spans_with_depth;
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn parse_tree_with_timeout(language_name: &str, text: &str, timeout: Duration) -> Option<Tree> {
     parse_tree_with_timeout_and_queries(language_name, text, timeout, QueryWarmup::None)
 }
 
 /// Returns tree-sitter `Language` for given xi language name.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn ts_language_for_name(language_name: &str) -> Option<Language> {
     runtime_language(Some(language_name), None, QueryWarmup::None)
-}
-
-#[allow(dead_code)]
-pub(crate) fn language_path_aliases(_language_name: &str) -> Option<&'static [&'static str]> {
-    None
 }
 
 /// Test-only wrapper over the full-range walk; production calls

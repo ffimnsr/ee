@@ -26,7 +26,6 @@
     clippy::new_without_default,
     clippy::or_fun_call,
     clippy::ptr_arg,
-    clippy::too_many_arguments,
     clippy::unreadable_literal,
     clippy::get_unwrap
 )]

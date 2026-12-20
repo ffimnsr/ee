@@ -76,33 +76,66 @@ pub struct ValidationRecord {
     pub source_task: Option<TaskId>,
 }
 
+/// Structured fields accepted by [`ValidationRecord::evidence`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationEvidence {
+    /// Stable evidence id cited by final responses.
+    pub evidence_id: String,
+    /// The command that ran.
+    pub command: String,
+    /// Recorded validation outcome.
+    pub outcome: ValidationOutcome,
+    /// Tool that executed the command, when known.
+    pub tool: Option<String>,
+    /// Process exit status, when a command ran.
+    pub exit_status: Option<i32>,
+    /// Elapsed execution time in milliseconds.
+    pub elapsed_ms: Option<u64>,
+    /// Affected tests or checks, bounded by caller policy.
+    pub affected_tests: Vec<String>,
+    /// Net diagnostics change observed after the command.
+    pub diagnostics_delta: i64,
+    /// Whether command output was truncated by policy.
+    pub output_truncated: bool,
+    /// Exact reason validation did not run.
+    pub skip_reason: Option<String>,
+    /// Workspace or buffer revision observed by the command.
+    pub revision: Option<String>,
+    /// Whether this result is selected to support completion.
+    pub selected: bool,
+    /// Whether policy or approval routing denied the command.
+    pub denied: bool,
+    /// Bounded detail (output summary or error).
+    pub detail: Option<String>,
+}
+
 impl ValidationRecord {
     /// Creates structured validation evidence. All successful completion
     /// claims must cite an instance recorded through this constructor or
     /// [`ValidationRecorder::record_evidence`].
-    #[allow(clippy::too_many_arguments)]
     #[must_use]
-    pub fn evidence(
-        evidence_id: impl Into<String>,
-        command: impl Into<String>,
-        outcome: ValidationOutcome,
-        tool: Option<String>,
-        exit_status: Option<i32>,
-        elapsed_ms: Option<u64>,
-        affected_tests: Vec<String>,
-        diagnostics_delta: i64,
-        output_truncated: bool,
-        skip_reason: Option<String>,
-        revision: Option<String>,
-        selected: bool,
-        denied: bool,
-        detail: Option<String>,
-    ) -> Self {
-        Self {
-            evidence_id: evidence_id.into(),
-            command: command.into(),
-            tool,
+    pub fn evidence(evidence: ValidationEvidence) -> Self {
+        let ValidationEvidence {
+            evidence_id,
+            command,
             outcome,
+            tool,
+            exit_status,
+            elapsed_ms,
+            affected_tests,
+            diagnostics_delta,
+            output_truncated,
+            skip_reason,
+            revision,
+            selected,
+            denied,
+            detail,
+        } = evidence;
+        Self {
+            evidence_id,
+            command,
+            outcome,
+            tool,
             exit_status,
             elapsed_ms,
             affected_tests,
@@ -872,22 +905,22 @@ mod tests {
             "rev-1",
         ));
         let mut validation = ValidationRecorder::new();
-        validation.record_evidence(ValidationRecord::evidence(
-            "validation-1",
-            "cargo test --quiet",
-            ValidationOutcome::Passed,
-            Some("terminal".into()),
-            Some(0),
-            Some(20),
-            vec!["crate::smoke".into()],
-            0,
-            false,
-            None,
-            Some("rev-1".into()),
-            true,
-            false,
-            Some("all tests passed".into()),
-        ));
+        validation.record_evidence(ValidationRecord::evidence(ValidationEvidence {
+            evidence_id: "validation-1".into(),
+            command: "cargo test --quiet".into(),
+            outcome: ValidationOutcome::Passed,
+            tool: Some("terminal".into()),
+            exit_status: Some(0),
+            elapsed_ms: Some(20),
+            affected_tests: vec!["crate::smoke".into()],
+            diagnostics_delta: 0,
+            output_truncated: false,
+            skip_reason: None,
+            revision: Some("rev-1".into()),
+            selected: true,
+            denied: false,
+            detail: Some("all tests passed".into()),
+        }));
         let response = FinalResponseBuilder {
             changed_files: vec![ChangedFile { path: "/tmp/a.rs".into(), source_task: None }],
             validation: &validation,

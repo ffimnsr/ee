@@ -1,7 +1,6 @@
 //! Mid-session model switch (`session/set_model`): idle acceptance, running
 //! rejection, and unknown-session handling.
 
-#[allow(dead_code)]
 mod common;
 
 use serde_json::json;

@@ -16,28 +16,19 @@ impl OrchestratorRuntime {
         prompt: PromptBundle,
         provider: &str,
     ) -> Result<TurnOutcome, OrchestratorError> {
-        self.resume_turn_with_metadata(
-            ctx,
-            sink,
-            client,
-            cancel,
-            prompt,
+        self.resume_turn_with_metadata(RecoveryTurnRequest {
+            inputs: TurnInputs { ctx, sink, client, cancel, prompt },
             provider,
-            RecoveryTurnMetadata::default(),
-        )
+            metadata: RecoveryTurnMetadata::default(),
+        })
         .await
     }
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn resume_turn_with_metadata(
         &self,
-        ctx: PromptContext,
-        sink: UpdateSink,
-        client: ClientBridge,
-        cancel: watch::Receiver<bool>,
-        prompt: PromptBundle,
-        provider: &str,
-        metadata: RecoveryTurnMetadata,
+        request: RecoveryTurnRequest<'_>,
     ) -> Result<TurnOutcome, OrchestratorError> {
+        let RecoveryTurnRequest { inputs, provider, metadata } = request;
+        let TurnInputs { ctx, sink, client, cancel, prompt } = inputs;
         let session_id = ctx.session_id.to_string();
         // Resume always starts from a full runtime snapshot: a checkpoint may
         // predate the retained delta base.
@@ -178,7 +169,17 @@ impl OrchestratorRuntime {
             ))
         })?;
         let outcome = engine
-            .run_transcript(&mut transcript, session_id.clone(), sink, client, cancel, task, steer)
+            .run_transcript(
+                &mut transcript,
+                TranscriptRunRequest {
+                    session_id: session_id.clone(),
+                    sink,
+                    client,
+                    cancel,
+                    task,
+                    steer,
+                },
+            )
             .await;
         if outcome.is_ok()
             && !truncation_flag.load(std::sync::atomic::Ordering::Relaxed)
@@ -272,16 +273,16 @@ impl OrchestratorRuntime {
             && command.name == COMPACT_COMMAND_NAME
         {
             return self
-                .run_compact_turn_recording(
+                .run_compact_turn_recording(CompactTurnRequest {
                     ctx,
                     sink,
                     cancel,
-                    command.instructions,
+                    instructions: command.instructions,
                     prompt,
-                    Vec::new(),
+                    recent_messages: Vec::new(),
                     events,
-                    false,
-                )
+                    nested: false,
+                })
                 .await;
         }
         self.subagents.synthesis().reset();
@@ -292,17 +293,17 @@ impl OrchestratorRuntime {
         sink.plan_replace(self.plan_entries_for_emission()).map_err(|error| {
             OrchestratorError::InvalidState(format!("plan emission failed: {error}"))
         })?;
-        self.run_loop_with_options(
+        self.run_loop_with_options(LoopTurnRequest {
             ctx,
             sink,
             client,
             cancel,
             task,
             prompt,
-            Vec::new(),
-            None,
+            history: Vec::new(),
+            task_context: None,
             events,
-            LoopOptions {
+            options: LoopOptions {
                 graph: Some(self.tasks.clone()),
                 plan: Some(self.todo_plan.clone()),
                 session_title: Some(self.pending_title.clone()),
@@ -314,27 +315,29 @@ impl OrchestratorRuntime {
                 middleware: self.middleware_spec(),
                 ..LoopOptions::default()
             },
-        )
+        })
         .await
     }
     /// Shared turn runner: builds the engine from `options` and runs one
     /// bounded turn over the prompt with the given prompt planes.  The
     /// wall-clock deadline is re-anchored to this turn's slice (a runtime
     /// may idle between turns for longer than one timeout).
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_loop_with_options(
         &self,
-        ctx: PromptContext,
-        sink: UpdateSink,
-        client: ClientBridge,
-        cancel: watch::Receiver<bool>,
-        task: TaskNode,
-        prompt: Option<PromptBundle>,
-        history: Vec<ModelMessage>,
-        task_context: Option<ContextPlan>,
-        events: EventRecorder,
-        options: LoopOptions,
+        request: LoopTurnRequest,
     ) -> Result<PromptResult, OrchestratorError> {
+        let LoopTurnRequest {
+            ctx,
+            sink,
+            client,
+            cancel,
+            task,
+            prompt,
+            history,
+            task_context,
+            events,
+            options,
+        } = request;
         self.budget
             .lock()
             .expect("budget tracker poisoned")
@@ -400,16 +403,16 @@ impl OrchestratorRuntime {
                 Box::pin(async move {
                     let compact_ctx = PromptContext::new(session, Vec::new());
                     runtime
-                        .run_compact_turn_recording(
-                            compact_ctx,
+                        .run_compact_turn_recording(CompactTurnRequest {
+                            ctx: compact_ctx,
                             sink,
                             cancel,
                             instructions,
-                            None,
-                            history,
+                            prompt: None,
+                            recent_messages: history,
                             events,
-                            true,
-                        )
+                            nested: true,
+                        })
                         .await
                         .map(|_| CompactToolOutcome {
                             report: "Session compacted; continuation summary stored in session \

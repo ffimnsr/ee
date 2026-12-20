@@ -40,7 +40,6 @@ pub enum XiCore {
 #[derive(Clone)]
 pub struct WeakXiCore(Weak<Mutex<CoreState>>);
 
-#[allow(dead_code)]
 impl XiCore {
     pub fn new() -> Self {
         tracing_support::install();

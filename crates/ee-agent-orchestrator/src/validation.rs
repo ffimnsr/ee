@@ -579,6 +579,20 @@ impl ValidationResultStore {
     }
 }
 
+/// Borrowed execution context shared by validation plan runs.
+pub struct ValidationRunContext<'a> {
+    /// Update sink used for tool lifecycle updates.
+    pub sink: &'a UpdateSink,
+    /// Client bridge used for framework calls.
+    pub client: &'a ClientBridge,
+    /// Cancellation watch observed between validation entries.
+    pub cancel: watch::Receiver<bool>,
+    /// Task that owns the validation entries.
+    pub task: &'a crate::tasks::TaskNode,
+    /// Model-visible transcript snapshot used for tool execution.
+    pub transcript: &'a [ModelMessage],
+}
+
 /// Executes a validation plan through the shared tool executor, recording
 /// every outcome into both a timestamped [`ValidationResultStore`] and the
 /// turn's [`ValidationRecorder`] (so final responses can cite them).
@@ -618,18 +632,14 @@ impl ValidationRunner {
     /// Runs one plan entry through the tool executor.  Policy denials and
     /// tool failures are recorded as failed results (the turn continues);
     /// cancellation, budget exhaustion, and timeouts propagate.
-    #[allow(clippy::too_many_arguments)]
     pub async fn run_entry(
         &mut self,
         entry: &ValidationPlanEntry,
         task_id: &TaskId,
-        sink: &UpdateSink,
-        client: &ClientBridge,
-        cancel: watch::Receiver<bool>,
-        task: &crate::tasks::TaskNode,
-        transcript: &[ModelMessage],
         validation: &mut ValidationRecorder,
+        context: ValidationRunContext<'_>,
     ) -> Result<ValidationResult, OrchestratorError> {
+        let ValidationRunContext { sink, client, cancel, task, transcript } = context;
         let started = Instant::now();
         let intent = ToolIntent::new(
             format!("validation-{task_id}"),
@@ -659,18 +669,18 @@ impl ValidationRunner {
                 let failure = validation_failure_from_tool(&executed.result);
                 let (summary, output_redacted, output_truncated) =
                     bounded_redacted_output(&executed.result.summary_text());
-                let result = self.store_result(
+                let result = self.store_result(StoredValidationResult {
                     entry,
                     task_id,
                     status,
                     failure,
                     summary,
-                    elapsed_ms(started),
+                    elapsed_ms: elapsed_ms(started),
                     output_redacted,
                     output_truncated,
-                    executed.attempts,
-                    executed.retry_reasons,
-                );
+                    attempts: executed.attempts,
+                    retry_reasons: executed.retry_reasons,
+                });
                 record_validation_evidence(validation, entry, task_id, &result);
                 Ok(result)
             }
@@ -678,18 +688,18 @@ impl ValidationRunner {
                 let failure = validation_failure_from_error(&error);
                 let (summary, output_redacted, output_truncated) =
                     bounded_redacted_output(&error.to_string());
-                let result = self.store_result(
+                let result = self.store_result(StoredValidationResult {
                     entry,
                     task_id,
-                    ValidationOutcome::Failed,
-                    Some(failure),
+                    status: ValidationOutcome::Failed,
+                    failure: Some(failure),
                     summary,
-                    elapsed_ms(started),
+                    elapsed_ms: elapsed_ms(started),
                     output_redacted,
                     output_truncated,
-                    1,
-                    Vec::new(),
-                );
+                    attempts: 1,
+                    retry_reasons: Vec::new(),
+                });
                 record_validation_evidence(validation, entry, task_id, &result);
                 if error.is_cancellation()
                     || matches!(
@@ -707,36 +717,32 @@ impl ValidationRunner {
 
     /// Runs every entry of a plan in order, stopping on the first fatal
     /// error (cancellation, budget, timeout).
-    #[allow(clippy::too_many_arguments)]
     pub async fn run_plan(
         &mut self,
         plan: &ValidationPlan,
         task_ids: &[TaskId],
-        sink: &UpdateSink,
-        client: &ClientBridge,
-        cancel: watch::Receiver<bool>,
-        task: &crate::tasks::TaskNode,
-        transcript: &[ModelMessage],
         validation: &mut ValidationRecorder,
+        context: ValidationRunContext<'_>,
     ) -> Result<Vec<ValidationResult>, OrchestratorError> {
+        let ValidationRunContext { sink, client, cancel, task, transcript } = context;
         let mut results = Vec::new();
         for (entry, task_id) in plan.entries.iter().zip(task_ids) {
             if *cancel.borrow() {
                 return Err(OrchestratorError::Cancellation);
             }
             if let Some(reason) = execution_blocker(entry, plan, &results) {
-                let result = self.store_result(
+                let result = self.store_result(StoredValidationResult {
                     entry,
                     task_id,
-                    ValidationOutcome::Skipped,
-                    Some(ValidationCommandFailure::MissingDependency),
-                    reason,
-                    0,
-                    false,
-                    false,
-                    0,
-                    Vec::new(),
-                );
+                    status: ValidationOutcome::Skipped,
+                    failure: Some(ValidationCommandFailure::MissingDependency),
+                    summary: reason,
+                    elapsed_ms: 0,
+                    output_redacted: false,
+                    output_truncated: false,
+                    attempts: 0,
+                    retry_reasons: Vec::new(),
+                });
                 record_validation_evidence(validation, entry, task_id, &result);
                 results.push(result);
                 continue;
@@ -745,12 +751,8 @@ impl ValidationRunner {
                 self.run_entry(
                     entry,
                     task_id,
-                    sink,
-                    client,
-                    cancel.clone(),
-                    task,
-                    transcript,
                     validation,
+                    ValidationRunContext { sink, client, cancel: cancel.clone(), task, transcript },
                 )
                 .await?,
             );
@@ -794,20 +796,19 @@ impl ValidationRunner {
     }
 
     /// Records a result into both stores.
-    #[allow(clippy::too_many_arguments)]
-    fn store_result(
-        &mut self,
-        entry: &ValidationPlanEntry,
-        task_id: &TaskId,
-        status: ValidationOutcome,
-        failure: Option<ValidationCommandFailure>,
-        summary: String,
-        elapsed_ms: u64,
-        output_redacted: bool,
-        output_truncated: bool,
-        attempts: u32,
-        retry_reasons: Vec<String>,
-    ) -> ValidationResult {
+    fn store_result(&mut self, input: StoredValidationResult<'_>) -> ValidationResult {
+        let StoredValidationResult {
+            entry,
+            task_id,
+            status,
+            failure,
+            summary,
+            elapsed_ms,
+            output_redacted,
+            output_truncated,
+            attempts,
+            retry_reasons,
+        } = input;
         let result = ValidationResult {
             command_id: entry.metadata.command_id.clone(),
             command: entry.command.clone(),
@@ -829,6 +830,19 @@ impl ValidationRunner {
         self.store.results.push(result.clone());
         result
     }
+}
+
+struct StoredValidationResult<'a> {
+    entry: &'a ValidationPlanEntry,
+    task_id: &'a TaskId,
+    status: ValidationOutcome,
+    failure: Option<ValidationCommandFailure>,
+    summary: String,
+    elapsed_ms: u64,
+    output_redacted: bool,
+    output_truncated: bool,
+    attempts: u32,
+    retry_reasons: Vec<String>,
 }
 
 struct RetriedValidationToolResult {

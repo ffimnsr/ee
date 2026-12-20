@@ -599,6 +599,3 @@ pub(crate) fn runtime_loader_test_guard() -> MutexGuard<'static, ()> {
         Err(poisoned) => poisoned.into_inner(),
     }
 }
-
-#[allow(dead_code)]
-fn _loader_language_configuration_type(_: Option<&tree_sitter_loader::LanguageConfiguration<'_>>) {}

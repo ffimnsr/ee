@@ -1,8 +1,8 @@
 //! Edit-ops tests: harness (loader guard and config fixtures).
 use super::{
-    align_it, align_selections, delete_backward, expand_tabs_in_lines, insert_newline,
-    insert_newline_with_context, insert_preserving_case, reflow_lines, reverse_selection_contents,
-    rotate_selection_contents, sort_lines, transpose,
+    AlignItParams, align_it, align_selections, delete_backward, expand_tabs_in_lines,
+    insert_newline, insert_newline_with_context, insert_preserving_case, reflow_lines,
+    reverse_selection_contents, rotate_selection_contents, sort_lines, transpose,
 };
 use crate::config::BufferItems;
 use crate::indent::SyntaxIndentContext;

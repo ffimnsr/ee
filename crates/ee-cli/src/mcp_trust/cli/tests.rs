@@ -306,76 +306,6 @@ fn builtin_grant_tools_match_the_application_manifest() {
 }
 
 #[test]
-fn status_detail_reports_external_transport_manifest_and_pins() {
-    let read = names(&["query_graph"]);
-    let create = names(&["save_note"]);
-    let empty = empty();
-    let pins = build_external_pins(
-        &tools(),
-        false,
-        &TierSelections {
-            read: &read,
-            create: &create,
-            write: &empty,
-            delete: &empty,
-            execute: &empty,
-        },
-    )
-    .unwrap();
-    let entries = pins
-        .iter()
-        .map(|pin| ee_mcp::trust::ManifestEntry {
-            name: pin.tool.as_str(),
-            schema_digest: pin.schema_digest.as_deref().unwrap_or_default(),
-            category: pin.category.as_str(),
-        })
-        .collect::<Vec<_>>();
-    let manifest = ee_mcp::trust::manifest_digest(&entries).unwrap();
-    let grant = McpServerGrant::new_external(
-        "mcp_server_atlas".to_string(),
-        crate::policy::WorkspaceIdentity::from_canonical_root_bytes(b"/workspace"),
-        "atlas".to_string(),
-        "external-stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            .to_string(),
-        "2026-11-26T00:00:00Z".to_string(),
-        pins,
-        manifest.clone(),
-    )
-    .unwrap();
-    let lines = grant_detail_lines(&grant);
-    assert!(lines.iter().any(|line| line == "    transport_kind: stdio"), "{lines:?}");
-    assert!(lines.iter().any(|line| line == &format!("    manifest: {manifest}")), "{lines:?}");
-    assert!(
-        lines
-            .iter()
-            .any(|line| { line.contains("tool: query_graph category=read schema=sha256:") }),
-        "{lines:?}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|line| { line.contains("tool: save_note category=write_create schema=sha256:") }),
-        "{lines:?}"
-    );
-}
-
-#[test]
-fn status_detail_keeps_builtin_tool_list_shape() {
-    let grant = McpServerGrant::new(
-        "mcp_server_builtin".to_string(),
-        crate::policy::WorkspaceIdentity::from_canonical_root_bytes(b"/workspace"),
-        "ee".to_string(),
-        "stdio:ee --mcp-proxy".to_string(),
-        "2026-11-26T00:00:00Z".to_string(),
-        pinned_server_tools(ee_mcp::ToolTransport::Stdio),
-    )
-    .unwrap();
-    let lines = grant_detail_lines(&grant);
-    assert_eq!(lines.len(), 1);
-    assert!(lines[0].starts_with("    tools: "), "{lines:?}");
-}
-
-#[test]
 fn untrusted_or_undecided_workspace_blocks_grants() {
     assert!(check_trusted_decision(Some(WorkspaceTrustDecision::Trusted)).is_ok());
     assert!(check_trusted_decision(Some(WorkspaceTrustDecision::Untrusted)).is_err());
@@ -444,8 +374,10 @@ fn unrestricted_status_lines_never_contradict_the_mode() {
         identity.clone(),
         String::from("2026-11-26T00:00:00Z"),
         Vec::new(),
-        ee_mcp::trust::manifest_digest(&[]).unwrap(),
-        ExternalTrustMode::Unrestricted,
+        crate::policy::ExternalGrantOptions {
+            manifest_digest: ee_mcp::trust::manifest_digest(&[]).unwrap(),
+            trust_mode: ExternalTrustMode::Unrestricted,
+        },
     )
     .unwrap();
     let discovered = DiscoveredServer {

@@ -32,7 +32,7 @@ use crate::evidence_classification::{
     terminal_wait_id, terminal_wait_observation, validation_command_for_entry,
 };
 use crate::final_response::{
-    ChangedFile, ValidationOutcome, ValidationRecord, changed_files_from_log,
+    ChangedFile, ValidationEvidence, ValidationOutcome, ValidationRecord, changed_files_from_log,
 };
 use crate::tasks::TaskId;
 use crate::tools::ToolExecutionLogEntry;
@@ -394,22 +394,22 @@ fn validation_record_from_log(
     exit_status: Option<i32>,
 ) -> ValidationRecord {
     let passed = outcome == ValidationOutcome::Passed;
-    ValidationRecord::evidence(
-        format!("validation-log-{index}"),
+    ValidationRecord::evidence(ValidationEvidence {
+        evidence_id: format!("validation-log-{index}"),
         command,
         outcome,
-        Some(entry.tool_name.clone()),
+        tool: Some(entry.tool_name.clone()),
         exit_status,
-        None,
-        Vec::new(),
-        0,
-        entry.summary.len() > MAX_REPAIR_INSTRUCTION_CHARS,
-        None,
-        Some(LOOP_EVIDENCE_REVISION.into()),
-        true,
-        false,
-        passed.then(|| entry.summary.clone()),
-    )
+        elapsed_ms: None,
+        affected_tests: Vec::new(),
+        diagnostics_delta: 0,
+        output_truncated: entry.summary.len() > MAX_REPAIR_INSTRUCTION_CHARS,
+        skip_reason: None,
+        revision: Some(LOOP_EVIDENCE_REVISION.into()),
+        selected: true,
+        denied: false,
+        detail: passed.then(|| entry.summary.clone()),
+    })
 }
 
 /// Whether the tool name identifies a diagnostics-producing tool.

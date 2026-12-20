@@ -2,7 +2,7 @@ use super::*;
 
 use ee_agent_protocol::ConnectTo as _;
 
-use super::driver::{driver_loop, implementation_to_v1};
+use super::driver::{DriverContext, driver_loop, implementation_to_v1};
 use super::protocol::{
     build_client_builder, build_client_builder_v2, client_capabilities, client_capabilities_v2,
 };
@@ -673,16 +673,16 @@ impl ConnectionRuntime {
         };
         let (terminate_tx, terminate_rx) = watch::channel(false);
         let driver_connection = connection.clone();
-        tokio::spawn(driver_loop(
-            driver_connection,
-            commands_rx,
-            terminate_rx,
-            main_inner.state.subscribe(),
-            self.options.request_timeout,
-            self.options.max_concurrent_prompts.max(1),
-            main_inner.clone(),
+        tokio::spawn(driver_loop(DriverContext {
+            connection: driver_connection,
+            commands: commands_rx,
+            terminate: terminate_rx,
+            state_rx: main_inner.state.subscribe(),
+            request_timeout: self.options.request_timeout,
+            max_concurrent_prompts: self.options.max_concurrent_prompts.max(1),
+            inner: main_inner.clone(),
             is_v2,
-        ));
+        }));
 
         let mut shutdown_rx = self.shutdown.clone();
         tokio::select! {

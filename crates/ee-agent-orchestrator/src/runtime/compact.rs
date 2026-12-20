@@ -216,32 +216,34 @@ impl OrchestratorRuntime {
         prompt: Option<PromptBundle>,
         recent_messages: Vec<ModelMessage>,
     ) -> Result<PromptResult, OrchestratorError> {
-        self.run_compact_turn_recording(
+        self.run_compact_turn_recording(CompactTurnRequest {
             ctx,
             sink,
             cancel,
             instructions,
             prompt,
             recent_messages,
-            self.events.clone(),
-            false,
-        )
+            events: self.events.clone(),
+            nested: false,
+        })
         .await
     }
     /// Runs compaction from inside a model tool call. `nested` keeps the
     /// durable session log on the enclosing turn instead of starting a new one.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_compact_turn_recording(
         &self,
-        ctx: PromptContext,
-        sink: UpdateSink,
-        cancel: watch::Receiver<bool>,
-        instructions: Option<String>,
-        prompt: Option<PromptBundle>,
-        recent_messages: Vec<ModelMessage>,
-        events: EventRecorder,
-        nested: bool,
+        request: CompactTurnRequest,
     ) -> Result<PromptResult, OrchestratorError> {
+        let CompactTurnRequest {
+            ctx,
+            sink,
+            cancel,
+            instructions,
+            prompt,
+            recent_messages,
+            events,
+            nested,
+        } = request;
         if *cancel.borrow() {
             return Err(OrchestratorError::Cancellation);
         }

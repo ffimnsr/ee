@@ -26,6 +26,24 @@ use crate::tools::ToolDefinition;
 
 type PermissionMap = Arc<RwLock<BTreeMap<String, BTreeSet<String>>>>;
 
+/// Service handles required to build an [`AgentServiceRouter`].
+pub struct AgentServiceRouterParts {
+    /// Tool registry service.
+    pub tools: Arc<ToolService>,
+    /// Model registry service.
+    pub models: Arc<ModelService>,
+    /// Strategy service.
+    pub strategies: Arc<StrategyService>,
+    /// Policy service.
+    pub policy: Arc<PolicyService>,
+    /// Context provider service.
+    pub context: Arc<ContextService>,
+    /// Session scope service.
+    pub sessions: Arc<SessionService>,
+    /// Validation planner service.
+    pub validation: Arc<ValidationService>,
+}
+
 /// Routes external service calls to the `agent.*` services.
 #[derive(Clone)]
 pub struct AgentServiceRouter {
@@ -41,16 +59,16 @@ pub struct AgentServiceRouter {
 }
 
 impl AgentServiceRouter {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        tools: Arc<ToolService>,
-        models: Arc<ModelService>,
-        strategies: Arc<StrategyService>,
-        policy: Arc<PolicyService>,
-        context: Arc<ContextService>,
-        sessions: Arc<SessionService>,
-        validation: Arc<ValidationService>,
-    ) -> Self {
+    pub fn new(parts: AgentServiceRouterParts) -> Self {
+        let AgentServiceRouterParts {
+            tools,
+            models,
+            strategies,
+            policy,
+            context,
+            sessions,
+            validation,
+        } = parts;
         Self {
             tools,
             models,
@@ -365,15 +383,18 @@ mod tests {
 
     fn router() -> AgentServiceRouter {
         let events = EventBus::new();
-        AgentServiceRouter::new(
-            Arc::new(ToolService::new()),
-            Arc::new(ModelService::new()),
-            Arc::new(StrategyService::new()),
-            Arc::new(PolicyService::new(crate::policy::PolicyEngine::default(), events.clone())),
-            Arc::new(ContextService::new()),
-            Arc::new(SessionService::new(events)),
-            Arc::new(ValidationService::new()),
-        )
+        AgentServiceRouter::new(AgentServiceRouterParts {
+            tools: Arc::new(ToolService::new()),
+            models: Arc::new(ModelService::new()),
+            strategies: Arc::new(StrategyService::new()),
+            policy: Arc::new(PolicyService::new(
+                crate::policy::PolicyEngine::default(),
+                events.clone(),
+            )),
+            context: Arc::new(ContextService::new()),
+            sessions: Arc::new(SessionService::new(events)),
+            validation: Arc::new(ValidationService::new()),
+        })
     }
 
     fn plugin() -> PluginId {

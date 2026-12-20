@@ -670,12 +670,14 @@ impl SubagentManager {
         let outcome = engine
             .run_transcript(
                 &mut transcript,
-                subagent_session,
-                sink,
-                client,
-                cancel,
-                child.clone(),
-                None,
+                TranscriptRunRequest {
+                    session_id: subagent_session,
+                    sink,
+                    client,
+                    cancel,
+                    task: child.clone(),
+                    steer: None,
+                },
             )
             .await;
         let tool_call_count =
