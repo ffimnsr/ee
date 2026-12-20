@@ -161,18 +161,17 @@ fn expand_env_templates_with(
     Ok(ExpandedEnvTemplate { value: resolved, secret_values })
 }
 
-/// Canonical external transport fingerprint for one resolved server.
+/// Canonical external transport fingerprint for one configured server.
 ///
-/// Stdio hashes command, argv, resolved cwd, and sorted env *names*; HTTP
-/// hashes the full URL plus sorted header *names*. Values never enter the
-/// identity.
-pub(crate) fn external_transport_identity(server: &ResolvedMcpServer) -> String {
-    match &server.settings {
-        McpServerSettings::Stdio { command, args, cwd, .. } => {
+/// Uses only command/args/cwd and env/header *names*, so trust listing never
+/// resolves secret references or reads credential values.
+pub(crate) fn external_transport_identity_for_settings(settings: &McpServerSettings) -> String {
+    match settings {
+        McpServerSettings::Stdio { command, args, cwd, env } => {
             let resolved_cwd = cwd
                 .as_ref()
                 .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()));
-            let env_names = server.env.keys().cloned().collect::<Vec<_>>();
+            let env_names = env.keys().cloned().collect::<Vec<_>>();
             ee_mcp::trust::stdio_transport_identity(
                 std::path::Path::new(command),
                 args,
@@ -180,11 +179,20 @@ pub(crate) fn external_transport_identity(server: &ResolvedMcpServer) -> String 
                 &env_names,
             )
         }
-        McpServerSettings::StreamableHttp { url, .. } => {
-            let header_names = server.headers.keys().cloned().collect::<Vec<_>>();
+        McpServerSettings::StreamableHttp { url, headers, .. } => {
+            let header_names = headers.keys().cloned().collect::<Vec<_>>();
             ee_mcp::trust::http_transport_identity(url, &header_names)
         }
     }
+}
+
+/// Canonical external transport fingerprint for one resolved server.
+///
+/// Stdio hashes command, argv, resolved cwd, and sorted env *names*; HTTP
+/// hashes the full URL plus sorted header *names*. Values never enter the
+/// identity.
+pub(crate) fn external_transport_identity(server: &ResolvedMcpServer) -> String {
+    external_transport_identity_for_settings(&server.settings)
 }
 
 /// Builds raw MCP settings from one resolved server for ee's own client host.

@@ -11,10 +11,12 @@ use crate::args::{AgentMcpAddArgs, AgentMcpCommands, AgentMcpListArgs, AgentMcpR
 use crate::config::{
     self, ConfigScope, McpConfigFormat, McpServerSettings, McpServerToml, McpTransportToml,
 };
+use crate::policy::{McpGrantOrigin, McpServerTrust};
 use crate::secrets::{SecretName, SecretReference, SecretStore};
 use crate::setup_prompt::{
     read_hidden_value, validate_env_name, validate_header_name, validate_server_name,
 };
+use crate::workspace_trust::WorkspaceTrustDecision;
 
 pub(crate) fn run(command: AgentMcpCommands) -> io::Result<()> {
     match command {
@@ -64,6 +66,177 @@ fn scope_label(scope: ConfigScope) -> &'static str {
     match scope {
         ConfigScope::Global => "user",
         ConfigScope::Local => "workspace",
+    }
+}
+
+/// Trust state shown for one configured MCP server by `ee agent mcp list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct McpListTrust {
+    trusted: bool,
+    state: &'static str,
+    mode: Option<&'static str>,
+    note: Option<String>,
+}
+
+impl McpListTrust {
+    fn label(&self) -> String {
+        let mut label = format!("trust={}", self.state);
+        if let Some(mode) = self.mode {
+            label.push_str(&format!(" mode={mode}"));
+        }
+        if let Some(note) = &self.note {
+            label.push_str(&format!(" ({note})"));
+        }
+        label
+    }
+
+    fn attach_json(&self, mut row: serde_json::Value) -> serde_json::Value {
+        if let Some(object) = row.as_object_mut() {
+            object.insert(String::from("trusted"), serde_json::Value::Bool(self.trusted));
+            object.insert(String::from("trust"), serde_json::Value::String(self.state.to_string()));
+            object.insert(
+                String::from("trust_mode"),
+                self.mode
+                    .map_or(serde_json::Value::Null, |mode| serde_json::Value::String(mode.into())),
+            );
+            object.insert(
+                String::from("trust_note"),
+                self.note.as_ref().map_or(serde_json::Value::Null, |note| {
+                    serde_json::Value::String(note.clone())
+                }),
+            );
+        }
+        row
+    }
+}
+
+/// Host-local workspace and MCP grant state for one listing pass.
+struct McpTrustSnapshot {
+    workspace_trusted: bool,
+    grants: McpServerTrust,
+    error: Option<String>,
+}
+
+impl McpTrustSnapshot {
+    fn load() -> Self {
+        let workspace = match crate::workspace_trust::workspace_root_for_cli() {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                return Self {
+                    workspace_trusted: false,
+                    grants: McpServerTrust::empty(),
+                    error: Some(format!("cannot resolve workspace root: {error}")),
+                };
+            }
+        };
+        let workspace_trusted =
+            match crate::workspace_trust::WorkspaceTrustStore::default_for(&workspace)
+                .and_then(|store| store.decision())
+            {
+                Ok(Some(WorkspaceTrustDecision::Trusted)) => true,
+                Ok(_) => false,
+                Err(error) => {
+                    return Self {
+                        workspace_trusted: false,
+                        grants: McpServerTrust::empty(),
+                        error: Some(format!("workspace trust unavailable: {error}")),
+                    };
+                }
+            };
+        let grants = match crate::mcp_trust::McpTrustStore::default_for(&workspace)
+            .and_then(|store| store.load())
+        {
+            Ok(grants) => grants,
+            Err(error) => {
+                return Self {
+                    workspace_trusted,
+                    grants: McpServerTrust::empty(),
+                    error: Some(format!("mcp trust unavailable: {error}")),
+                };
+            }
+        };
+        Self { workspace_trusted, grants, error: None }
+    }
+
+    fn trust_for_server(
+        &self,
+        id: &str,
+        settings: Option<&McpServerSettings>,
+        transport: Option<&str>,
+    ) -> McpListTrust {
+        if let Some(error) = &self.error {
+            return McpListTrust {
+                trusted: false,
+                state: "unavailable",
+                mode: None,
+                note: Some(error.clone()),
+            };
+        }
+        if id == "ee" {
+            let stored = self.grants.grants().iter().find(|grant| grant.server == "ee");
+            let mode = stored.map_or("builtin", |grant| grant.trust_mode.as_str());
+            if self.workspace_trusted {
+                return McpListTrust {
+                    trusted: true,
+                    state: "trusted",
+                    mode: Some(mode),
+                    note: None,
+                };
+            }
+            return McpListTrust {
+                trusted: false,
+                state: "inert",
+                mode: Some(mode),
+                note: Some(String::from("workspace not trusted")),
+            };
+        }
+        let external_grants = || {
+            self.grants
+                .grants()
+                .iter()
+                .filter(|grant| grant.server == id && grant.origin == McpGrantOrigin::External)
+        };
+        let matched = match settings {
+            Some(settings) => {
+                let expected =
+                    crate::mcp_resolver::external_transport_identity_for_settings(settings);
+                external_grants().find(|grant| grant.transport_identity == expected)
+            }
+            None => external_grants().find(|grant| {
+                transport.is_none_or(|kind| transport_hint_matches(&grant.transport_identity, kind))
+            }),
+        };
+        if let Some(grant) = matched {
+            let mode = Some(grant.trust_mode.as_str());
+            if self.workspace_trusted {
+                return McpListTrust { trusted: true, state: "trusted", mode, note: None };
+            }
+            return McpListTrust {
+                trusted: false,
+                state: "inert",
+                mode,
+                note: Some(String::from("workspace not trusted")),
+            };
+        }
+        if let Some(grant) = external_grants().next() {
+            return McpListTrust {
+                trusted: false,
+                state: "stale",
+                mode: Some(grant.trust_mode.as_str()),
+                note: Some(format!(
+                    "grant transport mismatch; re-trust with `ee agent mcp trust {id}`"
+                )),
+            };
+        }
+        McpListTrust { trusted: false, state: "untrusted", mode: None, note: None }
+    }
+}
+
+fn transport_hint_matches(transport_identity: &str, transport: &str) -> bool {
+    match transport {
+        "stdio" => transport_identity.starts_with("external-stdio:"),
+        "streamable_http" => transport_identity.starts_with("external-http:"),
+        _ => false,
     }
 }
 
@@ -155,25 +328,37 @@ fn add(args: &AgentMcpAddArgs) -> io::Result<()> {
 }
 
 fn list(args: &AgentMcpListArgs) -> io::Result<()> {
+    let trust_snapshot = McpTrustSnapshot::load();
     if let Some(scope) = explicit_list_scope(args) {
         let servers = config::list_mcp_servers(scope).map_err(io::Error::other)?;
+        let effective = config::load_config(None);
         if args.json {
             let rows = servers
                 .iter()
                 .map(|entry| {
-                    serde_json::json!({
+                    let settings = (effective.mcp.origins.get(&entry.id) == Some(&entry.source))
+                        .then(|| effective.mcp.servers.get(&entry.id))
+                        .flatten();
+                    let trust = trust_snapshot.trust_for_server(
+                        &entry.id,
+                        settings,
+                        Some(&entry.transport),
+                    );
+                    let row = serde_json::json!({
                         "id": entry.id,
                         "transport": entry.transport.to_string(),
                         "enabled": entry.enabled,
                         "source": entry.source.display().to_string(),
                         "format": entry.format.label(),
-                    })
+                    });
+                    trust.attach_json(row)
                 })
                 .collect::<Vec<_>>();
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "scope": scope_label(scope),
+                    "workspace_trusted": trust_snapshot.workspace_trusted,
                     "servers": rows,
                 }))
                 .map_err(|error| io::Error::other(error.to_string()))?
@@ -186,11 +371,17 @@ fn list(args: &AgentMcpListArgs) -> io::Result<()> {
             return Ok(());
         }
         for entry in servers {
+            let settings = (effective.mcp.origins.get(&entry.id) == Some(&entry.source))
+                .then(|| effective.mcp.servers.get(&entry.id))
+                .flatten();
+            let trust =
+                trust_snapshot.trust_for_server(&entry.id, settings, Some(&entry.transport));
             println!(
-                "  {}  {}{}  source={} ({})",
+                "  {}  {}{}  {}  source={} ({})",
                 entry.id,
                 entry.transport,
                 if entry.enabled { "" } else { "  disabled" },
+                trust.label(),
                 entry.source.display(),
                 entry.format.label()
             );
@@ -205,8 +396,9 @@ fn list(args: &AgentMcpListArgs) -> io::Result<()> {
             .servers
             .iter()
             .map(|(id, server)| {
+                let trust = trust_snapshot.trust_for_server(id, Some(server), None);
                 let source = settings.mcp.origins.get(id).map(|path| path.display().to_string());
-                match server {
+                let row = match server {
                     McpServerSettings::Stdio { command, args, .. } => serde_json::json!({
                         "id": id,
                         "transport": "stdio",
@@ -220,13 +412,15 @@ fn list(args: &AgentMcpListArgs) -> io::Result<()> {
                         "url": sanitized_url(url),
                         "source": source,
                     }),
-                }
+                };
+                trust.attach_json(row)
             })
             .collect::<Vec<_>>();
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "scope": "effective",
+                "workspace_trusted": trust_snapshot.workspace_trusted,
                 "servers": rows,
             }))
             .map_err(|error| io::Error::other(error.to_string()))?
@@ -239,6 +433,7 @@ fn list(args: &AgentMcpListArgs) -> io::Result<()> {
     }
     println!("MCP servers (effective):");
     for (id, server) in &settings.mcp.servers {
+        let trust = trust_snapshot.trust_for_server(id, Some(server), None);
         let source = settings
             .mcp
             .origins
@@ -247,10 +442,18 @@ fn list(args: &AgentMcpListArgs) -> io::Result<()> {
             .unwrap_or_default();
         match server {
             McpServerSettings::Stdio { command, args, .. } => {
-                println!("  {id}  stdio  {command}  ({} args){source}", args.len());
+                println!(
+                    "  {id}  stdio  {command}  ({} args)  {}{source}",
+                    args.len(),
+                    trust.label()
+                );
             }
             McpServerSettings::StreamableHttp { url, .. } => {
-                println!("  {id}  streamable_http  {}{source}", sanitized_url(url));
+                println!(
+                    "  {id}  streamable_http  {}  {}{source}",
+                    sanitized_url(url),
+                    trust.label()
+                );
             }
         }
     }
@@ -380,6 +583,36 @@ fn invalid(message: String) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::{ExternalGrantOptions, McpServerGrant, WorkspaceIdentity};
+
+    fn demo_settings() -> McpServerSettings {
+        McpServerSettings::Stdio {
+            command: String::from("demo-mcp"),
+            args: vec![String::from("--serve")],
+            env: BTreeMap::new(),
+            cwd: None,
+        }
+    }
+
+    fn external_grant(
+        workspace: WorkspaceIdentity,
+        server: &str,
+        transport_identity: String,
+    ) -> McpServerGrant {
+        McpServerGrant::new_external_with_mode(
+            format!("mcp_server_{server}"),
+            workspace,
+            server.to_string(),
+            transport_identity,
+            String::from("2026-12-01T00:00:00Z"),
+            Vec::new(),
+            ExternalGrantOptions {
+                manifest_digest: ee_mcp::trust::manifest_digest(&[]).expect("empty manifest"),
+                trust_mode: ee_mcp::trust::ExternalTrustMode::Unrestricted,
+            },
+        )
+        .expect("external grant")
+    }
 
     #[test]
     fn secret_like_env_values_require_references() {
@@ -436,6 +669,117 @@ mod tests {
     fn writes_default_to_user_scope_with_a_local_override() {
         assert_eq!(scope_from_local(false), ConfigScope::Global);
         assert_eq!(scope_from_local(true), ConfigScope::Local);
+    }
+
+    #[test]
+    fn list_marks_external_server_trusted_only_for_matching_fingerprint_and_trusted_workspace() {
+        let workspace = WorkspaceIdentity::from_canonical_root_bytes(b"/work/list-root");
+        let settings = demo_settings();
+        let identity = crate::mcp_resolver::external_transport_identity_for_settings(&settings);
+        let grant = external_grant(workspace, "demo", identity);
+
+        let trusted = McpTrustSnapshot {
+            workspace_trusted: true,
+            grants: McpServerTrust::new(vec![grant.clone()]),
+            error: None,
+        }
+        .trust_for_server("demo", Some(&settings), None);
+        assert!(trusted.trusted);
+        assert_eq!(trusted.state, "trusted");
+        assert_eq!(trusted.mode, Some("unrestricted"));
+        assert!(trusted.label().contains("trust=trusted mode=unrestricted"));
+
+        let inert = McpTrustSnapshot {
+            workspace_trusted: false,
+            grants: McpServerTrust::new(vec![grant.clone()]),
+            error: None,
+        }
+        .trust_for_server("demo", Some(&settings), None);
+        assert!(!inert.trusted);
+        assert_eq!(inert.state, "inert");
+        assert_eq!(inert.note.as_deref(), Some("workspace not trusted"));
+
+        let changed = McpServerSettings::Stdio {
+            command: String::from("demo-mcp-v2"),
+            args: vec![String::from("--serve")],
+            env: BTreeMap::new(),
+            cwd: None,
+        };
+        let stale = McpTrustSnapshot {
+            workspace_trusted: true,
+            grants: McpServerTrust::new(vec![grant]),
+            error: None,
+        }
+        .trust_for_server("demo", Some(&changed), None);
+        assert!(!stale.trusted);
+        assert_eq!(stale.state, "stale");
+        assert!(
+            stale.note.as_deref().is_some_and(|note| note.contains("ee agent mcp trust demo")),
+            "{stale:?}"
+        );
+
+        let untrusted = McpTrustSnapshot {
+            workspace_trusted: true,
+            grants: McpServerTrust::empty(),
+            error: None,
+        }
+        .trust_for_server("demo", Some(&settings), None);
+        assert!(!untrusted.trusted);
+        assert_eq!(untrusted.state, "untrusted");
+    }
+
+    #[test]
+    fn list_marks_builtin_ee_and_reports_unavailable_trust_store() {
+        let trusted = McpTrustSnapshot {
+            workspace_trusted: true,
+            grants: McpServerTrust::empty(),
+            error: None,
+        }
+        .trust_for_server("ee", None, None);
+        assert!(trusted.trusted);
+        assert_eq!(trusted.state, "trusted");
+        assert_eq!(trusted.mode, Some("builtin"));
+
+        let inert = McpTrustSnapshot {
+            workspace_trusted: false,
+            grants: McpServerTrust::empty(),
+            error: None,
+        }
+        .trust_for_server("ee", None, None);
+        assert!(!inert.trusted);
+        assert_eq!(inert.state, "inert");
+        assert_eq!(inert.mode, Some("builtin"));
+
+        let unavailable = McpTrustSnapshot {
+            workspace_trusted: false,
+            grants: McpServerTrust::empty(),
+            error: Some(String::from("mcp trust unavailable: malformed document")),
+        }
+        .trust_for_server("demo", None, None);
+        assert!(!unavailable.trusted);
+        assert_eq!(unavailable.state, "unavailable");
+        assert!(unavailable.note.as_deref().is_some_and(|note| note.contains("malformed")));
+    }
+
+    #[test]
+    fn list_json_exposes_trust_fields_and_transport_hint_fallback() {
+        let trusted = McpListTrust {
+            trusted: true,
+            state: "trusted",
+            mode: Some("unrestricted"),
+            note: None,
+        };
+        let row = trusted.attach_json(serde_json::json!({ "id": "demo" }));
+        assert_eq!(row["id"], "demo");
+        assert_eq!(row["trusted"], true);
+        assert_eq!(row["trust"], "trusted");
+        assert_eq!(row["trust_mode"], "unrestricted");
+        assert!(row["trust_note"].is_null());
+
+        assert!(transport_hint_matches("external-stdio:sha256:abc", "stdio"));
+        assert!(transport_hint_matches("external-http:sha256:abc", "streamable_http"));
+        assert!(!transport_hint_matches("external-http:sha256:abc", "stdio"));
+        assert!(!transport_hint_matches("external-stdio:sha256:abc", "unknown"));
     }
 
     #[test]

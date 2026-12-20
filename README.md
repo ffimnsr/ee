@@ -917,6 +917,8 @@ consume it. The built-in tool inventory is documented in
 
 External servers are discovered before granting. A bare `trust` call pins the exact advertised names and schema digests and auto-classifies each tool from its MCP annotations:
 
+`ee agent mcp list` reports each configured server's current trust state (`trust=trusted mode=...`, `trust=untrusted`, `trust=stale`, `trust=inert`, or `trust=unavailable`); `--json` adds `trusted`, `trust`, `trust_mode`, `trust_note`, and top-level `workspace_trusted`.
+
 ```sh
 # Inspect exact names, schema digests, annotation classes, and hints
 # (readOnlyHint, destructiveHint, idempotentHint, openWorldHint)
