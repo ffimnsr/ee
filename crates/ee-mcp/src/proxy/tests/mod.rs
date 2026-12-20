@@ -139,16 +139,46 @@ fn assert_schema_example_is_valid(schema: &serde_json::Value, example: &serde_js
         .filter_map(serde_json::Value::as_str)
     {
         let value = example.get(name).unwrap_or_else(|| panic!("missing example argument {name}"));
-        let expected = schema
+        let property = schema
             .get("properties")
             .and_then(serde_json::Value::as_object)
-            .and_then(|properties| properties.get(name))
-            .and_then(|property| property.get("type"))
-            .and_then(serde_json::Value::as_str);
+            .and_then(|properties| properties.get(name));
+        let expected =
+            property.and_then(|property| property.get("type")).and_then(serde_json::Value::as_str);
         match expected {
-            Some("string") => assert!(value.is_string(), "{name}"),
+            Some("string") => {
+                let text = value.as_str().unwrap_or_else(|| panic!("{name} must be a string"));
+                let length = text.chars().count() as u64;
+                if let Some(minimum) = property
+                    .and_then(|property| property.get("minLength"))
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    assert!(length >= minimum, "{name} example shorter than minLength {minimum}");
+                }
+                if let Some(maximum) = property
+                    .and_then(|property| property.get("maxLength"))
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    assert!(length <= maximum, "{name} example longer than maxLength {maximum}");
+                }
+            }
             Some("integer") => {
-                assert!(value.as_i64().is_some() || value.as_u64().is_some(), "{name}")
+                let number = value
+                    .as_i64()
+                    .or_else(|| value.as_u64().and_then(|value| i64::try_from(value).ok()))
+                    .unwrap_or_else(|| panic!("{name} must be an integer"));
+                if let Some(minimum) = property
+                    .and_then(|property| property.get("minimum"))
+                    .and_then(serde_json::Value::as_i64)
+                {
+                    assert!(number >= minimum, "{name} example below minimum {minimum}");
+                }
+                if let Some(maximum) = property
+                    .and_then(|property| property.get("maximum"))
+                    .and_then(serde_json::Value::as_i64)
+                {
+                    assert!(number <= maximum, "{name} example above maximum {maximum}");
+                }
             }
             Some("number") => assert!(value.is_number(), "{name}"),
             Some("array") => assert!(value.is_array(), "{name}"),

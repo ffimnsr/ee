@@ -23,7 +23,7 @@ pub(crate) enum V2CommandPermission {
 impl App {
     /// Outcome of classifying one ACP v2 agent-owned command permission.
     /// The same workspace terminal grant that covers native `terminal/create`
-    /// and the built-in `ee_terminal_create` tool also covers validated ACP v2
+    /// and the built-in `ee_terminal_create`/`ee_terminal_open` tools also cover validated ACP v2
     /// command subjects; the real session id and advertised mode gate it.
     pub(crate) fn v2_command_permission(
         &self,

@@ -139,6 +139,7 @@ impl App {
                 }
             }
             AgentEvent::ThreadClosed { session_id, reason, .. } => {
+                self.cleanup_session_terminals(session_id.0.as_ref());
                 // Session-scoped approval policy and usage counters die with
                 // the session; persistent host-local rules remain.
                 self.agents.approval_policy.invalidate_session(session_id.0.as_ref());

@@ -246,6 +246,9 @@ impl App {
 
     /// Key handling while `Mode::Agent` is active.
     pub(crate) fn handle_agent_key(&mut self, key: KeyEvent) {
+        if self.handle_terminal_attach_key(key) {
+            return;
+        }
         if self.handle_turn_changes_key(key) {
             return;
         }

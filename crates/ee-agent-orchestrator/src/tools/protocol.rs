@@ -76,6 +76,12 @@ mod tests {
             "ee_terminal_output",
             "ee_terminal_kill",
             "ee_terminal_release",
+            "ee_terminal_open",
+            "ee_terminal_list",
+            "ee_terminal_input",
+            "ee_terminal_resize",
+            "ee_terminal_screen",
+            "ee_terminal_wait_activity",
         ];
         let kept = names(canonical_tool_definitions_for_protocol(
             tools.iter().map(|name| definition(name)).collect(),
@@ -93,6 +99,12 @@ mod tests {
                 "ee_terminal_output",
                 "ee_terminal_kill",
                 "ee_terminal_release",
+                "ee_terminal_open",
+                "ee_terminal_list",
+                "ee_terminal_input",
+                "ee_terminal_resize",
+                "ee_terminal_screen",
+                "ee_terminal_wait_activity",
             ]
         );
     }

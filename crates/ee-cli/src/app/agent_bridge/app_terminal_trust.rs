@@ -49,8 +49,8 @@ impl App {
             return false;
         };
         // One terminal authority: native ACP v1 and the built-in
-        // `ee_terminal_create` tool share the workspace terminal grant.
-        // External MCP servers can never inherit it.
+        // `ee_terminal_create`/`ee_terminal_open` tools share the workspace
+        // terminal grant. External MCP servers can never inherit it.
         if prompt.mcp.as_ref().is_some_and(|invocation| !is_builtin_terminal_invocation(invocation))
         {
             return false;
@@ -65,7 +65,20 @@ impl App {
             // Unrestricted grant: any command text, but keep the workspace cwd
             // scope so the grant never turns an explicit outside cwd into
             // prompt-free execution.
+            if prompt.terminal_pty.is_some() && !terminal_env_allows_trust(request) {
+                return false;
+            }
             return self.terminal_cwd_within_primary(request);
+        }
+        if let Some(pty) = &prompt.terminal_pty {
+            if !terminal_env_allows_trust(request) || !self.terminal_cwd_within_primary(request) {
+                return false;
+            }
+            if pty.default_shell {
+                // The default interactive shell is direct argv with no shell
+                // text; the workspace terminal grant covers it explicitly.
+                return true;
+            }
         }
         self.terminal_trust_invocation(request).is_some()
     }
@@ -349,7 +362,7 @@ fn terminal_sandbox_dispatch_allowed(
 /// execute tool keeps its own pinned server grant.
 pub(super) fn is_builtin_terminal_invocation(invocation: &crate::policy::McpInvocation) -> bool {
     invocation.server == "ee"
-        && invocation.tool == "ee_terminal_create"
+        && matches!(invocation.tool.as_str(), "ee_terminal_create" | "ee_terminal_open")
         && invocation.category == crate::policy::TrustCategory::Execute
 }
 
@@ -369,8 +382,49 @@ fn terminal_env_allows_trust(request: &CreateTerminalRequest) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::terminal_sandbox_dispatch_allowed;
+    use super::{is_builtin_terminal_invocation, terminal_sandbox_dispatch_allowed};
     use crate::config::{SandboxUnavailable, TerminalSandboxMode};
+    use crate::policy::{McpInvocation, TransportKind, TrustCategory, WorkspaceIdentity};
+
+    fn invocation(server: &str, tool: &str, category: TrustCategory) -> McpInvocation {
+        McpInvocation {
+            workspace: WorkspaceIdentity::from_canonical_root_bytes(b"/workspace"),
+            agent: None,
+            transport: TransportKind::McpStdio,
+            transport_identity: String::from("stdio:test"),
+            server: server.to_string(),
+            tool: tool.to_string(),
+            tool_schema_version: 1,
+            category,
+            arguments_json: String::from("{}"),
+        }
+    }
+
+    #[test]
+    fn builtin_terminal_invocation_accepts_only_ee_create_and_open_execute() {
+        for tool in ["ee_terminal_create", "ee_terminal_open"] {
+            assert!(
+                is_builtin_terminal_invocation(&invocation("ee", tool, TrustCategory::Execute)),
+                "{tool}"
+            );
+            assert!(
+                !is_builtin_terminal_invocation(&invocation("other", tool, TrustCategory::Execute)),
+                "{tool} from an external server"
+            );
+            assert!(
+                !is_builtin_terminal_invocation(&invocation("ee", tool, TrustCategory::Read)),
+                "{tool} outside execute authority"
+            );
+        }
+        for tool in
+            ["ee_terminal_list", "ee_terminal_input", "ee_terminal_resize", "ee_write_text_file"]
+        {
+            assert!(
+                !is_builtin_terminal_invocation(&invocation("ee", tool, TrustCategory::Execute)),
+                "{tool}"
+            );
+        }
+    }
 
     #[test]
     fn sandbox_dispatch_gate_matrix() {

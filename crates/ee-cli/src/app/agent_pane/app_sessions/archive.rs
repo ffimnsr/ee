@@ -334,6 +334,7 @@ impl App {
         }
         let thread = self.agents.threads.remove(active);
         let session_id = thread.session_id.clone();
+        self.cleanup_session_terminals(&session_id);
         let label = thread
             .session_name
             .as_deref()

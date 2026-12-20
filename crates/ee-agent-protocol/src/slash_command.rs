@@ -60,6 +60,8 @@ pub const TUI_LOCAL_COMMAND_NAMES: &[&str] = &[
     "add-dir",
     "tasks",
     "ps",
+    "terminals",
+    "terminal",
     "mode",
     "model",
     "agent",

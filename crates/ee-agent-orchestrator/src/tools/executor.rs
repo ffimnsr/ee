@@ -358,40 +358,163 @@ impl ToolExecutor {
             return;
         }
         match definition.name.as_str() {
-            "create_terminal" => {
-                let background = intent
-                    .arguments
-                    .get("background")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true);
+            "create_terminal" | "ee_terminal_create" => {
+                let background = definition.name != "create_terminal"
+                    || intent
+                        .arguments
+                        .get("background")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(true);
                 if !background {
                     return;
                 }
-                let Some(terminal_id) = result
-                    .structured_output
-                    .as_ref()
-                    .and_then(|value| value.get("terminal_id"))
-                    .and_then(serde_json::Value::as_str)
-                else {
+                let Some(terminal_id) = result_terminal_id(result) else {
                     return;
                 };
-                let command = intent
-                    .arguments
-                    .get("command")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("terminal command");
-                jobs.register(terminal_id.to_string(), command.to_string());
+                let command = command_description(&intent.arguments)
+                    .unwrap_or_else(|| String::from("terminal command"));
+                if definition.name == "ee_terminal_create" {
+                    jobs.register_mcp_terminal(terminal_id, command);
+                } else {
+                    jobs.register(terminal_id, command);
+                }
             }
-            "wait_for_terminal_exit" => {
+            "ee_terminal_open" => {
+                let Some(terminal_id) = result_terminal_id(result) else {
+                    return;
+                };
+                let command = command_description(&intent.arguments).unwrap_or_else(|| {
+                    intent
+                        .arguments
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .map_or_else(|| String::from("interactive shell"), str::to_owned)
+                });
+                jobs.register_mcp_session(terminal_id, command);
+            }
+            "ee_terminal_list" => register_listed_terminals(jobs, result),
+            "wait_for_terminal_exit" | "ee_terminal_wait" | "ee_terminal_wait_long" => {
                 if let Some(terminal_id) =
                     intent.arguments.get("terminal_id").and_then(serde_json::Value::as_str)
                 {
                     jobs.note_foreground_wait(terminal_id);
                 }
             }
+            "ee_terminal_wait_activity" => {
+                if wait_activity_saw_exit(result)
+                    && let Some(terminal_id) =
+                        intent.arguments.get("terminal_id").and_then(serde_json::Value::as_str)
+                {
+                    jobs.note_foreground_wait(terminal_id);
+                }
+            }
+            "kill_terminal" | "release_terminal" | "ee_terminal_kill" | "ee_terminal_release" => {
+                if let Some(terminal_id) =
+                    intent.arguments.get("terminal_id").and_then(serde_json::Value::as_str)
+                {
+                    jobs.note_terminal_closed(terminal_id);
+                }
+            }
             _ => {}
         }
     }
+}
+
+fn result_terminal_id(result: &ToolResult) -> Option<String> {
+    if let Some(id) = result
+        .structured_output
+        .as_ref()
+        .and_then(|value| value.get("terminal_id").or_else(|| value.get("terminalId")))
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+    {
+        return Some(id.to_owned());
+    }
+    let trimmed = result.text_output.trim();
+    (!trimmed.is_empty() && !trimmed.chars().any(char::is_whitespace)).then(|| trimmed.to_owned())
+}
+
+fn command_description(arguments: &serde_json::Value) -> Option<String> {
+    let command = arguments
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|command| !command.is_empty())?;
+    let args = arguments
+        .get("args")
+        .and_then(serde_json::Value::as_array)
+        .map(|args| args.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut description = command.to_owned();
+    for arg in args {
+        description.push(' ');
+        description.push_str(arg);
+    }
+    Some(description)
+}
+
+fn register_listed_terminals(
+    jobs: &crate::background_jobs::BackgroundJobRegistry,
+    result: &ToolResult,
+) {
+    let Some(terminals) = result
+        .structured_output
+        .as_ref()
+        .and_then(|value| value.get("terminals"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return;
+    };
+    for terminal in terminals {
+        if terminal.get("running").and_then(serde_json::Value::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(id) = terminal
+            .get("terminal_id")
+            .or_else(|| terminal.get("terminalId"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+        else {
+            continue;
+        };
+        let kind = terminal.get("kind").and_then(serde_json::Value::as_str).unwrap_or("command");
+        let command = terminal
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .filter(|command| !command.trim().is_empty())
+            .unwrap_or("terminal command");
+        let args = terminal
+            .get("args")
+            .and_then(serde_json::Value::as_array)
+            .map(|args| args.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut description = command.to_owned();
+        for arg in args {
+            description.push(' ');
+            description.push_str(arg);
+        }
+        if description.trim() == "terminal command"
+            && let Some(name) = terminal
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+        {
+            description = name.to_owned();
+        }
+        if kind == "pty" {
+            jobs.register_mcp_session(id, description);
+        } else {
+            jobs.register_mcp_terminal(id, description);
+        }
+    }
+}
+
+fn wait_activity_saw_exit(result: &ToolResult) -> bool {
+    result.structured_output.as_ref().is_some_and(|value| {
+        value.get("activity").and_then(serde_json::Value::as_str) == Some("exit")
+            || value.get("running").and_then(serde_json::Value::as_bool) == Some(false)
+    })
 }
 
 /// Maps an SDK-side-effect class onto the ACP `ToolKind` update vocabulary.

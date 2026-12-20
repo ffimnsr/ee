@@ -4,7 +4,7 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -221,7 +221,23 @@ fn apply_process_limits(command: &mut Command, limits: ProcessLimits) {
 #[cfg(not(unix))]
 fn apply_process_limits(_command: &mut Command, _limits: ProcessLimits) {}
 
-fn spawn_limit_monitor(root_pid: u32, limits: ProcessLimits) -> thread::JoinHandle<()> {
+pub(super) fn spawn_limit_monitor(root_pid: u32, limits: ProcessLimits) -> thread::JoinHandle<()> {
+    spawn_limit_monitor_inner(root_pid, limits, None)
+}
+
+pub(super) fn spawn_limit_monitor_with_shutdown(
+    root_pid: u32,
+    limits: ProcessLimits,
+    shutdown: Arc<AtomicBool>,
+) -> thread::JoinHandle<()> {
+    spawn_limit_monitor_inner(root_pid, limits, Some(shutdown))
+}
+
+fn spawn_limit_monitor_inner(
+    root_pid: u32,
+    limits: ProcessLimits,
+    shutdown: Option<Arc<AtomicBool>>,
+) -> thread::JoinHandle<()> {
     thread::Builder::new()
         .name(String::from("ee-agent-terminal-limits"))
         .spawn(move || {
@@ -229,11 +245,11 @@ fn spawn_limit_monitor(root_pid: u32, limits: ProcessLimits) -> thread::JoinHand
             let hard_deadline = limits.wall_seconds.map(|seconds| seconds.saturating_add(60));
             let started = std::time::Instant::now();
             loop {
+                if shutdown.as_ref().is_some_and(|shutdown| shutdown.load(Ordering::Acquire)) {
+                    return;
+                }
                 if let Some(breach) = monitor.observe(root_pid) {
-                    #[cfg(unix)]
-                    unsafe {
-                        libc::kill(-(root_pid as i32), libc::SIGKILL);
-                    }
+                    super::terminal::kill_process_session(root_pid);
                     tracing::warn!(pid = root_pid, %breach, "terminal resource limit breached");
                     return;
                 }
@@ -241,13 +257,15 @@ fn spawn_limit_monitor(root_pid: u32, limits: ProcessLimits) -> thread::JoinHand
                     return;
                 }
                 if hard_deadline.is_some_and(|seconds| started.elapsed().as_secs() > seconds) {
-                    #[cfg(unix)]
-                    unsafe {
-                        libc::kill(-(root_pid as i32), libc::SIGKILL);
-                    }
+                    super::terminal::kill_process_session(root_pid);
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(250));
+                for _ in 0..10 {
+                    if shutdown.as_ref().is_some_and(|shutdown| shutdown.load(Ordering::Acquire)) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
             }
         })
         .expect("spawn terminal limit monitor")
@@ -267,7 +285,7 @@ fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn sandbox_temp_dir() -> Result<PathBuf, AgentError> {
+pub(super) fn sandbox_temp_dir() -> Result<PathBuf, AgentError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let path = std::env::temp_dir().join(format!(

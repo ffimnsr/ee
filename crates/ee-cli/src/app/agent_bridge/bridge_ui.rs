@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::agents_mcp::ProxyRoute;
 
-use super::terminal::{AgentTerminals, TerminalCompletion, TerminalOutputStream};
+use super::terminal::{AgentTerminals, TerminalCompletion};
 
 // ── Handler → pane messages ──────────────────────────────────────────────────
 
@@ -589,44 +589,141 @@ impl ClientRequestHandler for BridgeUiHandler {
                     self.terminals.output(&request).map(ClientRequestResponse::TerminalOutput)
                 }
                 ClientRequest::ProxyTerminalOutput(request) => {
-                    self.terminals.output_snapshot(&request).and_then(|snapshot| {
-                        let chunks = snapshot
-                            .chunks
-                            .into_iter()
-                            .map(|chunk| ee_mcp::TerminalOutputChunk {
-                                sequence: chunk.sequence,
-                                stream: match chunk.stream {
-                                    TerminalOutputStream::Stdout => String::from("stdout"),
-                                    TerminalOutputStream::Stderr => String::from("stderr"),
-                                },
-                                text: chunk.text,
-                            })
-                            .collect();
-                        let exit_status =
-                            snapshot.exit_status.map(serde_json::to_value).transpose().map_err(
-                                |error| {
-                                    AgentError::HandlerError(format!(
-                                        "terminal output exit status serialization failed: {error}"
-                                    ))
-                                },
-                            )?;
-                        Ok(ClientRequestResponse::ProxyValue(
-                            serde_json::to_value(ee_mcp::TerminalOutputResult {
-                                output: snapshot.combined_output,
-                                chunks,
-                                total_bytes: snapshot.total_bytes,
-                                truncated: snapshot.truncated,
-                                exit_status,
-                                running: snapshot.running,
-                                elapsed_ms: snapshot.elapsed_ms,
-                            })
-                            .map_err(|error| {
-                                AgentError::HandlerError(format!(
-                                    "terminal output serialization failed: {error}"
-                                ))
-                            })?,
-                        ))
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalOutput {
+                            session_id: request.session_id.0.to_string(),
+                            terminal_id: request.terminal_id.0.to_string(),
+                            since: None,
+                        },
+                        reply,
                     })
+                    .await
+                }
+                ClientRequest::ProxyTerminalCreate(request) => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::Terminal(request),
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyTerminalWait(request) => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalWait {
+                            session_id: request.session_id.0.to_string(),
+                            terminal_id: request.terminal_id.0.to_string(),
+                            timeout_ms: None,
+                        },
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyTerminalKill(request) => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalKill {
+                            session_id: request.session_id.0.to_string(),
+                            terminal_id: request.terminal_id.0.to_string(),
+                        },
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyTerminalRelease(request) => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalRelease {
+                            session_id: request.session_id.0.to_string(),
+                            terminal_id: request.terminal_id.0.to_string(),
+                        },
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyTerminalConnectionClosed { session_id } => {
+                    let _ = self.tx.send(BridgeUiMessage::ProxyConnectionClosed {
+                        scope: session_id.0.to_string(),
+                    });
+                    Ok(ClientRequestResponse::ProxyValue(serde_json::Value::Null))
+                }
+                ClientRequest::ProxyTerminalOpen { session_id, request } => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalOpen {
+                            session_id: session_id.0.to_string(),
+                            request,
+                        },
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyTerminalList { session_id } => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalList {
+                            session_id: session_id.0.to_string(),
+                        },
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyTerminalInput { session_id, terminal_id, input } => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalInput {
+                            session_id: session_id.0.to_string(),
+                            terminal_id,
+                            input,
+                        },
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyTerminalResize { session_id, terminal_id, cols, rows } => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalResize {
+                            session_id: session_id.0.to_string(),
+                            terminal_id,
+                            cols,
+                            rows,
+                        },
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyTerminalScreen { session_id, terminal_id } => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalScreen {
+                            session_id: session_id.0.to_string(),
+                            terminal_id,
+                        },
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyTerminalWaitActivity {
+                    session_id,
+                    terminal_id,
+                    timeout_ms,
+                    after_seq,
+                    after_revision,
+                } => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::TerminalWaitActivity {
+                            session_id: session_id.0.to_string(),
+                            terminal_id,
+                            timeout_ms,
+                            after_seq,
+                            after_revision,
+                        },
+                        reply,
+                    })
+                    .await
                 }
                 ClientRequest::WaitForTerminalExit(request) => {
                     let response = self.terminals.wait_for_exit(&request).await?;

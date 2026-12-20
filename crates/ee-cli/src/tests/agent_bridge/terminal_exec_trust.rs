@@ -646,7 +646,7 @@ fn workspace_execution_grant_covers_builtin_mcp_terminal() {
     app.config.agents.read_only_modes.clear();
 
     // One workspace terminal grant covers native ACP v1, the built-in
-    // `ee_terminal_create` tool, and ACP v2 command subjects.
+    // `ee_terminal_create`/`ee_terminal_open` tools, and ACP v2 command subjects.
     let mut stream = connect_proxy(&app);
     proxy_send(
         &mut stream,
@@ -659,6 +659,41 @@ fn workspace_execution_grant_covers_builtin_mcp_terminal() {
             && temp.path().join("mcp-marker").exists()
     });
     let _ = proxy_recv(&mut stream);
+}
+
+#[test]
+fn workspace_execution_grant_covers_builtin_mcp_pty_open() {
+    use crate::tests::agent_mcp::{
+        base_agent_script, connect_proxy, mcp_app, open_pane_and_wait_ready as open_mcp_pane,
+        proxy_recv, proxy_send, wait_until as wait_mcp,
+    };
+
+    let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
+    open_mcp_pane(&mut app);
+    pin_workspace_root(&mut app, &temp);
+    trust_workspace(&mut app, &temp, true);
+    app.reload_workspace_trust_store().expect("reload terminal grant");
+    app.config.agents.read_only_modes.clear();
+    app.agents.test_sandbox_available = Some(true);
+    let mut stream = connect_proxy(&app);
+
+    proxy_send(&mut stream, 1, json!({ "method": "terminal_open", "command": "true", "args": [] }));
+    wait_mcp(&mut app, "workspace grant covers simple PTY command", |app| {
+        app.agents.terminals.tracked_count() == 1 && app.agents.approvals.is_empty()
+    });
+    let simple = proxy_recv(&mut stream);
+    assert!(simple["result"].get("error").is_none(), "simple PTY open: {simple}");
+
+    proxy_send(&mut stream, 2, json!({ "method": "terminal_open" }));
+    wait_mcp(&mut app, "workspace grant covers default PTY shell", |app| {
+        app.agents.terminals.tracked_count() == 2 && app.agents.approvals.is_empty()
+    });
+    let default_shell = proxy_recv(&mut stream);
+    assert!(
+        default_shell["result"].get("error").is_none(),
+        "default-shell PTY open: {default_shell}"
+    );
+    app.shutdown_agents();
 }
 
 #[test]

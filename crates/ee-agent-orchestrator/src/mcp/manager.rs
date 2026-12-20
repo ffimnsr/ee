@@ -727,3 +727,7 @@ mod tests;
 #[cfg(all(feature = "test-utils", test))]
 #[path = "fake_tests.rs"]
 mod fake_server_tests;
+
+#[cfg(all(feature = "test-utils", test))]
+#[path = "fake_trust_tests.rs"]
+mod fake_trust_tests;

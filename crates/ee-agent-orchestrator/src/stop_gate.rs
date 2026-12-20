@@ -27,9 +27,9 @@ use crate::completion::{
 };
 use crate::evidence_classification::{
     TerminalWaitObservation, command_is_validation, is_diagnostics_log_entry,
-    is_diff_review_log_entry, is_terminal_create_tool, is_terminal_wait_tool,
-    is_validation_tool_name, terminal_command, terminal_created_id, terminal_wait_id,
-    terminal_wait_observation, validation_command_for_entry,
+    is_diff_review_log_entry, is_interactive_pty_tool_name, is_terminal_create_tool,
+    is_terminal_wait_tool, is_validation_tool_name, terminal_command, terminal_created_id,
+    terminal_wait_id, terminal_wait_observation, validation_command_for_entry,
 };
 use crate::final_response::{
     ChangedFile, ValidationOutcome, ValidationRecord, changed_files_from_log,
@@ -338,6 +338,12 @@ pub fn validation_records_from_log(log: &[ToolExecutionLogEntry]) -> Vec<Validat
     let mut records = Vec::new();
     let mut terminal_commands: HashMap<String, String> = HashMap::new();
     for (index, entry) in log.iter().enumerate() {
+        // Interactive PTY sessions produce observation-only output and screen
+        // snapshots, never validation evidence, regardless of command text,
+        // structured exit state, or tool success.
+        if is_interactive_pty_tool_name(&entry.tool_name) {
+            continue;
+        }
         if is_terminal_create_tool(&entry.tool_name) {
             if entry.success
                 && let Some(command) = terminal_command(entry)
@@ -605,6 +611,41 @@ mod tests {
         assert_eq!(records[0].outcome, ValidationOutcome::Passed);
         assert_eq!(records[0].exit_status, Some(0));
         assert!(records[0].command.contains("cargo test --quiet"));
+    }
+
+    #[test]
+    fn interactive_pty_output_never_counts_as_validation_evidence() {
+        let mut open = entry("ee_terminal_open", SideEffectClass::Execute, true);
+        open.arguments = serde_json::json!({ "command": "cargo", "args": ["test", "--quiet"] });
+        open.summary = "term-pty".into();
+        let mut screen = entry("ee_terminal_screen", SideEffectClass::Read, true);
+        screen.arguments = serde_json::json!({ "terminal_id": "term-pty" });
+        screen.structured_output = Some(serde_json::json!({
+            "text": "test result: ok. 1 passed",
+            "running": false,
+            "exitStatus": { "exitCode": 0 },
+        }));
+        let mut wait = entry("ee_terminal_wait_activity", SideEffectClass::Read, true);
+        wait.arguments = serde_json::json!({ "terminal_id": "term-pty", "timeout_ms": 1000 });
+        wait.structured_output = Some(serde_json::json!({
+            "activity": "exit",
+            "running": false,
+            "exitStatus": { "exitCode": 0 },
+        }));
+        let input = entry("ee_terminal_input", SideEffectClass::Execute, true);
+        let log =
+            vec![entry("write_file", SideEffectClass::Write, true), open, input, screen, wait];
+        assert!(validation_records_from_log(&log).is_empty());
+        let decision = StopGate.evaluate_with_capabilities(
+            StopGateConfig::default(),
+            &task(),
+            &log,
+            0,
+            None,
+            EvidenceCapabilities { diagnostics: false, diff_review: false },
+        );
+        assert_eq!(decision.outcome, StopGateOutcome::Repair);
+        assert!(!decision.report.is_verified());
     }
 
     #[test]

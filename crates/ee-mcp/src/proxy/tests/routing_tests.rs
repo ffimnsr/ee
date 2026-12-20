@@ -633,16 +633,35 @@ async fn terminal_lifecycle_routes_to_backend() {
     let backend = Arc::new(ScriptedBackend::default());
     let (client, server) = connect(backend.clone()).await;
 
-    for tool in
-        ["ee_terminal_output", "ee_terminal_wait", "ee_terminal_kill", "ee_terminal_release"]
-    {
-        let params = CallToolRequestParams::new(tool)
-            .with_arguments(arguments(json!({ "terminal_id": "term-1" })));
+    for tool in [
+        "ee_terminal_output",
+        "ee_terminal_wait",
+        "ee_terminal_kill",
+        "ee_terminal_release",
+        "ee_terminal_list",
+        "ee_terminal_screen",
+        "ee_terminal_wait_activity",
+    ] {
+        let args = if matches!(
+            tool,
+            "ee_terminal_output"
+                | "ee_terminal_wait"
+                | "ee_terminal_kill"
+                | "ee_terminal_release"
+                | "ee_terminal_screen"
+        ) {
+            json!({ "terminal_id": "term-1" })
+        } else if tool == "ee_terminal_wait_activity" {
+            json!({ "terminal_id": "term-1", "timeout_ms": 25 })
+        } else {
+            json!({})
+        };
+        let params = CallToolRequestParams::new(tool).with_arguments(arguments(args));
         let result = tokio::time::timeout(REQUEST_TIMEOUT, client.call_tool(params))
             .await
             .expect("call timed out")
             .expect("call failed");
-        assert_eq!(result.is_error, Some(false));
+        assert_eq!(result.is_error, Some(false), "{tool}");
     }
     assert_eq!(
         backend.calls(),
@@ -651,6 +670,67 @@ async fn terminal_lifecycle_routes_to_backend() {
             String::from("terminal_wait:term-1"),
             String::from("terminal_kill:term-1"),
             String::from("terminal_release:term-1"),
+            String::from("terminal_list"),
+            String::from("terminal_screen:term-1"),
+            String::from("terminal_wait_activity:term-1:25:None:None"),
+        ]
+    );
+    shutdown(&client, &server);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pty_terminal_tools_route_to_backend() {
+    let backend = Arc::new(ScriptedBackend::default());
+    let (client, server) = connect(backend.clone()).await;
+
+    let params = CallToolRequestParams::new("ee_terminal_open").with_arguments(arguments(json!({
+        "command": "/bin/sh",
+        "args": ["-i"],
+        "cwd": "/abs/work",
+        "env": { "TERM": "xterm-256color" },
+        "cols": 100,
+        "rows": 40,
+        "name": "dev"
+    })));
+    let result = tokio::time::timeout(REQUEST_TIMEOUT, client.call_tool(params))
+        .await
+        .expect("open call timed out")
+        .expect("open call failed");
+    assert_eq!(result.is_error, Some(false));
+    let text = result.content.first().and_then(ContentBlock::as_text).expect("text block");
+    assert_eq!(text.text, "term-pty-1");
+
+    for (tool, args) in [
+        ("ee_terminal_input", json!({ "terminal_id": "term-pty-1", "input": "echo hi\n" })),
+        ("ee_terminal_resize", json!({ "terminal_id": "term-pty-1", "cols": 100, "rows": 40 })),
+        ("ee_terminal_list", json!({})),
+        ("ee_terminal_screen", json!({ "terminal_id": "term-pty-1" })),
+        (
+            "ee_terminal_wait_activity",
+            json!({ "terminal_id": "term-pty-1", "timeout_ms": 50, "after_seq": 4, "after_revision": 2 }),
+        ),
+        ("ee_terminal_wait_activity", json!({ "terminal_id": "term-pty-1" })),
+    ] {
+        let params = CallToolRequestParams::new(tool).with_arguments(arguments(args));
+        let result = tokio::time::timeout(REQUEST_TIMEOUT, client.call_tool(params))
+            .await
+            .expect("call timed out")
+            .expect("call failed");
+        assert_eq!(result.is_error, Some(false), "{tool}");
+        assert!(result.structured_content.is_some(), "{tool} must return structured content");
+    }
+    assert_eq!(
+        backend.calls(),
+        vec![
+            String::from(
+                "terminal_open:Some(\"/bin/sh\"):[\"-i\"]:Some(\"/abs/work\"):[(\"TERM\", \"xterm-256color\")]:Some(100):Some(40):Some(\"dev\")"
+            ),
+            String::from("terminal_input:term-pty-1:echo hi\n"),
+            String::from("terminal_resize:term-pty-1:100:40"),
+            String::from("terminal_list"),
+            String::from("terminal_screen:term-pty-1"),
+            String::from("terminal_wait_activity:term-pty-1:50:Some(4):Some(2)"),
+            String::from("terminal_wait_activity:term-pty-1:30000:None:None"),
         ]
     );
     shutdown(&client, &server);

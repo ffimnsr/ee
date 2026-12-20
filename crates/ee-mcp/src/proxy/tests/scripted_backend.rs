@@ -742,6 +742,107 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(())
     }
 
+    fn terminal_open(&self, request: TerminalOpenParams) -> Result<String, ProxyToolError> {
+        self.record(format!(
+            "terminal_open:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}",
+            request.command,
+            request.args,
+            request.cwd,
+            request.env,
+            request.cols,
+            request.rows,
+            request.name
+        ));
+        Ok(String::from("term-pty-1"))
+    }
+
+    fn terminal_list(&self) -> Result<TerminalListResult, ProxyToolError> {
+        self.record(String::from("terminal_list"));
+        Ok(TerminalListResult {
+            terminals: vec![TerminalSummary {
+                terminal_id: String::from("term-pty-1"),
+                kind: String::from("pty"),
+                name: Some(String::from("shell")),
+                command: String::from("/bin/sh"),
+                args: Vec::new(),
+                cwd: Some(String::from("/abs/work")),
+                cols: Some(120),
+                rows: Some(30),
+                running: true,
+                exit_status: None,
+                elapsed_ms: 1_000,
+                last_activity_ms: 25,
+                output_revision: 4,
+                screen_revision: 3,
+                output_total_bytes: 128,
+                output_truncated: false,
+            }],
+            truncated: false,
+        })
+    }
+
+    fn terminal_input(
+        &self,
+        terminal_id: String,
+        input: String,
+    ) -> Result<TerminalInputResult, ProxyToolError> {
+        self.record(format!("terminal_input:{terminal_id}:{input}"));
+        Ok(TerminalInputResult { terminal_id, bytes_written: input.len() as u64 })
+    }
+
+    fn terminal_resize(
+        &self,
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalResizeResult, ProxyToolError> {
+        self.record(format!("terminal_resize:{terminal_id}:{cols}:{rows}"));
+        Ok(TerminalResizeResult { terminal_id, cols, rows, revision: 2 })
+    }
+
+    fn terminal_screen(&self, terminal_id: String) -> Result<TerminalScreenResult, ProxyToolError> {
+        self.record(format!("terminal_screen:{terminal_id}"));
+        Ok(TerminalScreenResult {
+            text: String::from("$ "),
+            cols: 120,
+            rows: 30,
+            cursor_row: 0,
+            cursor_col: 2,
+            alternate_screen: false,
+            revision: 3,
+            output_revision: 4,
+            running: true,
+            exit_status: None,
+        })
+    }
+
+    fn terminal_wait_activity(
+        &self,
+        terminal_id: String,
+        timeout_ms: u64,
+        after_seq: Option<u64>,
+        after_revision: Option<u64>,
+    ) -> Result<TerminalWaitActivityResult, ProxyToolError> {
+        self.record(format!(
+            "terminal_wait_activity:{terminal_id}:{timeout_ms}:{after_seq:?}:{after_revision:?}"
+        ));
+        Ok(TerminalWaitActivityResult {
+            activity: String::from("output"),
+            output_sequence: 5,
+            screen_revision: 4,
+            chunks: vec![TerminalOutputChunk {
+                sequence: 5,
+                stream: String::from("stdout"),
+                text: String::from("new output"),
+            }],
+            output: String::from("new output"),
+            output_truncated: false,
+            running: true,
+            exit_status: None,
+            elapsed_ms: 12,
+        })
+    }
+
     fn diagnostics(&self) -> Vec<String> {
         vec!["line one".to_owned(), "line two".to_owned()]
     }

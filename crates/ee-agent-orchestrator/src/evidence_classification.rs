@@ -34,24 +34,43 @@ pub fn is_diff_review_tool_name(name: &str) -> bool {
     name_tokens(name).any(is_diff_token)
 }
 
+/// Returns whether the tool belongs to the interactive PTY session family.
+///
+/// Interactive session output and screen snapshots are observation only; they
+/// can never become validation, diagnostics, or diff-review evidence.
+#[must_use]
+pub(crate) fn is_interactive_pty_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "ee_terminal_open"
+            | "ee_terminal_list"
+            | "ee_terminal_input"
+            | "ee_terminal_resize"
+            | "ee_terminal_screen"
+            | "ee_terminal_wait_activity"
+    )
+}
+
 /// Returns whether an execution log entry is validation evidence.
 #[must_use]
 pub fn is_validation_log_entry(entry: &ToolExecutionLogEntry) -> bool {
-    is_validation_tool_name(&entry.tool_name)
-        || terminal_command(entry).is_some_and(|command| command_is_validation(&command))
+    !is_interactive_pty_tool_name(&entry.tool_name)
+        && (is_validation_tool_name(&entry.tool_name)
+            || terminal_command(entry).is_some_and(|command| command_is_validation(&command)))
 }
 
 /// Returns whether an execution log entry observes diagnostics.
 #[must_use]
 pub fn is_diagnostics_log_entry(entry: &ToolExecutionLogEntry) -> bool {
-    is_diagnostics_tool_name(&entry.tool_name)
+    !is_interactive_pty_tool_name(&entry.tool_name) && is_diagnostics_tool_name(&entry.tool_name)
 }
 
 /// Returns whether an execution log entry observes a diff review.
 #[must_use]
 pub fn is_diff_review_log_entry(entry: &ToolExecutionLogEntry) -> bool {
-    is_diff_review_tool_name(&entry.tool_name)
-        || terminal_command(entry).is_some_and(|command| command_is_diff_review(&command))
+    !is_interactive_pty_tool_name(&entry.tool_name)
+        && (is_diff_review_tool_name(&entry.tool_name)
+            || terminal_command(entry).is_some_and(|command| command_is_diff_review(&command)))
 }
 
 /// Returns whether the tool starts an agent terminal.
@@ -399,6 +418,37 @@ mod tests {
         let diff = entry("ee_terminal_create", json!({ "command": "git diff -- src/lib.rs" }));
         assert!(is_diff_review_log_entry(&diff));
         assert!(!is_validation_log_entry(&diff));
+    }
+
+    #[test]
+    fn interactive_pty_tools_never_become_validation_or_observation_evidence() {
+        for name in [
+            "ee_terminal_open",
+            "ee_terminal_list",
+            "ee_terminal_input",
+            "ee_terminal_resize",
+            "ee_terminal_screen",
+            "ee_terminal_wait_activity",
+        ] {
+            let mut pty = entry(
+                name,
+                json!({
+                    "command": "cargo test --quiet",
+                    "terminal_id": "term-pty",
+                    "input": "pytest\n",
+                }),
+            );
+            pty.structured_output = Some(json!({
+                "activity": "exit",
+                "exitStatus": { "exitCode": 0 },
+                "running": false,
+                "output": "test result: ok",
+            }));
+            assert!(!is_validation_tool_name(name), "{name}");
+            assert!(!is_validation_log_entry(&pty), "{name}");
+            assert!(!is_diagnostics_log_entry(&pty), "{name}");
+            assert!(!is_diff_review_log_entry(&pty), "{name}");
+        }
     }
 
     #[test]

@@ -347,3 +347,4 @@ mod acp_and_policy;
 mod mcp_basics;
 mod proxy_core;
 mod proxy_phase23;
+mod terminal_ownership;

@@ -642,6 +642,12 @@ impl OrchestratorRuntime {
         )))
     }
 
+    /// Attaches the session MCP manager used to poll MCP-created terminal
+    /// jobs and clean up persistent PTY sessions on `/discard`.
+    pub(crate) fn attach_mcp_manager(&self, manager: &Arc<crate::mcp::McpSessionManager>) {
+        self.background_jobs.attach_mcp_manager(manager);
+    }
+
     /// Renders active background terminal jobs for the runtime prompt section.
     #[must_use]
     pub fn background_jobs_snapshot(&self) -> Option<String> {

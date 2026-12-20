@@ -148,8 +148,11 @@ impl App {
             let _ = pending.cancel.send(true);
         }
         self.agents.last_verified_critique.clear();
-        // 3. Kill agent-owned terminals.
+        // 3. Kill agent-owned terminals and clear proxy ownership records.
+        self.agents.terminal_attach.clear();
         self.agents.terminals.kill_all();
+        self.agents.proxy_terminal_owners.clear();
+        self.agents.proxy_terminal_ids.clear();
         // 4. Stop MCP servers and the proxy listener.
         self.shutdown_mcp();
         // 5. Stop ACP agent subprocesses (worker → manager shutdown).

@@ -107,6 +107,18 @@ impl App {
         #[cfg(feature = "agents")]
         if let Some(pane) = crate::ui::agents_pane_rect_for(area, self) {
             let pos = ratatui::layout::Position { x: m.column, y: m.row };
+            if self.agents.terminal_attach.is_open() {
+                match m.kind {
+                    MouseEventKind::ScrollUp => {
+                        let _ = self.handle_terminal_attach_wheel(-1);
+                    }
+                    MouseEventKind::ScrollDown => {
+                        let _ = self.handle_terminal_attach_wheel(1);
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if self.agents.turn_changes.modal_open() {
                 match m.kind {
                     MouseEventKind::ScrollUp => {

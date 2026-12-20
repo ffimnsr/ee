@@ -111,6 +111,7 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
             && app.picker.is_none()
             && app.hover_popup.is_none()
             && !app.agents.turn_changes.modal_open()
+            && !app.agents.terminal_attach.is_open()
         {
             render_agent_status_hover_bar(frame, transcript_area, footer_area, &status);
         }
@@ -231,4 +232,5 @@ pub(super) fn render_agents_pane(frame: &mut ratatui::Frame<'_>, area: Rect, app
         }
     }
     super::turn_changes::render_turn_changes_overlay(frame, inner, app);
+    super::terminal_attach::render_terminal_attach_overlay(frame, inner, app);
 }

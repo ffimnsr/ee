@@ -121,12 +121,19 @@ impl AgentConnection {
         self.inner.notify_connection_closed(ConnectionCloseReason::Closed);
     }
 
-    /// Deregisters a session thread (closing it also closes every logical
-    /// MCP connection on this agent connection).
+    /// Deregisters a session thread. Logical MCP connections stay open while
+    /// other sessions share this agent connection; closing the last session
+    /// closes them because no owner can remain.
     pub(crate) fn deregister_thread(&self, session_id: &SessionId) {
-        self.inner.threads.lock().expect("threads poisoned").remove(session_id);
+        let no_sessions = {
+            let mut threads = self.inner.threads.lock().expect("threads poisoned");
+            threads.remove(session_id);
+            threads.is_empty()
+        };
         let _ = self.inner.take_early_updates(session_id);
-        self.inner.mcp.close_all();
+        if no_sessions {
+            self.inner.mcp.close_all();
+        }
     }
 
     pub(super) fn prepare_local_thread_for_close(&self, session_id: &SessionId) {
@@ -145,12 +152,17 @@ impl AgentConnection {
     }
 
     pub(super) fn close_local_thread(&self, session_id: &SessionId) {
-        let thread = self.inner.threads.lock().expect("threads poisoned").remove(session_id);
-        let Some(_thread) = thread else {
-            self.inner.mcp.close_all();
-            return;
+        let (closed, no_sessions) = {
+            let mut threads = self.inner.threads.lock().expect("threads poisoned");
+            let closed = threads.remove(session_id).is_some();
+            (closed, threads.is_empty())
         };
-        self.inner.mcp.close_all();
+        if no_sessions {
+            self.inner.mcp.close_all();
+        }
+        if !closed {
+            return;
+        }
         let _ = self.inner.events.send(AgentEvent::ThreadClosed {
             agent_id: self.agent_id.clone(),
             session_id: session_id.clone(),

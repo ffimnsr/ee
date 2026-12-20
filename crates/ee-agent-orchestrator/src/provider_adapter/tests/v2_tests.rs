@@ -156,6 +156,12 @@ async fn provider_prompt_on_v2_hides_native_client_tools_and_exposes_mcp_termina
             "ee_terminal_wait_long",
             "ee_terminal_kill",
             "ee_terminal_release",
+            "ee_terminal_open",
+            "ee_terminal_list",
+            "ee_terminal_input",
+            "ee_terminal_resize",
+            "ee_terminal_screen",
+            "ee_terminal_wait_activity",
             "ee_search_files",
             "ee_search_text_regex",
         ]
@@ -209,6 +215,12 @@ async fn provider_prompt_on_v2_hides_native_client_tools_and_exposes_mcp_termina
         "ee_terminal_output",
         "ee_terminal_kill",
         "ee_terminal_release",
+        "ee_terminal_open",
+        "ee_terminal_list",
+        "ee_terminal_input",
+        "ee_terminal_resize",
+        "ee_terminal_screen",
+        "ee_terminal_wait_activity",
     ] {
         assert!(names.contains(&expected), "v2 missing MCP tool {expected}: {names:?}");
     }
@@ -221,6 +233,14 @@ async fn provider_prompt_on_v2_hides_native_client_tools_and_exposes_mcp_termina
     assert!(
         transcript.contains("Start commands with `ee_terminal_create`"),
         "v2 prompt must carry MCP terminal guidance"
+    );
+    assert!(
+        transcript.contains("Interactive PTY sessions persist across turns"),
+        "v2 prompt must carry interactive PTY guidance"
+    );
+    assert!(
+        transcript.contains("never validation evidence"),
+        "v2 prompt must forbid treating interactive PTY output as validation"
     );
     assert!(
         !transcript.contains("Run shell commands through `create_terminal`"),
@@ -272,6 +292,12 @@ async fn provider_v2_post_write_validation_uses_mcp_terminal_tools() {
             "ee_terminal_wait_long",
             "ee_terminal_kill",
             "ee_terminal_release",
+            "ee_terminal_open",
+            "ee_terminal_list",
+            "ee_terminal_input",
+            "ee_terminal_resize",
+            "ee_terminal_screen",
+            "ee_terminal_wait_activity",
         ]
         .into_iter()
         .map(ee_tool)

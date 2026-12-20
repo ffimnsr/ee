@@ -56,6 +56,10 @@ fn pinned_tools_cover_workspace_reads_and_writes_only() {
     for excluded in [
         "ee_terminal_create",
         "ee_terminal_kill",
+        "ee_terminal_open",
+        "ee_terminal_input",
+        "ee_terminal_resize",
+        "ee_terminal_release",
         "ee_fetch_url",
         "ee_web_search",
         "ee_export_workspace_memory",
@@ -94,11 +98,13 @@ fn execution_opt_in_is_separate_and_pins_terminal_create() {
     let candidate = McpServerTrustCandidate::for_execution_invocation(&invocation).unwrap();
     assert!(candidate.execution);
     assert!(candidate.grant.includes_execution());
-    assert!(candidate.grant.tools.iter().any(|tool| {
-        tool.tool == "ee_terminal_create"
-            && tool.category == TrustCategory::Execute
-            && tool.tool_schema_version == ee_mcp::EE_TOOL_SCHEMA_VERSION
-    }));
+    for tool_name in ["ee_terminal_create", "ee_terminal_open"] {
+        assert!(candidate.grant.tools.iter().any(|tool| {
+            tool.tool == tool_name
+                && tool.category == TrustCategory::Execute
+                && tool.tool_schema_version == ee_mcp::EE_TOOL_SCHEMA_VERSION
+        }));
+    }
     assert!(candidate.grant.tools.iter().any(|tool| tool.tool == "ee_write_text_file"));
 
     let trust = McpServerTrust::new(vec![candidate.grant]);
@@ -121,9 +127,36 @@ fn general_retrust_preserves_terminal_execution_pins() {
     assert!(!replacement.includes_execution());
     replacement.preserve_execute_pins(&existing);
     assert!(replacement.includes_execution());
-    assert!(replacement.tools.iter().any(|tool| {
-        tool.tool == "ee_terminal_create" && tool.category == TrustCategory::Execute
-    }));
+    for tool_name in ["ee_terminal_create", "ee_terminal_open"] {
+        assert!(
+            replacement
+                .tools
+                .iter()
+                .any(|tool| { tool.tool == tool_name && tool.category == TrustCategory::Execute })
+        );
+    }
+}
+
+#[test]
+fn pinned_execution_tools_include_command_and_pty_open_only() {
+    for transport in [ee_mcp::ToolTransport::Stdio, ee_mcp::ToolTransport::Acp] {
+        let execution = pinned_execution_tools(transport);
+        let names: Vec<&str> = execution.iter().map(|tool| tool.tool.as_str()).collect();
+        assert_eq!(names, ["ee_terminal_create", "ee_terminal_open"], "{transport:?}");
+        assert!(
+            execution
+                .iter()
+                .all(|tool| { tool.category == TrustCategory::Execute && !tool.unrestricted })
+        );
+        let unrestricted = pinned_unrestricted_execution_tools(transport);
+        let names: Vec<&str> = unrestricted.iter().map(|tool| tool.tool.as_str()).collect();
+        assert_eq!(names, ["ee_terminal_create", "ee_terminal_open"], "{transport:?}");
+        assert!(
+            unrestricted
+                .iter()
+                .all(|tool| { tool.category == TrustCategory::Execute && tool.unrestricted })
+        );
+    }
 }
 
 #[test]
@@ -255,17 +288,23 @@ fn malformed_and_dangerous_tool_categories_are_rejected() {
         delete.validate(McpGrantOrigin::Builtin).is_ok(),
         "application-owned delete pins are allowed"
     );
-    let terminal = McpServerToolGrant {
-        tool: "ee_terminal_create".to_string(),
-        category: TrustCategory::Execute,
-        tool_schema_version: ee_mcp::EE_TOOL_SCHEMA_VERSION,
-        unrestricted: true,
-        schema_digest: None,
-    };
-    assert!(
-        terminal.validate(McpGrantOrigin::Builtin).is_ok(),
-        "terminal execution opt-in is allowed"
-    );
+    for tool_name in ["ee_terminal_create", "ee_terminal_open"] {
+        let terminal = McpServerToolGrant {
+            tool: tool_name.to_string(),
+            category: TrustCategory::Execute,
+            tool_schema_version: ee_mcp::EE_TOOL_SCHEMA_VERSION,
+            unrestricted: true,
+            schema_digest: None,
+        };
+        assert!(
+            terminal.validate(McpGrantOrigin::Builtin).is_ok(),
+            "terminal execution opt-in is allowed: {tool_name}"
+        );
+        assert!(
+            terminal.validate(McpGrantOrigin::External).is_err(),
+            "external servers must never pin terminal execute authority: {tool_name}"
+        );
+    }
     let wrong_execute = McpServerToolGrant {
         tool: "ee_format_file".to_string(),
         category: TrustCategory::Execute,
@@ -441,6 +480,14 @@ fn external_grants_require_digests_and_reject_forbidden_pins() {
     let mut unrestricted = external_pin("run_command", TrustCategory::Execute);
     unrestricted.unrestricted = true;
     assert!(unrestricted.validate(McpGrantOrigin::External).is_err());
+    for tool_name in ["ee_terminal_create", "ee_terminal_open"] {
+        assert!(
+            external_pin(tool_name, TrustCategory::Execute)
+                .validate(McpGrantOrigin::External)
+                .is_err(),
+            "external grants never inherit built-in terminal authority: {tool_name}"
+        );
+    }
 }
 
 #[test]

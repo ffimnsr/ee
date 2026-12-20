@@ -18,6 +18,8 @@ use super::bridge_ui::BridgeUiMessage;
 use super::prompt::ApprovalPrompt;
 use super::read::validate_read_window;
 
+mod terminal;
+
 impl App {
     /// Drains bridge requests forwarded by the host handler with a per-tick
     /// budget so request bursts cannot monopolize the UI thread.
@@ -93,38 +95,7 @@ impl App {
                     self.request_bridge_approval(prompt);
                 }
                 BridgeUiMessage::TerminalCreate { request, reply } => {
-                    // Validate shell-interpolated names before the approval is
-                    // rendered or queued: an invalid name would execute shell
-                    // syntax ahead of the visible command line.
-                    if let Err(error) = super::terminal::validate_terminal_env(&request) {
-                        self.backend.status_message = Some(error.to_string());
-                        let _ = reply.send(Err(error));
-                        continue;
-                    }
-                    let thread = self.session_thread(&request.session_id);
-                    let agent_id = thread
-                        .and_then(|index| self.agents.threads.get(index))
-                        .map(|thread| thread.agent_id.clone());
-                    // Normalize after request validation and before approval
-                    // queue insertion: only validated invocations may offer
-                    // persistent command trust (Phase 2).
-                    let always_allowed = self.terminal_trust_invocation(&request).is_some();
-                    let classifier_auto = self.classifier_auto_approval(
-                        agent_id.as_deref(),
-                        request.session_id.0.as_ref(),
-                        request.meta.as_ref(),
-                    );
-                    self.request_bridge_approval(
-                        ApprovalPrompt::terminal(
-                            thread,
-                            agent_id,
-                            &request.session_id,
-                            &request,
-                            reply,
-                            always_allowed,
-                        )
-                        .with_classifier_auto(classifier_auto),
-                    );
+                    self.handle_terminal_create_message(request, reply);
                 }
                 BridgeUiMessage::Elicitation { session_id, request, reply } => {
                     self.present_elicitation(session_id, request, reply);
@@ -170,10 +141,11 @@ impl App {
                     self.handle_proxy_tool(call, route, reply);
                 }
                 BridgeUiMessage::ProxyConnectionClosed { scope } => {
+                    self.cleanup_proxy_terminal_scope(&scope);
                     self.clear_proxy_network_scope(&scope);
                 }
                 BridgeUiMessage::TerminalCompleted { completion } => {
-                    self.record_terminal_validation(completion);
+                    self.handle_terminal_completed(completion);
                 }
             }
         }
@@ -358,8 +330,9 @@ impl App {
         route: crate::app::agents_mcp::ProxyRoute,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
-        // Terminal ownership is per proxy connection (`proxy-N`), so the
-        // approval and usage-ledger scope must match the terminal request.
+        // Terminal proxy calls carry their connection scope; the terminal
+        // handlers resolve the stable owner session for approval, trust, and
+        // usage accounting while tracking the scope separately for cleanup.
         // Other proxy calls retain the shared `proxy` approval scope.
         let session_id = match &call {
             crate::app::agents_mcp::ProxyToolCall::Terminal(request) => {
@@ -825,94 +798,67 @@ impl App {
                 self.request_bridge_approval(prompt);
             }
             crate::app::agents_mcp::ProxyToolCall::Terminal(request) => {
-                // Run env-name validation before any approval prompt: an invalid
-                // or reserved name must never reach shell interpolation.
-                if let Err(error) = super::terminal::validate_terminal_env(&request) {
-                    self.backend.status_message = Some(error.to_string());
-                    let _ = reply.send(Err(error));
-                    return;
-                }
-                let always_allowed = self.command_invocation_for_request(&request).is_ok();
-                let mcp = self.mcp_invocation_for_tool("ee_terminal_create", json!({}), route);
-                let mut prompt = ApprovalPrompt::terminal(
-                    None,
-                    None,
-                    &session_id,
-                    &request,
-                    reply,
-                    always_allowed,
-                );
-                prompt.mcp = mcp;
-                self.request_bridge_approval(prompt);
+                self.handle_proxy_terminal_create(request, route, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::TerminalOutput {
                 session_id,
                 terminal_id,
                 since,
             } => {
-                let request = ee_agent_protocol::TerminalOutputRequest::new(
-                    SessionId::new(session_id),
-                    ee_agent_protocol::TerminalId::new(terminal_id),
-                );
-                let result = self.agents.terminals.output_snapshot(&request).map(|snapshot| {
-                    ClientRequestResponse::ProxyValue(proxy_terminal_output_value(snapshot, since))
-                });
-                let _ = reply.send(result);
+                self.handle_proxy_terminal_output(session_id, terminal_id, since, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::TerminalWait {
                 session_id,
                 terminal_id,
                 timeout_ms,
             } => {
-                let request = ee_agent_protocol::WaitForTerminalExitRequest::new(
-                    SessionId::new(session_id),
-                    ee_agent_protocol::TerminalId::new(terminal_id),
-                );
-                let terminals = self.agents.terminals.clone();
-                tokio::spawn(async move {
-                    let outcome = if let Some(timeout_ms) = timeout_ms {
-                        match tokio::time::timeout(
-                            std::time::Duration::from_millis(timeout_ms.max(1)),
-                            terminals.wait_for_exit(&request),
-                        )
-                        .await
-                        {
-                            Ok(result) => result.map(|response| {
-                                ClientRequestResponse::WaitForTerminalExit(response)
-                            }),
-                            Err(_) => Err(AgentError::HandlerError(format!(
-                                "terminal wait timed out after {timeout_ms}ms"
-                            ))),
-                        }
-                    } else {
-                        terminals
-                            .wait_for_exit(&request)
-                            .await
-                            .map(ClientRequestResponse::WaitForTerminalExit)
-                    };
-                    let _ = reply.send(outcome);
-                });
+                self.handle_proxy_terminal_wait(session_id, terminal_id, timeout_ms, route, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::TerminalKill { session_id, terminal_id } => {
-                let request = ee_agent_protocol::KillTerminalRequest::new(
-                    SessionId::new(session_id),
-                    ee_agent_protocol::TerminalId::new(terminal_id),
-                );
-                let result =
-                    self.agents.terminals.kill(&request).map(ClientRequestResponse::KillTerminal);
-                let _ = reply.send(result);
+                self.handle_proxy_terminal_kill(session_id, terminal_id, reply);
             }
             crate::app::agents_mcp::ProxyToolCall::TerminalRelease { session_id, terminal_id } => {
-                let request = ee_agent_protocol::ReleaseTerminalRequest::new(
-                    SessionId::new(session_id),
-                    ee_agent_protocol::TerminalId::new(terminal_id),
+                self.handle_proxy_terminal_release(session_id, terminal_id, reply);
+            }
+            crate::app::agents_mcp::ProxyToolCall::TerminalOpen { session_id, request } => {
+                self.handle_proxy_terminal_open(session_id, request, route, reply);
+            }
+            crate::app::agents_mcp::ProxyToolCall::TerminalList { session_id } => {
+                self.handle_proxy_terminal_list(session_id, reply);
+            }
+            crate::app::agents_mcp::ProxyToolCall::TerminalInput {
+                session_id,
+                terminal_id,
+                input,
+            } => {
+                self.handle_proxy_terminal_input(session_id, terminal_id, input, reply);
+            }
+            crate::app::agents_mcp::ProxyToolCall::TerminalResize {
+                session_id,
+                terminal_id,
+                cols,
+                rows,
+            } => {
+                self.handle_proxy_terminal_resize(session_id, terminal_id, cols, rows, reply);
+            }
+            crate::app::agents_mcp::ProxyToolCall::TerminalScreen { session_id, terminal_id } => {
+                self.handle_proxy_terminal_screen(session_id, terminal_id, reply);
+            }
+            crate::app::agents_mcp::ProxyToolCall::TerminalWaitActivity {
+                session_id,
+                terminal_id,
+                timeout_ms,
+                after_seq,
+                after_revision,
+            } => {
+                self.handle_proxy_terminal_wait_activity(
+                    session_id,
+                    terminal_id,
+                    timeout_ms,
+                    after_seq,
+                    after_revision,
+                    reply,
                 );
-                let result = self
-                    .agents
-                    .terminals
-                    .release(&request)
-                    .map(ClientRequestResponse::ReleaseTerminal);
-                let _ = reply.send(result);
             }
             crate::app::agents_mcp::ProxyToolCall::VerifyWorkspaceFact {
                 session_id: _,
@@ -949,44 +895,4 @@ impl App {
             }
         }
     }
-}
-
-/// Maps an editor terminal snapshot onto the structured proxy tool result.
-fn proxy_terminal_output_value(
-    mut snapshot: crate::app::agent_bridge::terminal::TerminalOutputSnapshot,
-    since: Option<u64>,
-) -> serde_json::Value {
-    if let Some(since) = since {
-        snapshot.chunks.retain(|chunk| chunk.sequence > since);
-        snapshot.combined_output =
-            snapshot.chunks.iter().map(|chunk| chunk.text.as_str()).collect();
-    }
-    let chunks = snapshot
-        .chunks
-        .into_iter()
-        .map(|chunk| ee_mcp::TerminalOutputChunk {
-            sequence: chunk.sequence,
-            stream: match chunk.stream {
-                crate::app::agent_bridge::terminal::TerminalOutputStream::Stdout => {
-                    String::from("stdout")
-                }
-                crate::app::agent_bridge::terminal::TerminalOutputStream::Stderr => {
-                    String::from("stderr")
-                }
-            },
-            text: chunk.text,
-        })
-        .collect();
-    serde_json::to_value(ee_mcp::TerminalOutputResult {
-        output: snapshot.combined_output,
-        chunks,
-        total_bytes: snapshot.total_bytes,
-        truncated: snapshot.truncated,
-        exit_status: snapshot.exit_status.and_then(|status| serde_json::to_value(status).ok()),
-        running: snapshot.running,
-        elapsed_ms: snapshot.elapsed_ms,
-    })
-    .unwrap_or_else(|error| {
-        serde_json::json!({ "error": format!("terminal output serialization failed: {error}") })
-    })
 }

@@ -536,9 +536,7 @@ pub(super) async fn driver_loop(
                             let _ =
                                 connection.send_notification(CancelNotification::new(session_id));
                         }
-                        // Turn cancel closes every logical MCP connection on
-                        // this connection.
-                        inner.mcp.close_all();
+
                     }
                     ConnectionCommand::Close => break,
                 }

@@ -46,6 +46,100 @@ pub struct TerminalWaitResult {
     pub exit_status: Option<serde_json::Value>,
 }
 
+/// Arguments for `ee_terminal_open`; direct argv executable, never shell text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOpenParams {
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+    pub name: Option<String>,
+}
+
+/// One owned terminal summary returned by `ee_terminal_list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSummary {
+    pub terminal_id: String,
+    pub kind: String,
+    pub name: Option<String>,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+    pub running: bool,
+    pub exit_status: Option<serde_json::Value>,
+    pub elapsed_ms: u64,
+    pub last_activity_ms: u64,
+    pub output_revision: u64,
+    pub screen_revision: u64,
+    pub output_total_bytes: u64,
+    pub output_truncated: bool,
+}
+
+/// Bounded owned terminal list returned by `ee_terminal_list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalListResult {
+    pub terminals: Vec<TerminalSummary>,
+    pub truncated: bool,
+}
+
+/// Outcome of writing bounded raw UTF-8 input to an owned PTY.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalInputResult {
+    pub terminal_id: String,
+    pub bytes_written: u64,
+}
+
+/// Outcome of resizing an owned PTY.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalResizeResult {
+    pub terminal_id: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub revision: u64,
+}
+
+/// Rendered screen snapshot returned by `ee_terminal_screen`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalScreenResult {
+    pub text: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub cursor_row: u16,
+    pub cursor_col: u16,
+    pub alternate_screen: bool,
+    pub revision: u64,
+    pub output_revision: u64,
+    pub running: bool,
+    pub exit_status: Option<serde_json::Value>,
+}
+
+/// Activity wait result returned by `ee_terminal_wait_activity`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalWaitActivityResult {
+    pub activity: String,
+    pub output_sequence: u64,
+    pub screen_revision: u64,
+    pub chunks: Vec<TerminalOutputChunk>,
+    pub output: String,
+    pub output_truncated: bool,
+    pub running: bool,
+    pub exit_status: Option<serde_json::Value>,
+    pub elapsed_ms: u64,
+}
+
 /// One entry returned by `ee_list_directory`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectoryEntry {
@@ -709,6 +803,26 @@ pub struct ToolsManifestResult {
 /// prevents nested JSON or content-bearing arguments from exhausting proxy or
 /// host memory before tool-specific validation runs.
 pub const MAX_TOOL_ARGUMENT_BYTES: usize = 64 * 1024;
+/// Maximum terminal identifier bytes accepted by strict terminal tools.
+pub const MAX_TERMINAL_ID_BYTES: usize = 160;
+/// Maximum optional terminal display name bytes.
+pub const MAX_TERMINAL_NAME_BYTES: usize = 128;
+/// Maximum raw UTF-8 input bytes accepted by one `ee_terminal_input` call.
+pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
+/// Minimum PTY columns accepted by MCP resize/open arguments.
+pub const MIN_TERMINAL_COLS: u16 = 20;
+/// Maximum PTY columns accepted by MCP resize/open arguments.
+pub const MAX_TERMINAL_COLS: u16 = 400;
+/// Minimum PTY rows accepted by MCP resize/open arguments.
+pub const MIN_TERMINAL_ROWS: u16 = 5;
+/// Maximum PTY rows accepted by MCP resize/open arguments.
+pub const MAX_TERMINAL_ROWS: u16 = 200;
+/// Default bounded wait for `ee_terminal_wait_activity` when omitted.
+pub const DEFAULT_TERMINAL_WAIT_ACTIVITY_MS: u64 = 30_000;
+/// Maximum bounded wait for `ee_terminal_wait_activity` (5 minutes).
+pub const MAX_TERMINAL_WAIT_ACTIVITY_MS: u64 = 300_000;
+/// Maximum terminals listed by one `ee_terminal_list` call (owner cap).
+pub const MAX_TERMINAL_LIST_RESULTS: usize = 8;
 /// Maximum UTF-8 bytes accepted for a workspace-fact key.
 pub const MAX_WORKSPACE_FACT_KEY_BYTES: usize = 128;
 /// Maximum UTF-8 bytes accepted for a workspace-fact value.

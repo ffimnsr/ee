@@ -44,7 +44,7 @@ pub(crate) struct McpServerToolGrant {
     pub(crate) tool: String,
     pub(crate) category: TrustCategory,
     pub(crate) tool_schema_version: u64,
-    /// Execute pins only: accept any `ee_terminal_create` command text instead
+    /// Execute pins only: accept any built-in terminal command text instead
     /// of requiring a validated simple argv.
     pub(crate) unrestricted: bool,
     /// External pins only: canonical input-schema digest (`sha256:<64hex>`).
@@ -82,11 +82,11 @@ impl McpServerToolGrant {
             | TrustCategory::WriteCreate
             | TrustCategory::WriteModify
             | TrustCategory::Delete => {}
-            TrustCategory::Execute if self.tool == "ee_terminal_create" => {}
+            TrustCategory::Execute
+                if matches!(self.tool.as_str(), "ee_terminal_create" | "ee_terminal_open") => {}
             TrustCategory::Execute => {
-                return Err(
-                    "mcp server grants can cover execute only for ee_terminal_create".to_string()
-                );
+                return Err("mcp server grants can cover execute only for built-in terminal tools"
+                    .to_string());
             }
             TrustCategory::Network
             | TrustCategory::Unknown
@@ -104,6 +104,13 @@ impl McpServerToolGrant {
     fn validate_external(&self) -> Result<(), String> {
         if self.unrestricted {
             return Err("unrestricted pins are not allowed for external servers".to_string());
+        }
+        if self.category == TrustCategory::Execute
+            && matches!(self.tool.as_str(), "ee_terminal_create" | "ee_terminal_open")
+        {
+            return Err(
+                "external mcp grants cannot pin built-in terminal execute tools".to_string()
+            );
         }
         match self.category {
             TrustCategory::Read
@@ -534,7 +541,7 @@ impl McpServerTrustCandidate {
     }
 
     /// Builds the pinned grant that adds the explicit terminal-execution
-    /// opt-in for `ee_terminal_create` on one MCP transport.
+    /// opt-in for built-in terminal tools on one MCP transport.
     pub(crate) fn for_execution_invocation(invocation: &McpInvocation) -> Result<Self, String> {
         if invocation.server != "ee" {
             return Err("server trust is available only for the pinned ee manifest".to_string());
@@ -587,7 +594,7 @@ impl McpServerTrustCandidate {
             matcher_fields: vec![
                 ("kind".into(), "mcp server + terminal".into()),
                 ("server".into(), grant.server.clone()),
-                ("scope".into(), "ee_terminal_create".into()),
+                ("scope".into(), "ee_terminal_create, ee_terminal_open".into()),
                 ("commands".into(), "validated argv only".into()),
                 ("read tools".into(), read_count.to_string()),
                 ("workspace write tools".into(), write_count.to_string()),
@@ -634,7 +641,9 @@ pub(crate) fn pinned_server_tools(transport: ee_mcp::ToolTransport) -> Vec<McpSe
                 {
                     (TrustCategory::Read, crate::policy::EE_MCP_SAFE_READ_TOOL_SCHEMA_VERSION)
                 }
-                ee_mcp::SideEffectClass::Write => {
+                ee_mcp::SideEffectClass::Write
+                    if !governance.required_capabilities.contains(&"terminal") =>
+                {
                     (write_tool_category(tool), ee_mcp::EE_TOOL_SCHEMA_VERSION)
                 }
                 _ => return None,
@@ -708,31 +717,32 @@ fn write_tool_category(tool: &str) -> TrustCategory {
 
 /// Pinned terminal-execution tools for the explicit execute opt-in.
 ///
-/// Only `ee_terminal_create` qualifies. Shell wrappers and external cwd stay
-/// outside because the app still validates the command shape before either
-/// offering or applying execution trust.
+/// Only built-in terminal execute tools qualify (`ee_terminal_create` and
+/// `ee_terminal_open`). Shell wrappers and external cwd stay outside because
+/// the app still validates the command shape before either offering or
+/// applying execution trust.
 pub(crate) fn pinned_execution_tools(transport: ee_mcp::ToolTransport) -> Vec<McpServerToolGrant> {
-    let tool = "ee_terminal_create";
-    match ee_mcp::governance(tool) {
-        Some(governance)
-            if governance.side_effect == ee_mcp::SideEffectClass::Execute
-                && governance.transports.contains(&transport) =>
-        {
-            vec![McpServerToolGrant {
+    ["ee_terminal_create", "ee_terminal_open"]
+        .into_iter()
+        .filter_map(|tool| {
+            let governance = ee_mcp::governance(tool)?;
+            (governance.side_effect == ee_mcp::SideEffectClass::Execute
+                && governance.transports.contains(&transport))
+            .then(|| McpServerToolGrant {
                 tool: tool.to_string(),
                 category: TrustCategory::Execute,
                 tool_schema_version: ee_mcp::EE_TOOL_SCHEMA_VERSION,
                 unrestricted: false,
                 schema_digest: None,
-            }]
-        }
-        _ => Vec::new(),
-    }
+            })
+        })
+        .collect()
 }
 
 /// Pinned terminal-execution tools that accept arbitrary shell command text.
-/// Only `ee_terminal_create` qualifies; the host still requires an explicit
-/// workspace-local grant, a non-read-only mode, and the terminal sandbox.
+/// Only built-in terminal execute tools qualify; the host still requires an
+/// explicit workspace-local grant, a non-read-only mode, and the terminal
+/// sandbox.
 pub(crate) fn pinned_unrestricted_execution_tools(
     transport: ee_mcp::ToolTransport,
 ) -> Vec<McpServerToolGrant> {

@@ -195,6 +195,7 @@ impl App {
             return;
         }
         self.agents.clear_session_interactions(&confirmation.session_id);
+        self.cleanup_session_terminals(&confirmation.session_id);
         let provider_delete =
             self.request_provider_session_delete(&confirmation.agent_id, &confirmation.session_id);
         let removed = self.agents.threads.remove(confirmation.thread_index);

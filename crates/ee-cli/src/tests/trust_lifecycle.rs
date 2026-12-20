@@ -660,9 +660,9 @@ mod e2e {
         assert_eq!(*entry.1, TrustCategory::Execute);
         assert_eq!(*entry.2, DecisionReason::GlobalDefaultConfirm);
         assert_eq!(entry.3, &None, "no remaining use without a matched rule");
-        assert!(
-            entry.4.starts_with("proxy-"),
-            "per-connection proxy scope recorded, got {}",
+        assert_eq!(
+            entry.4, "s1",
+            "terminal proxy approval must record the owning agent session, got {}",
             entry.4
         );
         let rendered = format!("{log:?}");

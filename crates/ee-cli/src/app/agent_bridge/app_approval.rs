@@ -329,11 +329,14 @@ impl App {
     }
 
     pub(super) fn clear_proxy_network_scope(&mut self, scope: &str) {
-        let prefix = format!("proxy-network:{}:{scope}", ProxyRoute::Stdio.transport_identity());
-        self.agents.approval_policy.invalidate_session(&prefix);
+        let prefixes = [ProxyRoute::Stdio, ProxyRoute::AcpNative]
+            .map(|route| format!("proxy-network:{}:{scope}", route.transport_identity()));
+        for prefix in &prefixes {
+            self.agents.approval_policy.invalidate_session(prefix);
+        }
         // Dropping each sender makes any caller resolve as cancelled. Sending
         // from `retain` would require moving out of a borrowed prompt.
-        self.agents.approvals.retain(|prompt| prompt.session_id != prefix);
+        self.agents.approvals.retain(|prompt| !prefixes.contains(&prompt.session_id));
     }
 
     pub(super) fn record_web_failure(&mut self, action: &str, host: &str, status: &str) {

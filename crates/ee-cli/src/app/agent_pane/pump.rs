@@ -42,17 +42,26 @@ impl App {
         for event in early_events {
             self.handle_agent_event(event);
         }
+        // New-session replies must register their thread before bridge
+        // requests or host events for that session. The host can emit an
+        // ACP-native MCP proxy call immediately after `session/new`, and those
+        // requests resolve terminal ownership against registered threads; a
+        // request pumped first fails closed with `terminal_not_owned`. Host
+        // events also include `ThreadCreated` and permission/elicitation/
+        // session-update events that lose state keyed by a missing thread.
+        // New-session replies must register their thread before bridge
+        // requests or host events for that session. The host can emit an
+        // ACP-native MCP proxy call immediately after `session/new`, and those
+        // requests resolve terminal ownership against registered threads; a
+        // request pumped first fails closed with `terminal_not_owned`. Host
+        // events also include `ThreadCreated` and permission/elicitation/
+        // session-update events that lose state keyed by a missing thread.
+        self.pump_session_reply();
+
         // Client requests can causally precede host events (for example URL
         // elicitation creation before elicitation completion). Present queued
-        // requests first so completion events always find their UI state.
+        // requests before events so completion events always find their UI state.
         self.pump_bridge_requests();
-
-        // New-session replies must register their thread before this pass
-        // applies host events for that session. The host emits `ThreadCreated`
-        // and can emit permission/elicitation/session-update events for a
-        // session before the pane has pumped its session reply; applying those
-        // events first loses state keyed by the missing thread.
-        self.pump_session_reply();
 
         for event in super::event_batch::coalesce_agent_events(events) {
             self.handle_agent_event(event);
@@ -61,6 +70,7 @@ impl App {
         self.pump_cancel_reply();
         self.pump_thread_action_reply();
         self.pump_turn_changes();
+        self.pump_terminal_attach();
         self.pump_session_list_reply();
         self.pump_session_delete_reply();
         self.pump_auth_reply();

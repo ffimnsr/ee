@@ -283,6 +283,37 @@ fn terminal_release_invalidates_acp_id_but_keeps_output_displayable() {
 }
 
 #[test]
+fn pty_open_approval_renders_shell_geometry_and_name() {
+    use crate::tests::agent_mcp::{
+        base_agent_script, connect_proxy, mcp_app, open_pane_and_wait_ready as open_mcp_pane,
+        proxy_recv, proxy_send,
+    };
+
+    let (mut app, _temp, _fake) = mcp_app(base_agent_script(), false, true);
+    open_mcp_pane(&mut app);
+    app.config.agents.read_only_modes.clear();
+    let mut stream = connect_proxy(&app);
+    proxy_send(
+        &mut stream,
+        1,
+        json!({ "method": "terminal_open", "cols": 80, "rows": 24, "name": "dev-shell" }),
+    );
+    wait_until(&mut app, "PTY open approval queued", |app| app.agents.approvals.front().is_some());
+    let approval = app.agents.approvals.front().expect("approval queued");
+    assert_eq!(approval.title, "terminal/open");
+    assert!(approval.detail.contains("cols:80"), "detail: {}", approval.detail);
+    assert!(approval.detail.contains("rows:24"), "detail: {}", approval.detail);
+    assert!(approval.detail.contains("name:dev-shell"), "detail: {}", approval.detail);
+    assert!(approval.detail.contains("cwd: (default)"), "detail: {}", approval.detail);
+
+    app.confirm_bridge_approval_for_test(crate::app::ApprovalChoice::DenyOnce);
+    wait_until(&mut app, "PTY open denied", |app| app.agents.approvals.is_empty());
+    let reply = proxy_recv(&mut stream);
+    assert!(reply["result"].get("error").is_some(), "denied PTY open: {reply}");
+    assert_eq!(app.agents.terminals.tracked_count(), 0);
+}
+
+#[test]
 fn terminal_ids_are_session_owned() {
     let terminals = crate::app::AgentTerminals::default();
     let request = ee_agent_protocol::CreateTerminalRequest::new("s1", "sh")

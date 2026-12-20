@@ -418,7 +418,8 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/context", "list|status|add|remove|clear session snapshots"),
     ("/mention <path>", "attach redacted file snapshot to next prompt only"),
     ("/add-dir <path>", "trust an extra root and reload the active capable session with it"),
-    ("/ps, /tasks", "list owned background terminals"),
+    ("/ps, /tasks, /terminals", "list owned background terminals"),
+    ("/terminal <id>|attach <id>|list|detach", "read-only live PTY screen attach"),
     (
         "/mode",
         "select agent-advertised mode; ask and plan share the read-only tool policy (plan only adds planning), write allows writes/execute/delegates, unclassified custom ids fail closed for trusted writes",
@@ -440,22 +441,49 @@ pub(super) fn owned_terminal_summary_line(
     } else {
         format!("{} {}", summary.command, summary.args.join(" "))
     };
-    let state = if summary.running { "running" } else { "exited" };
+    let name = terminal_name_label(summary.name.as_deref());
+    let state = if summary.running {
+        String::from("running")
+    } else {
+        match &summary.exit_status {
+            Some(status) => match (status.exit_code, status.signal.as_deref()) {
+                (Some(code), _) => format!("exited (code {code})"),
+                (_, Some(signal)) => format!("exited (signal {signal})"),
+                _ => String::from("exited"),
+            },
+            None => String::from("exited"),
+        }
+    };
     let cwd = summary
         .cwd
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| String::from("(default)"));
+    let elapsed = format_duration(Duration::from_millis(summary.elapsed_ms));
     let tail = ee_agent_host::redact::redact_secret_values(&summary.output_tail, secrets);
     let truncation = if summary.output_truncated { " truncated" } else { "" };
     format!(
-        "{} {state} {} · cwd:{} · output:{} bytes{truncation}{}",
+        "{} [{}] name:{} {state} · {}x{} · {} · cwd:{} · elapsed:{} · output:{} bytes{truncation}{}",
         summary.terminal_id,
+        summary.kind.as_str(),
+        name,
+        summary.cols,
+        summary.rows,
         command,
         cwd,
+        elapsed,
         summary.output_total_bytes,
         if tail.trim().is_empty() { String::new() } else { format!("\n  tail: {tail}") },
     )
+}
+
+/// Bounded one-line terminal name with control characters neutralized.
+pub(super) fn terminal_name_label(name: Option<&str>) -> String {
+    name.map(|name| {
+        name.trim().chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>()
+    })
+    .filter(|name| !name.is_empty())
+    .unwrap_or_else(|| String::from("(unnamed)"))
 }
 
 pub(super) fn agent_connection_state_label(state: AgentConnectionState) -> &'static str {
@@ -654,6 +682,14 @@ pub(super) fn is_agents_quit_full_slash_command(draft: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_name_label_neutralizes_controls() {
+        assert_eq!(terminal_name_label(None), "(unnamed)");
+        assert_eq!(terminal_name_label(Some("  ")), "(unnamed)");
+        assert_eq!(terminal_name_label(Some(" a\nb\tc ")), "a b c");
+        assert_eq!(terminal_name_label(Some(" shell ")), "shell");
+    }
 
     #[test]
     fn plan_markers_match_issue_contract() {

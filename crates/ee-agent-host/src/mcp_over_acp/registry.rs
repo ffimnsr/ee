@@ -504,8 +504,8 @@ impl McpOverAcpRegistry {
         }
     }
 
-    /// Closes every logical connection.  Called on turn cancel, session
-    /// close, agent disconnect, and app shutdown; idempotent.
+    /// Closes every logical connection when the agent connection ends, the
+    /// last session closes, or the editor host shuts down; idempotent.
     pub(crate) fn close_all(&self) {
         let connections = {
             let mut guard = self.connections.lock().expect("mcp connections poisoned");

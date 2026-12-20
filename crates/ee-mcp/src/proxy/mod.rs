@@ -42,6 +42,8 @@ mod all_tools;
 mod backend;
 mod dispatch;
 mod errors;
+mod terminal_dispatch;
+mod terminal_tools;
 mod types;
 
 #[cfg(test)]
@@ -51,23 +53,27 @@ pub use backend::EeProxyBackend;
 pub use errors::{ProxyToolError, WebToolError, WebToolErrorCode};
 pub use types::{
     BrowserRunAction, BrowserRunRequest, BrowserRunResult, ChangedFileEntry, ChangedFilesResult,
-    CodeActionEntry, CodeActionsResult, DiagnosticEntry, DiagnosticsResult, DirectoryEntry,
-    DirectoryEntryAll, DocumentSymbolEntry, DocumentSymbolsResult, EditTextResult, FetchUrlRequest,
-    FetchUrlResult, FileDependencyEdge, FileDependencyMapResult, FileMatch, FilesystemResult,
-    GitDiffResult, GitStatusResult, ListDirectoryAllResult, ListDirectoryResult,
-    MAX_TOOL_ARGUMENT_BYTES, MAX_WORKSPACE_FACT_KEY_BYTES, MAX_WORKSPACE_FACT_LIST_RESULTS,
-    MAX_WORKSPACE_FACT_QUERY_BYTES, MAX_WORKSPACE_FACT_VALUE_BYTES,
-    MAX_WORKSPACE_MEMORY_IMPORT_BYTES, OpenBufferEntry, OpenBuffersResult, PlannedFileEdit,
-    PlannedTextEdit, ProjectInstructionSource, ProjectInstructionsResult, ReferenceEntry,
-    ReferencesResult, RenamePreviewResult, ReviewContextResult, SearchFilesAllResult,
-    SearchFilesResult, SearchTextResult, SessionNoteDeletion, SessionNoteResult,
-    SessionNotesResult, SymbolDependencyLocation, SymbolDependencyMapResult,
-    SymbolDependencyModuleHint, SymbolDependencyRelatedFile, SymbolDependencyRelation,
-    SymbolDependencyTotals, TerminalOutputChunk, TerminalOutputResult, TerminalWaitResult,
-    TextEdit, TextMatch, TextRange, ToolManifestEntry, ToolOutputCap, ToolsManifestResult,
-    WebSearchEntry, WebSearchRequest, WebSearchResult, WorkspaceEditResult, WorkspaceFact,
-    WorkspaceFactMutationResult, WorkspaceFactProvenance, WorkspaceFactsResult,
-    WorkspaceRootsResult,
+    CodeActionEntry, CodeActionsResult, DEFAULT_TERMINAL_WAIT_ACTIVITY_MS, DiagnosticEntry,
+    DiagnosticsResult, DirectoryEntry, DirectoryEntryAll, DocumentSymbolEntry,
+    DocumentSymbolsResult, EditTextResult, FetchUrlRequest, FetchUrlResult, FileDependencyEdge,
+    FileDependencyMapResult, FileMatch, FilesystemResult, GitDiffResult, GitStatusResult,
+    ListDirectoryAllResult, ListDirectoryResult, MAX_TERMINAL_COLS, MAX_TERMINAL_ID_BYTES,
+    MAX_TERMINAL_INPUT_BYTES, MAX_TERMINAL_LIST_RESULTS, MAX_TERMINAL_NAME_BYTES,
+    MAX_TERMINAL_ROWS, MAX_TERMINAL_WAIT_ACTIVITY_MS, MAX_TOOL_ARGUMENT_BYTES,
+    MAX_WORKSPACE_FACT_KEY_BYTES, MAX_WORKSPACE_FACT_LIST_RESULTS, MAX_WORKSPACE_FACT_QUERY_BYTES,
+    MAX_WORKSPACE_FACT_VALUE_BYTES, MAX_WORKSPACE_MEMORY_IMPORT_BYTES, MIN_TERMINAL_COLS,
+    MIN_TERMINAL_ROWS, OpenBufferEntry, OpenBuffersResult, PlannedFileEdit, PlannedTextEdit,
+    ProjectInstructionSource, ProjectInstructionsResult, ReferenceEntry, ReferencesResult,
+    RenamePreviewResult, ReviewContextResult, SearchFilesAllResult, SearchFilesResult,
+    SearchTextResult, SessionNoteDeletion, SessionNoteResult, SessionNotesResult,
+    SymbolDependencyLocation, SymbolDependencyMapResult, SymbolDependencyModuleHint,
+    SymbolDependencyRelatedFile, SymbolDependencyRelation, SymbolDependencyTotals,
+    TerminalInputResult, TerminalListResult, TerminalOpenParams, TerminalOutputChunk,
+    TerminalOutputResult, TerminalResizeResult, TerminalScreenResult, TerminalSummary,
+    TerminalWaitActivityResult, TerminalWaitResult, TextEdit, TextMatch, TextRange,
+    ToolManifestEntry, ToolOutputCap, ToolsManifestResult, WebSearchEntry, WebSearchRequest,
+    WebSearchResult, WorkspaceEditResult, WorkspaceFact, WorkspaceFactMutationResult,
+    WorkspaceFactProvenance, WorkspaceFactsResult, WorkspaceRootsResult,
 };
 
 /// An in-process MCP server exposing ee editor operations as MCP tools.
@@ -287,7 +293,20 @@ fn minimal_example(input_schema: &serde_json::Value) -> serde_json::Value {
 
 fn minimal_value(name: &str, schema: Option<&serde_json::Value>) -> serde_json::Value {
     match schema.and_then(|value| value.get("type")).and_then(serde_json::Value::as_str) {
-        Some("integer") | Some("number") => json!(if name == "since_seq" { 0 } else { 1 }),
+        Some("integer") | Some("number") => {
+            let mut value = if name == "since_seq" { 0i64 } else { 1i64 };
+            if let Some(minimum) =
+                schema.and_then(|schema| schema.get("minimum")).and_then(serde_json::Value::as_i64)
+            {
+                value = value.max(minimum);
+            }
+            if let Some(maximum) =
+                schema.and_then(|schema| schema.get("maximum")).and_then(serde_json::Value::as_i64)
+            {
+                value = value.min(maximum);
+            }
+            json!(value)
+        }
         Some("boolean") => json!(false),
         Some("array") => json!([]),
         Some("object") => json!({}),

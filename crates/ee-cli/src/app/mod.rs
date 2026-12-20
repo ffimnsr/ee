@@ -90,9 +90,9 @@ pub(crate) use crate::policy::AlwaysRulePreview;
 #[cfg(all(feature = "agents", test))]
 #[allow(unused_imports)]
 pub(crate) use agent_bridge::{
-    ALWAYS_ALLOW_LABEL, ActionLogEntry, AgentTerminals, ApprovalChoice, OwnedTerminalStop,
-    PreparedWrite, TerminalOwner, ToolApprovalMode, V2CommandPermission, WriteExpectation,
-    WriteReplyKind,
+    ALWAYS_ALLOW_LABEL, ActionLogEntry, AgentTerminals, ApprovalChoice, BridgeUiMessage,
+    OwnedTerminalStop, PreparedWrite, TerminalInputRequest, TerminalOpenRequest, TerminalOwner,
+    ToolApprovalMode, V2CommandPermission, WriteExpectation, WriteReplyKind,
 };
 
 #[cfg(feature = "agents")]

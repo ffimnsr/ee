@@ -128,6 +128,12 @@ async fn mcp_over_acp_connect_and_tools_list_round_trip() {
             "ee_terminal_wait_long",
             "ee_terminal_kill",
             "ee_terminal_release",
+            "ee_terminal_open",
+            "ee_terminal_list",
+            "ee_terminal_input",
+            "ee_terminal_resize",
+            "ee_terminal_screen",
+            "ee_terminal_wait_activity",
             "ee_git_status",
             "ee_git_diff",
             "ee_git_diff_staged",
@@ -358,6 +364,111 @@ async fn mcp_over_acp_oversized_message_frame_fails_closed() {
     let reply = await_response(&fake, 203).await;
     let error = reply["error"].as_object().expect("closed connection rejects messages");
     assert_eq!(error["code"], json!(-32602));
+    host.connection.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
+async fn mcp_over_acp_pty_tools_route_through_the_handler() {
+    let handler = Arc::new(ScriptedHandler::default());
+    let script = connect_and_discover_script()
+        .emit(emit_message(
+            202,
+            "tools/call",
+            Some(json!({
+                "name": "ee_terminal_open",
+                "arguments": { "cols": 100, "rows": 40, "name": "pty-test" }
+            })),
+        ))
+        .wait_for_response(202)
+        .emit(emit_message(
+            203,
+            "tools/call",
+            Some(json!({ "name": "ee_terminal_list", "arguments": {} })),
+        ))
+        .wait_for_response(203)
+        .emit(emit_message(
+            204,
+            "tools/call",
+            Some(json!({
+                "name": "ee_terminal_input",
+                "arguments": { "terminal_id": "term-pty-1", "input": "x" }
+            })),
+        ))
+        .wait_for_response(204)
+        .emit(emit_message(
+            205,
+            "tools/call",
+            Some(json!({
+                "name": "ee_terminal_resize",
+                "arguments": { "terminal_id": "term-pty-1", "cols": 100, "rows": 40 }
+            })),
+        ))
+        .wait_for_response(205)
+        .emit(emit_message(
+            206,
+            "tools/call",
+            Some(json!({
+                "name": "ee_terminal_screen",
+                "arguments": { "terminal_id": "term-pty-1" }
+            })),
+        ))
+        .wait_for_response(206)
+        .emit(emit_message(
+            207,
+            "tools/call",
+            Some(json!({
+                "name": "ee_terminal_wait_activity",
+                "arguments": { "terminal_id": "term-pty-1", "timeout_ms": 50 }
+            })),
+        ))
+        .wait_for_response(207);
+    let (fake, host) = spawn_host(script, handler.clone()).await;
+    let connection = ready_connection(&fake, &host).await;
+    connection
+        .new_session(vec![PathBuf::from("/work")], Vec::new(), Some(stdio_fallback()))
+        .await
+        .expect("session starts");
+
+    let open = await_response(&fake, 202).await;
+    assert_eq!(open["result"]["isError"], json!(false), "open: {open}");
+    assert_eq!(open["result"]["content"][0]["text"], json!("term-pty-1"));
+    let list = await_response(&fake, 203).await;
+    assert_eq!(list["result"]["isError"], json!(false), "list: {list}");
+    assert_eq!(list["result"]["structuredContent"]["terminals"][0]["kind"], json!("pty"));
+    for id in [204, 205, 206, 207] {
+        let response = await_response(&fake, id).await;
+        assert_eq!(response["result"]["isError"], json!(false), "{id}: {response}");
+        assert!(response["result"]["structuredContent"].is_object(), "{id}: {response}");
+    }
+
+    let seen = handler.seen();
+    assert!(seen.iter().any(|request| matches!(
+        request,
+        ClientRequest::ProxyTerminalOpen { request, .. }
+            if request.cols == Some(100) && request.rows == Some(40) && request.name.as_deref() == Some("pty-test")
+    )));
+    assert!(seen.iter().any(|request| matches!(request, ClientRequest::ProxyTerminalList { .. })));
+    assert!(seen.iter().any(|request| matches!(
+        request,
+        ClientRequest::ProxyTerminalInput { terminal_id, input, .. }
+            if terminal_id == "term-pty-1" && input == "x"
+    )));
+    assert!(seen.iter().any(|request| matches!(
+        request,
+        ClientRequest::ProxyTerminalResize { terminal_id, cols: 100, rows: 40, .. }
+            if terminal_id == "term-pty-1"
+    )));
+    assert!(seen.iter().any(|request| matches!(
+        request,
+        ClientRequest::ProxyTerminalScreen { terminal_id, .. } if terminal_id == "term-pty-1"
+    )));
+    assert!(seen.iter().any(|request| matches!(
+        request,
+        ClientRequest::ProxyTerminalWaitActivity { terminal_id, timeout_ms: 50, .. }
+            if terminal_id == "term-pty-1"
+    )));
+
     host.connection.close().await;
     fake.join(TEST_TIMEOUT).await;
 }

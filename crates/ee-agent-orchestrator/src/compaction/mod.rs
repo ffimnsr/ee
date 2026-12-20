@@ -356,6 +356,7 @@ pub fn build_compaction_prompt(instructions: Option<&str>) -> String {
          - Capture user feedback and explicit instructions faithfully, especially corrections.\n\
          - Record validation evidence exactly as observed; never claim a check passed without \
          evidence, and say when validation could not run.\n\
+         - Preserve live interactive terminal ids; their output is never validation evidence.\n\
          - Do not mention this summarization request or that the context was compacted.\n\
          - Output only the checkpoint text. Do not call any tool or take any other action.",
     );
@@ -566,6 +567,8 @@ mod tests {
         }
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{prompt}");
         assert!(prompt.contains("never claim a check passed"), "{prompt}");
+        assert!(prompt.contains("Preserve live interactive terminal ids"), "{prompt}");
+        assert!(prompt.contains("never validation evidence"), "{prompt}");
     }
 
     #[test]

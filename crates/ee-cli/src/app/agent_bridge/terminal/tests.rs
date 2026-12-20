@@ -1,5 +1,21 @@
 use super::*;
-use ee_agent_protocol::{EnvVariable, SessionId};
+use ee_agent_protocol::{CreateTerminalRequest, EnvVariable, SessionId};
+
+#[test]
+fn terminal_error_codes_are_stable() {
+    assert_eq!(TerminalErrorCode::NotOwned.as_str(), "terminal_not_owned");
+    assert_eq!(TerminalErrorCode::NotFound.as_str(), "terminal_not_found");
+    assert_eq!(TerminalErrorCode::KindMismatch.as_str(), "terminal_kind_mismatch");
+    assert_eq!(TerminalErrorCode::LimitReached.as_str(), "terminal_limit_reached");
+    assert!(TerminalError::NotOwned.to_string().starts_with("terminal_not_owned: "));
+    assert!(TerminalError::NotFound.to_string().starts_with("terminal_not_found: "));
+    assert!(TerminalError::KindMismatch.to_string().starts_with("terminal_kind_mismatch: "));
+    assert!(
+        TerminalError::LimitReached { limit: 8 }
+            .to_string()
+            .starts_with("terminal_limit_reached: ")
+    );
+}
 
 #[test]
 fn terminal_env_rejects_shell_syntax_and_reserved_host_signals() {
@@ -88,6 +104,22 @@ fn bounded_output_retains_stream_chunks_with_monotonic_sequence_ids() {
             },
         ]
     );
+}
+
+#[test]
+fn bounded_output_chunks_keep_utf8_across_chunk_boundaries() {
+    let mut output = BoundedOutput::new(64);
+    let bytes = "é".as_bytes();
+    assert_eq!(bytes.len(), 2);
+    output.push(TerminalOutputStream::Stdout, &bytes[..1]);
+    output.push(TerminalOutputStream::Stdout, &bytes[1..]);
+
+    let chunks = output.chunks();
+    assert_eq!(chunks.len(), 2);
+    let text = chunks.iter().map(|chunk| chunk.text.as_str()).collect::<String>();
+    assert_eq!(text, "é");
+    assert!(!text.contains('\u{fffd}'));
+    assert_eq!(output.as_string(), "é");
 }
 
 #[test]

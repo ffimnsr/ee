@@ -234,8 +234,9 @@ pub(crate) fn run_terminal_trust(command: TerminalTrustCommands, json: bool) -> 
 }
 
 /// `ee trust terminal status`: the one terminal authority across native
-/// ACP v1, the built-in `ee_terminal_create` tool, and ACP v2 command
-/// subjects, plus the sandbox requirement that gates prompt-free dispatch.
+/// ACP v1, the built-in `ee_terminal_create`/`ee_terminal_open` tools, and
+/// ACP v2 command subjects, plus the sandbox requirement that gates
+/// prompt-free dispatch.
 pub(crate) fn cmd_terminal_trust_status(workspace: &Path, json: bool) -> io::Result<()> {
     let store = WorkspaceTrustStore::default_for(workspace).map_err(io::Error::other)?;
     let decision = store.decision().map_err(io::Error::other)?;
@@ -279,8 +280,8 @@ pub(crate) fn cmd_terminal_trust_status(workspace: &Path, json: bool) -> io::Res
         }
     );
     println!(
-        "terminal authority: {} (grants: native ACP v1 terminal/create, built-in ee_terminal_create, \
-         ACP v2 command subjects)",
+        "terminal authority: {} (grants: native ACP v1 terminal/create, built-in \
+         ee_terminal_create/ee_terminal_open, ACP v2 command subjects)",
         if effective {
             if unrestricted {
                 "granted (unrestricted command text)"

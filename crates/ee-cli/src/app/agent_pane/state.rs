@@ -309,6 +309,8 @@ pub(crate) struct AgentPaneState {
     pub(crate) status_bar_hovered: bool,
     /// Per-session turn change summaries, `/changes` dialog, and diff overlay.
     pub(crate) turn_changes: super::turn_changes::TurnChangesState,
+    /// Read-only `/terminal attach` live screen overlay.
+    pub(crate) terminal_attach: super::terminal_attach::TerminalAttachState,
     /// Memoized rendered transcript for the active thread, keyed by content,
     /// width, and view state so redraws and scrolling never re-parse every row.
     pub(crate) transcript_render_cache: crate::ui::TranscriptRenderCache,
@@ -427,6 +429,11 @@ pub(crate) struct AgentPaneState {
         VecDeque<crate::app::agent_bridge::proxy_deferred::PendingProxyOp>,
     /// Shared agent terminal registry (spawned here, queried by the host).
     pub(crate) terminals: crate::app::agent_bridge::AgentTerminals,
+    /// MCP proxy connection scope -> stable agent/session terminal owner.
+    pub(crate) proxy_terminal_owners: BTreeMap<String, crate::app::agent_bridge::TerminalOwner>,
+    /// MCP proxy connection scope -> terminal id to owner recorded when created.
+    pub(crate) proxy_terminal_ids:
+        BTreeMap<String, BTreeMap<String, crate::app::agent_bridge::TerminalOwner>>,
     /// Recorded agent file operations (future checkpoint/restore source).
     pub(crate) action_log: Vec<crate::app::agent_bridge::ActionLogEntry>,
     /// Session-scoped approval policy (Phase 7).
@@ -515,6 +522,7 @@ impl Default for AgentPaneState {
             show_thoughts: true,
             status_bar_hovered: false,
             turn_changes: super::turn_changes::TurnChangesState::default(),
+            terminal_attach: super::terminal_attach::TerminalAttachState::default(),
             transcript_render_cache: crate::ui::TranscriptRenderCache::default(),
             pending_sessions: BTreeMap::new(),
             next_lifecycle_operation_id: 0,
@@ -570,6 +578,8 @@ impl Default for AgentPaneState {
             bridge_rx,
             pending_proxy_ops: VecDeque::new(),
             terminals: crate::app::agent_bridge::AgentTerminals::default(),
+            proxy_terminal_owners: BTreeMap::new(),
+            proxy_terminal_ids: BTreeMap::new(),
             action_log: Vec::new(),
             approval_policy: crate::app::agent_bridge::ApprovalPolicy::default(),
             agent_permissions: crate::app::agent_bridge::AgentPermissionLedger::default(),

@@ -450,6 +450,39 @@ mod tests {
     }
 
     #[test]
+    fn interactive_pty_guidance_requires_the_pty_tool_set() {
+        let pty = names(&[
+            "ee_terminal_open",
+            "ee_terminal_list",
+            "ee_terminal_input",
+            "ee_terminal_resize",
+            "ee_terminal_screen",
+            "ee_terminal_wait_activity",
+        ]);
+        let mut pty_inputs = inputs("test", "test-model");
+        pty_inputs.advertised_tools = &pty;
+        let stable = build(&pty_inputs).expect("builds").stable;
+        assert!(stable.contains("Interactive PTY sessions persist across turns"));
+        assert!(stable.contains("never validation evidence"));
+        assert!(!stable.contains("Start commands with `ee_terminal_create`"));
+
+        let command = names(&[
+            "ee_terminal_create",
+            "ee_terminal_output",
+            "ee_terminal_output_since",
+            "ee_terminal_wait",
+            "ee_terminal_wait_long",
+            "ee_terminal_kill",
+            "ee_terminal_release",
+        ]);
+        let mut command_inputs = inputs("test", "test-model");
+        command_inputs.advertised_tools = &command;
+        let stable = build(&command_inputs).expect("builds").stable;
+        assert!(stable.contains("Start commands with `ee_terminal_create`"));
+        assert!(!stable.contains("Interactive PTY sessions persist across turns"));
+    }
+
+    #[test]
     fn harness_editing_guidance_requires_both_read_and_edit_tools() {
         let tools = names(&["read_file", "ee_replace_text"]);
         let mut inputs = inputs("test", "test-model");

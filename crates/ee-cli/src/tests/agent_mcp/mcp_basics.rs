@@ -86,7 +86,15 @@ fn stdio_proxy_mcp_frames_cover_read_write_and_execute_classes() {
                 json!({ "name": "ee_terminal_create", "arguments": { "command": "true" } }),
             )
             .await;
-            (discovered, list, manifest, read, write, execute)
+            let terminal_list = request(
+                &mut writer,
+                &mut reader,
+                7,
+                "tools/call",
+                json!({ "name": "ee_terminal_list", "arguments": {} }),
+            )
+            .await;
+            (discovered, list, manifest, read, write, execute, terminal_list)
         });
         result_tx.send(result).unwrap();
     });
@@ -107,7 +115,7 @@ fn stdio_proxy_mcp_frames_cover_read_write_and_execute_classes() {
     client.join().expect("stdio client thread");
     server.join().expect("stdio server thread");
 
-    let (discovered, list, manifest, read, write, execute) = responses;
+    let (discovered, list, manifest, read, write, execute, terminal_list) = responses;
     assert!(
         discovered["result"]["supportedVersions"]
             .as_array()
@@ -123,11 +131,31 @@ fn stdio_proxy_mcp_frames_cover_read_write_and_execute_classes() {
     assert!(names.contains(&"ee_write_text_file"));
     assert!(names.contains(&"ee_terminal_create"));
     assert!(names.contains(&"ee_terminal_output"));
+    for pty_tool in [
+        "ee_terminal_open",
+        "ee_terminal_list",
+        "ee_terminal_input",
+        "ee_terminal_resize",
+        "ee_terminal_screen",
+        "ee_terminal_wait_activity",
+    ] {
+        assert!(names.contains(&pty_tool), "stdio tool list must advertise {pty_tool}");
+    }
     assert!(names.contains(&"ee_turn_evidence_summary"));
     assert_eq!(manifest["result"]["isError"], json!(false));
     assert_eq!(read["result"]["isError"], json!(false));
     assert_eq!(write["result"]["isError"], json!(false));
     assert_eq!(execute["result"]["isError"], json!(false));
+    assert_eq!(terminal_list["result"]["isError"], json!(false));
+    let terminals = terminal_list["result"]["structuredContent"]["terminals"]
+        .as_array()
+        .expect("terminal list structured result");
+    assert!(
+        terminals.iter().any(|terminal| {
+            terminal["kind"] == json!("command") && terminal["command"] == json!("true")
+        }),
+        "stdio terminal_list must report the owned command terminal: {terminal_list}"
+    );
     assert_eq!(fs::read_to_string(target).unwrap().trim_end(), "stdio");
 }
 

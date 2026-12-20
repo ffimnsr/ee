@@ -15,6 +15,9 @@ impl EeMcpProxy {
             ))])));
         }
         enforce_argument_cap(request)?;
+        if let Some(result) = self.dispatch_terminal_tool(request) {
+            return result;
+        }
         match request.name.as_ref() {
             "ee_tools_manifest" => {
                 require_no_arguments(request)?;
@@ -430,94 +433,6 @@ impl EeMcpProxy {
                     })
                     .unwrap_or_else(backend_error_result))
             }
-            "ee_terminal_create" => {
-                let arguments = require_arguments(request)?;
-                let command = require_string(arguments, "command")?;
-                if command.is_empty() {
-                    return Err(ErrorData::invalid_params(
-                        "argument 'command' must not be empty",
-                        None,
-                    ));
-                }
-                let args = string_array(arguments, "args")?;
-                let cwd = match optional_string(arguments, "cwd")? {
-                    Some(cwd) => {
-                        require_absolute(&cwd)?;
-                        Some(cwd)
-                    }
-                    None => None,
-                };
-                let env = env_pairs(arguments)?;
-                Ok(self
-                    .backend
-                    .terminal_create(command.to_owned(), args, cwd, env)
-                    .map(|id| complete(CallToolResult::success(vec![ContentBlock::text(id)])))
-                    .unwrap_or_else(backend_error_result))
-            }
-            "ee_terminal_output" => {
-                let arguments = require_arguments(request)?;
-                let terminal_id = require_nonempty_string(arguments, "terminal_id")?;
-                Ok(self
-                    .backend
-                    .terminal_output(terminal_id.to_owned())
-                    .map(|result| complete(CallToolResult::structured(json!(result))))
-                    .unwrap_or_else(backend_error_result))
-            }
-            "ee_terminal_output_since" => {
-                let arguments = require_arguments(request)?;
-                let terminal_id = require_nonempty_string(arguments, "terminal_id")?;
-                let since_seq =
-                    u64::from(optional_u32(arguments, "since_seq")?.ok_or_else(|| {
-                        ErrorData::invalid_params("missing required argument 'since_seq'", None)
-                    })?);
-                Ok(self
-                    .backend
-                    .terminal_output_since(terminal_id.to_owned(), since_seq)
-                    .map(|result| complete(CallToolResult::structured(json!(result))))
-                    .unwrap_or_else(backend_error_result))
-            }
-            "ee_terminal_wait" => {
-                let arguments = require_arguments(request)?;
-                let terminal_id = require_nonempty_string(arguments, "terminal_id")?;
-                Ok(self
-                    .backend
-                    .terminal_wait(terminal_id.to_owned())
-                    .map(|result| complete(CallToolResult::structured(json!(result))))
-                    .unwrap_or_else(backend_error_result))
-            }
-            "ee_terminal_wait_long" => {
-                let arguments = require_arguments(request)?;
-                let terminal_id = require_nonempty_string(arguments, "terminal_id")?;
-                let timeout_ms = u64::from(require_positive_u32(arguments, "timeout_ms")?);
-                Ok(self
-                    .backend
-                    .terminal_wait_long(terminal_id.to_owned(), timeout_ms)
-                    .map(|result| complete(CallToolResult::structured(json!(result))))
-                    .unwrap_or_else(backend_error_result))
-            }
-            "ee_terminal_kill" => {
-                let arguments = require_arguments(request)?;
-                let terminal_id = require_nonempty_string(arguments, "terminal_id")?;
-                Ok(self
-                    .backend
-                    .terminal_kill(terminal_id.to_owned())
-                    .map(|()| {
-                        complete(CallToolResult::structured(json!({ "terminalId": terminal_id })))
-                    })
-                    .unwrap_or_else(backend_error_result))
-            }
-            "ee_terminal_release" => {
-                let arguments = require_arguments(request)?;
-                let terminal_id = require_nonempty_string(arguments, "terminal_id")?;
-                Ok(self
-                    .backend
-                    .terminal_release(terminal_id.to_owned())
-                    .map(|()| {
-                        complete(CallToolResult::structured(json!({ "terminalId": terminal_id })))
-                    })
-                    .unwrap_or_else(backend_error_result))
-            }
-
             "ee_git_status" => Ok(self
                 .backend
                 .git_status()

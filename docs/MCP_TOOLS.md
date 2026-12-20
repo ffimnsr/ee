@@ -5,7 +5,7 @@ this repository. It covers two independent servers:
 
 | Surface | Server id | Crate | Transports | Tool count | Contract source |
 | --- | --- | --- | --- | --- | --- |
-| ee editor proxy | `ee` | `ee-mcp` | stdio, ACP-native MCP-over-ACP | 73 | `ee_tools_manifest`, schema version `7` |
+| ee editor proxy | `ee` | `ee-mcp` | stdio, ACP-native MCP-over-ACP | 79 | `ee_tools_manifest`, schema version `8` |
 | ee agent remote control | `ee-agent` | `ee-agent-remote` | stdio | 9 | remote protocol `1.0` |
 
 Both servers advertise MCP `2026-07-28`. The ee MCP client additionally
@@ -62,8 +62,9 @@ The user-facing grant choices are:
 
 - `Trust MCP server (pinned tools)` covers approval-free reads and all write
   tools in the stable manifest for the invoking transport.
-- `Trust MCP server + terminal (run commands)` additionally pins
-  `ee_terminal_create`, the only execute tool eligible for server trust.
+- `Trust MCP server + terminal (run commands)` additionally pins built-in
+  terminal execute tools (`ee_terminal_create`, `ee_terminal_open`), the only
+  execute tools eligible for server trust.
 - External-network tools (`ee_web_search`, `ee_fetch_url`, all
   `ee_browser_run_*`) are never covered by a server grant. They require
   external-network approval on every call.
@@ -106,7 +107,7 @@ facts without opening file or terminal mutations.
 
 For the editor proxy, "stable object" means the structured JSON result of a
 tool whose `Structured` value is `yes`. Field sets are part of the manifest
-contract at `EE_TOOL_SCHEMA_VERSION = 7`:
+contract at `EE_TOOL_SCHEMA_VERSION = 8`:
 
 - additive compatible fields or tools bump the manifest schema version;
 - incompatible argument or result changes require a new tool name;
@@ -135,7 +136,7 @@ Editor proxy error classes are grouped by tool family:
 | --- | --- |
 | Standard reads | `invalid_arguments`, `unsupported_tool`, `permission_denied`, `backend_failure`, `output_truncated` |
 | Writes | `invalid_arguments`, `unsupported_tool`, `permission_denied`, `stale_revision`, `backend_failure` |
-| Terminal | `invalid_arguments`, `unsupported_tool`, `permission_denied`, `terminal_not_owned`, `backend_failure`, `output_truncated` |
+| Terminal | `invalid_arguments`, `unsupported_tool`, `permission_denied`, `terminal_not_owned`, `terminal_not_found`, `terminal_kind_mismatch`, `terminal_limit_reached`, `backend_failure`, `output_truncated` |
 | Dependency index | `invalid_arguments`, `unsupported_tool`, `permission_denied`, `dependency_index_unavailable`, `dependency_index_stale`, `backend_failure`, `output_truncated` |
 | Turn evidence | `invalid_arguments`, `unsupported_tool`, `evidence_unavailable`, `backend_failure` |
 | Web context | `web_disabled`, `web_search_unavailable`, `network_approval_required`, `url_rejected`, `dns_rejected`, `redirect_rejected`, `unsupported_content_type`, `response_too_large`, `network_timeout`, `network_failure` |
@@ -222,6 +223,12 @@ Redaction rules are also grouped:
 | `ee_terminal_wait_long` | read | none | stdio,acp | terminal | bytes:1048576 | yes | `TerminalWaitResult` |
 | `ee_terminal_kill` | execute | required | stdio,acp | terminal | bytes:1048576 | yes | `{ terminalId }` |
 | `ee_terminal_release` | execute | required | stdio,acp | terminal | bytes:1048576 | yes | `{ terminalId }` |
+| `ee_terminal_open` | execute | required | stdio,acp | terminal | result_items:1 | no | terminal id text |
+| `ee_terminal_list` | read | none | stdio,acp | terminal | result_items:8 | yes | `TerminalListResult` |
+| `ee_terminal_input` | execute | required | stdio,acp | terminal | result_items:1 | yes | `TerminalInputResult` |
+| `ee_terminal_resize` | write | required | stdio,acp | terminal | result_items:1 | yes | `TerminalResizeResult` |
+| `ee_terminal_screen` | read | none | stdio,acp | terminal | bytes:1048576 | yes | `TerminalScreenResult` |
+| `ee_terminal_wait_activity` | read | none | stdio,acp | terminal | bytes:1048576 | yes | `TerminalWaitActivityResult` |
 
 #### Git, review, and context
 
@@ -365,6 +372,14 @@ guidance, not policy. Policy is the approval metadata above.
 - `ee_terminal_wait_long` — Wait up to bounded timeout_ms for one terminal owned by this agent session.
 - `ee_terminal_kill` — Terminate one terminal owned by this agent session.
 - `ee_terminal_release` — Release host resources and retained output for one terminal owned by this agent session.
+- `ee_terminal_open` — Open one interactive PTY session owned by this agent session using a direct argv executable. Optional command defaults to $SHELL (fallback /bin/sh); geometry is clamped to the PTY bounds. Returns terminal_id. Interactive output is not validation evidence.
+- `ee_terminal_list` — List bounded command and PTY terminals owned by this agent session with kind, name, command, cwd, running state, exit status, timings, output totals, and PTY geometry/revisions.
+- `ee_terminal_input` — Write bounded raw UTF-8 input bytes (max 64 KiB per call, newline included by caller) to an owned running PTY terminal. Requires an owning approved interactive session and is denied in read-only modes.
+- `ee_terminal_resize` — Resize an owned PTY terminal to cols/rows within 20..=400 by 5..=200, updating geometry and screen revision. Denied in read-only modes.
+- `ee_terminal_screen` — Return one bounded rendered screen snapshot for an owned PTY terminal: visible text, cursor, dimensions, alternate-screen flag, revisions, running state, and exit status. Raw history stays in output/output_since.
+- `ee_terminal_wait_activity` — Wait a bounded timeout (max 300000 ms) for raw output sequence advance, screen revision advance, process exit, or timeout on an owned terminal. Avoids busy polling and returns bounded new output chunks with the observed revisions.
+
+The built-in orchestrator tracks terminal ids returned by `ee_terminal_create`, `ee_terminal_open`, and `ee_terminal_list`; it polls exit state between model steps through the owning native or MCP route, injects one bounded exit notice, preserves persistent PTY sessions across turn cancellation, and kills/releases tracked jobs on `/discard`. Lost ids are rediscovered with `ee_terminal_list` and `ee_terminal_wait_activity`. Owned sessions are cleaned on explicit release, session close, MCP proxy disconnect, or editor shutdown and do not survive editor restart or session resume. Interactive PTY output and screen content are observation only, never validation evidence; validation remains command mode (`ee_terminal_create` / `cargo_check`). Humans can inspect owned terminals read-only with `/terminals` and `/terminal attach <id>` (alias `/terminal <id>`); the live `vt100` overlay refreshes on screen revision/exit notifications, forwards no input to the PTY, shows id/name/status/cursor, and detaches with Esc/q. `/terminal list` lists owned terminals and `/terminal detach` closes the overlay. Editable human attach (input routing, resize keys, interleaving policy) is a deferred follow-up.
 
 #### Git, review, and context
 
@@ -484,6 +499,7 @@ Editor proxy tools covered by prompt guidance rows:
 | `tool:rename-symbol` | `ee_preview_rename_symbol`, `ee_rename_symbol`, `ee_format_file` |
 | `tool:dependency-map` | `ee_file_dependency_map`, `ee_symbol_dependency_map` |
 | `tool:terminal-proxy` | `ee_terminal_create`, `ee_terminal_output`, `ee_terminal_output_since`, `ee_terminal_wait`, `ee_terminal_wait_long`, `ee_terminal_kill`, `ee_terminal_release` |
+| `tool:pty-interactive` | `ee_terminal_open`, `ee_terminal_list`, `ee_terminal_input`, `ee_terminal_resize`, `ee_terminal_screen`, `ee_terminal_wait_activity` |
 | `tool:git-status` | `ee_git_status`, `ee_git_diff_staged`, `ee_git_diff_file`, `ee_changed_files` |
 | `tool:browser` | `ee_browser_run_content`, `ee_browser_run_markdown`, `ee_browser_run_links`, `ee_browser_run_scrape`, `ee_browser_run_json`, `ee_browser_run_screenshot` |
 | `tool:session-memory` | `ee_save_note`, `ee_update_note`, `ee_delete_note`, `ee_read_notes`, `ee_read_note`, `ee_recall_workspace_facts`, `ee_read_workspace_fact`, `ee_list_workspace_facts` |
@@ -494,12 +510,15 @@ Editor proxy tools covered by prompt guidance rows:
 
 Keep this document in sync with:
 
-- `crates/ee-mcp/src/proxy/all_tools.rs` — tool names, schemas, descriptions.
+- `crates/ee-mcp/src/proxy/terminal_tools.rs` — terminal tool names, schemas, descriptions.
+- `crates/ee-mcp/src/proxy/terminal_dispatch.rs` — terminal argument validation
+  and dispatch.
 - `crates/ee-mcp/src/tool_governance.rs` — effect, approval, transports,
   capabilities, caps, redaction, error classes, stable name list.
-- `crates/ee-mcp/src/proxy/dispatch.rs` — structured vs text result behavior.
+- `crates/ee-mcp/src/proxy/dispatch.rs` — non-terminal dispatch and structured
+  vs text result behavior.
 - `crates/ee-mcp/src/proxy/types.rs` — result objects and shared caps.
-- `crates/ee-mcp/tests/fixtures/ee_tools_manifest-v7.json` — generated manifest
+- `crates/ee-mcp/tests/fixtures/ee_tools_manifest-v8.json` — generated manifest
   snapshot.
 - `crates/ee-agent-remote/src/mcp/tools.rs` — remote tool list, descriptions,
   validation, and dispatch.

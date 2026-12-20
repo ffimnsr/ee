@@ -378,6 +378,7 @@ mod picker;
 mod prompt;
 mod render_agents;
 mod spans;
+mod terminal_attach;
 mod toast;
 #[cfg(feature = "agents")]
 mod transcript_cache;

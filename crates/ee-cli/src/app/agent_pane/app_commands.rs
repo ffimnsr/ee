@@ -92,6 +92,7 @@ impl App {
         }
         self.agents.layout = AgentPaneLayout::Closed;
         self.agents.status_bar_hovered = false;
+        self.agents.terminal_attach.clear();
         // Restore focus even when the command ran from the pane's `:`
         // command line (mode is `CommandLine` at that point, not `Agent`).
         if let Some(previous) = self.agents.previous_editor_mode.take() {
@@ -124,7 +125,8 @@ impl App {
     /// editor. The pane toggle yields to these so it cannot yank focus away
     /// mid-interaction.
     pub(crate) fn agents_modal_blocked(&self) -> bool {
-        self.agents.permission().is_some()
+        self.agents.terminal_attach.is_open()
+            || self.agents.permission().is_some()
             || self.agents.elicitation().is_some()
             || self.agents.mode_selection.is_some()
             || self.agents.approval_mode_confirmation.is_some()
@@ -219,7 +221,7 @@ impl App {
         });
     }
 
-    fn active_terminal_owner(&self) -> Option<crate::app::agent_bridge::TerminalOwner> {
+    pub(super) fn active_terminal_owner(&self) -> Option<crate::app::agent_bridge::TerminalOwner> {
         let active = self.agents.active_thread_index()?;
         let thread = self.agents.threads.get(active)?;
         Some(crate::app::agent_bridge::TerminalOwner {

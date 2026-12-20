@@ -18,7 +18,7 @@ use super::approval::{
     ApprovalChoice, ApprovalKind, PreparedWrite, WebApprovalCall, WorkspaceMemoryApprovalTarget,
     WriteExpectation, approval_fingerprint, session_decision,
 };
-use super::prompt::ApprovalPrompt;
+use super::prompt::{ApprovalPrompt, PtyApprovalOptions};
 use super::write::ActionLogEntry;
 
 struct TrustedTerminalDispatch<'a> {
@@ -29,6 +29,10 @@ struct TrustedTerminalDispatch<'a> {
     rule_id: Option<String>,
     reply: oneshot::Sender<ClientRequestResult>,
     sandboxed: bool,
+    pty: Option<&'a PtyApprovalOptions>,
+    /// Owning MCP proxy connection scope when the terminal was created
+    /// through a connection-scoped proxy; `None` for direct ACP bridge calls.
+    proxy_scope: Option<&'a str>,
 }
 
 impl App {
@@ -334,6 +338,8 @@ impl App {
                     rule_id: None,
                     reply: prompt.reply,
                     sandboxed: prompt.auto_sandboxed,
+                    pty: prompt.terminal_pty.as_ref(),
+                    proxy_scope: prompt.proxy_scope.as_deref(),
                 });
             }
             ApprovalKind::Filesystem { operation } => {
@@ -392,6 +398,8 @@ impl App {
                             rule_id: Some(rule_id),
                             reply: prompt.reply,
                             sandboxed: true,
+                            pty: prompt.terminal_pty.as_ref(),
+                            proxy_scope: prompt.proxy_scope.as_deref(),
                         });
                     }
                     _ => unreachable!(),
@@ -569,7 +577,7 @@ impl App {
             ApprovalKind::TerminalCreate { request } => {
                 // Built-in terminal execution authority comes only from the
                 // workspace terminal grant. A pinned server grant never
-                // covers `ee_terminal_create`.
+                // covers `ee_terminal_create` or `ee_terminal_open`.
                 if prompt
                     .mcp
                     .as_ref()
@@ -649,9 +657,14 @@ impl App {
     /// Advertised agent mode for the prompting session, falling back to the
     /// active thread when the prompt carries no session id of its own.
     fn prompt_mode_id(&self, session_id: &str) -> Option<String> {
+        let resolved = self
+            .agents
+            .proxy_terminal_owners
+            .get(session_id)
+            .map_or(session_id, |owner| owner.session_id.as_str());
         let thread = self
             .agents
-            .thread_index(session_id)
+            .thread_index(resolved)
             .and_then(|index| self.agents.threads.get(index))
             .or_else(|| {
                 self.agents.active_thread_index().and_then(|index| self.agents.threads.get(index))
@@ -820,6 +833,8 @@ impl App {
             rule_id,
             reply,
             sandboxed,
+            pty,
+            proxy_scope,
         } = dispatch;
         // A request without a cwd runs in the active workspace, matching the
         // safeguard inspection above. Inheriting the process-global cwd is not
@@ -828,7 +843,11 @@ impl App {
         if request.cwd.is_none() {
             request.cwd = Some(self.current_workspace_root());
         }
-        let validation = self.validation_run_for_terminal(evidence_session_id, &request);
+        let validation = if pty.is_none() {
+            self.validation_run_for_terminal(evidence_session_id, &request)
+        } else {
+            None
+        };
         let terminal_policy = &self.config.agents.sandbox.terminal;
         let sandbox_mode = terminal_policy.mode;
         let mut sandboxed =
@@ -882,25 +901,52 @@ impl App {
         } else {
             None
         };
-        let result = self.agents.terminals.spawn_with_sandbox(&request, agent_id, sandbox.as_ref());
-        match (&result, validation) {
-            (Ok(response), Some(validation)) => {
-                if let Err(error) = self.agents.terminals.register_validation_run(
-                    &response.terminal_id,
-                    &request.session_id,
-                    validation,
-                ) {
-                    tracing::warn!(
-                        session_id,
-                        ?error,
-                        "cannot record terminal validation lifecycle"
-                    );
+        let result = if let Some(pty) = pty {
+            let open_request = crate::app::agent_bridge::terminal::TerminalOpenRequest {
+                session_id: request.session_id.clone(),
+                command: Some(request.command.clone()),
+                args: request.args.clone(),
+                cwd: request.cwd.clone(),
+                env: request
+                    .env
+                    .iter()
+                    .map(|variable| (variable.name.clone(), variable.value.clone()))
+                    .collect(),
+                cols: pty.cols,
+                rows: pty.rows,
+                name: pty.name.clone(),
+                output_byte_limit: None,
+            };
+            self.agents
+                .terminals
+                .open_pty(&open_request, agent_id, sandbox.as_ref())
+                .map(|id| ClientRequestResponse::ProxyValue(serde_json::Value::String(id)))
+        } else {
+            self.agents
+                .terminals
+                .spawn_with_sandbox(&request, agent_id, sandbox.as_ref())
+                .map(ClientRequestResponse::CreateTerminal)
+        };
+        if let Some(validation) = validation {
+            match &result {
+                Ok(ClientRequestResponse::CreateTerminal(response)) => {
+                    if let Err(error) = self.agents.terminals.register_validation_run(
+                        &response.terminal_id,
+                        &request.session_id,
+                        validation,
+                    ) {
+                        tracing::warn!(
+                            session_id,
+                            ?error,
+                            "cannot record terminal validation lifecycle"
+                        );
+                    }
                 }
+                Err(_) => {
+                    self.record_unavailable_validation(evidence_session_id, &request, validation);
+                }
+                _ => {}
             }
-            (Err(_), Some(validation)) => {
-                self.record_unavailable_validation(evidence_session_id, &request, validation);
-            }
-            _ => {}
         }
         if result.is_ok()
             && let Some(rule_id) = rule_id
@@ -911,6 +957,20 @@ impl App {
                 &rule_id,
             );
         }
-        let _ = reply.send(result.map(ClientRequestResponse::CreateTerminal));
+        if let Ok(response) = &result {
+            let terminal_id = match response {
+                ClientRequestResponse::CreateTerminal(response) => {
+                    Some(response.terminal_id.0.to_string())
+                }
+                ClientRequestResponse::ProxyValue(serde_json::Value::String(id)) => {
+                    Some(id.clone())
+                }
+                _ => None,
+            };
+            if let (Some(scope), Some(terminal_id)) = (proxy_scope, terminal_id) {
+                self.record_proxy_terminal_created(scope, &terminal_id);
+            }
+        }
+        let _ = reply.send(result);
     }
 }

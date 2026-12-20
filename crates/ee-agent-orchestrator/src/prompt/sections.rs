@@ -81,7 +81,7 @@ pub(crate) const TOOL_GREP: Slot =
 pub(crate) const TOOL_JOBS: Slot =
     Slot { name: "TOOL_JOBS", order: 1600, registrations: &["tool:jobs"] };
 pub(crate) const TOOL_PTY: Slot =
-    Slot { name: "TOOL_PTY", order: 1700, registrations: &["tool:pty"] };
+    Slot { name: "TOOL_PTY", order: 1700, registrations: &["tool:pty", "tool:pty-interactive"] };
 pub(crate) const TOOL_WEB_SEARCH: Slot =
     Slot { name: "TOOL_WEB_SEARCH", order: 2000, registrations: &["tool:web_search"] };
 pub(crate) const TOOL_WEB_FETCH: Slot = Slot {

@@ -70,6 +70,7 @@ mod rubber_duck_transcript;
 mod secret_values;
 mod selection;
 mod state;
+mod terminal_attach;
 mod thread_ui;
 #[cfg(test)]
 mod thread_ui_tests;
@@ -98,6 +99,8 @@ pub(crate) use state::{
     AgentPaneLayout, AgentPaneState, ApprovalModeConfirmation, ModeSelectionPrompt,
     PendingExternalCritic, WorkspaceTrustCacheEntry,
 };
+#[allow(unused_imports)]
+pub(crate) use terminal_attach::{TerminalAttachState, TerminalAttachView};
 #[allow(unused_imports)]
 pub(crate) use thread_ui::{
     AgentThreadUi, MessageRenderKind, ResponseGroupId, ThreadUiState, TranscriptChange,

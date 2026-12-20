@@ -298,7 +298,7 @@ fn manifest_snapshot_matches_versioned_contract() {
     let actual =
         canonical_json(serde_json::to_value(proxy.tools_manifest()).expect("manifest serializes"));
     let expected = canonical_json(
-        serde_json::from_str(include_str!("../../../tests/fixtures/ee_tools_manifest-v7.json"))
+        serde_json::from_str(include_str!("../../../tests/fixtures/ee_tools_manifest-v8.json"))
             .expect("manifest fixture parses"),
     );
     assert_eq!(actual, expected);
@@ -312,7 +312,7 @@ fn regenerate_manifest_snapshot() {
         canonical_json(serde_json::to_value(proxy.tools_manifest()).expect("manifest serializes"));
     let snapshot = serde_json::to_string_pretty(&value).expect("canonical manifest serializes");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ee_tools_manifest-v7.json");
+        .join("tests/fixtures/ee_tools_manifest-v8.json");
     std::fs::write(path, format!("{snapshot}\n")).expect("write manifest fixture");
 }
 
@@ -411,6 +411,29 @@ fn malformed_arguments_fail_closed_before_backend_dispatch() {
         ("ee_apply_patch", json!({ "path": "/abs/work/a.rs", "edits": "not-an-array" })),
         ("ee_terminal_create", json!({ "command": 1 })),
         ("ee_terminal_create", json!({ "command": "pwd", "args": [1] })),
+        ("ee_terminal_open", json!({ "extra": true })),
+        ("ee_terminal_open", json!({ "command": "   " })),
+        ("ee_terminal_open", json!({ "cwd": "relative" })),
+        ("ee_terminal_open", json!({ "cols": 19 })),
+        ("ee_terminal_open", json!({ "rows": 201 })),
+        ("ee_terminal_open", json!({ "name": "x".repeat(129) })),
+        ("ee_terminal_open", json!({ "args": [1] })),
+        ("ee_terminal_list", json!({ "terminal_id": "term-1" })),
+        ("ee_terminal_input", json!({ "terminal_id": "term-1" })),
+        ("ee_terminal_input", json!({ "terminal_id": "term-1", "input": 1 })),
+        ("ee_terminal_input", json!({ "terminal_id": "term-1", "input": "x", "extra": true })),
+        ("ee_terminal_resize", json!({ "terminal_id": "term-1", "cols": 100 })),
+        ("ee_terminal_resize", json!({ "terminal_id": "term-1", "cols": 19, "rows": 30 })),
+        ("ee_terminal_resize", json!({ "terminal_id": "term-1", "cols": 401, "rows": 30 })),
+        ("ee_terminal_resize", json!({ "terminal_id": "term-1", "cols": 100, "rows": 4 })),
+        ("ee_terminal_resize", json!({ "terminal_id": "term-1", "cols": 100, "rows": 201 })),
+        ("ee_terminal_screen", json!({ "terminal_id": "" })),
+        ("ee_terminal_screen", json!({ "terminal_id": "term-1", "extra": true })),
+        ("ee_terminal_wait_activity", json!({ "terminal_id": "term-1", "timeout_ms": 0 })),
+        ("ee_terminal_wait_activity", json!({ "terminal_id": "term-1", "timeout_ms": 300001 })),
+        ("ee_terminal_wait_activity", json!({ "terminal_id": "term-1", "after_seq": -1 })),
+        ("ee_terminal_wait_activity", json!({ "terminal_id": "term-1", "after_revision": -1 })),
+        ("ee_terminal_wait_activity", json!({ "terminal_id": "term-1", "extra": true })),
         ("ee_symbol_dependency_map", json!({ "path": "relative.rs", "line": 1, "character": 0 })),
         (
             "ee_symbol_dependency_map",

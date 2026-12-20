@@ -11,7 +11,7 @@ use crate::classify::SideEffectClass;
 ///
 /// Bump only when adding a compatible manifest field or tool. An incompatible
 /// argument or result change must use a new tool name instead.
-pub const EE_TOOL_SCHEMA_VERSION: u64 = 7;
+pub const EE_TOOL_SCHEMA_VERSION: u64 = 8;
 
 /// MCP routes over which one tool is implemented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +97,9 @@ const TERMINAL_ERRORS: &[&str] = &[
     "unsupported_tool",
     "permission_denied",
     "terminal_not_owned",
+    "terminal_not_found",
+    "terminal_kind_mismatch",
+    "terminal_limit_reached",
     "backend_failure",
     "output_truncated",
 ];
@@ -219,6 +222,36 @@ const fn execute(transports: &'static [ToolTransport]) -> ToolGovernance {
     }
 }
 
+const fn terminal_read(cap_kind: &'static str, cap: u64) -> ToolGovernance {
+    ToolGovernance {
+        side_effect: SideEffectClass::Read,
+        approval: "none",
+        transports: ALL_TRANSPORTS,
+        required_capabilities: TERMINAL_CAPABILITY,
+        output_cap_kind: cap_kind,
+        output_cap: cap,
+        redaction_rules: TERMINAL_REDACTION,
+        error_classes: TERMINAL_ERRORS,
+        deprecated: false,
+        replacement: None,
+    }
+}
+
+const fn terminal_write(cap_kind: &'static str, cap: u64) -> ToolGovernance {
+    ToolGovernance {
+        side_effect: SideEffectClass::Write,
+        approval: "required",
+        transports: ALL_TRANSPORTS,
+        required_capabilities: TERMINAL_CAPABILITY,
+        output_cap_kind: cap_kind,
+        output_cap: cap,
+        redaction_rules: TERMINAL_REDACTION,
+        error_classes: TERMINAL_ERRORS,
+        deprecated: false,
+        replacement: None,
+    }
+}
+
 /// Returns governance for a stable proxy tool. Unknown names return `None` and
 /// must not be advertised, trusted, or dispatched as ee tools.
 #[must_use]
@@ -316,6 +349,21 @@ pub fn governance(tool: &str) -> Option<ToolGovernance> {
             entry
         }
         "ee_terminal_create" => execute(ALL_TRANSPORTS),
+        "ee_terminal_open" => {
+            let mut entry = execute(ALL_TRANSPORTS);
+            entry.output_cap_kind = "result_items";
+            entry.output_cap = 1;
+            entry
+        }
+        "ee_terminal_input" => {
+            let mut entry = execute(ALL_TRANSPORTS);
+            entry.output_cap_kind = "result_items";
+            entry.output_cap = 1;
+            entry
+        }
+        "ee_terminal_resize" => terminal_write("result_items", 1),
+        "ee_terminal_list" => terminal_read("result_items", 8),
+        "ee_terminal_screen" | "ee_terminal_wait_activity" => terminal_read("bytes", 1024 * 1024),
         "ee_terminal_kill" | "ee_terminal_release" => execute(ALL_TRANSPORTS),
         _ => return None,
     };
@@ -425,6 +473,12 @@ pub const STABLE_TOOL_NAMES: &[&str] = &[
     "ee_terminal_wait_long",
     "ee_terminal_kill",
     "ee_terminal_release",
+    "ee_terminal_open",
+    "ee_terminal_list",
+    "ee_terminal_input",
+    "ee_terminal_resize",
+    "ee_terminal_screen",
+    "ee_terminal_wait_activity",
     "ee_git_status",
     "ee_git_diff",
     "ee_git_diff_staged",
@@ -559,15 +613,25 @@ mod tests {
     fn stdio_advertises_terminal_lifecycle_and_evidence_tools() {
         let stdio = tool_names_for_transport(ToolTransport::Stdio);
         assert_eq!(stdio, STABLE_TOOL_NAMES);
-        assert!(stdio.contains(&"ee_terminal_create"));
-        assert!(stdio.contains(&"ee_terminal_output"));
-        assert!(stdio.contains(&"ee_terminal_output_since"));
-        assert!(stdio.contains(&"ee_terminal_wait"));
-        assert!(stdio.contains(&"ee_terminal_wait_long"));
-        assert!(stdio.contains(&"ee_terminal_kill"));
-        assert!(stdio.contains(&"ee_terminal_release"));
-        assert!(stdio.contains(&"ee_verify_workspace_fact"));
-        assert!(stdio.contains(&"ee_turn_evidence_summary"));
+        for tool in [
+            "ee_terminal_create",
+            "ee_terminal_output",
+            "ee_terminal_output_since",
+            "ee_terminal_wait",
+            "ee_terminal_wait_long",
+            "ee_terminal_kill",
+            "ee_terminal_release",
+            "ee_terminal_open",
+            "ee_terminal_list",
+            "ee_terminal_input",
+            "ee_terminal_resize",
+            "ee_terminal_screen",
+            "ee_terminal_wait_activity",
+            "ee_verify_workspace_fact",
+            "ee_turn_evidence_summary",
+        ] {
+            assert!(stdio.contains(&tool), "{tool}");
+        }
     }
 
     #[test]
@@ -580,6 +644,10 @@ mod tests {
 
         assert!(!tools.contains(&"ee_replace_text"));
         assert!(!tools.contains(&"ee_terminal_create"));
+        assert!(!tools.contains(&"ee_terminal_open"));
+        assert!(!tools.contains(&"ee_terminal_list"));
+        assert!(!tools.contains(&"ee_terminal_screen"));
+        assert!(!tools.contains(&"ee_terminal_wait_activity"));
         assert!(!tools.contains(&"ee_terminal_output"));
         assert!(!tools.contains(&"ee_web_search"));
         assert!(!tools.contains(&"unknown_tool"));

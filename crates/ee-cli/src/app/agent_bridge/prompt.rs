@@ -27,9 +27,22 @@ use super::write_diff::WriteDiffPreview;
 
 /// A pending file-write or terminal-create approval.
 #[derive(Debug)]
+pub(crate) struct PtyApprovalOptions {
+    pub(crate) cols: Option<u16>,
+    pub(crate) rows: Option<u16>,
+    pub(crate) name: Option<String>,
+    /// True when `ee_terminal_open` omitted `command` and resolved the default shell.
+    pub(crate) default_shell: bool,
+}
+
+#[derive(Debug)]
 pub(crate) struct ApprovalPrompt {
     pub(crate) thread_index: Option<usize>,
     pub(crate) session_id: String,
+    /// Owning MCP proxy connection scope for connection-scoped cleanup
+    /// (`proxy-N` or an ACP-native connection id); `None` for direct ACP
+    /// bridge prompts.
+    pub(super) proxy_scope: Option<String>,
     /// Agent id of the requesting session (rule scoping; `None` for the
     /// MCP proxy session).
     pub(super) agent_id: Option<String>,
@@ -65,6 +78,9 @@ pub(crate) struct ApprovalPrompt {
     /// separate from the prepared content so agent-permission alignment can
     /// match the agent's original ordered edit list.
     pub(super) patch_edits: Option<Vec<(String, String)>>,
+    /// Present for an interactive PTY open request; `None` preserves command
+    /// terminal creation behavior.
+    pub(super) terminal_pty: Option<PtyApprovalOptions>,
     pub(crate) reply: oneshot::Sender<ClientRequestResult>,
 }
 
@@ -101,6 +117,14 @@ impl ApprovalPrompt {
         self
     }
 
+    /// Records the MCP proxy connection that owns this prompt so closing that
+    /// connection can drop its pending terminal approval without touching
+    /// other connections or sessions.
+    pub(super) fn with_proxy_scope(mut self, scope: impl Into<String>) -> Self {
+        self.proxy_scope = Some(scope.into());
+        self
+    }
+
     pub(super) fn workspace_memory(
         operation: ee_agent_host::WorkspaceMemoryMutationOperation,
         key: String,
@@ -134,6 +158,7 @@ impl ApprovalPrompt {
         Self {
             thread_index: None,
             session_id: SessionId::new("workspace-memory").0.to_string(),
+            proxy_scope: None,
             agent_id: None,
             write_lease: None,
             write_lease_owner: None,
@@ -157,6 +182,7 @@ impl ApprovalPrompt {
             diff_expanded: false,
             auto_sandboxed: false,
             patch_edits: None,
+            terminal_pty: None,
             reply,
         }
     }
@@ -179,6 +205,7 @@ impl ApprovalPrompt {
         Self {
             thread_index: None,
             session_id: SessionId::new("proxy").0.to_string(),
+            proxy_scope: None,
             agent_id: None,
             write_lease: None,
             write_lease_owner: None,
@@ -199,6 +226,7 @@ impl ApprovalPrompt {
             diff_expanded: false,
             auto_sandboxed: false,
             patch_edits: None,
+            terminal_pty: None,
             reply,
         }
     }
@@ -237,6 +265,7 @@ impl ApprovalPrompt {
         Self {
             thread_index,
             session_id: session_id.0.to_string(),
+            proxy_scope: None,
             agent_id: None,
             write_lease: None,
             write_lease_owner: None,
@@ -264,6 +293,7 @@ impl ApprovalPrompt {
             diff_expanded: false,
             auto_sandboxed: false,
             patch_edits: None,
+            terminal_pty: None,
             reply,
         }
     }
@@ -280,6 +310,7 @@ impl ApprovalPrompt {
         Self {
             thread_index: None,
             session_id: SessionId::new("proxy").0.to_string(),
+            proxy_scope: None,
             agent_id: None,
             write_lease: None,
             write_lease_owner: None,
@@ -300,6 +331,7 @@ impl ApprovalPrompt {
             diff_expanded: false,
             auto_sandboxed: false,
             patch_edits: None,
+            terminal_pty: None,
             reply,
         }
     }
@@ -333,6 +365,7 @@ impl ApprovalPrompt {
             // Network grants bind both transport and opaque connection scope.
             // A later stdio or ACP connection cannot reuse this decision.
             session_id: network_session_id,
+            proxy_scope: None,
             agent_id: None,
             write_lease: None,
             write_lease_owner: None,
@@ -363,6 +396,7 @@ impl ApprovalPrompt {
             diff_expanded: false,
             auto_sandboxed: false,
             patch_edits: None,
+            terminal_pty: None,
             reply,
         }
     }
@@ -380,6 +414,7 @@ impl ApprovalPrompt {
         Self {
             thread_index: None,
             session_id: session_id.to_string(),
+            proxy_scope: None,
             agent_id: None,
             write_lease: None,
             write_lease_owner: None,
@@ -406,6 +441,7 @@ impl ApprovalPrompt {
             diff_expanded: false,
             auto_sandboxed: false,
             patch_edits: None,
+            terminal_pty: None,
             reply,
         }
     }
@@ -417,6 +453,46 @@ impl ApprovalPrompt {
         request: &CreateTerminalRequest,
         reply: oneshot::Sender<ClientRequestResult>,
         always_allowed: bool,
+    ) -> Self {
+        Self::terminal_with_pty(
+            thread_index,
+            agent_id,
+            session_id,
+            request,
+            reply,
+            always_allowed,
+            None,
+        )
+    }
+
+    pub(super) fn terminal_open(
+        thread_index: Option<usize>,
+        agent_id: Option<String>,
+        session_id: &SessionId,
+        request: &CreateTerminalRequest,
+        pty: PtyApprovalOptions,
+        reply: oneshot::Sender<ClientRequestResult>,
+        always_allowed: bool,
+    ) -> Self {
+        Self::terminal_with_pty(
+            thread_index,
+            agent_id,
+            session_id,
+            request,
+            reply,
+            always_allowed,
+            Some(pty),
+        )
+    }
+
+    fn terminal_with_pty(
+        thread_index: Option<usize>,
+        agent_id: Option<String>,
+        session_id: &SessionId,
+        request: &CreateTerminalRequest,
+        reply: oneshot::Sender<ClientRequestResult>,
+        always_allowed: bool,
+        terminal_pty: Option<PtyApprovalOptions>,
     ) -> Self {
         let command = if request.args.is_empty() {
             request.command.clone()
@@ -434,14 +510,36 @@ impl ApprovalPrompt {
         } else {
             env.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(" ")
         };
+        let (title, pty_detail) = match &terminal_pty {
+            Some(pty) => {
+                let mut parts = Vec::new();
+                if let Some(cols) = pty.cols {
+                    parts.push(format!("cols:{cols}"));
+                }
+                if let Some(rows) = pty.rows {
+                    parts.push(format!("rows:{rows}"));
+                }
+                if let Some(name) = &pty.name {
+                    parts.push(format!("name:{name}"));
+                }
+                let detail = if parts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", parts.join(" "))
+                };
+                (String::from("terminal/open"), detail)
+            }
+            None => (String::from("terminal/create"), String::new()),
+        };
         Self {
             thread_index,
             session_id: session_id.0.to_string(),
+            proxy_scope: None,
             agent_id,
             write_lease: None,
             write_lease_owner: None,
-            title: String::from("terminal/create"),
-            detail: format!("{command} · cwd: {cwd} · env: {env_text}"),
+            title,
+            detail: format!("{command} · cwd: {cwd} · env: {env_text}{pty_detail}"),
             options: approval_options(always_allowed),
             selected: 0,
             kind: ApprovalKind::TerminalCreate { request: request.clone() },
@@ -457,6 +555,7 @@ impl ApprovalPrompt {
             diff_expanded: false,
             auto_sandboxed: false,
             patch_edits: None,
+            terminal_pty,
             reply,
         }
     }

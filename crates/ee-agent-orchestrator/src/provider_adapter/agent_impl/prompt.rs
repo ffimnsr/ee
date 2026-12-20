@@ -649,6 +649,7 @@ macro_rules! prompt_method {
                 &crate::McpToolPolicy::default(),
             )
             .await;
+            runtime.attach_mcp_manager(&manager);
             let mut diagnostics = manager.discover_all().await;
             let mcp_instructions = manager.server_instructions();
             let mut registered = Vec::new();

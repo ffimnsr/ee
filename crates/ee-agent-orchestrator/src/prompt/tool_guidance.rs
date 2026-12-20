@@ -237,7 +237,20 @@ pub(crate) const TOOL_GUIDANCE: &[ToolGuidance] = &[
             "ee_terminal_kill",
             "ee_terminal_release",
         ],
-        text: "Start commands with `ee_terminal_create` and inspect `ee_terminal_output` before concluding anything; `ee_terminal_output_since` returns only new chunks. `ee_terminal_wait` and `ee_terminal_wait_long` block until exit or timeout. `ee_terminal_kill` stops a process and `ee_terminal_release` frees it, so release every terminal before finishing. Run validation commands such as `cargo check` through these terminal tools and report the observed exit status.",
+        text: "Start commands with `ee_terminal_create` and inspect `ee_terminal_output` before concluding anything; `ee_terminal_output_since` returns only new chunks. `ee_terminal_wait` and `ee_terminal_wait_long` block until exit or timeout. `ee_terminal_kill` stops a process and `ee_terminal_release` frees it, so release every terminal before finishing. Run validation commands such as `cargo check` through these command-mode terminal tools and report the observed exit status. Command-mode runs are the validation-evidence path; interactive PTY sessions are not validation evidence.",
+    },
+    ToolGuidance {
+        slot: &TOOL_PTY,
+        registration: "tool:pty-interactive",
+        requires: &[
+            "ee_terminal_open",
+            "ee_terminal_list",
+            "ee_terminal_input",
+            "ee_terminal_resize",
+            "ee_terminal_screen",
+            "ee_terminal_wait_activity",
+        ],
+        text: "Interactive PTY sessions persist across turns. Open one with `ee_terminal_open`, leave it running when returning later, and rediscover owned sessions with `ee_terminal_list` after compaction, a cancelled turn, or when an id is lost. Send raw UTF-8 input including newline with `ee_terminal_input`, resize with `ee_terminal_resize`, inspect the rendered screen with `ee_terminal_screen`, and wait for prompt, output, screen, exit, or timeout changes with `ee_terminal_wait_activity` instead of polling in a loop. Release a session only when its work is finished. Interactive PTY output and screen content are observation only, never validation evidence: run validation commands in command mode and report their observed exit status.",
     },
     ToolGuidance {
         slot: &TOOL_BASH,
@@ -566,6 +579,50 @@ mod tests {
             "guessed fact is worse than none",
         ] {
             assert!(text.contains(marker), "harness editing guidance omits {marker:?}");
+        }
+    }
+
+    #[test]
+    fn interactive_pty_guidance_requires_every_interactive_tool() {
+        let guidance = TOOL_GUIDANCE
+            .iter()
+            .find(|guidance| guidance.registration == "tool:pty-interactive")
+            .expect("interactive PTY guidance is registered");
+        assert_eq!(guidance.slot.name, "TOOL_PTY");
+        for marker in [
+            "Interactive PTY sessions persist across turns",
+            "`ee_terminal_open`",
+            "`ee_terminal_list`",
+            "`ee_terminal_input`",
+            "`ee_terminal_resize`",
+            "`ee_terminal_screen`",
+            "`ee_terminal_wait_activity`",
+            "never validation evidence",
+        ] {
+            assert!(guidance.text.contains(marker), "interactive guidance omits {marker:?}");
+        }
+        let emitted = sections(&advertised(guidance.requires)).expect("renders");
+        let section = emitted
+            .iter()
+            .find(|section| section.registration == "tool:pty-interactive")
+            .expect("interactive guidance emits for its full tool set");
+        assert_eq!(section.slot, "TOOL_PTY");
+        for omitted in 0..guidance.requires.len() {
+            let partial: Vec<String> = guidance
+                .requires
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != omitted)
+                .map(|(_, name)| (*name).to_string())
+                .collect();
+            assert!(
+                sections(&partial)
+                    .expect("renders")
+                    .iter()
+                    .all(|section| section.registration != "tool:pty-interactive"),
+                "interactive guidance must not emit without {}",
+                guidance.requires[omitted]
+            );
         }
     }
 

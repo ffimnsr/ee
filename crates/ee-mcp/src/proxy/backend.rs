@@ -263,6 +263,74 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     /// Releases a terminal owned by this proxy session.
     fn terminal_release(&self, terminal_id: String) -> Result<(), ProxyToolError>;
 
+    /// Opens one interactive PTY session owned by this proxy connection.
+    fn terminal_open(&self, request: TerminalOpenParams) -> Result<String, ProxyToolError> {
+        let _ = request;
+        Err(ProxyToolError {
+            message: String::from("interactive terminals are unavailable in this proxy mode"),
+            is_permission_denied: false,
+        })
+    }
+
+    /// Lists bounded command and PTY terminals owned by this proxy connection.
+    fn terminal_list(&self) -> Result<TerminalListResult, ProxyToolError> {
+        Err(ProxyToolError {
+            message: String::from("terminal listing is unavailable in this proxy mode"),
+            is_permission_denied: false,
+        })
+    }
+
+    /// Writes bounded raw UTF-8 input to one owned PTY terminal.
+    fn terminal_input(
+        &self,
+        terminal_id: String,
+        input: String,
+    ) -> Result<TerminalInputResult, ProxyToolError> {
+        let _ = (terminal_id, input);
+        Err(ProxyToolError {
+            message: String::from("terminal input is unavailable in this proxy mode"),
+            is_permission_denied: false,
+        })
+    }
+
+    /// Resizes one owned PTY terminal with clamped geometry.
+    fn terminal_resize(
+        &self,
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalResizeResult, ProxyToolError> {
+        let _ = (terminal_id, cols, rows);
+        Err(ProxyToolError {
+            message: String::from("terminal resize is unavailable in this proxy mode"),
+            is_permission_denied: false,
+        })
+    }
+
+    /// Returns one bounded rendered screen snapshot for an owned PTY terminal.
+    fn terminal_screen(&self, terminal_id: String) -> Result<TerminalScreenResult, ProxyToolError> {
+        let _ = terminal_id;
+        Err(ProxyToolError {
+            message: String::from("terminal screen snapshots are unavailable in this proxy mode"),
+            is_permission_denied: false,
+        })
+    }
+
+    /// Waits for bounded PTY output, screen, exit, or timeout activity.
+    fn terminal_wait_activity(
+        &self,
+        terminal_id: String,
+        timeout_ms: u64,
+        after_seq: Option<u64>,
+        after_revision: Option<u64>,
+    ) -> Result<TerminalWaitActivityResult, ProxyToolError> {
+        let _ = (terminal_id, timeout_ms, after_seq, after_revision);
+        Err(ProxyToolError {
+            message: String::from("terminal activity waits are unavailable in this proxy mode"),
+            is_permission_denied: false,
+        })
+    }
+
     /// Returns bounded repository status for active workspace context.
     fn git_status(&self) -> Result<GitStatusResult, ProxyToolError> {
         Err(ProxyToolError {

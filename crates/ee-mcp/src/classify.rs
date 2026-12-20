@@ -71,7 +71,10 @@ mod tests {
             "ee_get_diagnostics",
             "ee_document_symbols",
             "ee_terminal_output",
+            "ee_terminal_list",
+            "ee_terminal_screen",
             "ee_terminal_wait",
+            "ee_terminal_wait_activity",
             "ee_recall_workspace_facts",
             "ee_read_workspace_fact",
             "ee_list_workspace_facts",
@@ -107,6 +110,7 @@ mod tests {
             "ee_retract_workspace_fact",
             "ee_import_workspace_memory",
             "ee_clear_workspace_memory",
+            "ee_terminal_resize",
         ] {
             assert_eq!(side_effect_class(tool), SideEffectClass::Write, "{tool}");
         }
@@ -114,7 +118,13 @@ mod tests {
 
     #[test]
     fn terminal_tools_classify_as_execute() {
-        for tool in ["ee_terminal_create", "ee_terminal_kill", "ee_terminal_release"] {
+        for tool in [
+            "ee_terminal_create",
+            "ee_terminal_open",
+            "ee_terminal_input",
+            "ee_terminal_kill",
+            "ee_terminal_release",
+        ] {
             assert_eq!(side_effect_class(tool), SideEffectClass::Execute, "{tool}");
         }
     }
@@ -135,8 +145,8 @@ mod tests {
     }
 
     #[test]
-    fn manifest_schema_version_is_seven() {
-        assert_eq!(EE_TOOL_SCHEMA_VERSION, 7);
+    fn manifest_schema_version_is_eight() {
+        assert_eq!(EE_TOOL_SCHEMA_VERSION, 8);
     }
 
     #[test]
@@ -162,6 +172,7 @@ mod tests {
         }
         // Terminal creation uses command trust only.
         assert!(!exact_trust_eligible("ee_terminal_create"));
+        assert!(!exact_trust_eligible("ee_terminal_open"));
         // Read tools wait for the phase 4 workspace gate.
         assert!(!exact_trust_eligible("ee_read_text_file"));
         assert!(!exact_trust_eligible("ee_list_directory"));

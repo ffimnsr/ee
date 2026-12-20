@@ -24,8 +24,9 @@ use ee_agent_host::{
     WorkspaceMemoryMutationApproval,
 };
 use ee_agent_protocol::{
-    ContentBlock, CreateTerminalRequest, McpServer, McpServerStdio, ReadTextFileRequest,
-    ReadTextFileResponse, TextContent, WriteTextFileRequest,
+    ContentBlock, CreateTerminalRequest, KillTerminalResponse, McpServer, McpServerStdio,
+    ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalResponse, TerminalExitStatus,
+    TextContent, WaitForTerminalExitResponse, WriteTextFileRequest,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -111,6 +112,90 @@ impl ClientRequestHandler for ScriptedHandler {
                 }
                 ClientRequest::CreateTerminal(_) => {
                     Err(AgentError::PermissionDenied { reason: "test denies terminals".into() })
+                }
+                ClientRequest::ProxyTerminalCreate(_) => {
+                    Err(AgentError::PermissionDenied { reason: "test denies terminals".into() })
+                }
+                ClientRequest::ProxyTerminalWait(_) => Ok(
+                    ClientRequestResponse::WaitForTerminalExit(WaitForTerminalExitResponse::new(
+                        TerminalExitStatus::new().exit_code(Some(0)),
+                    )),
+                ),
+                ClientRequest::ProxyTerminalKill(_) => {
+                    Ok(ClientRequestResponse::KillTerminal(KillTerminalResponse::new()))
+                }
+                ClientRequest::ProxyTerminalRelease(_) => {
+                    Ok(ClientRequestResponse::ReleaseTerminal(ReleaseTerminalResponse::new()))
+                }
+                ClientRequest::ProxyTerminalOpen { .. } => {
+                    Ok(ClientRequestResponse::ProxyValue(json!("term-pty-1")))
+                }
+                ClientRequest::ProxyTerminalList { .. } => {
+                    Ok(ClientRequestResponse::ProxyValue(json!({
+                        "terminals": [{
+                            "terminalId": "term-pty-1",
+                            "kind": "pty",
+                            "name": "shell",
+                            "command": "/bin/sh",
+                            "args": [],
+                            "cwd": null,
+                            "cols": 120,
+                            "rows": 30,
+                            "running": true,
+                            "exitStatus": null,
+                            "elapsedMs": 10,
+                            "lastActivityMs": 0,
+                            "outputRevision": 1,
+                            "screenRevision": 1,
+                            "outputTotalBytes": 0,
+                            "outputTruncated": false
+                        }],
+                        "truncated": false
+                    })))
+                }
+                ClientRequest::ProxyTerminalInput { .. } => {
+                    Ok(ClientRequestResponse::ProxyValue(json!({
+                        "terminalId": "term-pty-1",
+                        "bytesWritten": 1
+                    })))
+                }
+                ClientRequest::ProxyTerminalResize { .. } => {
+                    Ok(ClientRequestResponse::ProxyValue(json!({
+                        "terminalId": "term-pty-1",
+                        "cols": 100,
+                        "rows": 40,
+                        "revision": 2
+                    })))
+                }
+                ClientRequest::ProxyTerminalScreen { .. } => {
+                    Ok(ClientRequestResponse::ProxyValue(json!({
+                        "text": "$ ",
+                        "cols": 120,
+                        "rows": 30,
+                        "cursorRow": 0,
+                        "cursorCol": 2,
+                        "alternateScreen": false,
+                        "revision": 1,
+                        "outputRevision": 1,
+                        "running": true,
+                        "exitStatus": null
+                    })))
+                }
+                ClientRequest::ProxyTerminalWaitActivity { .. } => {
+                    Ok(ClientRequestResponse::ProxyValue(json!({
+                        "activity": "timeout",
+                        "outputSequence": 1,
+                        "screenRevision": 1,
+                        "chunks": [],
+                        "output": "",
+                        "outputTruncated": false,
+                        "running": true,
+                        "exitStatus": null,
+                        "elapsedMs": 1
+                    })))
+                }
+                ClientRequest::ProxyTerminalConnectionClosed { .. } => {
+                    Ok(ClientRequestResponse::ProxyValue(Value::Null))
                 }
                 other => Err(AgentError::PermissionDenied {
                     reason: format!("test denies {}", other.method()),

@@ -3,19 +3,16 @@ use super::*;
 // ── lifecycle closure ────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn mcp_over_acp_turn_cancel_closes_logical_connections() {
+async fn mcp_over_acp_turn_cancel_keeps_logical_connections_open() {
     let script = connect_and_discover_script()
         .emit(emit_message(202, "tools/list", None))
         .wait_for_response(202)
         .wait_for("session/prompt")
-        // The driver processes `session/cancel` (notification + close of all
-        // logical MCP connections) in one command; a short settle after the
-        // notification guarantees the serve threads have exited before the
-        // next message probes the closed registry.
         .wait_for("session/cancel")
-        .delay(100)
-        .emit(emit_message(203, "tools/list", None));
-    let (fake, host) = spawn_host(script, Arc::new(DenyAllHandler)).await;
+        .emit(emit_message(203, "tools/list", None))
+        .wait_for_response(203);
+    let handler = Arc::new(RecordingHandler::new(HandlerCapabilities::all()));
+    let (fake, host) = spawn_host(script, handler.clone()).await;
     let connection = ready_connection(&fake, &host).await;
     let thread = connection
         .new_session(vec![PathBuf::from("/work")], Vec::new(), Some(stdio_fallback()))
@@ -45,11 +42,47 @@ async fn mcp_over_acp_turn_cancel_closes_logical_connections() {
     let result = prompt.await.expect("prompt task finished");
     assert!(matches!(result, Err(AgentError::Cancelled)));
 
-    // Turn cancel closed every logical MCP connection: the next message is
-    // rejected with invalid params.
+    // Turn cancel must preserve persistent PTY sessions by keeping the
+    // logical MCP connection and its proxy scope alive.
     let reply = await_response(&fake, 203).await;
-    let error = reply["error"].as_object().expect("message after cancel must fail");
-    assert_eq!(error["code"], json!(-32602));
+    assert!(reply["result"]["tools"].is_array(), "connection must stay open: {reply}");
+    assert!(
+        handler
+            .seen()
+            .iter()
+            .all(|request| !matches!(request, ClientRequest::ProxyTerminalConnectionClosed { .. })),
+        "turn cancel must not emit proxy terminal cleanup"
+    );
+    host.connection.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
+async fn mcp_over_acp_disconnect_requests_terminal_cleanup() {
+    let handler = Arc::new(RecordingHandler::new(HandlerCapabilities::all()));
+    let script = connect_and_discover_script().emit(emit_disconnect(202)).wait_for_response(202);
+    let (fake, host) = spawn_host(script, handler.clone()).await;
+    let connection = ready_connection(&fake, &host).await;
+    connection
+        .new_session(vec![PathBuf::from("/work")], Vec::new(), Some(stdio_fallback()))
+        .await
+        .expect("session starts");
+
+    let reply = await_response(&fake, 202).await;
+    assert!(reply.get("error").is_none(), "disconnect succeeds: {reply}");
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            if handler.seen().iter().any(|request| {
+                matches!(request, ClientRequest::ProxyTerminalConnectionClosed { .. })
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("disconnect must notify terminal cleanup");
+
     host.connection.close().await;
     fake.join(TEST_TIMEOUT).await;
 }

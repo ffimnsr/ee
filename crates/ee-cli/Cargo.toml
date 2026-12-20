@@ -30,11 +30,13 @@ agents = [
     "dep:ee-agent-harnessing",
     "dep:ee-agent-orchestrator",
     "dep:ee-mcp",
+    "dep:portable-pty",
     "dep:reqwest",
     "dep:rmcp",
     "dep:tar",
     "dep:tempfile",
     "dep:tracing",
+    "dep:vt100",
     "dep:zip",
 ]
 # Download and unpack prebuilt runtime grammar packs. Kept separate from
@@ -73,6 +75,7 @@ grep-searcher.workspace = true
 ignore.workspace = true
 keyring.workspace = true
 libc.workspace = true
+portable-pty = { workspace = true, optional = true }
 rand.workspace = true
 ratatui.workspace = true
 regex.workspace = true
@@ -91,6 +94,7 @@ tokio-util.workspace = true
 toml.workspace = true
 unicode-width.workspace = true
 url.workspace = true
+vt100 = { workspace = true, optional = true }
 zeroize.workspace = true
 zip = { workspace = true, optional = true }
 xi-lsp-lib.workspace = true

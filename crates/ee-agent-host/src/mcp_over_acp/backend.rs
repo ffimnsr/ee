@@ -12,6 +12,19 @@ pub(crate) struct HostProxyBackend {
     pub(super) shutdown: CancellationToken,
 }
 
+impl Drop for HostProxyBackend {
+    fn drop(&mut self) {
+        let (reply, _reply_rx) = std::sync::mpsc::channel();
+        let _ = self.jobs.send(ProxyJob {
+            request: ClientRequest::ProxyTerminalConnectionClosed {
+                session_id: SessionId::new(self.scope.clone()),
+            },
+            cancel: CancellationToken::new(),
+            reply,
+        });
+    }
+}
+
 impl HostProxyBackend {
     pub(super) fn call_with_timeout(
         &self,

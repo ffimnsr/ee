@@ -716,6 +716,7 @@ mod rubber_duck_command_tests;
 mod rubber_duck_route_tests;
 mod selection_tests;
 mod slash_tests;
+mod terminal_attach_tests;
 mod thread_tests;
 mod transcript_tests;
 mod trust_command_tests;

@@ -352,8 +352,8 @@ impl App {
                     == Some(crate::workspace_trust::WorkspaceTrustDecision::Trusted)
                     && terminal;
                 self.permissions_notice(&format!(
-                    "terminal authority: {} (native ACP v1, ee_terminal_create, ACP v2); \
-                     workspace={:?}; sandbox policy={}; next: {}",
+                    "terminal authority: {} (native ACP v1, ee_terminal_create/ee_terminal_open, \
+                     ACP v2); workspace={:?}; sandbox policy={}; next: {}",
                     if !effective {
                         "not granted"
                     } else if unrestricted {
@@ -387,7 +387,7 @@ impl App {
                 }
                 self.permissions_notice(
                     "terminal execution granted (validated simple commands) for native ACP v1, \
-                     ee_terminal_create, and ACP v2",
+                     ee_terminal_create/ee_terminal_open, and ACP v2",
                 );
             }
             "grant --unrestricted" | "grant unrestricted" => {
@@ -403,7 +403,8 @@ impl App {
                 }
                 self.permissions_notice(
                     "terminal execution granted (unrestricted command text) for native ACP v1, \
-                     ee_terminal_create, and ACP v2; safeguards, denies, and sandbox still apply",
+                     ee_terminal_create/ee_terminal_open, and ACP v2; safeguards, denies, and sandbox \
+                     still apply",
                 );
             }
             "revoke" => {

@@ -536,6 +536,7 @@ v2 streaming maps onto the same reduced session state: structured diffs become v
 | `terminal/wait_for_exit` | `ee_terminal_wait` / `ee_terminal_wait_long` |
 | `terminal/kill` | `ee_terminal_kill` |
 | `terminal/release` | `ee_terminal_release` |
+| interactive PTY session | `ee_terminal_open` / `ee_terminal_list` / `ee_terminal_input` / `ee_terminal_resize` / `ee_terminal_screen` / `ee_terminal_wait_activity` |
 
 The MCP tools route through the same host handlers as the v1 client methods, so workspace containment, write policy, command approval, and safeguards stay shared.
 
@@ -662,11 +663,11 @@ ee agent memory clear --yes
 
 The editor proxy uses stable `ee_` tool names. Call `ee_tools_manifest` with no arguments first; its versioned, session-cacheable response lists only tools current host supports. Manifest is normative tool reference: each entry includes `inputSchema` (every argument, type, and required field), schema version, `read`/`write`/`execute` side-effect class, approval requirement, transport availability (`stdio` and/or ACP-native `acp`), required host capabilities, output cap kind and maximum, redaction rules, typed error classes, deprecation/replacement metadata, and minimal schema-valid arguments. Existing names and schemas stay compatible. Incompatible argument or result changes require a new tool name. The full in-repo inventory, including the remote-control MCP server, is in [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md).
 
-Read tools do not require approval. Write and execute tools require editor approval unless an existing bounded trust rule permits exact operation. Tool calls with malformed arguments fail as MCP invalid-parameter errors; disabled or unsupported known tools return a tool-level `isError` result. Manifest error classes are `invalid_arguments`, `unsupported_tool`, `permission_denied`, `backend_failure`, `output_truncated`, plus `stale_revision` for writes and `terminal_not_owned` for terminal operations. Paths must be absolute and inside editor workspace roots. Results are bounded; callers must inspect truncation metadata where provided. Secret-like environment values and keys, credentials, and sensitive diagnostics are rejected or redacted. Keep arguments small and explicit: when an operation needs nested modes or many optional fields, add smaller focused tools instead of extending one complex schema.
+Read tools do not require approval. Write and execute tools require editor approval unless an existing bounded trust rule permits exact operation. Tool calls with malformed arguments fail as MCP invalid-parameter errors; disabled or unsupported known tools return a tool-level `isError` result. Manifest error classes are `invalid_arguments`, `unsupported_tool`, `permission_denied`, `backend_failure`, `output_truncated`, plus `stale_revision` for writes and `terminal_not_owned`, `terminal_not_found`, `terminal_kind_mismatch`, and `terminal_limit_reached` for terminal operations. Paths must be absolute and inside editor workspace roots. Results are bounded; callers must inspect truncation metadata where provided. Secret-like environment values and keys, credentials, and sensitive diagnostics are rejected or redacted. Keep arguments small and explicit: when an operation needs nested modes or many optional fields, add smaller focused tools instead of extending one complex schema.
 
-`stdio` intentionally omits ACP-only terminal lifecycle tools (`ee_terminal_output`, `ee_terminal_output_since`, `ee_terminal_wait`, `ee_terminal_wait_long`, `ee_terminal_kill`, and `ee_terminal_release`) instead of advertising unsupported behavior. `ee_terminal_create` remains available on both routes. Hosts with fewer capabilities must similarly omit unavailable tools from discovery while continuing to expose `ee_tools_manifest`.
+Terminal lifecycle and interactive PTY tools are advertised on both MCP routes. Ownership, read-only mode, sandbox policy, and approval enforcement stay in the editor host; hosts with fewer capabilities must omit unavailable tools from discovery while continuing to expose `ee_tools_manifest`. The built-in orchestrator tracks terminal ids returned by `ee_terminal_create`, `ee_terminal_open`, and `ee_terminal_list`, polls exit state between model steps through the owning route, injects one bounded exit notice, preserves persistent sessions across turn cancellation, and treats interactive PTY output as observation only, never validation evidence.
 
-`crates/ee-mcp/tests/fixtures/ee_tools_manifest-v1.json` is generated directly from manifest data and snapshots tool names, schemas, and policy metadata. `cargo test --quiet -p ee-mcp manifest_snapshot_matches_versioned_contract` detects accidental compatibility changes. Intentionally regenerate only after version review with `cargo test --quiet -p ee-mcp regenerate_manifest_snapshot -- --ignored`. `fuzz/` also contains `ee_mcp_proxy_arguments`, which feeds arbitrary JSON objects into production argument-size validation; run it with `cargo fuzz run ee_mcp_proxy_arguments`.
+`crates/ee-mcp/tests/fixtures/ee_tools_manifest-v8.json` is generated directly from manifest data and snapshots tool names, schemas, and policy metadata. `cargo test --quiet -p ee-mcp manifest_snapshot_matches_versioned_contract` detects accidental compatibility changes. Intentionally regenerate only after version review with `cargo test --quiet -p ee-mcp regenerate_manifest_snapshot -- --ignored`. `fuzz/` also contains `ee_mcp_proxy_arguments`, which feeds arbitrary JSON objects into production argument-size validation; run it with `cargo fuzz run ee_mcp_proxy_arguments`.
 
 ### Replayable LLM evaluation
 
@@ -798,10 +799,28 @@ execution with your account.
 
 Neither grant is a sandbox by itself: accepted commands run with your user
 account. The same workspace authority covers native ACP v1 terminal requests,
-the built-in `ee_terminal_create` MCP tool, and ACP v2 agent-owned command
-permissions; external MCP servers never inherit it. Exact eligibility rules
-and the full command-shape conditions are documented in
-[`wiki/agent-trust.md`](wiki/agent-trust.md).
+the built-in `ee_terminal_create` command tool, `ee_terminal_open` interactive
+PTY sessions (default `$SHELL` fallback `/bin/sh` and direct-argv commands
+within the primary workspace), and subsequent `ee_terminal_input` / `resize`
+calls for the owning approved session without per-keystroke prompts; ACP v2
+agent-owned command permissions use the same grant. Read-only modes deny
+terminal open/input/resize, and external MCP servers never inherit the
+grant. Interactive sessions survive turns and turn cancellation while the
+editor session lives, and are killed/released on explicit kill/release,
+`/stop`, `/discard`, session close, MCP proxy disconnect, or editor shutdown;
+they do not survive editor restart or session resume. The built-in
+orchestrator tracks terminal ids returned by `ee_terminal_create`,
+`ee_terminal_open`, and `ee_terminal_list`, polls exit state between steps
+through the owning native or MCP route, injects one bounded exit notice, and
+re-discovers lost ids with `ee_terminal_list`; interactive PTY output is never
+validation evidence. Humans can inspect owned terminals read-only with
+`/terminals` (id, name, kind, state, geometry, elapsed, cwd, output totals and
+tail) and `/terminal attach <id>` (or `/terminal <id>`), which renders the live
+`vt100` screen snapshot, refreshes on screen/exit notifications, forwards no
+input to the PTY, and detaches with Esc or q; `/terminal list` and
+`/terminal detach` mirror those actions. Editable human attach remains a
+deferred follow-up. Exact eligibility rules and the full command-shape
+conditions are documented in [`wiki/agent-trust.md`](wiki/agent-trust.md).
 
 Built-in orchestrator agents (`ee-agent-opencode` and
 `ee-agent-openrouter`) can also use the opt-in approval classifier
@@ -880,8 +899,9 @@ pinned read tool plus every workspace write tool in the stable `ee` manifest
 on the selected transport, subject to workspace write safety maxima and
 built-in safeguards. Terminal authority is separate: the workspace terminal
 grant is the only terminal authority, so the built-in `ee_terminal_create`
-tool never adds MCP pins and external servers can never consume it. The
-built-in tool inventory is documented in [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
+and `ee_terminal_open` tools never add MCP pins and external servers can never
+consume it. The built-in tool inventory is documented in
+[`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 External servers are discovered before granting. A bare `trust` call pins the exact advertised names and schema digests and auto-classifies each tool from its MCP annotations:
 
@@ -932,7 +952,8 @@ and `revoke --transport ...` filters the same way. Review `inspect` before
 re-running `trust --all-tools` (or `/mcp trust <id>`) to replace stale
 pins. Terminal execution is not an MCP server grant: the workspace terminal
 authority (`ee trust terminal grant`) covers the built-in
-`ee_terminal_create` tool and external MCP servers can never inherit it.
+`ee_terminal_create` and `ee_terminal_open` tools and external MCP servers can
+never inherit it.
 
 Tier semantics, drift invalidation, the store layout, and the full threat
 model (trust is a pinned authority grant, not a sandbox; workspace trust is

@@ -61,9 +61,11 @@ pub(crate) use ee_mcp::{
     ListDirectoryAllResult, ListDirectoryResult, OpenBuffersResult, ProjectInstructionsResult,
     ProxyToolError, ReferencesResult, RenamePreviewResult, ReviewContextResult,
     SearchFilesAllResult, SearchFilesResult, SearchTextResult, SessionNoteDeletion,
-    SessionNoteResult, SessionNotesResult, SymbolDependencyMapResult, TerminalOutputResult,
-    TerminalWaitResult, TextEdit, WebSearchRequest, WebSearchResult, WorkspaceEditResult,
-    WorkspaceFact, WorkspaceFactMutationResult, WorkspaceFactsResult, WorkspaceRootsResult,
+    SessionNoteResult, SessionNotesResult, SymbolDependencyMapResult, TerminalInputResult,
+    TerminalListResult, TerminalOpenParams, TerminalOutputResult, TerminalResizeResult,
+    TerminalScreenResult, TerminalWaitActivityResult, TerminalWaitResult, TextEdit,
+    WebSearchRequest, WebSearchResult, WorkspaceEditResult, WorkspaceFact,
+    WorkspaceFactMutationResult, WorkspaceFactsResult, WorkspaceRootsResult,
 };
 pub(crate) use rmcp::model::{
     JsonRpcMessage, RequestId, ServerNotification, ServerRequest, ServerResult,
@@ -211,6 +213,7 @@ pub(super) use transport::{LogicalConnection, McpOverAcpTransport, PendingReply}
 mod backend;
 mod external;
 mod registry;
+mod terminal_tools;
 mod tools;
 mod transport;
 

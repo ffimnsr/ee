@@ -209,6 +209,38 @@ pub(crate) enum ProxyCall {
     TerminalRelease {
         terminal_id: String,
     },
+    TerminalOpen {
+        command: Option<String>,
+        #[serde(default)]
+        args: Vec<String>,
+        cwd: Option<String>,
+        #[serde(default)]
+        env: Vec<(String, String)>,
+        cols: Option<u16>,
+        rows: Option<u16>,
+        name: Option<String>,
+    },
+    TerminalList,
+    TerminalInput {
+        terminal_id: String,
+        input: String,
+    },
+    TerminalResize {
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    TerminalScreen {
+        terminal_id: String,
+    },
+    TerminalWaitActivity {
+        terminal_id: String,
+        timeout_ms: u64,
+        #[serde(default)]
+        after_seq: Option<u64>,
+        #[serde(default)]
+        after_revision: Option<u64>,
+    },
     VerifyWorkspaceFact {
         session_id: String,
         turn_id: u64,
@@ -255,6 +287,18 @@ impl ProxyReply {
             // (transport-only mapping; never crosses the ACP wire).
             Ok(ClientRequestResponse::TerminalOutput(response)) => {
                 Self::Ok { value: serde_json::Value::String(response.output) }
+            }
+            Ok(ClientRequestResponse::WaitForTerminalExit(response)) => {
+                let exit_status = serde_json::to_value(response.exit_status).ok();
+                Self::Ok {
+                    value: serde_json::to_value(ee_mcp::TerminalWaitResult {
+                        completed: true,
+                        exit_status,
+                    })
+                    .unwrap_or_else(
+                        |_| serde_json::json!({ "completed": true, "exitStatus": null }),
+                    ),
+                }
             }
             Ok(_) => Self::Ok { value: serde_json::Value::String(String::from("ok")) },
             Err(error) => Self::Err {
@@ -516,6 +560,35 @@ pub(crate) enum ProxyToolCall {
     TerminalRelease {
         session_id: String,
         terminal_id: String,
+    },
+    TerminalOpen {
+        session_id: String,
+        request: ee_mcp::TerminalOpenParams,
+    },
+    TerminalList {
+        session_id: String,
+    },
+    TerminalInput {
+        session_id: String,
+        terminal_id: String,
+        input: String,
+    },
+    TerminalResize {
+        session_id: String,
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    TerminalScreen {
+        session_id: String,
+        terminal_id: String,
+    },
+    TerminalWaitActivity {
+        session_id: String,
+        terminal_id: String,
+        timeout_ms: u64,
+        after_seq: Option<u64>,
+        after_revision: Option<u64>,
     },
     VerifyWorkspaceFact {
         session_id: String,

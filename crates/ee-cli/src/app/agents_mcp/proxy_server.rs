@@ -265,6 +265,38 @@ pub(super) fn start_proxy_call_to_bridge(
         ProxyCall::TerminalRelease { terminal_id } => {
             ProxyToolCall::TerminalRelease { session_id: session_id.0.to_string(), terminal_id }
         }
+        ProxyCall::TerminalOpen { command, args, cwd, env, cols, rows, name } => {
+            ProxyToolCall::TerminalOpen {
+                session_id: session_id.0.to_string(),
+                request: ee_mcp::TerminalOpenParams { command, args, cwd, env, cols, rows, name },
+            }
+        }
+        ProxyCall::TerminalList => {
+            ProxyToolCall::TerminalList { session_id: session_id.0.to_string() }
+        }
+        ProxyCall::TerminalInput { terminal_id, input } => ProxyToolCall::TerminalInput {
+            session_id: session_id.0.to_string(),
+            terminal_id,
+            input,
+        },
+        ProxyCall::TerminalResize { terminal_id, cols, rows } => ProxyToolCall::TerminalResize {
+            session_id: session_id.0.to_string(),
+            terminal_id,
+            cols,
+            rows,
+        },
+        ProxyCall::TerminalScreen { terminal_id } => {
+            ProxyToolCall::TerminalScreen { session_id: session_id.0.to_string(), terminal_id }
+        }
+        ProxyCall::TerminalWaitActivity { terminal_id, timeout_ms, after_seq, after_revision } => {
+            ProxyToolCall::TerminalWaitActivity {
+                session_id: session_id.0.to_string(),
+                terminal_id,
+                timeout_ms,
+                after_seq,
+                after_revision,
+            }
+        }
         ProxyCall::VerifyWorkspaceFact { session_id, turn_id, key } => {
             ProxyToolCall::VerifyWorkspaceFact { session_id, turn_id, key }
         }

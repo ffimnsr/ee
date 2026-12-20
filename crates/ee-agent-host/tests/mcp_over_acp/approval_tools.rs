@@ -68,7 +68,7 @@ async fn mcp_over_acp_terminal_create_denial_does_not_spawn_terminal() {
     // The handler was asked, so the terminal was denied before any spawn.
     let seen = handler.seen();
     assert_eq!(seen.len(), 1);
-    assert!(matches!(&seen[0], ClientRequest::CreateTerminal(CreateTerminalRequest { .. })));
+    assert!(matches!(&seen[0], ClientRequest::ProxyTerminalCreate(CreateTerminalRequest { .. })));
     host.connection.close().await;
     fake.join(TEST_TIMEOUT).await;
 }
@@ -152,6 +152,10 @@ async fn critic_profile_filters_discovery_and_rejects_cached_mutation_calls() {
     assert!(!names.contains(&"ee_forget_workspace_fact"));
     assert!(!names.contains(&"ee_write_text_file"));
     assert!(!names.contains(&"ee_terminal_output"));
+    assert!(!names.contains(&"ee_terminal_open"));
+    assert!(!names.contains(&"ee_terminal_list"));
+    assert!(!names.contains(&"ee_terminal_screen"));
+    assert!(!names.contains(&"ee_terminal_wait_activity"));
     assert!(!names.contains(&"ee_web_search"));
 
     let rejected = await_response(&fake, 203).await;

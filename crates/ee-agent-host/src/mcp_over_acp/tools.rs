@@ -784,7 +784,7 @@ impl EeProxyBackend for HostProxyBackend {
             .into_iter()
             .map(|(name, value)| ee_agent_protocol::EnvVariable::new(name, value))
             .collect();
-        match self.call(ClientRequest::CreateTerminal(request))? {
+        match self.call(ClientRequest::ProxyTerminalCreate(request))? {
             ClientRequestResponse::CreateTerminal(response) => {
                 Ok(response.terminal_id.0.to_string())
             }
@@ -831,7 +831,7 @@ impl EeProxyBackend for HostProxyBackend {
             TerminalId::new(terminal_id),
         );
         match self.call_with_timeout(
-            ClientRequest::WaitForTerminalExit(request),
+            ClientRequest::ProxyTerminalWait(request),
             MCP_OVER_ACP_APPROVAL_TIMEOUT,
         )? {
             Some(ClientRequestResponse::WaitForTerminalExit(response)) => {
@@ -862,7 +862,7 @@ impl EeProxyBackend for HostProxyBackend {
             SessionId::new(self.scope.clone()),
             TerminalId::new(terminal_id),
         );
-        match self.call_with_timeout(ClientRequest::WaitForTerminalExit(request), timeout)? {
+        match self.call_with_timeout(ClientRequest::ProxyTerminalWait(request), timeout)? {
             Some(ClientRequestResponse::WaitForTerminalExit(response)) => {
                 let exit_status =
                     serde_json::to_value(response.exit_status).map_err(|error| ProxyToolError {
@@ -886,7 +886,7 @@ impl EeProxyBackend for HostProxyBackend {
             SessionId::new(self.scope.clone()),
             TerminalId::new(terminal_id),
         );
-        match self.call(ClientRequest::KillTerminal(request))? {
+        match self.call(ClientRequest::ProxyTerminalKill(request))? {
             ClientRequestResponse::KillTerminal(_) => Ok(()),
             _ => Err(ProxyToolError {
                 message: String::from("proxy terminal kill returned an unexpected response"),
@@ -900,13 +900,52 @@ impl EeProxyBackend for HostProxyBackend {
             SessionId::new(self.scope.clone()),
             TerminalId::new(terminal_id),
         );
-        match self.call(ClientRequest::ReleaseTerminal(request))? {
+        match self.call(ClientRequest::ProxyTerminalRelease(request))? {
             ClientRequestResponse::ReleaseTerminal(_) => Ok(()),
             _ => Err(ProxyToolError {
                 message: String::from("proxy terminal release returned an unexpected response"),
                 is_permission_denied: false,
             }),
         }
+    }
+
+    fn terminal_open(&self, request: TerminalOpenParams) -> Result<String, ProxyToolError> {
+        self.proxy_terminal_open(request)
+    }
+
+    fn terminal_list(&self) -> Result<TerminalListResult, ProxyToolError> {
+        self.proxy_terminal_list()
+    }
+
+    fn terminal_input(
+        &self,
+        terminal_id: String,
+        input: String,
+    ) -> Result<TerminalInputResult, ProxyToolError> {
+        self.proxy_terminal_input(terminal_id, input)
+    }
+
+    fn terminal_resize(
+        &self,
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalResizeResult, ProxyToolError> {
+        self.proxy_terminal_resize(terminal_id, cols, rows)
+    }
+
+    fn terminal_screen(&self, terminal_id: String) -> Result<TerminalScreenResult, ProxyToolError> {
+        self.proxy_terminal_screen(terminal_id)
+    }
+
+    fn terminal_wait_activity(
+        &self,
+        terminal_id: String,
+        timeout_ms: u64,
+        after_seq: Option<u64>,
+        after_revision: Option<u64>,
+    ) -> Result<TerminalWaitActivityResult, ProxyToolError> {
+        self.proxy_terminal_wait_activity(terminal_id, timeout_ms, after_seq, after_revision)
     }
 
     fn diagnostics(&self) -> Vec<String> {

@@ -236,11 +236,15 @@ impl App {
                 self.backend.status_message = Some(String::from("usage: /add-dir <path>"));
                 true
             }
+            "terminal" => {
+                self.agents_terminal_command(args);
+                true
+            }
             "tasks" if args.is_empty() => {
                 self.agents_list_owned_terminals();
                 true
             }
-            "ps" if args.is_empty() => {
+            "ps" | "terminals" if args.is_empty() => {
                 self.agents_list_owned_terminals();
                 true
             }
@@ -348,6 +352,7 @@ impl App {
         let active = self.agents.active_thread_index();
         let active_has_modal = active.is_some_and(|index| {
             self.agents.permission().is_some()
+                || self.agents.terminal_attach.is_open()
                 || self.agents.elicitation().is_some()
                 || self
                     .agents
@@ -570,11 +575,18 @@ impl App {
         let Some(active) = self.agents.active_thread_index() else {
             return;
         };
-        let thread = &mut self.agents.threads[active];
-        if thread.pending_recovery.is_none() {
+        let Some(session_id) =
+            self.agents.threads.get(active).map(|thread| thread.session_id.clone())
+        else {
+            return;
+        };
+        let has_pending = self.agents.threads[active].pending_recovery.is_some();
+        if !has_pending {
             self.agents.error = Some(String::from("no paused turn to discard"));
             return;
         }
+        self.cleanup_session_terminals(&session_id);
+        let thread = &mut self.agents.threads[active];
         thread.state = ThreadUiState::Running;
         thread.transcript_archive_loaded = false;
         thread.push_system(String::from("discarding paused turn"));

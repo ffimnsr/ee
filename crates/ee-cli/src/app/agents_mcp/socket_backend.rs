@@ -12,11 +12,16 @@ pub(super) struct SocketProxyState {
     pub(super) reader: std::io::BufReader<std::os::unix::net::UnixStream>,
 }
 
+/// Read budget for one synchronous proxy reply. Covers the longest bounded
+/// `ee_terminal_wait_activity` wait (`MAX_TERMINAL_WAIT_ACTIVITY_MS`) plus slack.
+const PROXY_SOCKET_READ_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(ee_mcp::MAX_TERMINAL_WAIT_ACTIVITY_MS + 15_000);
+
 impl SocketProxyBackend {
     pub(super) fn connect(socket: &PathBuf, token: &str) -> std::io::Result<Self> {
         use std::io::Write;
         let stream = std::os::unix::net::UnixStream::connect(socket)?;
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(120)))?;
+        stream.set_read_timeout(Some(PROXY_SOCKET_READ_TIMEOUT))?;
         let mut writer = std::io::BufWriter::new(stream.try_clone()?);
         writeln!(writer, "{token}")?;
         writer.flush()?;
@@ -28,32 +33,61 @@ impl SocketProxyBackend {
         })
     }
 
-    pub(super) fn call_value(&self, call: ProxyCall) -> Result<serde_json::Value, String> {
+    fn call_tool_value(
+        &self,
+        call: ProxyCall,
+    ) -> Result<serde_json::Value, ee_mcp::ProxyToolError> {
         use std::io::{BufRead, Write};
+        let error =
+            |message: String| ee_mcp::ProxyToolError { message, is_permission_denied: false };
         let mut state = self.inner.lock().expect("proxy socket poisoned");
         let frame = serde_json::json!({ "id": 1, "params": call });
-        writeln!(state.writer, "{frame}").map_err(|error| error.to_string())?;
-        state.writer.flush().map_err(|error| error.to_string())?;
+        writeln!(state.writer, "{frame}").map_err(|error| error.to_string()).map_err(error)?;
+        state.writer.flush().map_err(|error| error.to_string()).map_err(error)?;
         let mut response = String::new();
-        let read = state.reader.read_line(&mut response).map_err(|error| error.to_string())?;
+        let read = state
+            .reader
+            .read_line(&mut response)
+            .map_err(|error| error.to_string())
+            .map_err(error)?;
         if read == 0 {
-            return Err(String::from("editor closed the proxy connection"));
+            return Err(error(String::from("editor closed the proxy connection")));
         }
         if response.len() > PROXY_MAX_FRAME_BYTES {
-            return Err(String::from("proxy reply exceeds the frame cap"));
+            return Err(error(String::from("proxy reply exceeds the frame cap")));
         }
-        let value: serde_json::Value =
-            serde_json::from_str(response.trim_end()).map_err(|error| error.to_string())?;
+        let value: serde_json::Value = serde_json::from_str(response.trim_end())
+            .map_err(|error| error.to_string())
+            .map_err(error)?;
         let result =
-            value.get("result").ok_or_else(|| String::from("proxy reply missing result"))?;
-        if let Some(error) = result.get("error") {
-            return Err(error
-                .get("message")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("proxy error")
-                .to_string());
+            value.get("result").ok_or_else(|| error(String::from("proxy reply missing result")))?;
+        if let Some(reply_error) = result.get("error") {
+            return Err(ee_mcp::ProxyToolError {
+                message: reply_error
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("proxy error")
+                    .to_string(),
+                is_permission_denied: reply_error
+                    .get("denied")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+            });
         }
-        result.get("value").cloned().ok_or_else(|| String::from("proxy reply missing value"))
+        result.get("value").cloned().ok_or_else(|| error(String::from("proxy reply missing value")))
+    }
+
+    pub(super) fn call_value(&self, call: ProxyCall) -> Result<serde_json::Value, String> {
+        self.call_tool_value(call).map_err(|error| error.message)
+    }
+
+    fn call_tool_text(&self, call: ProxyCall) -> Result<String, ee_mcp::ProxyToolError> {
+        self.call_tool_value(call)?.as_str().map(ToOwned::to_owned).ok_or_else(|| {
+            ee_mcp::ProxyToolError {
+                message: String::from("proxy reply missing string value"),
+                is_permission_denied: false,
+            }
+        })
     }
 
     pub(super) fn call_text(&self, call: ProxyCall) -> Result<String, String> {
@@ -90,6 +124,17 @@ pub(super) fn proxy_value<T: serde::de::DeserializeOwned>(
         is_permission_denied: false,
     })?;
     serde_json::from_value(value.clone()).map_err(|error| ee_mcp::ProxyToolError {
+        message: format!("proxy {operation} reply invalid: {error}"),
+        is_permission_denied: false,
+    })
+}
+
+fn proxy_tool_value<T: serde::de::DeserializeOwned>(
+    value: Result<serde_json::Value, ee_mcp::ProxyToolError>,
+    operation: &str,
+) -> Result<T, ee_mcp::ProxyToolError> {
+    let value = value?;
+    serde_json::from_value(value).map_err(|error| ee_mcp::ProxyToolError {
         message: format!("proxy {operation} reply invalid: {error}"),
         is_permission_denied: false,
     })
@@ -757,6 +802,77 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         self.call_text(ProxyCall::TerminalRelease { terminal_id })
             .map(|_| ())
             .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
+    }
+
+    fn terminal_open(
+        &self,
+        request: ee_mcp::TerminalOpenParams,
+    ) -> Result<String, ee_mcp::ProxyToolError> {
+        let call = ProxyCall::TerminalOpen {
+            command: request.command,
+            args: request.args,
+            cwd: request.cwd,
+            env: request.env,
+            cols: request.cols,
+            rows: request.rows,
+            name: request.name,
+        };
+        self.call_tool_text(call)
+    }
+
+    fn terminal_list(&self) -> Result<ee_mcp::TerminalListResult, ee_mcp::ProxyToolError> {
+        proxy_tool_value(self.call_tool_value(ProxyCall::TerminalList), "terminal_list")
+    }
+
+    fn terminal_input(
+        &self,
+        terminal_id: String,
+        input: String,
+    ) -> Result<ee_mcp::TerminalInputResult, ee_mcp::ProxyToolError> {
+        proxy_tool_value(
+            self.call_tool_value(ProxyCall::TerminalInput { terminal_id, input }),
+            "terminal_input",
+        )
+    }
+
+    fn terminal_resize(
+        &self,
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    ) -> Result<ee_mcp::TerminalResizeResult, ee_mcp::ProxyToolError> {
+        proxy_tool_value(
+            self.call_tool_value(ProxyCall::TerminalResize { terminal_id, cols, rows }),
+            "terminal_resize",
+        )
+    }
+
+    fn terminal_screen(
+        &self,
+        terminal_id: String,
+    ) -> Result<ee_mcp::TerminalScreenResult, ee_mcp::ProxyToolError> {
+        proxy_tool_value(
+            self.call_tool_value(ProxyCall::TerminalScreen { terminal_id }),
+            "terminal_screen",
+        )
+    }
+
+    fn terminal_wait_activity(
+        &self,
+        terminal_id: String,
+        timeout_ms: u64,
+        after_seq: Option<u64>,
+        after_revision: Option<u64>,
+    ) -> Result<ee_mcp::TerminalWaitActivityResult, ee_mcp::ProxyToolError> {
+        proxy_tool_value(
+            self.call_tool_value(ProxyCall::TerminalWaitActivity {
+                terminal_id,
+                timeout_ms,
+                after_seq,
+                after_revision,
+            }),
+            "terminal_wait_activity",
+        )
     }
 
     fn turn_evidence_summary(
