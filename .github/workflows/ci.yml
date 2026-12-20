@@ -240,10 +240,10 @@ jobs:
       - name: Run deterministic LLM harness baseline gate
         run: cargo test --quiet -p ee-agent-orchestrator --features test-utils --locked evaluation
 
-      - name: Run Phase 6 pane fixture matrix gate
+      - name: Run agent-pane live fixture gate
         run: |
-          cargo test --quiet -p ee-cli --features agents,vendored --locked phase_six_fixture_matrix
-          cargo test --quiet -p ee-cli --features agents,vendored --locked phase_six_live_openrouter_pane_write_collects_post_write_evidence
+          cargo test --quiet -p ee-cli --features agents,vendored --locked fixture_matrix_reduces_live_host_evidence_before_completion
+          cargo test --quiet -p ee-cli --features agents,vendored --locked live_openrouter_pane_write_collects_post_write_evidence
 
       - name: Run OpenRouter ACP host-transport integration gate
         run: cargo test --quiet -p ee-agent-host --test orchestrated_replay --features vendored --locked
