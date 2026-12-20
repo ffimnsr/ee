@@ -76,7 +76,7 @@ pub fn agent_capabilities_to_v2(capabilities: &AgentCapabilities) -> v2::AgentCa
         session = session.fork(Some(v2::SessionForkCapabilities::new()));
     }
 
-    v2::AgentCapabilities::new().session(session)
+    v2::AgentCapabilities::new().session(session).meta(capabilities.meta.clone())
 }
 
 /// Converts v2 agent capabilities (the session-nested shape) back into the
@@ -277,6 +277,24 @@ mod tests {
         assert!(session.mcp.is_some(), "stdio baseline always advertised");
         assert!(session.delete.is_none());
         assert!(session.additional_directories.is_none());
+    }
+
+    #[test]
+    fn v1_v2_round_trip_preserves_extension_metadata() {
+        let mut meta = serde_json::Map::new();
+        meta.insert(String::from("ee"), json!({ "mentions": true }));
+        let caps = AgentCapabilities::default().meta(Some(meta));
+
+        let v2_caps = agent_capabilities_to_v2(&caps);
+        let expected_ee = json!({ "mentions": true });
+        assert_eq!(
+            v2_caps.meta.as_ref().and_then(|meta| meta.get("ee")),
+            Some(&expected_ee),
+            "provider extension capabilities survive the v1 to v2 conversion"
+        );
+
+        let round_trip = agent_capabilities_from_v2(&v2_caps);
+        assert_eq!(round_trip.meta, caps.meta, "v2 to v1 conversion preserves _meta");
     }
 
     #[test]

@@ -31,6 +31,7 @@ fn bare_at_tab_opens_the_mention_picker_and_inserts_the_selected_file() {
     assert_eq!(picker.title, "Insert Mention");
     let labels = picker.visible_items_range(0, picker.visible_count());
     assert!(labels.contains(&String::from("@ref:")), "{labels:?}");
+    assert!(labels.contains(&String::from("@ref:mention-target.txt")), "{labels:?}");
     assert!(labels.contains(&String::from("@skill:atlas")), "{labels:?}");
     assert!(labels.contains(&String::from("@memory:testing")), "{labels:?}");
     assert!(labels.contains(&String::from("@mention-target.txt")), "{labels:?}");
@@ -58,6 +59,7 @@ fn external_agent_omits_orchestrator_only_mentions() {
     let picker = app.picker.as_ref().expect("bare @ should open the mention picker");
     let labels = picker.visible_items_range(0, picker.visible_count());
     assert!(labels.contains(&String::from("@ref:")), "{labels:?}");
+    assert!(labels.contains(&String::from("@ref:mention-target.txt")), "{labels:?}");
     assert!(labels.contains(&String::from("@mention-target.txt")), "{labels:?}");
     assert!(!labels.iter().any(|label| label.starts_with("@skill:")), "{labels:?}");
     assert!(!labels.iter().any(|label| label.starts_with("@memory:")), "{labels:?}");
@@ -187,4 +189,65 @@ fn unique_path_prefix_still_completes_without_a_picker() {
 
     assert!(app.picker.is_none(), "unique completion must not open the picker");
     assert_eq!(app.agents.threads[0].draft, "review @mention-target.txt");
+}
+
+#[test]
+fn skill_and_memory_prefixes_open_filtered_pickers() {
+    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    mention_fixture(&temp);
+
+    type_text(&mut app, "@skill:");
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    let picker = app.picker.as_ref().expect("@skill: should open a skill picker");
+    let labels = picker.visible_items_range(0, picker.visible_count());
+    assert_eq!(labels, vec![String::from("@skill:atlas")], "{labels:?}");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.agents.threads[0].draft, "@skill:atlas");
+
+    type_text(&mut app, " @memory:");
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    let picker = app.picker.as_ref().expect("@memory: should open a memory picker");
+    let labels = picker.visible_items_range(0, picker.visible_count());
+    assert_eq!(labels, vec![String::from("@memory:testing")], "{labels:?}");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.agents.threads[0].draft, "@skill:atlas @memory:testing");
+}
+
+#[test]
+fn unique_skill_and_memory_prefixes_complete_in_place() {
+    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    mention_fixture(&temp);
+
+    type_text(&mut app, "use @skill:at");
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert!(app.picker.is_none(), "unique skill prefix must not open the picker");
+    assert_eq!(app.agents.threads[0].draft, "use @skill:atlas");
+
+    type_text(&mut app, " @memory:test");
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert!(app.picker.is_none(), "unique memory prefix must not open the picker");
+    assert_eq!(app.agents.threads[0].draft, "use @skill:atlas @memory:testing");
+}
+
+#[test]
+fn ambiguous_skill_prefix_opens_a_prefiltered_picker() {
+    let (mut app, temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    mention_fixture(&temp);
+    let second = temp.path().join(".agents/skills/atlas-two");
+    fs::create_dir_all(&second).unwrap();
+    fs::write(second.join("SKILL.md"), "---\nname: atlas-two\n---\nBody\n").unwrap();
+
+    type_text(&mut app, "use @skill:atl");
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+
+    let picker = app.picker.as_ref().expect("ambiguous skill prefix should open the picker");
+    assert_eq!(picker.query, "atl");
+    assert_eq!(picker.visible_count(), 2);
+
+    type_text(&mut app, "as-two");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.agents.threads[0].draft, "use @skill:atlas-two");
 }

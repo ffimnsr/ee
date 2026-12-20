@@ -608,7 +608,9 @@ mod tests {
         }
 
         fn capabilities(&self) -> ee_agent_protocol::AgentCapabilities {
-            ee_agent_protocol::AgentCapabilities::default()
+            let mut meta = serde_json::Map::new();
+            meta.insert(String::from("ee"), serde_json::json!({ "mentions": true }));
+            ee_agent_protocol::AgentCapabilities::default().meta(Some(meta))
         }
 
         fn new_session(
@@ -701,6 +703,29 @@ mod tests {
             })
             .expect("seeds store");
         sessions
+    }
+
+    #[tokio::test]
+    async fn initialize_v2_preserves_provider_capability_meta() {
+        let dispatcher = dispatcher(Arc::new(SessionStore::new()));
+        let outcome = dispatcher
+            .dispatch(
+                INITIALIZE_METHOD_NAME,
+                serde_json::json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "test-client", "title": "Test Client", "version": "1.0.0" },
+                    "capabilities": {}
+                }),
+            )
+            .await;
+        let DispatchOutcome::Immediate(Ok(value)) = outcome else {
+            panic!("expected v2 initialize response");
+        };
+        assert_eq!(
+            value["capabilities"]["_meta"]["ee"]["mentions"],
+            serde_json::json!(true),
+            "provider extension meta must survive the v2 initialize translation"
+        );
     }
 
     #[test]

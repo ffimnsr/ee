@@ -16,10 +16,15 @@ const MENTION_PICKER_FILE_LIMIT: usize = 2_000;
 const MENTION_COMPLETION_SCAN_MAX: usize = 1_024;
 /// Read-on-demand file reference token prefix.
 const REFERENCE_MENTION_PREFIX: &str = "ref:";
+/// Skill mention token prefix.
+const SKILL_MENTION_PREFIX: &str = "skill:";
+/// Memory mention token prefix.
+const MEMORY_MENTION_PREFIX: &str = "memory:";
 
 impl App {
-    /// Completes one trailing `@workspace/path` token, or opens the mention
-    /// picker when the token is bare `@` or a path prefix is ambiguous.
+    /// Completes one trailing mention token: `@skill:<name>`, `@memory:<name>`,
+    /// `@ref:<path>`, or `@workspace/path`. Bare `@` opens the full mention
+    /// picker; prefix-only or ambiguous tokens open a prefiltered picker.
     /// Completion never reads or attaches file content.
     pub(super) fn agents_complete_mention_path(&mut self) -> bool {
         let draft = self
@@ -34,10 +39,16 @@ impl App {
             return false;
         }
         if partial.is_empty() {
-            return self.agents_open_mention_picker("");
+            return self.agents_open_mention_picker();
         }
         if let Some(reference) = partial.strip_prefix(REFERENCE_MENTION_PREFIX) {
             return self.agents_complete_reference_path(reference);
+        }
+        if let Some(name) = partial.strip_prefix(SKILL_MENTION_PREFIX) {
+            return self.agents_complete_named_mention(NamedMentionKind::Skill, name);
+        }
+        if let Some(name) = partial.strip_prefix(MEMORY_MENTION_PREFIX) {
+            return self.agents_complete_named_mention(NamedMentionKind::Memory, name);
         }
         let matches = self.mention_path_matches(partial);
         match matches.as_slice() {
@@ -50,17 +61,56 @@ impl App {
                 true
             }
             [] => false,
-            _ => self.agents_open_mention_picker(partial),
+            _ => self.agents_open_path_picker(partial),
         }
     }
 
-    /// Opens a picker over workspace files plus `@skill:` and `@memory:`
-    /// names. `seed` pre-filters the list for ambiguous path prefixes.
-    fn agents_open_mention_picker(&mut self, seed: &str) -> bool {
-        let items = self.mention_picker_items();
+    /// Completes a trailing `@skill:<name>` or `@memory:<name>` token from the
+    /// same bounded catalog the picker lists. Empty and ambiguous prefixes open
+    /// a picker restricted to that mention kind; a unique prefix completes in
+    /// place.
+    fn agents_complete_named_mention(&mut self, kind: NamedMentionKind, partial: &str) -> bool {
+        let Some(catalog) = self.active_mention_catalog() else {
+            return false;
+        };
+        let names = match kind {
+            NamedMentionKind::Skill => catalog.skills,
+            NamedMentionKind::Memory => catalog.memories,
+        };
+        if partial.is_empty() {
+            return self.agents_open_named_mention_picker(kind, &names, "");
+        }
+        let mut matches = names.iter().filter(|name| mention_name_has_prefix(name, partial));
+        let first = matches.next();
+        let ambiguous = matches.next().is_some();
+        match (first, ambiguous) {
+            (Some(name), false) => {
+                let replacement = format!("@{}{name}", kind.prefix());
+                if !self.agents_replace_trailing_mention(&replacement) {
+                    return false;
+                }
+                self.backend.status_message =
+                    Some(format!("{} mention completed: {replacement}", kind.label()));
+                true
+            }
+            _ => self.agents_open_named_mention_picker(kind, &names, partial),
+        }
+    }
+
+    /// Opens a picker restricted to one named mention kind (`skill` or `memory`).
+    fn agents_open_named_mention_picker(
+        &mut self,
+        kind: NamedMentionKind,
+        names: &[String],
+        seed: &str,
+    ) -> bool {
+        let items = names
+            .iter()
+            .map(|name| mention_item(format!("@{}{name}", kind.prefix()), kind.label()))
+            .collect::<Vec<_>>();
         if items.is_empty() {
             self.backend.status_message =
-                Some(String::from("no workspace files, skills, or memories for @ mention"));
+                Some(format!("no {} names for @{} mention", kind.label(), kind.label()));
             return true;
         }
         let mut picker = PickerState::new_agent_mentions(items);
@@ -68,9 +118,45 @@ impl App {
             picker.push_char(ch);
         }
         self.open_picker(picker);
+        self.backend.status_message = Some(format!("insert mention: @{}:<name>", kind.label()));
+        true
+    }
+
+    /// Opens the full mention picker over workspace files, `@ref:<path>`
+    /// references, plus `@skill:<name>` and `@memory:<name>` when the active
+    /// agent supports orchestrator mentions.
+    fn agents_open_mention_picker(&mut self) -> bool {
+        let items = self.mention_picker_items();
+        if items.is_empty() {
+            self.backend.status_message =
+                Some(String::from("no workspace files, skills, or memories for @ mention"));
+            return true;
+        }
+        let picker = PickerState::new_agent_mentions(items);
+        self.open_picker(picker);
         self.backend.status_message = Some(String::from(
             "insert mention: files, @skill:<name>, @memory:<name>, @ref:<path> (no content)",
         ));
+        true
+    }
+
+    /// Opens a file-only picker for an ambiguous `@workspace/path` prefix.
+    fn agents_open_path_picker(&mut self, seed: &str) -> bool {
+        let items = self
+            .mention_picker_file_paths()
+            .into_iter()
+            .map(|path| mention_item(format!("@{path}"), "file"))
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            self.backend.status_message = Some(String::from("no workspace files for @ mention"));
+            return true;
+        }
+        let mut picker = PickerState::new_agent_mentions(items);
+        for ch in seed.chars() {
+            picker.push_char(ch);
+        }
+        self.open_picker(picker);
+        self.backend.status_message = Some(String::from("insert mention: @<path>"));
         true
     }
 
@@ -191,34 +277,40 @@ impl App {
     }
 
     fn mention_picker_items(&self) -> Vec<PickerItem> {
-        let workspace_roots: Vec<PathBuf> =
-            self.agents.additional_workspace_roots.iter().cloned().collect();
+        let files = self.mention_picker_file_paths();
         let mut items = Vec::new();
         // First entry is the reference template; selecting it opens the
         // reference file picker so `@ref:` is discoverable from bare `@`.
         items.push(mention_item(format!("@{REFERENCE_MENTION_PREFIX}"), "reference file"));
         // `@skill:`/`@memory:` expansion lives in the built-in orchestrator
         // prompt pipeline; external ACP agents never receive those tokens.
-        if self.active_agent_supports_orchestrator_mentions() {
-            let config_root = crate::config::xi_core_config_dir();
-            let names = super::mention_catalog::discover(
-                &self.working_dir,
-                &workspace_roots,
-                config_root.as_deref(),
-            );
-            for name in names.skills {
-                items.push(mention_item(format!("@skill:{name}"), "skill"));
+        if let Some(catalog) = self.active_mention_catalog() {
+            for name in catalog.skills {
+                items.push(mention_item(format!("@{SKILL_MENTION_PREFIX}{name}"), "skill"));
             }
-            for name in names.memories {
-                items.push(mention_item(format!("@memory:{name}"), "memory"));
+            for name in catalog.memories {
+                items.push(mention_item(format!("@{MEMORY_MENTION_PREFIX}{name}"), "memory"));
             }
         }
-        items.extend(
-            self.mention_picker_file_paths()
-                .into_iter()
-                .map(|path| mention_item(format!("@{path}"), "file")),
-        );
+        items.extend(files.iter().map(|path| mention_item(format!("@{path}"), "file")));
+        items.extend(files.iter().map(|path| {
+            mention_item(format!("@{REFERENCE_MENTION_PREFIX}{path}"), "reference file")
+        }));
         items
+    }
+
+    fn active_mention_catalog(&self) -> Option<super::mention_catalog::MentionCatalog> {
+        if !self.active_agent_supports_orchestrator_mentions() {
+            return None;
+        }
+        let workspace_roots: Vec<PathBuf> =
+            self.agents.additional_workspace_roots.iter().cloned().collect();
+        let config_root = crate::config::xi_core_config_dir();
+        Some(super::mention_catalog::discover(
+            &self.working_dir,
+            &workspace_roots,
+            config_root.as_deref(),
+        ))
     }
 
     fn active_agent_supports_orchestrator_mentions(&self) -> bool {
@@ -282,6 +374,32 @@ fn mention_item(token: String, kind: &str) -> PickerItem {
         col: None,
         choice_index: None,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamedMentionKind {
+    Skill,
+    Memory,
+}
+
+impl NamedMentionKind {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Skill => SKILL_MENTION_PREFIX,
+            Self::Memory => MEMORY_MENTION_PREFIX,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Skill => "skill",
+            Self::Memory => "memory",
+        }
+    }
+}
+
+fn mention_name_has_prefix(name: &str, partial: &str) -> bool {
+    name.to_lowercase().starts_with(&partial.to_lowercase())
 }
 
 /// Returns the trailing whitespace-delimited `@token` split as
