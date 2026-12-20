@@ -31,6 +31,9 @@ pub(crate) fn build_vim_bindings() -> HashMap<BindingKey, Action> {
         bind!(mode, KeyCode::Char('k'), ctrl, None, ToggleAgentsPane);
     }
 
+    // Agents mode mirrors editor Ctrl-P: open the current-directory file picker.
+    bind!(Agent, KeyCode::Char('p'), ctrl, None, FilePickerInCurrentDirectory);
+
     bind!(Picker, KeyCode::Esc, none, None, PickerClose);
     bind!(Picker, KeyCode::Enter, none, None, PickerConfirm);
     bind!(Picker, KeyCode::Up, none, None, PickerMoveUp);

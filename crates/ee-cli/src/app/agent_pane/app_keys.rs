@@ -13,6 +13,7 @@ use super::super::*;
 
 use super::constants::AGENTS_SCROLL_PAGE;
 use super::elicitation::{ElicitationFieldValue, ElicitationReply};
+mod shortcuts;
 impl App {
     /// Confirms the selected permission option.
     fn confirm_permission(&mut self) {
@@ -212,38 +213,6 @@ impl App {
         }
     }
 
-    /// Dispatches explicit `mode = "agent"` keymap actions before built-in
-    /// composer keys. Other editor actions never leak into Agents TUI.
-    pub(crate) fn handle_agent_keybinding_action(&mut self, action: crate::keymap::Action) -> bool {
-        match action {
-            crate::keymap::Action::AgentHistoryPrevious => self.agents_navigate_prompt_history(-1),
-            crate::keymap::Action::AgentHistoryNext => self.agents_navigate_prompt_history(1),
-            crate::keymap::Action::AgentHistorySearchReverse => {
-                self.agents_reverse_prompt_history_search()
-            }
-            crate::keymap::Action::AgentDraftStash => self.agents_stash_draft(),
-            crate::keymap::Action::AgentDraftRestore => self.agents_restore_draft(),
-            crate::keymap::Action::AgentDraftExternalEdit => self.request_agent_external_editor(),
-            crate::keymap::Action::AgentToggleTranscriptDetails => {
-                self.agents_set_transcript_detail("toggle")
-            }
-            crate::keymap::Action::AgentToggleTranscriptRaw => {
-                self.agents_transcript_command("toggle")
-            }
-            crate::keymap::Action::AgentForkSelectedResponse => {
-                self.agents_fork_selected_response()
-            }
-            crate::keymap::Action::ToggleAgentsPane => {
-                if self.agents_modal_blocked() {
-                    return false;
-                }
-                self.agents_toggle_focus();
-            }
-            _ => return false,
-        }
-        true
-    }
-
     /// Key handling while `Mode::Agent` is active.
     pub(crate) fn handle_agent_key(&mut self, key: KeyEvent) {
         if self.handle_terminal_attach_key(key) {
@@ -255,9 +224,7 @@ impl App {
         // MCP browse picker: ↑/↓ move, Enter inserts, Esc closes.  A bare
         // pending prompt fetch has no picker rows yet and must not swallow
         // subsequent slash commands.
-        let browse_picker_active = self.agents.mcp.browse.as_ref().is_some_and(|browse| {
-            browse.loading || !browse.items.is_empty() || browse.error.is_some()
-        });
+        let browse_picker_active = self.agents_browse_picker_active();
         if browse_picker_active {
             match key.code {
                 KeyCode::Up => {
@@ -578,39 +545,7 @@ impl App {
         match key.code {
             KeyCode::Char(c) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    match c {
-                        'n' => self.agents_switch_thread(1),
-                        'p' => self.agents_switch_thread(-1),
-                        't' => self.open_agents_thread_picker(),
-                        'g' => self.agents_toggle_plan(),
-                        // Terminals that send Ctrl+Backspace as Ctrl+H.
-                        'h' => self.agents_draft_delete_word(),
-                        // Readline-style word delete; same action as insert-mode Ctrl-W.
-                        'w' => self.agents_draft_delete_word(),
-                        'r' | 'R'
-                            if c == 'R'
-                                || key.modifiers.contains(KeyModifiers::SHIFT)
-                                || self
-                                    .agents
-                                    .active_thread_index()
-                                    .and_then(|index| self.agents.threads.get(index))
-                                    .is_some_and(|thread| {
-                                        thread.selected_response_group.is_some()
-                                    }) =>
-                        {
-                            self.agents_toggle_selected_response_group()
-                        }
-                        'r' => self.agents_reverse_prompt_history_search(),
-                        'e' | 'E' if c == 'E' || key.modifiers.contains(KeyModifiers::SHIFT) => {
-                            self.request_agent_external_editor()
-                        }
-                        'e' => self.agents_toggle_selected_tool_details(),
-                        's' => self.agents_stash_draft(),
-                        'o' => self.agents_restore_draft(),
-                        'u' => self.agents_clear_draft(),
-                        'y' => self.agents_copy_selection(),
-                        _ => {}
-                    }
+                    self.agents_handle_control_char_shortcut(key, c);
                 } else if !key.modifiers.contains(KeyModifiers::ALT) {
                     self.agents_append_draft(&c.to_string());
                 }
@@ -678,16 +613,6 @@ impl App {
             KeyCode::End => self.agents_draft_cursor_line_end(),
             KeyCode::Insert => self.agents_open_prompt_editor(),
             _ => {}
-        }
-    }
-
-    /// Toggles the active thread's plan modal (Ctrl-G).
-    fn agents_toggle_plan(&mut self) {
-        if let Some(active) = self.agents.active_thread_index() {
-            let thread = &mut self.agents.threads[active];
-            if !thread.current_plan.is_empty() {
-                thread.plan_modal_open = !thread.plan_modal_open;
-            }
         }
     }
 
@@ -895,33 +820,6 @@ impl App {
             thread.draft = thread.prompt_history[index].clone();
         }
         thread.draft_cursor_to_end();
-    }
-
-    fn agents_reverse_prompt_history_search(&mut self) {
-        let Some(active) = self.agents.active_thread_index() else {
-            return;
-        };
-        let thread = &mut self.agents.threads[active];
-        let query = thread.draft.clone();
-        let upper_bound = thread.prompt_history_cursor.unwrap_or(thread.prompt_history.len());
-        let found = thread.prompt_history[..upper_bound]
-            .iter()
-            .rposition(|entry| query.is_empty() || entry.contains(&query));
-        match found {
-            Some(index) => {
-                if thread.prompt_history_cursor.is_none() {
-                    thread.prompt_history_restore_draft = Some(query);
-                }
-                thread.prompt_history_cursor = Some(index);
-                thread.draft = thread.prompt_history[index].clone();
-                thread.draft_cursor_to_end();
-                self.backend.status_message =
-                    Some(format!("history search: {}/{}", index + 1, thread.prompt_history.len()));
-            }
-            None => {
-                self.backend.status_message = Some(String::from("no earlier prompt-history match"))
-            }
-        }
     }
 
     fn agents_elicitation_type(&mut self, c: char) {

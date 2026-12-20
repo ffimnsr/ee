@@ -174,6 +174,10 @@ impl App {
                         self.backend.status_message = Some(format!("open failed: {err}"));
                     }
                 }
+                #[cfg(feature = "agents")]
+                if self.agents_focused() {
+                    self.agents_switch_to_editor();
+                }
             }
             crate::picker::PickerKind::Buffers => {
                 let Some(buf_id) = item.buf_id else { return };

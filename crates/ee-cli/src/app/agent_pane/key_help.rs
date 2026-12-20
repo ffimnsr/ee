@@ -58,7 +58,8 @@ const SECTIONS: &[Section] = &[
     (
         "Session",
         &[
-            ("Ctrl-N / Ctrl-P", "next / previous thread"),
+            ("Ctrl-> / Ctrl-<", "next / previous thread"),
+            ("Ctrl-P", "file picker (cwd)"),
             ("Ctrl-T", "thread picker"),
             ("Ctrl-G", "plan modal"),
             ("Ctrl-K", "toggle agents pane/editor"),
