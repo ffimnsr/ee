@@ -807,20 +807,29 @@ agent-owned command permissions use the same grant. Read-only modes deny
 terminal open/input/resize, and external MCP servers never inherit the
 grant. Interactive sessions survive turns and turn cancellation while the
 editor session lives, and are killed/released on explicit kill/release,
-`/stop`, `/discard`, session close, MCP proxy disconnect, or editor shutdown;
-they do not survive editor restart or session resume. The built-in
+`/stop`, `/discard`, session close, MCP proxy disconnect, editor shutdown, or
+last terminal-manager drop, which also reaps pooled shells and sandbox wrapper
+children; they do not survive editor restart or session resume. The built-in
 orchestrator tracks terminal ids returned by `ee_terminal_create`,
 `ee_terminal_open`, and `ee_terminal_list`, polls exit state between steps
 through the owning native or MCP route, injects one bounded exit notice, and
 re-discovers lost ids with `ee_terminal_list`; interactive PTY output is never
-validation evidence. Humans can inspect owned terminals read-only with
-`/terminals` (id, name, kind, state, geometry, elapsed, cwd, output totals and
+validation evidence. Humans can inspect owned terminals with `/terminals`
+(id, name, kind, state, geometry, elapsed, cwd, redacted output totals and
 tail) and `/terminal attach <id>` (or `/terminal <id>`), which renders the live
-`vt100` screen snapshot, refreshes on screen/exit notifications, forwards no
-input to the PTY, and detaches with Esc or q; `/terminal list` and
-`/terminal detach` mirror those actions. Editable human attach remains a
-deferred follow-up. Exact eligibility rules and the full command-shape
-conditions are documented in [`wiki/agent-trust.md`](wiki/agent-trust.md).
+`vt100` screen snapshot, refreshes on screen/exit notifications, starts
+read-only, shows id/name/status/cursor, forwards no input, and detaches with Esc
+or q; `/terminal list` and `/terminal detach` mirror those actions. Editable
+attach is explicit opt-in via `/terminal attach <id> edit`, `/terminal edit
+<id>`, or `Ctrl+]` inside the overlay. Editable mode routes keys and bounded
+pastes to the PTY, forwards editor resize events into the PTY viewport, and
+shares the session with agent `ee_terminal_input` writes serialized per call
+through one writer mutex; neither side locks the other out, and the overlay
+shows the shared input state. `Ctrl+]` locks back to read-only, and PTY exit,
+release, or unavailability locks edit mode automatically while preserving the
+last snapshot; run `Ctrl+]` then Esc/q to detach from edit mode. Exact
+eligibility rules and the full command-shape conditions are documented in
+[`wiki/agent-trust.md`](wiki/agent-trust.md).
 
 Built-in orchestrator agents (`ee-agent-opencode` and
 `ee-agent-openrouter`) can also use the opt-in approval classifier

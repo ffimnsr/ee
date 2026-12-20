@@ -402,6 +402,8 @@ pub(crate) use agents_pane::agents_transcript_scroll_max;
 pub(crate) use markdown::markdown_message_lines;
 #[allow(unused_imports)]
 pub(crate) use spans::compute_editor_width;
+#[cfg(feature = "agents")]
+pub(crate) use terminal_attach::terminal_attach_content_size;
 
 #[cfg(test)]
 mod tests;

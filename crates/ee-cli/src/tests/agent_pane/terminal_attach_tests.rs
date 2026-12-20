@@ -1,4 +1,4 @@
-//! Read-only `/terminal attach` UI, scrolling, cleanup, and PTY refresh tests.
+//! `/terminal attach` UI, scrolling, cleanup, editable input, resize, and PTY refresh tests.
 
 use super::*;
 use crossterm::event::{MouseEvent, MouseEventKind};
@@ -38,6 +38,7 @@ fn fake_attach_view(
         terminal_id: String::from("term-fake"),
         name: Some(String::from("demo")),
         kind: String::from("pty"),
+        editable: false,
         cols: 80,
         rows: 40,
         cursor_row: 3,
@@ -85,6 +86,7 @@ fn terminal_attach_renders_scratch_snapshot_scrolls_and_detaches_cleanly() {
 
     type_text(&mut app, "not-a-prompt");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    app.handle_event(Event::Paste(String::from("paste-not-a-prompt")));
     assert!(app.agents.threads[0].draft.is_empty());
     assert!(fake.agent().requests_by_method("session/prompt").is_empty());
     let view = app.agents.terminal_attach.view.as_ref().expect("attach stays open");
@@ -173,6 +175,7 @@ fn terminal_attach_refreshes_on_screen_revision_and_never_forwards_input() {
     assert_eq!(view.owner.session_id, "s1");
     assert_eq!(view.display_name(), "attach-live");
     assert!(view.running);
+    assert!(!view.editable, "attach must start read-only");
 
     // Keys while attached are consumed by the read-only modal, never written to
     // the PTY and never forwarded as a prompt.
@@ -305,7 +308,7 @@ fn terminal_command_lists_kinds_and_rejects_foreign_or_non_pty_attach() {
     run_agent_slash(&mut app, "/terminal");
     assert_eq!(
         app.backend.status_message.as_deref(),
-        Some("usage: /terminal <id>|attach <id>|list|detach")
+        Some("usage: /terminal <id>|attach <id> [edit]|edit <id>|list|detach")
     );
 
     run_agent_slash(&mut app, "/terminal list");
@@ -393,5 +396,211 @@ fn terminal_listing_reports_exited_command_status() {
     assert!(status.contains(&id), "{status}");
     assert!(status.contains("[command]"), "{status}");
     assert!(status.contains("exited (code 4)"), "{status}");
+    app.shutdown_agents();
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_attach_edit_routes_keys_paste_interleaved_agent_input_and_resize() {
+    let (mut app, _temp, fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    let _guard = KillGuard(app.agents.terminals.clone());
+    app.last_terminal_size = (120, 36);
+
+    let mut request = TerminalOpenRequest::new(SessionId::new("s1"));
+    request.command = Some(String::from("/bin/sh"));
+    request.args = vec![
+        String::from("-c"),
+        String::from(
+            "printf 'EDIT_READY\\n'; while IFS= read -r line; do printf 'HUMAN_ECHO:%s\\n' \"$line\"; done",
+        ),
+    ];
+    request.name = Some(String::from("edit-pty"));
+    let id =
+        app.agents.terminals.open_pty(&request, Some("fake"), None).expect("open editable PTY");
+
+    run_agent_slash(&mut app, &format!("/terminal attach {id} edit"));
+    let view = app.agents.terminal_attach.view.as_ref().expect("editable attach open");
+    assert!(view.editable);
+    assert_eq!(
+        (view.cols, view.rows),
+        (106, 25),
+        "editable attach resizes PTY to overlay content area"
+    );
+    assert!(
+        app.backend.status_message.as_deref().is_some_and(|message| message.contains("editable")),
+        "unexpected status: {:?}",
+        app.backend.status_message
+    );
+
+    wait_until(&mut app, "editable attach initial screen", |app| {
+        app.agents
+            .terminal_attach
+            .view
+            .as_ref()
+            .is_some_and(|view| view.text.contains("EDIT_READY"))
+    });
+
+    type_text(&mut app, "hello");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "human edit input echoed", |app| {
+        app.agents
+            .terminal_attach
+            .view
+            .as_ref()
+            .is_some_and(|view| view.text.contains("HUMAN_ECHO:hello"))
+    });
+    assert!(app.agents.threads[0].draft.is_empty());
+    assert!(fake.agent().requests_by_method("session/prompt").is_empty());
+
+    app.handle_event(Event::Paste(String::from("pasted\n")));
+    wait_until(&mut app, "pasted edit input echoed", |app| {
+        app.agents
+            .terminal_attach
+            .view
+            .as_ref()
+            .is_some_and(|view| view.text.contains("HUMAN_ECHO:pasted"))
+    });
+
+    app.agents
+        .terminals
+        .input(&TerminalInputRequest {
+            session_id: SessionId::new("s1"),
+            terminal_id: id.clone(),
+            bytes: b"agent-line\n".to_vec(),
+        })
+        .expect("agent input shares the same PTY");
+    wait_until(&mut app, "agent input interleaves with edit", |app| {
+        app.agents
+            .terminal_attach
+            .view
+            .as_ref()
+            .is_some_and(|view| view.text.contains("HUMAN_ECHO:agent-line"))
+    });
+
+    app.handle_event(Event::Resize(100, 30));
+    app.pump_agents();
+    let view = app.agents.terminal_attach.view.as_ref().expect("attach open");
+    assert_eq!((view.cols, view.rows), (88, 20), "resize event propagates to editable PTY");
+
+    press(&mut app, KeyCode::Char(']'), KeyModifiers::CONTROL);
+    let view = app.agents.terminal_attach.view.as_ref().expect("attach open");
+    assert!(!view.editable);
+    assert!(
+        app.backend.status_message.as_deref().is_some_and(|message| message.contains("read-only")),
+        "unexpected status: {:?}",
+        app.backend.status_message
+    );
+    type_text(&mut app, "RO_IGNORED");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    app.handle_event(Event::Paste(String::from("RO_PASTE_IGNORED")));
+    app.pump_agents();
+    let view = app.agents.terminal_attach.view.as_ref().expect("attach open");
+    assert!(!view.text.contains("RO_IGNORED"));
+    assert!(!view.text.contains("RO_PASTE_IGNORED"));
+    assert!(app.agents.threads[0].draft.is_empty());
+
+    app.handle_event(Event::Resize(80, 24));
+    app.pump_agents();
+    let view = app.agents.terminal_attach.view.as_ref().expect("attach open");
+    assert_eq!((view.cols, view.rows), (88, 20), "read-only attach must not resize the PTY");
+
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!app.agents.terminal_attach.is_open());
+    assert_eq!(app.agents.terminals.tracked_count(), 1);
+    app.shutdown_agents();
+    assert_eq!(app.agents.terminals.tracked_count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_attach_edit_locks_on_exit_release_and_rejects_exited_attach() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    let _guard = KillGuard(app.agents.terminals.clone());
+
+    let mut exited_request = TerminalOpenRequest::new(SessionId::new("s1"));
+    exited_request.command = Some(String::from("/bin/sh"));
+    exited_request.args = vec![String::from("-c"), String::from("printf 'EXIT9\\n'; exit 9")];
+    let exited_id = app
+        .agents
+        .terminals
+        .open_pty(&exited_request, Some("fake"), None)
+        .expect("exited PTY opens");
+    let owner = TerminalOwner { agent_id: String::from("fake"), session_id: String::from("s1") };
+    wait_until(&mut app, "PTY exits before attach", |app| {
+        app.agents
+            .terminals
+            .list_owned(&owner, 0)
+            .iter()
+            .any(|summary| summary.terminal_id == exited_id && !summary.running)
+    });
+    run_agent_slash(&mut app, &format!("/terminal attach {exited_id} edit"));
+    let view = app.agents.terminal_attach.view.as_ref().expect("exited PTY still attaches");
+    assert!(!view.editable);
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|message| message.contains("not running")),
+        "unexpected status: {:?}",
+        app.backend.status_message
+    );
+    press(&mut app, KeyCode::Char(']'), KeyModifiers::CONTROL);
+    assert!(!app.agents.terminal_attach.view.as_ref().expect("attach open").editable);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!app.agents.terminal_attach.is_open());
+
+    let mut live_request = TerminalOpenRequest::new(SessionId::new("s1"));
+    live_request.command = Some(String::from("/bin/sh"));
+    live_request.args = vec![
+        String::from("-c"),
+        String::from(
+            "printf 'LIVE_READY\\n'; IFS= read -r line; printf 'LIVE_GOT:%s\\n' \"$line\"",
+        ),
+    ];
+    let live_id =
+        app.agents.terminals.open_pty(&live_request, Some("fake"), None).expect("live PTY opens");
+    run_agent_slash(&mut app, &format!("/terminal edit {live_id}"));
+    wait_until(&mut app, "editable live PTY ready", |app| {
+        app.agents
+            .terminal_attach
+            .view
+            .as_ref()
+            .is_some_and(|view| view.running && view.text.contains("LIVE_READY"))
+    });
+    assert!(app.agents.terminal_attach.view.as_ref().expect("attach open").editable);
+    type_text(&mut app, "bye");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "editable PTY exit locks edit mode", |app| {
+        app.agents.terminal_attach.view.as_ref().is_some_and(|view| !view.running && !view.editable)
+    });
+    assert!(
+        app.agents
+            .terminal_attach
+            .view
+            .as_ref()
+            .expect("attach open")
+            .text
+            .contains("LIVE_GOT:bye")
+    );
+    assert!(
+        app.backend.status_message.as_deref().is_some_and(|message| message.contains("exited")),
+        "unexpected status: {:?}",
+        app.backend.status_message
+    );
+    type_text(&mut app, "after-exit");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    app.pump_agents();
+    assert!(app.agents.threads[0].draft.is_empty());
+
+    app.agents.terminals.force_release(&live_id);
+    app.pump_agents();
+    let view = app.agents.terminal_attach.view.as_ref().expect("last snapshot kept");
+    assert!(view.unavailable);
+    assert!(!view.editable);
+    assert!(view.text.contains("LIVE_GOT:bye"));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!app.agents.terminal_attach.is_open());
     app.shutdown_agents();
 }

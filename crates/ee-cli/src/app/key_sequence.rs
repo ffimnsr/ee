@@ -15,6 +15,13 @@ impl App {
         self.history_idx = None;
         self.history_draft.clear();
     }
+    pub(crate) fn handle_terminal_resize(&mut self, cols: u16, rows: u16) {
+        self.last_terminal_size = (cols as usize, rows as usize);
+        self.sync_backend_viewport_size();
+        #[cfg(feature = "agents")]
+        self.sync_terminal_attach_size(cols, rows);
+    }
+
     pub(crate) fn handle_event(&mut self, event: Event) {
         self.expire_key_sequence_if_idle();
         self.last_input_at = Instant::now();
@@ -25,7 +32,15 @@ impl App {
                 return;
             }
             Event::Paste(text) => {
+                #[cfg(feature = "agents")]
+                if self.handle_terminal_attach_paste(&text) {
+                    return;
+                }
                 self.handle_paste(text);
+                return;
+            }
+            Event::Resize(cols, rows) => {
+                self.handle_terminal_resize(cols, rows);
                 return;
             }
             _ => {}

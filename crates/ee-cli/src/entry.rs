@@ -538,10 +538,10 @@ fn run_app(
             for event in coalesce_input_events(events) {
                 match event {
                     // SIGWINCH arrives as Event::Resize from crossterm; force a
-                    // full redraw and keep the backend wrap width in sync.
+                    // full redraw and keep the backend wrap width and editable
+                    // terminal attach viewport in sync.
                     Event::Resize(cols, rows) => {
-                        app.last_terminal_size = (cols as usize, rows as usize);
-                        app.sync_backend_viewport_size();
+                        app.handle_terminal_resize(cols, rows);
                         terminal.clear()?;
                     }
                     ev => app.handle_event(ev),
@@ -576,6 +576,9 @@ fn run_app(
         }
 
         let size = terminal.size()?;
+        if size.width > 0 && size.height > 0 {
+            app.last_terminal_size = (size.width as usize, size.height as usize);
+        }
         let term_rect =
             ratatui::layout::Rect { x: 0, y: 0, width: size.width, height: size.height };
         let editor_height = ui::compute_editor_height(term_rect, app);

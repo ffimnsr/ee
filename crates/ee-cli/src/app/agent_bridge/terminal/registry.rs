@@ -59,7 +59,7 @@ pub(crate) struct OwnedTerminalSummary {
     pub(crate) output_truncated: bool,
 }
 
-/// Snapshot seed and update watches for one read-only human PTY attach.
+/// Snapshot seed and update watches for one human PTY attach.
 #[derive(Debug)]
 pub(crate) struct OwnedTerminalAttach {
     pub(crate) summary: OwnedTerminalSummary,
@@ -119,6 +119,18 @@ struct CommandBackend {
     persistent: Option<PersistentCommandHandle>,
 }
 
+impl Drop for CommandBackend {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            #[cfg(unix)]
+            super::kill_process_session(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.output_readers.clear();
+    }
+}
+
 #[derive(Debug)]
 enum TerminalBackend {
     Command(CommandBackend),
@@ -155,6 +167,14 @@ pub(crate) struct AgentTerminals {
     /// Reusable shells, one per `(session, cwd)`; killed only at session end.
     #[cfg(unix)]
     shells: Arc<PersistentShellPool>,
+}
+
+impl Drop for AgentTerminals {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.inner) == 1 {
+            self.kill_all();
+        }
+    }
 }
 
 impl AgentTerminals {
@@ -657,6 +677,8 @@ impl AgentTerminals {
                     return Ok(());
                 }
                 if let Some(child) = command.child.as_mut() {
+                    #[cfg(unix)]
+                    super::kill_process_session(child.id());
                     child.kill().map_err(|error| {
                         AgentError::Io(format!("terminal kill failed: {error}"))
                     })?;

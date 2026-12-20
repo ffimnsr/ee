@@ -419,7 +419,10 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
     ("/mention <path>", "attach redacted file snapshot to next prompt only"),
     ("/add-dir <path>", "trust an extra root and reload the active capable session with it"),
     ("/ps, /tasks, /terminals", "list owned background terminals"),
-    ("/terminal <id>|attach <id>|list|detach", "read-only live PTY screen attach"),
+    (
+        "/terminal <id>|attach <id> [edit]|edit <id>|list|detach",
+        "live PTY screen attach; read-only by default, editable with edit/Ctrl+]",
+    ),
     (
         "/mode",
         "select agent-advertised mode; ask and plan share the read-only tool policy (plan only adds planning), write allows writes/execute/delegates, unclassified custom ids fail closed for trusted writes",
@@ -436,12 +439,18 @@ pub(super) fn owned_terminal_summary_line(
     summary: &crate::app::agent_bridge::OwnedTerminalSummary,
     secrets: &[String],
 ) -> String {
-    let command = if summary.args.is_empty() {
-        summary.command.clone()
-    } else {
-        format!("{} {}", summary.command, summary.args.join(" "))
-    };
-    let name = terminal_name_label(summary.name.as_deref());
+    let command = sanitize_terminal_summary_text(&ee_agent_host::redact::redact_secret_values(
+        &if summary.args.is_empty() {
+            summary.command.clone()
+        } else {
+            format!("{} {}", summary.command, summary.args.join(" "))
+        },
+        secrets,
+    ));
+    let name = sanitize_terminal_summary_text(&ee_agent_host::redact::redact_secret_values(
+        &terminal_name_label(summary.name.as_deref()),
+        secrets,
+    ));
     let state = if summary.running {
         String::from("running")
     } else {
@@ -454,13 +463,19 @@ pub(super) fn owned_terminal_summary_line(
             None => String::from("exited"),
         }
     };
-    let cwd = summary
-        .cwd
-        .as_ref()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| String::from("(default)"));
+    let cwd = sanitize_terminal_summary_text(&ee_agent_host::redact::redact_secret_values(
+        &summary
+            .cwd
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| String::from("(default)")),
+        secrets,
+    ));
     let elapsed = format_duration(Duration::from_millis(summary.elapsed_ms));
-    let tail = ee_agent_host::redact::redact_secret_values(&summary.output_tail, secrets);
+    let tail = sanitize_terminal_summary_text(&ee_agent_host::redact::redact_secret_values(
+        &summary.output_tail,
+        secrets,
+    ));
     let truncation = if summary.output_truncated { " truncated" } else { "" };
     format!(
         "{} [{}] name:{} {state} · {}x{} · {} · cwd:{} · elapsed:{} · output:{} bytes{truncation}{}",
@@ -475,6 +490,10 @@ pub(super) fn owned_terminal_summary_line(
         summary.output_total_bytes,
         if tail.trim().is_empty() { String::new() } else { format!("\n  tail: {tail}") },
     )
+}
+
+fn sanitize_terminal_summary_text(text: &str) -> String {
+    text.chars().map(|ch| if ch.is_control() && ch != '\n' { ' ' } else { ch }).collect()
 }
 
 /// Bounded one-line terminal name with control characters neutralized.
@@ -689,6 +708,33 @@ mod tests {
         assert_eq!(terminal_name_label(Some("  ")), "(unnamed)");
         assert_eq!(terminal_name_label(Some(" a\nb\tc ")), "a b c");
         assert_eq!(terminal_name_label(Some(" shell ")), "shell");
+    }
+
+    #[test]
+    fn owned_terminal_summary_redacts_known_secret_values() {
+        let summary = crate::app::agent_bridge::OwnedTerminalSummary {
+            terminal_id: String::from("term-1"),
+            kind: crate::app::agent_bridge::TerminalKind::Pty,
+            name: Some(String::from("name-TOKEN123")),
+            command: String::from("echo \u{1b}[31m"),
+            args: vec![String::from("TOKEN123")],
+            cwd: Some(std::path::PathBuf::from("/work/TOKEN123")),
+            cols: 80,
+            rows: 24,
+            running: true,
+            exit_status: None,
+            elapsed_ms: 1_000,
+            last_activity_ms: 0,
+            output_revision: 0,
+            screen_revision: 0,
+            output_tail: String::from("TOKEN123\u{1b}[0m"),
+            output_total_bytes: 8,
+            output_truncated: false,
+        };
+        let line = owned_terminal_summary_line(&summary, &[String::from("TOKEN123")]);
+        assert!(!line.contains("TOKEN123"), "{line}");
+        assert!(!line.contains('\u{1b}'), "{line}");
+        assert!(line.contains("term-1"), "{line}");
     }
 
     #[test]

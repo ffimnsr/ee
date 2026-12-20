@@ -345,3 +345,53 @@ fn pty_attach_seed_and_screen_watch_follow_revision_and_exact_owner() {
         error_message(harness.attach_owned(&pty_owner, "missing")).contains("terminal_not_found")
     );
 }
+
+#[test]
+fn pty_owned_input_and_resize_are_exact_owner_and_reject_closed() {
+    let harness = TestTerminals::new();
+    let terminal_id = open_program(&harness, "s-exact", Some("agent"), "/bin/cat", &[]);
+    let exact = owner("agent", "s-exact");
+    let foreign_agent = owner("other-agent", "s-exact");
+    for error in [
+        error_message(harness.input_owned(&foreign_agent, &terminal_id, b"x")),
+        error_message(harness.resize_owned(&foreign_agent, &terminal_id, 80, 24)),
+    ] {
+        assert!(error.contains("terminal_not_owned"), "unexpected error: {error}");
+    }
+
+    let input =
+        harness.input_owned(&exact, &terminal_id, b"EXACT_INPUT\n").expect("exact owner input");
+    assert_eq!(input.bytes_written, 12);
+    wait_output_contains(&harness, &output_request("s-exact", &terminal_id), "EXACT_INPUT");
+    let resized = harness.resize_owned(&exact, &terminal_id, 100, 40).expect("exact owner resize");
+    assert_eq!((resized.cols, resized.rows), (100, 40));
+    let summary = harness
+        .list_owned(&exact, 0)
+        .into_iter()
+        .find(|summary| summary.terminal_id == terminal_id)
+        .expect("owned summary");
+    assert_eq!((summary.cols, summary.rows), (100, 40));
+
+    let created = harness
+        .spawn(
+            &CreateTerminalRequest::new(SessionId::new("s-exact"), "/bin/sleep")
+                .args(vec![String::from("30")]),
+            Some("agent"),
+        )
+        .expect("command terminal spawns");
+    let command_id = created.terminal_id.0.to_string();
+    for error in [
+        error_message(harness.input_owned(&exact, &command_id, b"x")),
+        error_message(harness.resize_owned(&exact, &command_id, 80, 24)),
+    ] {
+        assert!(error.contains("terminal_kind_mismatch"), "unexpected error: {error}");
+    }
+
+    harness.kill(&kill_request("s-exact", &terminal_id)).expect("kill PTY");
+    for error in [
+        error_message(harness.input_owned(&exact, &terminal_id, b"x")),
+        error_message(harness.resize_owned(&exact, &terminal_id, 80, 24)),
+    ] {
+        assert!(error.contains("not running"), "unexpected error: {error}");
+    }
+}

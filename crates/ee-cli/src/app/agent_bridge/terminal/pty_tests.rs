@@ -201,6 +201,17 @@ fn pty_resize_updates_pty_and_parser_geometry() {
 }
 
 #[test]
+fn pty_resize_rejects_exited_session() {
+    let harness = TestTerminals::new();
+    let terminal_id =
+        open_program(&harness, "s-resize-exit", Some("agent"), "/bin/sh", &["-c", "exit 3"]);
+    wait_exit(&harness, "s-resize-exit", &terminal_id);
+    let error =
+        error_message(harness.resize(&resize_request("s-resize-exit", &terminal_id, 80, 24)));
+    assert!(error.contains("not running"), "unexpected error: {error}");
+}
+
+#[test]
 fn pty_input_rejects_invalid_utf8_and_oversize_payloads() {
     let harness = TestTerminals::new();
     let terminal_id = open_program(&harness, "s-input", Some("agent"), "/bin/cat", &[]);
@@ -442,6 +453,69 @@ fn pty_release_kills_process_and_drops_retained_output() {
     let owner =
         TerminalOwner { agent_id: String::from("agent"), session_id: String::from("s-release") };
     assert!(harness.list_owned(&owner, 128).is_empty());
+}
+
+#[test]
+fn dropping_last_terminal_manager_reaps_pty_and_session_children() {
+    let terminals = AgentTerminals::default();
+    let request = open_program_request(
+        "s-drop-manager",
+        "/bin/sh",
+        &["-c", "sleep 30 & printf 'DROP_%s\\n' \"$!\"; wait"],
+    );
+    let terminal_id =
+        terminals.open_pty(&request, Some("agent"), None).expect("open PTY for drop test");
+    let output_request = output_request("s-drop-manager", &terminal_id);
+    let snapshot = wait_until("drop test child output", Duration::from_secs(10), || {
+        let snapshot = terminals.output_snapshot(&output_request).ok()?;
+        snapshot.combined_output.contains("DROP_").then_some(snapshot)
+    });
+    let child_pid = parse_pid_after(&snapshot.combined_output, "DROP_");
+    let shell_pid = terminals.pty_pid_for_test(&terminal_id).expect("shell pid");
+    assert!(process_alive(shell_pid), "shell should be running");
+    assert!(process_alive(child_pid), "child should be running");
+
+    drop(terminals);
+
+    wait_process_gone(shell_pid);
+    wait_process_gone(child_pid);
+}
+
+#[test]
+fn dropping_one_manager_clone_keeps_pty_until_last_clone_closes() {
+    let terminals = AgentTerminals::default();
+    let request = open_program_request("s-drop-clones", "/bin/cat", &[]);
+    let terminal_id =
+        terminals.open_pty(&request, Some("agent"), None).expect("open PTY for clone drop test");
+    let pid = terminals.pty_pid_for_test(&terminal_id).expect("pid");
+    let peer = terminals.clone();
+
+    drop(terminals);
+    assert!(process_alive(pid), "PTY must remain owned while another manager clone lives");
+
+    drop(peer);
+    wait_process_gone(pid);
+}
+
+#[test]
+fn dropping_last_terminal_manager_reaps_sandboxed_pty() {
+    if !ee_sandbox::cached_probe().available {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("tempdir");
+    let spec = SandboxSpec::new(temp.path(), temp.path()).expect("sandbox spec");
+    let terminals = AgentTerminals::default();
+    let mut request = open_program_request("s-drop-sandbox", "/bin/sh", &["-c", "sleep 30"]);
+    request.cwd = Some(temp.path().to_path_buf());
+    let terminal_id = terminals
+        .open_pty(&request, Some("agent"), Some(&spec))
+        .expect("open sandboxed PTY for drop test");
+    let pid = terminals.pty_pid_for_test(&terminal_id).expect("sandbox leader pid");
+    assert!(process_alive(pid), "sandboxed PTY leader should be running");
+
+    drop(terminals);
+
+    wait_process_gone(pid);
 }
 
 #[test]

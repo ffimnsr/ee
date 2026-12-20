@@ -132,7 +132,7 @@ Existing tools operate on both kinds:
   - Refresh on screen revision notification; bounded refresh; detach key returns to pane; no input forwarded to PTY.
   - Show terminal id/name/status/cursor; handle exited/released sessions gracefully.
 - [x] P5.3 Add UI tests with fake terminal sessions and screen snapshots; verify no UI blocking and clean detach/cleanup.
-- [ ] P5.4 Deferred follow-up (separate issue): optional editable attach with explicit toggle, input routing, resize events, and human/agent interleaving policy.
+- [x] P5.4 Deferred follow-up (separate issue): optional editable attach with explicit toggle, input routing, resize events, and human/agent interleaving policy.
 
 ## Validation and acceptance
 

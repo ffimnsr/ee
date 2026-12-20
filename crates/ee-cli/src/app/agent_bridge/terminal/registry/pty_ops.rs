@@ -23,6 +23,7 @@ use super::super::{
 };
 use super::{
     AgentTerminalTrack, AgentTerminals, OwnedTerminalAttach, TerminalBackend, TerminalMetadata,
+    TerminalOwner,
 };
 
 const PTY_INPUT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -131,13 +132,7 @@ impl AgentTerminals {
         &self,
         request: &TerminalInputRequest,
     ) -> Result<TerminalInputResult, AgentError> {
-        if request.bytes.len() > MAX_PTY_INPUT_BYTES {
-            return Err(AgentError::invalid_params(format!(
-                "terminal input exceeds {MAX_PTY_INPUT_BYTES} byte cap"
-            )));
-        }
-        std::str::from_utf8(&request.bytes)
-            .map_err(|error| AgentError::invalid_params(format!("invalid UTF-8 input: {error}")))?;
+        validate_input_bytes(&request.bytes)?;
         let (input, output) = {
             let mut registry = self.inner.lock().expect("terminals poisoned");
             let Some(track) = registry.active.get_mut(request.terminal_id.as_str()) else {
@@ -145,17 +140,31 @@ impl AgentTerminals {
             };
             self.validate_owner(track, &request.session_id)?;
             self.refresh_exit(track);
-            let TerminalBackend::Pty(session) = &track.backend else {
-                return Err(TerminalError::KindMismatch.into());
-            };
-            if track.exit_status.is_some() {
-                return Err(AgentError::invalid_params("terminal is not running"));
-            }
-            (session.input_handle(), Arc::clone(&track.output))
+            pty_input_handle(track)?
         };
-        input.write_all(&request.bytes, PTY_INPUT_WRITE_TIMEOUT)?;
-        output.lock().expect("output poisoned").touch();
-        Ok(TerminalInputResult { bytes_written: request.bytes.len() })
+        write_input(&input, &output, &request.bytes)
+    }
+
+    /// Writes bounded raw input bytes to one PTY after exact local owner checks.
+    pub(crate) fn input_owned(
+        &self,
+        owner: &TerminalOwner,
+        terminal_id: &str,
+        bytes: &[u8],
+    ) -> Result<TerminalInputResult, AgentError> {
+        validate_input_bytes(bytes)?;
+        let (input, output) = {
+            let mut registry = self.inner.lock().expect("terminals poisoned");
+            let Some(track) = registry.active.get_mut(terminal_id) else {
+                return Err(TerminalError::NotFound.into());
+            };
+            if &track.owner != owner {
+                return Err(TerminalError::NotOwned.into());
+            }
+            self.refresh_exit(track);
+            pty_input_handle(track)?
+        };
+        write_input(&input, &output, bytes)
     }
 
     /// Resizes one owned PTY, clamping geometry and updating screen state.
@@ -170,13 +179,27 @@ impl AgentTerminals {
         };
         self.validate_owner(track, &request.session_id)?;
         self.refresh_exit(track);
-        let TerminalBackend::Pty(session) = &track.backend else {
-            return Err(TerminalError::KindMismatch.into());
+        resize_pty_track(track, cols, rows)
+    }
+
+    /// Resizes one PTY after exact local owner checks, clamping geometry.
+    pub(crate) fn resize_owned(
+        &self,
+        owner: &TerminalOwner,
+        terminal_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalResizeResult, AgentError> {
+        let (cols, rows) = clamp_pty_size(Some(cols), Some(rows));
+        let mut registry = self.inner.lock().expect("terminals poisoned");
+        let Some(track) = registry.active.get_mut(terminal_id) else {
+            return Err(TerminalError::NotFound.into());
         };
-        let revision = session.resize(cols, rows)?;
-        track.metadata.cols = cols;
-        track.metadata.rows = rows;
-        Ok(TerminalResizeResult { cols, rows, revision })
+        if &track.owner != owner {
+            return Err(TerminalError::NotOwned.into());
+        }
+        self.refresh_exit(track);
+        resize_pty_track(track, cols, rows)
     }
 
     /// Returns one bounded rendered screen snapshot for an owned PTY.
@@ -210,7 +233,7 @@ impl AgentTerminals {
         Self::screen_snapshot_for_track(track)
     }
 
-    /// Seeds one read-only live screen attach after exact ownership checks.
+    /// Seeds one human live screen attach after exact ownership checks.
     pub(crate) fn attach_owned(
         &self,
         owner: &super::TerminalOwner,
@@ -390,4 +413,57 @@ impl AgentTerminals {
             TerminalBackend::Command(_) => None,
         }
     }
+}
+
+fn validate_input_bytes(bytes: &[u8]) -> Result<(), AgentError> {
+    if bytes.len() > MAX_PTY_INPUT_BYTES {
+        return Err(AgentError::invalid_params(format!(
+            "terminal input exceeds {MAX_PTY_INPUT_BYTES} byte cap"
+        )));
+    }
+    std::str::from_utf8(bytes)
+        .map_err(|error| AgentError::invalid_params(format!("invalid UTF-8 input: {error}")))?;
+    Ok(())
+}
+
+fn pty_input_handle(
+    track: &AgentTerminalTrack,
+) -> Result<(super::super::pty::PtyInput, Arc<Mutex<BoundedOutput>>), AgentError> {
+    let TerminalBackend::Pty(session) = &track.backend else {
+        return Err(TerminalError::KindMismatch.into());
+    };
+    if track.exit_status.is_some() || session.exit_status().is_some() {
+        return Err(AgentError::invalid_params("terminal is not running"));
+    }
+    Ok((session.input_handle(), Arc::clone(&track.output)))
+}
+
+/// Shared writer mutex serializes human edit keys/pastes with agent
+/// `ee_terminal_input` calls at call boundaries; neither side locks the other
+/// out of the session.
+fn write_input(
+    input: &super::super::pty::PtyInput,
+    output: &Arc<Mutex<BoundedOutput>>,
+    bytes: &[u8],
+) -> Result<TerminalInputResult, AgentError> {
+    input.write_all(bytes, PTY_INPUT_WRITE_TIMEOUT)?;
+    output.lock().expect("output poisoned").touch();
+    Ok(TerminalInputResult { bytes_written: bytes.len() })
+}
+
+fn resize_pty_track(
+    track: &mut AgentTerminalTrack,
+    cols: u16,
+    rows: u16,
+) -> Result<TerminalResizeResult, AgentError> {
+    let TerminalBackend::Pty(session) = &track.backend else {
+        return Err(TerminalError::KindMismatch.into());
+    };
+    if track.exit_status.is_some() {
+        return Err(AgentError::invalid_params("terminal is not running"));
+    }
+    let revision = session.resize(cols, rows)?;
+    track.metadata.cols = cols;
+    track.metadata.rows = rows;
+    Ok(TerminalResizeResult { cols, rows, revision })
 }

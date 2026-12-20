@@ -55,6 +55,8 @@ pub(super) fn spawn_terminal_process(
     let mut command = crate::terminal::shell_command(command_line, cwd);
     command.envs(terminal_child_env(request));
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
         .spawn()
         .map_err(|error| AgentError::Io(format!("terminal spawn failed: {error}")))?;
@@ -152,6 +154,8 @@ pub(super) fn spawn_sandboxed_terminal_process(
         command.envs(sandbox.env.iter().map(|(name, value)| (name, value)));
     }
     command.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
     let limits = spec.limits;
     apply_process_limits(&mut command, limits);
     let mut child = command
@@ -189,7 +193,6 @@ fn apply_process_limits(command: &mut Command, limits: ProcessLimits) {
     if !limits.is_enabled() {
         return;
     }
-    command.process_group(0);
     unsafe {
         let _ = command.pre_exec(move || {
             let set = |resource: libc::c_int, value: u64| {

@@ -98,9 +98,9 @@ pub(crate) use approval::{
 pub(crate) use bridge_ui::{BridgeUiHandler, BridgeUiMessage};
 pub(crate) use prompt::ApprovalPrompt;
 pub(crate) use terminal::{
-    AgentTerminals, OwnedTerminalAttach, OwnedTerminalStop, OwnedTerminalSummary, TerminalOwner,
-    TerminalScreenResult,
+    AgentTerminals, MAX_PTY_INPUT_BYTES, OwnedTerminalAttach, OwnedTerminalStop,
+    OwnedTerminalSummary, TerminalOwner, TerminalScreenResult,
 };
 #[cfg(test)]
-pub(crate) use terminal::{TerminalInputRequest, TerminalOpenRequest};
+pub(crate) use terminal::{TerminalInputRequest, TerminalKind, TerminalOpenRequest};
 pub(crate) use write::ActionLogEntry;

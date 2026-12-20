@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -78,6 +78,7 @@ impl ShellCore {
 /// One reusable shell process.
 pub(crate) struct PersistentShell {
     pid: u32,
+    killed: AtomicBool,
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
     core: Arc<Mutex<ShellCore>>,
@@ -198,6 +199,7 @@ impl PersistentShell {
         }
         Ok(Arc::new(Self {
             pid,
+            killed: AtomicBool::new(false),
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
             core,
@@ -298,18 +300,18 @@ impl PersistentShell {
         core.completed.get(&command_id).cloned()
     }
 
-    /// Kills the shell's whole process group. Any active command is reported
-    /// as signalled.
+    /// Kills the shell's whole process group/session, reaps the direct child,
+    /// and reports any active command as signalled. Idempotent so `Drop` and
+    /// explicit cleanup paths can both call it safely.
     fn kill(&self) {
-        #[cfg(unix)]
-        unsafe {
-            // Safe: the pid is this shell's process-group leader; failure only
-            // means the group already exited.
-            libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL);
+        if self.killed.swap(true, Ordering::AcqRel) {
+            return;
         }
+        super::terminal::kill_process_session(self.pid);
         let mut child = self.child.lock().expect("persistent shell child poisoned");
         let _ = child.kill();
         let _ = child.wait();
+        drop(child);
         let mut core = self.core.lock().expect("persistent shell poisoned");
         core.alive = false;
         if let Some(active) = core.active.take() {
@@ -323,6 +325,13 @@ impl PersistentShell {
         for reader in self.readers.lock().expect("shell readers poisoned").drain(..) {
             let _ = reader.join();
         }
+    }
+}
+
+impl Drop for PersistentShell {
+    fn drop(&mut self) {
+        self.kill();
+        self.join_readers();
     }
 }
 
@@ -439,6 +448,23 @@ impl PersistentShellPool {
             shell.kill();
             shell.join_readers();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shell_pids(&self) -> Vec<u32> {
+        self.shells
+            .lock()
+            .expect("persistent shell pool poisoned")
+            .values()
+            .flatten()
+            .map(|shell| shell.pid)
+            .collect()
+    }
+}
+
+impl Drop for PersistentShellPool {
+    fn drop(&mut self) {
+        self.kill_all();
     }
 }
 
@@ -649,6 +675,157 @@ mod tests {
         let error = pool.submit(&request, "true", 1024, None).expect_err("rejected");
         assert!(error.to_string().contains("valid shell identifier"), "{error}");
         assert!(!dir.path().join("pwned").exists());
+    }
+
+    fn process_alive(pid: u32) -> bool {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        if pid <= 0 {
+            return false;
+        }
+        let result = unsafe { libc::kill(pid, 0) };
+        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+
+    fn wait_process_gone(pid: u32) {
+        for _ in 0..500 {
+            if !process_alive(pid) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("process {pid} still alive");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn descendant_pids(root: u32) -> Vec<u32> {
+        use std::collections::{HashMap, HashSet, VecDeque};
+        let mut parents = HashMap::new();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        for entry in entries.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some((_, tail)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let mut fields = tail.split_whitespace();
+            let Some(ppid) = fields.nth(1).and_then(|value| value.parse::<i32>().ok()) else {
+                continue;
+            };
+            parents.insert(pid, ppid);
+        }
+        let mut seen = HashSet::from([i32::try_from(root).unwrap_or(0)]);
+        let mut queue = VecDeque::from([i32::try_from(root).unwrap_or(0)]);
+        let mut descendants = Vec::new();
+        while let Some(parent) = queue.pop_front() {
+            for (&pid, &ppid) in &parents {
+                if ppid == parent && seen.insert(pid) {
+                    descendants.push(pid as u32);
+                    queue.push_back(pid);
+                }
+            }
+        }
+        descendants
+    }
+
+    #[test]
+    fn dropping_last_shell_handle_kills_and_reaps_shell() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = PersistentShell::spawn(dir.path(), &[], None).expect("spawn shell");
+        let pid = shell.pid;
+        let handle = shell.submit("sleep 30\n", None, &[], 1024).expect("submit");
+        assert!(process_alive(pid), "shell should be running");
+
+        drop(handle);
+        drop(shell);
+
+        wait_process_gone(pid);
+    }
+
+    #[test]
+    fn dropping_pool_kills_and_reaps_shell_and_descendants() {
+        let pool = PersistentShellPool::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = request("s-drop", Some(dir.path().to_path_buf()));
+        let (handle, _) = pool
+            .submit(&request, "sleep 30 & echo $! > child.pid; wait", 1024, None)
+            .expect("submit")
+            .expect("shell available");
+        let mut child_pid = None;
+        for _ in 0..200 {
+            if let Ok(text) = std::fs::read_to_string(dir.path().join("child.pid"))
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                child_pid = Some(pid);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let child_pid = child_pid.expect("background child pid file");
+        let pids = pool.shell_pids();
+        assert_eq!(pids.len(), 1, "one persistent shell");
+        let shell_pid = pids[0];
+        assert!(process_alive(shell_pid), "shell should be running");
+        assert!(process_alive(child_pid), "background descendant should be running");
+
+        drop(handle);
+        drop(pool);
+
+        wait_process_gone(shell_pid);
+        wait_process_gone(child_pid);
+    }
+
+    #[test]
+    fn dropping_sandboxed_pool_reaps_bwrap_shell_and_descendants() {
+        if !ee_sandbox::cached_probe().available {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = ee_sandbox::SandboxSpec::new(dir.path(), dir.path()).expect("sandbox spec");
+        let pool = PersistentShellPool::default();
+        let request = request("s-drop-sandbox-shell", Some(dir.path().to_path_buf()));
+        let (handle, _) = pool
+            .submit(&request, "sleep 30", 1024, Some(&spec))
+            .expect("submit")
+            .expect("sandboxed shell available");
+        let pids = pool.shell_pids();
+        assert_eq!(pids.len(), 1, "one sandboxed shell");
+        let bwrap_pid = pids[0];
+        assert!(process_alive(bwrap_pid), "bwrap wrapper should be running");
+        #[cfg(target_os = "linux")]
+        let descendants = {
+            let mut found = Vec::new();
+            for _ in 0..200 {
+                found = descendant_pids(bwrap_pid);
+                if !found.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!found.is_empty(), "sandbox should contain child processes");
+            for pid in &found {
+                assert!(process_alive(*pid), "sandboxed descendant {pid} should be running");
+            }
+            found
+        };
+        #[cfg(not(target_os = "linux"))]
+        let descendants: Vec<u32> = Vec::new();
+
+        drop(handle);
+        drop(pool);
+
+        wait_process_gone(bwrap_pid);
+        for pid in descendants {
+            wait_process_gone(pid);
+        }
     }
 
     #[test]

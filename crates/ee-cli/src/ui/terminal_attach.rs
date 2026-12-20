@@ -1,4 +1,4 @@
-//! Read-only floating live screen view for one attached PTY terminal.
+//! Floating live screen view for one attached PTY terminal.
 
 use super::*;
 
@@ -11,6 +11,13 @@ fn terminal_popup_rect(area: Rect) -> Option<Rect> {
     let x = area.x + area.width.saturating_sub(width) / 2;
     let y = area.y + area.height.saturating_sub(height) / 2;
     Some(Rect::new(x, y, width, height))
+}
+
+/// PTY content dimensions available inside the attach popup for `area`.
+#[cfg(feature = "agents")]
+pub(crate) fn terminal_attach_content_size(area: Rect) -> Option<(u16, u16)> {
+    let popup = terminal_popup_rect(area)?;
+    Some((popup.width.saturating_sub(4), popup.height.saturating_sub(6)))
 }
 
 fn truncate_to_width(text: &str, max_width: usize) -> String {
@@ -48,11 +55,20 @@ pub(super) fn render_terminal_attach_overlay(
         return;
     };
     frame.render_widget(Clear, rect);
-    let title = format!(
-        " terminal {} [{}] — read-only attach · Esc detach ",
-        truncate_to_width(&view.terminal_id, 32),
-        truncate_to_width(&view.display_name(), 24)
-    );
+    let editing = view.editable && !view.unavailable && view.running;
+    let title = if editing {
+        format!(
+            " terminal {} [{}] — editable attach · Ctrl+] read-only ",
+            truncate_to_width(&view.terminal_id, 32),
+            truncate_to_width(&view.display_name(), 24)
+        )
+    } else {
+        format!(
+            " terminal {} [{}] — read-only attach · Esc detach ",
+            truncate_to_width(&view.terminal_id, 32),
+            truncate_to_width(&view.display_name(), 24)
+        )
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
@@ -80,6 +96,9 @@ pub(super) fn render_terminal_attach_overlay(
     );
     if view.alternate_screen {
         status.push_str(" · alt-screen");
+    }
+    if editing {
+        status.push_str(" · input->PTY (shared with agent)");
     }
     if let Some(note) = view.note.as_deref() {
         status.push_str(" · ");
@@ -135,8 +154,14 @@ pub(super) fn render_terminal_attach_overlay(
 
     let footer = if view.unavailable {
         String::from("read-only · last snapshot · Esc/q detach · ↑/↓ scroll")
+    } else if editing {
+        String::from(
+            "editable · keys/paste → PTY · Ctrl+] lock read-only · Esc/q detach after lock",
+        )
+    } else if !view.running {
+        String::from("read-only · exited · Esc/q detach · ↑/↓ ←/→ scroll")
     } else {
-        String::from("read-only · no input forwarded · Esc/q detach · ↑/↓ ←/→ scroll")
+        String::from("read-only · Ctrl+] edit · Esc/q detach · ↑/↓ ←/→ scroll")
     };
     frame.render_widget(
         Paragraph::new(truncate_to_width(&footer, rows[2].width as usize))

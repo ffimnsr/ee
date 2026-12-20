@@ -220,6 +220,10 @@ pub(super) struct PtySession {
 
 impl Drop for PtySession {
     fn drop(&mut self) {
+        if self.wait.is_some() || self.reader.is_some() || self.monitor.is_some() {
+            let mut status = None;
+            let _ = self.kill_and_reap(&mut status);
+        }
         self.reader_shutdown.store(true, Ordering::Release);
         #[cfg(target_os = "macos")]
         if let Some(path) = self.sandbox_temp.take() {
@@ -364,7 +368,7 @@ impl PtySession {
         self.effects.lock().expect("pty state poisoned").screen.revision
     }
 
-    /// Subscribes to screen revision changes for read-only live attach.
+    /// Subscribes to screen revision changes for live human attach.
     pub(super) fn subscribe_screen(&self) -> watch::Receiver<u64> {
         self.effects.lock().expect("pty state poisoned").screen_tx.subscribe()
     }
@@ -385,6 +389,9 @@ impl PtySession {
 
     /// Resizes the kernel PTY, parser, and state revision.
     pub(super) fn resize(&self, cols: u16, rows: u16) -> Result<u64, AgentError> {
+        if self.effects.lock().expect("pty state poisoned").exit_status.is_some() {
+            return Err(AgentError::invalid_params("terminal is not running"));
+        }
         self.master
             .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
             .map_err(|error| AgentError::Io(format!("PTY resize failed: {error}")))?;

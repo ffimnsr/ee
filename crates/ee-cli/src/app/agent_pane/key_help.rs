@@ -48,6 +48,14 @@ const SECTIONS: &[Section] = &[
         ],
     ),
     (
+        "Terminal attach",
+        &[
+            ("Esc / q", "detach read-only attach"),
+            ("Ctrl-]", "toggle editable input"),
+            ("↑/↓ ←/→", "scroll snapshot"),
+        ],
+    ),
+    (
         "Session",
         &[
             ("Ctrl-N / Ctrl-P", "next / previous thread"),

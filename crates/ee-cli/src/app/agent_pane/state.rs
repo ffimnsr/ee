@@ -309,7 +309,7 @@ pub(crate) struct AgentPaneState {
     pub(crate) status_bar_hovered: bool,
     /// Per-session turn change summaries, `/changes` dialog, and diff overlay.
     pub(crate) turn_changes: super::turn_changes::TurnChangesState,
-    /// Read-only `/terminal attach` live screen overlay.
+    /// `/terminal attach` live screen overlay (read-only by default; opt-in edit).
     pub(crate) terminal_attach: super::terminal_attach::TerminalAttachState,
     /// Memoized rendered transcript for the active thread, keyed by content,
     /// width, and view state so redraws and scrolling never re-parse every row.
