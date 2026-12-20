@@ -50,7 +50,7 @@ fn disabled_recorder_retains_nothing() {
 }
 
 #[test]
-fn waterfall_records_every_phase_without_content() {
+fn waterfall_records_every_stage_without_content() {
     let mut recorder = recorder();
     recorder.start_turn("turn_1", attribution()).expect("starts");
     let stages = [

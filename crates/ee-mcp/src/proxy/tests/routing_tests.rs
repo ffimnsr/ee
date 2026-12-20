@@ -366,7 +366,7 @@ fn default_web_backend_failures_are_stable_structured_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn phase2_tools_return_structured_content() {
+async fn edit_and_buffer_tools_return_structured_content() {
     let backend = Arc::new(ScriptedBackend::default());
     let (client, server) = connect(backend.clone()).await;
 
@@ -474,7 +474,7 @@ async fn read_tools_accept_reference_prefixes_but_writes_stay_absolute() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn phase2_argument_validation_rejects_invalid_patch_shapes() {
+async fn argument_validation_rejects_invalid_patch_and_line_shapes() {
     let backend: Arc<dyn EeProxyBackend> = Arc::new(ScriptedBackend::default());
     let (client, server) = connect(backend).await;
 

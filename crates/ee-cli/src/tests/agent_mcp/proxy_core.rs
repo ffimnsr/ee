@@ -215,7 +215,7 @@ fn proxy_workspace_roots_and_search_text_return_structured_results() {
 }
 
 #[test]
-fn proxy_phase1_extras_return_structured_results() {
+fn proxy_directory_and_search_tools_return_structured_results() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
 
@@ -422,7 +422,7 @@ fn proxy_overwrite_partial_open_buffer_fails_closed_when_disk_unavailable() {
 }
 
 #[test]
-fn proxy_phase1_path_tools_reject_outside_workspace_when_denied() {
+fn proxy_path_tools_reject_outside_workspace_when_denied() {
     let (mut app, _temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
     let outside = tempfile::tempdir().unwrap();
@@ -590,7 +590,7 @@ fn proxy_reference_prefix_reads_configured_sources_without_approval() {
 }
 
 #[test]
-fn proxy_phase1_caps_truncate_results() {
+fn proxy_directory_and_search_results_are_truncated() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
 

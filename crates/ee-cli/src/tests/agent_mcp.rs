@@ -346,5 +346,5 @@ pub(crate) fn fake_response(fake: &FakeAgent, id: i64) -> Value {
 mod acp_and_policy;
 mod mcp_basics;
 mod proxy_core;
-mod proxy_phase23;
+mod proxy_editor_tools;
 mod terminal_ownership;

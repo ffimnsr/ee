@@ -904,7 +904,7 @@ fn a_model_without_a_knob_rejects_the_configuration() {
 }
 
 #[test]
-fn phase_budgets_use_the_alias_and_the_reference_defaults() {
+fn timeout_budgets_use_the_alias_and_the_reference_defaults() {
     let timeouts =
         super::options::timeouts_from(|_| None, Some(42_000), None, Some(1_500)).expect("valid");
     assert_eq!(timeouts.total, Some(Duration::from_millis(42_000)));

@@ -1,4 +1,4 @@
-//! `impl App` agents-pane tests: phase_six_tests domain.
+//! `impl App` agents-pane tests: live OpenRouter pane evidence.
 use super::*;
 
 fn evidence_log_lines(app: &App) -> Vec<String> {
@@ -23,8 +23,8 @@ fn evidence_log_lines(app: &App) -> Vec<String> {
 }
 
 #[test]
-fn phase_six_live_openrouter_pane_write_collects_post_write_evidence() {
-    let _live_lock = phase_six_live_lock();
+fn live_openrouter_pane_write_collects_post_write_evidence() {
+    let _live_lock = live_fixture_lock();
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Metrics {
         model_requests: usize,
@@ -145,8 +145,8 @@ fn phase_six_live_openrouter_pane_write_collects_post_write_evidence() {
 }
 
 #[test]
-fn phase_six_live_openrouter_pane_denied_write_reports_blocked_evidence() {
-    let _live_lock = phase_six_live_lock();
+fn live_openrouter_pane_denied_write_reports_blocked_evidence() {
+    let _live_lock = live_fixture_lock();
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let target = workspace.path().join("denied.txt");
     fs::write(workspace.path().join(".ee.toml"), AGENTS_TOML).expect("write agents config");
@@ -230,8 +230,8 @@ fn phase_six_live_openrouter_pane_denied_write_reports_blocked_evidence() {
 }
 
 #[test]
-fn phase_six_live_openrouter_pane_dirty_buffer_reports_blocked_evidence() {
-    let _live_lock = phase_six_live_lock();
+fn live_openrouter_pane_dirty_buffer_reports_blocked_evidence() {
+    let _live_lock = live_fixture_lock();
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let target = workspace.path().join("dirty.txt");
     fs::write(workspace.path().join(".ee.toml"), AGENTS_TOML).expect("write agents config");
@@ -303,8 +303,8 @@ fn phase_six_live_openrouter_pane_dirty_buffer_reports_blocked_evidence() {
 }
 
 #[test]
-fn phase_six_live_openrouter_pane_partial_multi_file_apply_reports_blocked_evidence() {
-    let _live_lock = phase_six_live_lock();
+fn live_openrouter_pane_partial_multi_file_apply_reports_blocked_evidence() {
+    let _live_lock = live_fixture_lock();
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let first = workspace.path().join("first.txt");
     let second_directory = workspace.path().join("second-directory");
@@ -370,8 +370,8 @@ fn phase_six_live_openrouter_pane_partial_multi_file_apply_reports_blocked_evide
 }
 
 #[test]
-fn phase_six_live_openrouter_pane_unavailable_terminal_validation_is_blocked() {
-    let _live_lock = phase_six_live_lock();
+fn live_openrouter_pane_unavailable_terminal_validation_is_blocked() {
+    let _live_lock = live_fixture_lock();
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let target = workspace.path().join("unavailable.txt");
     let missing_cwd = workspace.path().join("missing-terminal-cwd");
@@ -432,12 +432,12 @@ fn phase_six_live_openrouter_pane_unavailable_terminal_validation_is_blocked() {
 }
 
 #[test]
-fn phase_six_live_openrouter_pane_resume_reuses_completed_write() {
-    flaky_regressions::phase_six_live_openrouter_pane_resume_reuses_completed_write();
+fn live_openrouter_pane_resume_reuses_completed_write() {
+    flaky_regressions::live_openrouter_pane_resume_reuses_completed_write();
 }
 
 #[test]
-fn phase_six_fixture_matrix_reduces_live_host_evidence_before_completion() {
+fn fixture_matrix_reduces_live_host_evidence_before_completion() {
     struct Fixture {
         name: &'static str,
         observations: Vec<TurnObservation>,
@@ -448,27 +448,27 @@ fn phase_six_fixture_matrix_reduces_live_host_evidence_before_completion() {
     }
 
     let revision = |value| EvidenceRevision::new(value);
-    let current = revision("phase-six-current");
+    let current = revision("fixture-current");
     let fixtures = vec![
         Fixture {
             name: "stale_context",
             observations: vec![
-                TurnObservation::Revision { revision: revision("phase-six-captured") },
+                TurnObservation::Revision { revision: revision("fixture-captured") },
                 TurnObservation::ChangedFiles {
-                    revision: revision("phase-six-captured"),
+                    revision: revision("fixture-captured"),
                     files: vec![String::from("src/lib.rs")],
                     truncated: false,
                 },
                 TurnObservation::Diagnostics {
-                    revision: revision("phase-six-captured"),
+                    revision: revision("fixture-captured"),
                     outcome: EvidenceCheck::Passed,
                 },
                 TurnObservation::DiffReview {
-                    revision: revision("phase-six-captured"),
+                    revision: revision("fixture-captured"),
                     outcome: EvidenceCheck::Passed,
                 },
                 TurnObservation::Validation {
-                    revision: revision("phase-six-captured"),
+                    revision: revision("fixture-captured"),
                     selected: true,
                     outcome: EvidenceCheck::Passed,
                 },
@@ -592,7 +592,7 @@ fn phase_six_fixture_matrix_reduces_live_host_evidence_before_completion() {
         });
 
         let summary = app.agents.threads[0].terminal_evidence.as_ref().expect("pane evidence");
-        let metrics = PhaseSixFixtureMetrics {
+        let metrics = PaneFixtureMetrics {
             prompt_requests: fake.agent().requests_by_method("session/prompt").len(),
             evidence_ids: summary.evidence_ids.len(),
             approvals: app.agents.approvals.len(),
@@ -600,7 +600,7 @@ fn phase_six_fixture_matrix_reduces_live_host_evidence_before_completion() {
         assert_eq!(summary.safe_follow_up, fixture.follow_up, "fixture={}", fixture.name);
         assert_eq!(
             metrics,
-            PhaseSixFixtureMetrics {
+            PaneFixtureMetrics {
                 prompt_requests: 1,
                 evidence_ids: fixture.evidence_ids,
                 approvals: 0,
@@ -626,7 +626,7 @@ fn phase_six_fixture_matrix_reduces_live_host_evidence_before_completion() {
 }
 
 #[test]
-fn phase_six_resume_interruption_preserves_prompt_without_duplicate_acp_request() {
+fn resume_interruption_preserves_prompt_without_duplicate_acp_request() {
     // The agent answers the first prompt with a recoverable interruption
     // (deadline, durable checkpoint), then completes the resumed prompt.
     let script = base_script()
@@ -712,12 +712,12 @@ fn phase_six_resume_interruption_preserves_prompt_without_duplicate_acp_request(
     assert_eq!(summary.blocker, Some(TurnBlocker::MissingChangedFiles));
     assert_eq!(summary.safe_follow_up, SafeFollowUp::CollectChangedFiles);
     assert_eq!(
-        PhaseSixFixtureMetrics {
+        PaneFixtureMetrics {
             prompt_requests: fake.agent().requests_by_method("session/prompt").len(),
             evidence_ids: summary.evidence_ids.len(),
             approvals: app.agents.approvals.len(),
         },
-        PhaseSixFixtureMetrics { prompt_requests: 2, evidence_ids: 4, approvals: 0 },
+        PaneFixtureMetrics { prompt_requests: 2, evidence_ids: 4, approvals: 0 },
         "resume retains pause/completion evidence plus baseline and resumed baseline while sending only original and resumed ACP prompts"
     );
     let evidence = app.agents.threads[0].host.turn_evidence(1).expect("resumed turn evidence");
@@ -738,7 +738,7 @@ fn phase_six_resume_interruption_preserves_prompt_without_duplicate_acp_request(
 }
 
 #[test]
-fn phase_six_chat_only_turn_observes_baseline_revision_and_keeps_chat_clean() {
+fn chat_only_turn_observes_baseline_revision_and_keeps_chat_clean() {
     // Regression: a write-less chat turn must carry the turn-start workspace
     // baseline revision so it reduces to a precise missing-evidence blocker
     // (`MissingChangedFiles`) instead of `MissingRevision`. Terminal evidence

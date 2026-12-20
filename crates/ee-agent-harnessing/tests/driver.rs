@@ -209,7 +209,7 @@ fn selector_choice(context: &Path, needle: &str) -> Result<String, HarnessError>
 }
 
 #[tokio::test]
-async fn inv_dom_and_probe_phases_run_concurrently() {
+async fn inv_dom_improvements_and_probe_rollouts_run_concurrently() {
     // Both phases are pairs of independent stages. A serial driver can never
     // satisfy these barriers, so the timeout is the regression signal.
     struct PhaseBarrierChannel {

@@ -53,10 +53,10 @@ mod flaky_regressions;
 const WAIT: Duration = Duration::from_secs(20);
 
 /// Test-only write-verification hooks are process-global; live fixtures must not overlap.
-static PHASE_SIX_LIVE_LOCK: Mutex<()> = Mutex::new(());
+static LIVE_FIXTURE_LOCK: Mutex<()> = Mutex::new(());
 
-fn phase_six_live_lock() -> MutexGuard<'static, ()> {
-    PHASE_SIX_LIVE_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+fn live_fixture_lock() -> MutexGuard<'static, ()> {
+    LIVE_FIXTURE_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 // ── Fake transport factory ───────────────────────────────────────────────────
@@ -304,7 +304,7 @@ fn openrouter_fixture_config() -> OpenRouterConfig {
         responses_url: String::from(ee_agent_openrouter::config::DEFAULT_RESPONSES_URL),
         api_key: Some(String::from("sk-hermetic-test-key")),
         site_url: None,
-        app_title: String::from("ee-cli-live-phase-six-test"),
+        app_title: String::from("ee-cli-live-fixture-test"),
         timeouts: ee_chat_completions::Timeouts::new().with_total(Some(Duration::from_secs(1))),
         system_prompt: String::from("system"),
         reasoning_effort: None,
@@ -528,7 +528,7 @@ fn session_thread_established(state: ThreadUiState) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PhaseSixFixtureMetrics {
+struct PaneFixtureMetrics {
     prompt_requests: usize,
     evidence_ids: usize,
     approvals: usize,
@@ -685,7 +685,7 @@ fn select_live_write_mode(app: &mut App) {
 }
 
 fn begin_fixture_turn(app: &mut App, fake: &ScriptedFake) -> u64 {
-    type_text(app, "phase six fixture");
+    type_text(app, "live fixture prompt");
     press(app, KeyCode::Enter, KeyModifiers::NONE);
     wait_until(app, "fixture turn starts", |app| {
         app.agents.threads[0].state == ThreadUiState::Running
@@ -704,12 +704,12 @@ fn begin_fixture_turn(app: &mut App, fake: &ScriptedFake) -> u64 {
 mod composer_tests;
 mod footer_tests;
 mod key_alias_tests;
+mod live_openrouter_pane_tests;
 mod mention_tests;
 mod mode_config_tests;
 mod onboarding_tests;
 mod pane_tests;
 mod permissions_tests;
-mod phase_six_tests;
 mod reconnect_tests;
 mod render_tests;
 mod rubber_duck_command_tests;

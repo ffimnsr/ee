@@ -49,30 +49,30 @@ fn approve_until_repeated_validation_complete(
 }
 
 #[test]
-fn phase_six_live_openrouter_pane_repeated_selected_validation_stops_repair() {
-    let _live_lock = phase_six_live_lock();
+fn live_openrouter_pane_repeated_selected_validation_stops_repair() {
+    let _live_lock = live_fixture_lock();
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let target = workspace.path().join("lib.rs");
     fs::write(workspace.path().join(".ee.toml"), AGENTS_TOML).expect("write agents config");
     fs::write(
         workspace.path().join("Cargo.toml"),
-        "[package]\nname = \"phase-six-validation\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\npath = \"lib.rs\"\n",
+        "[package]\nname = \"live-validation\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\npath = \"lib.rs\"\n",
     )
     .expect("write cargo manifest");
-    fs::write(&target, "pub fn phase_six() {}\n").expect("write baseline Rust file");
+    fs::write(&target, "pub fn live_baseline() {}\n").expect("write baseline Rust file");
     commit_git_baseline(workspace.path());
 
     let scripted = ScriptedOpenRouterCompletion::new(vec![
         live_tool_response(
             "write-invalid-initial",
             "write_file",
-            json!({ "path": target.display().to_string(), "content": "pub fn phase_six() {\n" }),
+            json!({ "path": target.display().to_string(), "content": "pub fn live_baseline() {\n" }),
         ),
         live_completion_response("initial implementation complete"),
         live_tool_response(
             "write-invalid-repair",
             "write_file",
-            json!({ "path": target.display().to_string(), "content": "pub fn phase_six_repaired() {\n" }),
+            json!({ "path": target.display().to_string(), "content": "pub fn live_repaired() {\n" }),
         ),
         live_completion_response("repair attempted"),
     ]);
@@ -86,7 +86,7 @@ fn phase_six_live_openrouter_pane_repeated_selected_validation_stops_repair() {
     let buffer_id = app.backend.open_buffer(Some(target.clone())).expect("open target buffer");
     app.backend.switch_to_id(buffer_id).expect("focus target buffer");
     wait_until(&mut app, "target buffer loaded", |app| {
-        app.backend.active().whole_text().as_deref() == Some("pub fn phase_six() {}\n")
+        app.backend.active().whole_text().as_deref() == Some("pub fn live_baseline() {}\n")
     });
     open_pane_and_wait_ready(&mut app);
     select_live_write_mode(&mut app);
@@ -178,8 +178,8 @@ fn url_elicitation_completion_clears_prompt_and_marks_complete() {
 }
 
 #[test]
-fn phase_six_live_openrouter_pane_diagnostics_regression_reports_blocked_evidence() {
-    let _live_lock = phase_six_live_lock();
+fn live_openrouter_pane_diagnostics_regression_reports_blocked_evidence() {
+    let _live_lock = live_fixture_lock();
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let target = workspace.path().join("diagnostics.txt");
     fs::write(workspace.path().join(".ee.toml"), AGENTS_TOML).expect("write agents config");
@@ -252,8 +252,8 @@ fn phase_six_live_openrouter_pane_diagnostics_regression_reports_blocked_evidenc
 }
 
 #[test]
-fn phase_six_live_openrouter_pane_stale_revision_after_evidence_is_blocked() {
-    let _live_lock = phase_six_live_lock();
+fn live_openrouter_pane_stale_revision_after_evidence_is_blocked() {
+    let _live_lock = live_fixture_lock();
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let target = workspace.path().join("stale.txt");
     fs::write(workspace.path().join(".ee.toml"), AGENTS_TOML).expect("write agents config");
@@ -308,8 +308,8 @@ fn phase_six_live_openrouter_pane_stale_revision_after_evidence_is_blocked() {
     factory.shutdown();
 }
 
-pub(super) fn phase_six_live_openrouter_pane_resume_reuses_completed_write() {
-    let _live_lock = phase_six_live_lock();
+pub(super) fn live_openrouter_pane_resume_reuses_completed_write() {
+    let _live_lock = live_fixture_lock();
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let target = workspace.path().join("resume.txt");
     fs::write(workspace.path().join(".ee.toml"), AGENTS_TOML).expect("write agents config");
@@ -439,7 +439,7 @@ fn live_config_home_holds_cwd_lock_for_its_lifetime() {
     use std::sync::mpsc;
 
     // Same lock order as every live fixture: live lock first, then the cwd/env lock.
-    let _live_lock = phase_six_live_lock();
+    let _live_lock = live_fixture_lock();
     let home = live_config_home();
 
     let attempting = Arc::new(AtomicBool::new(false));

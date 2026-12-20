@@ -33,7 +33,7 @@ use tokio::sync::{mpsc, watch};
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PhaseSixFixtureMetrics {
+struct ReplayFixtureMetrics {
     model_requests: usize,
     evidence_ids: usize,
     terminal_status: TurnTerminalStatus,
@@ -181,7 +181,7 @@ async fn completed_turn_evidence(
 }
 
 #[tokio::test]
-async fn phase_six_production_false_success_fixture_runs_through_acp_host_transport() {
+async fn production_false_success_fixture_runs_through_acp_host_transport() {
     let config = test_config();
     let scripted = ScriptedOpenRouterCompletion::new(vec![json!({
         "choices": [{
@@ -229,12 +229,12 @@ async fn phase_six_production_false_success_fixture_runs_through_acp_host_transp
     assert_eq!(retained.blocker, Some(TurnBlocker::MissingRevision));
     let bodies = scripted.request_bodies();
     assert_eq!(
-        PhaseSixFixtureMetrics {
+        ReplayFixtureMetrics {
             model_requests: bodies.len(),
             evidence_ids: retained.evidence_ids.len(),
             terminal_status: retained.status,
         },
-        PhaseSixFixtureMetrics {
+        ReplayFixtureMetrics {
             model_requests: 1,
             evidence_ids: 1,
             terminal_status: TurnTerminalStatus::Unverified,

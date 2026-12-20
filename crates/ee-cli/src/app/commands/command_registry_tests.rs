@@ -49,7 +49,7 @@ fn command_registry_preserves_existing_completion_order_for_prefixes() {
 }
 
 #[test]
-fn command_help_items_document_phase_three_aliases() {
+fn command_help_items_document_extended_aliases() {
     let help = App::command_help_items().join("\n");
     assert!(help.contains(":config_reload"));
     assert!(help.contains(":bpick"));

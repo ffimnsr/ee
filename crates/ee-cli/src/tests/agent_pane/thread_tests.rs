@@ -694,7 +694,7 @@ fn agents_layout_changes_split_and_opens_pane() {
 }
 
 #[test]
-fn phase_five_init_and_doctor_stay_local_owned_and_safe() {
+fn init_and_doctor_stay_local_owned_and_safe() {
     let script =
         base_script().wait_for("session/prompt").respond(json!({ "stopReason": "end_turn" }));
     let (mut app, _temp, fake) = fake_agents_app(script);

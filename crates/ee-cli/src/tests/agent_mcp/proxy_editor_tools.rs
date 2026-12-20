@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn proxy_phase2_open_buffers_and_read_buffer_reflect_unsaved_state() {
+fn proxy_open_buffers_and_read_buffer_reflect_unsaved_state() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
 
@@ -47,7 +47,7 @@ fn proxy_phase2_open_buffers_and_read_buffer_reflect_unsaved_state() {
 }
 
 #[test]
-fn proxy_phase2_replace_text_and_create_overwrite_file_work() {
+fn proxy_replace_text_and_create_overwrite_file_work() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
 
@@ -193,7 +193,7 @@ fn proxy_apply_patch_syncs_dirty_partial_buffer() {
 }
 
 #[test]
-fn proxy_phase2_ambiguous_and_stale_edits_fail_closed() {
+fn proxy_ambiguous_and_stale_edits_fail_closed() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
 
@@ -262,7 +262,7 @@ fn proxy_phase2_ambiguous_and_stale_edits_fail_closed() {
 }
 
 #[test]
-fn proxy_phase3_diagnostics_return_bounded_editor_state() {
+fn proxy_diagnostics_return_bounded_editor_state() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
 
@@ -305,7 +305,7 @@ fn proxy_phase3_diagnostics_return_bounded_editor_state() {
 }
 
 #[test]
-fn proxy_phase3_symbols_references_and_code_actions_use_agent_payloads() {
+fn proxy_symbols_references_and_code_actions_use_agent_payloads() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
 
@@ -408,7 +408,7 @@ fn proxy_phase3_symbols_references_and_code_actions_use_agent_payloads() {
 }
 
 #[test]
-fn proxy_phase3_plugin_error_callback_returns_immediately() {
+fn proxy_plugin_error_callback_returns_immediately() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
 
@@ -439,7 +439,7 @@ fn proxy_phase3_plugin_error_callback_returns_immediately() {
 }
 
 #[test]
-fn proxy_phase3_format_and_rename_apply_buffer_edits() {
+fn proxy_format_and_rename_apply_buffer_edits() {
     let (mut app, temp, _fake) = mcp_app(base_agent_script(), false, true);
     open_pane_and_wait_ready(&mut app);
 

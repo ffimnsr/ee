@@ -58,7 +58,7 @@ async fn a_stall_inside_the_chunk_budget_completes() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn exceeding_the_chunk_budget_fails_with_the_chunk_phase() {
+async fn exceeding_the_chunk_budget_fails_with_the_chunk_timeout() {
     let mut source =
         StallingChunks { chunks: vec![event("late")], stall: Some(Duration::from_secs(901)) };
 

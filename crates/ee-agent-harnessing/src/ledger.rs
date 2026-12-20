@@ -313,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn merged_phase_ledgers_keep_the_identity_and_reject_duplicates() {
+    fn merged_ledgers_keep_the_identity_and_reject_duplicates() {
         let mut left = Ledger::new();
         let mut right = Ledger::new();
         left.record(LedgerKind::Rollout, "probe-0-inv", "delivered").expect("left");

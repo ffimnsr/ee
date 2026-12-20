@@ -3,7 +3,7 @@
 use super::*;
 
 #[tokio::test]
-async fn sampling_and_phase_budgets_reach_the_routed_profile() {
+async fn sampling_and_timeout_budgets_reach_the_routed_profile() {
     let dirs = TestDirs::new();
     let mut config = test_config(OpenCodeSurface::Zen, "claude-sonnet-5");
     config.generation = ee_agent_orchestrator::GenerationOptions {

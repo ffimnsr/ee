@@ -18,7 +18,7 @@ fn profile() -> EndpointProfile {
 }
 
 #[test]
-fn phase_defaults_match_the_reference_budgets() {
+fn timeout_defaults_match_the_reference_budgets() {
     let timeouts = Timeouts::new();
     assert_eq!(timeouts.headers, Duration::from_secs(300));
     assert_eq!(timeouts.chunk, Duration::from_secs(900));

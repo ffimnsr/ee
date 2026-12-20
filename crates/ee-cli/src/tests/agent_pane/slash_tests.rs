@@ -154,7 +154,7 @@ fn unified_trust_and_transcript_subcommands_cover_legacy_aliases() {
 }
 
 #[test]
-fn phase_one_slash_commands_are_local_and_safe() {
+fn local_slash_commands_stay_local_and_never_forward_prompts() {
     let (mut app, _temp, fake) = fake_agents_app(base_script());
     open_pane_and_wait_ready(&mut app);
 
@@ -207,7 +207,7 @@ fn phase_one_slash_commands_are_local_and_safe() {
 }
 
 #[test]
-fn phase_two_session_lifecycle_commands_keep_local_and_provider_state_distinct() {
+fn session_lifecycle_commands_keep_local_and_provider_state_distinct() {
     let script = base_script()
         .wait_for("session/new")
         .respond(json!({ "sessionId": "s2" }))
@@ -941,7 +941,7 @@ fn ps_tasks_and_terminal_stop_stay_scoped_to_active_agent_session() {
 }
 
 #[test]
-fn phase_four_history_queue_transcript_and_draft_controls_stay_local_and_safe() {
+fn history_queue_transcript_and_draft_controls_stay_local_and_safe() {
     let script = base_script()
         .wait_for("session/prompt")
         .respond(json!({ "stopReason": "end_turn" }))
