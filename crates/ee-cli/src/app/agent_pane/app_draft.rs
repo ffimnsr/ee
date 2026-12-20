@@ -76,8 +76,9 @@ impl App {
         if let Some(active) = self.agents.active_thread_index() {
             let thread = &mut self.agents.threads[active];
             thread.prompt_editor_snapshot = Some(thread.draft.clone());
-            self.backend.status_message =
-                Some(String::from("prompt editor: Enter newline · Insert/F2 accept · Esc cancel"));
+            self.backend.status_message = Some(String::from(
+                "prompt editor: Enter newline · Ctrl-Enter send · Insert/F2 accept · Esc cancel",
+            ));
         }
     }
 
@@ -112,6 +113,10 @@ impl App {
             // accepts it.
             KeyCode::Insert | KeyCode::F(2) => {
                 self.agents_close_prompt_editor(true);
+            }
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.agents_close_prompt_editor(true);
+                self.submit_prompt();
             }
             KeyCode::Enter => {
                 self.agents_append_draft("\n");

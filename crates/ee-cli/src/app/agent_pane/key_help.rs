@@ -30,6 +30,7 @@ const SECTIONS: &[Section] = &[
         &[
             ("Insert / F2", "accept and close"),
             ("Enter", "insert newline"),
+            ("Ctrl-Enter", "send and close"),
             ("Esc", "cancel and restore the pre-open draft"),
         ],
     ),

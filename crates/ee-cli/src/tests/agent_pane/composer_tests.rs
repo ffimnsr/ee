@@ -205,13 +205,33 @@ fn editor_esc_cancels_and_insert_accepts() {
     press(&mut app, KeyCode::Insert, KeyModifiers::NONE);
     assert!(app.agents.threads[0].prompt_editor_snapshot.is_none());
     assert_eq!(draft(&app), "original+", "Insert keeps the edited draft");
+    app.shutdown_agents();
+}
 
-    // Ctrl+Enter is no longer distinct: it inserts a newline like Enter.
+#[test]
+fn editor_ctrl_enter_sends_multiline_prompt_and_closes() {
+    let script =
+        base_script().wait_for("session/prompt").respond(json!({ "stopReason": "end_turn" }));
+    let (mut app, _temp, fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+
     press(&mut app, KeyCode::Insert, KeyModifiers::NONE);
+    type_text(&mut app, "line one");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    type_text(&mut app, "line two");
+    assert_eq!(draft(&app), "line one\nline two");
+
     press(&mut app, KeyCode::Enter, KeyModifiers::CONTROL);
-    assert!(app.agents.threads[0].prompt_editor_snapshot.is_some(), "editor stays open");
-    assert_eq!(draft(&app), "original+\n");
-    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        app.agents.threads[0].prompt_editor_snapshot.is_none(),
+        "Ctrl+Enter closes the prompt editor"
+    );
+    assert!(draft(&app).is_empty(), "submitted draft is cleared");
+    wait_until(&mut app, "ctrl-enter prompt reaches agent", |_| {
+        fake.agent().requests_by_method("session/prompt").len() == 1
+    });
+    let prompts = fake.agent().requests_by_method("session/prompt");
+    assert_eq!(prompts[0]["params"]["prompt"][0]["text"], "line one\nline two");
     app.shutdown_agents();
 }
 
