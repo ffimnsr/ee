@@ -142,12 +142,13 @@ fn inspect_commands(
                         return Some(matched);
                     }
                 }
-                Err(_) => {
+                Err(error) if error.guarded => {
                     return Some(SafeguardMatch::new(
                         SHELL_PARSE_RULE_ID,
                         SafeguardCategory::GuardedShellParseFailure,
                     ));
                 }
+                Err(_) => {}
             }
         }
     }
@@ -271,7 +272,7 @@ fn nested_shell_commands(
         })?;
         let nested = argv.get(marker + 1..)?;
         if nested.is_empty() {
-            return Some(Err(ParseError { guarded: true }));
+            return Some(Err(ParseError { guarded: false }));
         }
         return Some(Ok(vec![nested.to_vec()]));
     }
@@ -379,16 +380,35 @@ fn parse_script(script: &str, depth: usize) -> Result<Vec<Vec<String>>, ParseErr
                 }
                 continue;
             }
-            Some('"') => match character {
-                '"' => quote = None,
-                '\\' => escaped = true,
-                '$' | '`' => {
-                    return Err(ParseError {
-                        guarded: guarded || command_is_guarded(&command, &word),
-                    });
+            Some('"') => {
+                match character {
+                    '"' => quote = None,
+                    '\\' => escaped = true,
+                    '$' | '`' if guarded || command_is_guarded(&command, &word) => {
+                        return Err(ParseError { guarded: true });
+                    }
+                    '$' => {
+                        push_substitution_or_variable(
+                            character,
+                            &mut chars,
+                            &mut word,
+                            &mut commands,
+                            depth,
+                        )?;
+                    }
+                    '`' => {
+                        push_substitution_or_variable(
+                            character,
+                            &mut chars,
+                            &mut word,
+                            &mut commands,
+                            depth,
+                        )?;
+                    }
+                    _ => word.push(character),
                 }
-                _ => word.push(character),
-            },
+                continue;
+            }
             _ => {}
         }
         if quote.is_some() {
@@ -397,7 +417,19 @@ fn parse_script(script: &str, depth: usize) -> Result<Vec<Vec<String>>, ParseErr
         match character {
             '\'' | '"' => quote = Some(character),
             '\\' => escaped = true,
-            '$' | '`' | '<' => {
+            '$' | '`' if guarded || command_is_guarded(&command, &word) => {
+                return Err(ParseError { guarded: true });
+            }
+            '$' | '`' => {
+                push_substitution_or_variable(
+                    character,
+                    &mut chars,
+                    &mut word,
+                    &mut commands,
+                    depth,
+                )?;
+            }
+            '<' => {
                 return Err(ParseError { guarded: guarded || command_is_guarded(&command, &word) });
             }
             '>' => {
@@ -447,6 +479,126 @@ fn parse_script(script: &str, depth: usize) -> Result<Vec<Vec<String>>, ParseErr
     Ok(commands)
 }
 
+fn push_substitution_or_variable(
+    marker: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    word: &mut String,
+    commands: &mut Vec<Vec<String>>,
+    depth: usize,
+) -> Result<(), ParseError> {
+    if marker == '$' {
+        if chars.peek() != Some(&'(') {
+            word.push(marker);
+            return Ok(());
+        }
+        let inner = consume_dollar_paren(chars)?;
+        match parse_script(&inner, depth + 1) {
+            Ok(nested) => commands.extend(nested),
+            Err(error) if error.guarded => return Err(ParseError { guarded: true }),
+            Err(_) => {}
+        }
+        word.push_str("$(");
+        word.push_str(&inner);
+        word.push(')');
+        return Ok(());
+    }
+    let inner = consume_backtick(chars)?;
+    match parse_script(&inner, depth + 1) {
+        Ok(nested) => commands.extend(nested),
+        Err(error) if error.guarded => return Err(ParseError { guarded: true }),
+        Err(_) => {}
+    }
+    word.push('`');
+    word.push_str(&inner);
+    word.push('`');
+    Ok(())
+}
+
+fn consume_dollar_paren(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Result<String, ParseError> {
+    if chars.next() != Some('(') {
+        return Err(ParseError { guarded: false });
+    }
+    let mut inner = String::new();
+    let mut depth = 1usize;
+    let mut quote = None;
+    let mut escaped = false;
+    for character in chars.by_ref() {
+        if escaped {
+            inner.push(character);
+            escaped = false;
+            continue;
+        }
+        match quote {
+            Some('\'') => {
+                inner.push(character);
+                if character == '\'' {
+                    quote = None;
+                }
+                continue;
+            }
+            Some('"') => {
+                inner.push(character);
+                match character {
+                    '"' => quote = None,
+                    '\\' => escaped = true,
+                    _ => {}
+                }
+                continue;
+            }
+            _ => {}
+        }
+        match character {
+            '\\' => {
+                inner.push(character);
+                escaped = true;
+            }
+            '\'' | '"' => {
+                inner.push(character);
+                quote = Some(character);
+            }
+            '(' => {
+                depth += 1;
+                inner.push(character);
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(inner);
+                }
+                inner.push(character);
+            }
+            _ => inner.push(character),
+        }
+    }
+    Err(ParseError { guarded: false })
+}
+
+fn consume_backtick(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Result<String, ParseError> {
+    let mut inner = String::new();
+    let mut escaped = false;
+    for character in chars.by_ref() {
+        if escaped {
+            inner.push(character);
+            escaped = false;
+            continue;
+        }
+        if character == '\\' {
+            inner.push(character);
+            escaped = true;
+            continue;
+        }
+        if character == '`' {
+            return Ok(inner);
+        }
+        inner.push(character);
+    }
+    Err(ParseError { guarded: false })
+}
+
 fn finish_word(command: &mut Vec<String>, word: &mut String) {
     if !word.is_empty() {
         command.push(std::mem::take(word));
@@ -480,7 +632,6 @@ fn command_guarded(command: &[String]) -> bool {
             Path::new(executable).file_name().and_then(|name| name.to_str()).unwrap_or(executable);
         let basename = basename.to_ascii_lowercase();
         matches!(basename.as_str(), "rm" | "rmdir" | "rd" | "remove-item")
-            || SHELL_WRAPPERS.contains(&basename.as_str())
     })
 }
 
@@ -575,6 +726,23 @@ mod tests {
         );
         assert_eq!(inspect("echo \"$TARGET\""), None);
         assert_eq!(inspect("echo rm -rf /"), None);
+        assert_eq!(
+            inspect(
+                "bash -lc \"SRC=$(ls -d /tmp/*/grammers-client); rg -n needle \"$SRC\" | head\""
+            ),
+            None,
+            "benign command substitution inside a shell wrapper must not be denied"
+        );
+        assert_eq!(
+            inspect("bash -lc 'X=$(echo ok); rm -rf /'").map(|matched| matched.category),
+            Some(SafeguardCategory::CatastrophicDeletion),
+            "dangerous nested commands must still be inspected"
+        );
+        assert_eq!(
+            inspect("echo \"$(rm -rf /)\"").map(|matched| matched.category),
+            Some(SafeguardCategory::CatastrophicDeletion),
+            "dangerous command substitution must still be inspected"
+        );
     }
 
     #[test]

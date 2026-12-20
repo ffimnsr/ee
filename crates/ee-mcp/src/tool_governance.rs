@@ -11,7 +11,7 @@ use crate::classify::SideEffectClass;
 ///
 /// Bump only when adding a compatible manifest field or tool. An incompatible
 /// argument or result change must use a new tool name instead.
-pub const EE_TOOL_SCHEMA_VERSION: u64 = 8;
+pub const EE_TOOL_SCHEMA_VERSION: u64 = 9;
 
 /// MCP routes over which one tool is implemented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,7 @@ const WEB_CONTEXT_CAPABILITY: &[&str] = &["web_context", "ExternalNetwork"];
 /// Exact stable failures returned by remote web-context tools.
 pub const WEB_CONTEXT_ERROR_CLASSES: &[&str] = &[
     "web_disabled",
+    "browser_run_not_configured",
     "web_search_unavailable",
     "network_approval_required",
     "url_rejected",
@@ -298,6 +299,7 @@ pub fn governance(tool: &str) -> Option<ToolGovernance> {
         | "ee_list_code_actions"
         | "ee_preview_rename_symbol" => read(LSP_CAPABILITY, "result_items", 500),
         "ee_git_status" => read(GIT_CAPABILITY, "result_items", 500),
+        "ee_git_log" => read(GIT_CAPABILITY, "result_items", 50),
         "ee_git_diff" | "ee_git_diff_staged" | "ee_git_diff_file" => {
             read(GIT_CAPABILITY, "bytes", 256 * 1024)
         }
@@ -362,7 +364,9 @@ pub fn governance(tool: &str) -> Option<ToolGovernance> {
             entry
         }
         "ee_terminal_resize" => terminal_write("result_items", 1),
-        "ee_terminal_list" => terminal_read("result_items", 8),
+        "ee_terminal_list" => {
+            terminal_read("result_items", crate::MAX_TERMINAL_LIST_RESULTS as u64)
+        }
         "ee_terminal_screen" | "ee_terminal_wait_activity" => terminal_read("bytes", 1024 * 1024),
         "ee_terminal_kill" | "ee_terminal_release" => execute(ALL_TRANSPORTS),
         _ => return None,
@@ -480,6 +484,7 @@ pub const STABLE_TOOL_NAMES: &[&str] = &[
     "ee_terminal_screen",
     "ee_terminal_wait_activity",
     "ee_git_status",
+    "ee_git_log",
     "ee_git_diff",
     "ee_git_diff_staged",
     "ee_git_diff_file",
@@ -710,6 +715,7 @@ mod tests {
             WEB_CONTEXT_ERROR_CLASSES,
             [
                 "web_disabled",
+                "browser_run_not_configured",
                 "web_search_unavailable",
                 "network_approval_required",
                 "url_rejected",

@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use crate::DEFAULT_SANDBOX_PATH;
 use crate::spec::{NetworkAccess, ReadAccess, SandboxCommand, SandboxError, SandboxSpec};
 
 /// Mach services needed by ordinary developer tooling. LaunchServices,
@@ -42,11 +41,7 @@ pub fn seatbelt_command(
 
     let mut args = vec![String::from("-p"), profile, String::from("sh"), String::from("-c")];
     args.push(command.to_string());
-    let mut command_env = default_env(env, temp_dir);
-    override_env(&mut command_env, "TMPDIR", &temp_dir.to_string_lossy());
-    override_env(&mut command_env, "TMP", &temp_dir.to_string_lossy());
-    override_env(&mut command_env, "TEMP", &temp_dir.to_string_lossy());
-    override_env(&mut command_env, "HOME", &temp_dir.to_string_lossy());
+    let command_env = crate::sandbox_env(env, temp_dir);
     Ok(SandboxCommand { program: sandbox_exec.to_path_buf(), args, env: command_env })
 }
 
@@ -78,25 +73,10 @@ pub fn seatbelt_direct_command(
     let profile = profile(&workspace, spec, temp_dir)?;
     let mut args = vec![String::from("-p"), profile, program.to_string()];
     args.extend(program_args.iter().cloned());
-    let command_env = default_env(env, temp_dir);
-    let mut command_env = command_env;
-    override_env(&mut command_env, "TMPDIR", &temp_dir.to_string_lossy());
-    override_env(&mut command_env, "TMP", &temp_dir.to_string_lossy());
-    override_env(&mut command_env, "TEMP", &temp_dir.to_string_lossy());
-    override_env(&mut command_env, "HOME", &temp_dir.to_string_lossy());
+    let command_env = crate::sandbox_env(env, temp_dir);
     Ok(SandboxCommand { program: sandbox_exec.to_path_buf(), args, env: command_env })
 }
 
-fn default_env(env: &[(String, String)], temp_dir: &Path) -> Vec<(String, String)> {
-    let mut command_env = env.to_vec();
-    let temp = temp_dir.to_string_lossy();
-    set_default(&mut command_env, "PATH", DEFAULT_SANDBOX_PATH);
-    set_default(&mut command_env, "TMPDIR", &temp);
-    set_default(&mut command_env, "TMP", &temp);
-    set_default(&mut command_env, "TEMP", &temp);
-    set_default(&mut command_env, "HOME", &temp);
-    command_env
-}
 fn profile(
     workspace_path: &Path,
     spec: &SandboxSpec,
@@ -170,20 +150,6 @@ fn seatbelt_path(path: &Path) -> Result<String, SandboxError> {
         )));
     }
     Ok(value.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-fn set_default(env: &mut Vec<(String, String)>, name: &str, value: &str) {
-    if !env.iter().any(|(key, _)| key == name) {
-        env.push((name.to_string(), value.to_string()));
-    }
-}
-
-fn override_env(env: &mut Vec<(String, String)>, name: &str, value: &str) {
-    if let Some(existing) = env.iter_mut().find(|(key, _)| key == name) {
-        existing.1 = value.to_string();
-    } else {
-        env.push((name.to_string(), value.to_string()));
-    }
 }
 
 #[cfg(target_os = "macos")]

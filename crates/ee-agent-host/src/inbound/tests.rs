@@ -260,6 +260,11 @@ fn request_method_names_match_wire() {
     assert_eq!(git_status.session_id(), None);
     assert!(HandlerCapabilities::all().supports(git_status.method()));
 
+    let git_log = ClientRequest::ProxyGitLog { limit: Some(5) };
+    assert_eq!(git_log.method(), "_ee/git_log");
+    assert_eq!(git_log.session_id(), None);
+    assert!(HandlerCapabilities::all().supports(git_log.method()));
+
     let git_diff_staged = ClientRequest::ProxyGitDiffStaged;
     assert_eq!(git_diff_staged.method(), "_ee/git_diff_staged");
     assert_eq!(git_diff_staged.session_id(), None);

@@ -25,7 +25,7 @@ use ee_agent_protocol::{SessionId, TerminalExitStatus};
 
 pub(crate) const BRIDGE_TERMINAL_OUTPUT_CAP: usize = 1024 * 1024;
 pub(super) const TERMINAL_READER_CHUNK: usize = 4096;
-pub(crate) const MAX_TERMINALS_PER_OWNER: usize = 8;
+pub(crate) const MAX_TERMINALS_PER_OWNER: usize = 32;
 pub(crate) const PTY_SCROLLBACK_ROWS: usize = 1000;
 pub(crate) const DEFAULT_PTY_COLS: u16 = 120;
 pub(crate) const DEFAULT_PTY_ROWS: u16 = 30;

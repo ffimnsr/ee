@@ -147,6 +147,9 @@ impl App {
                 BridgeUiMessage::TerminalCompleted { completion } => {
                     self.handle_terminal_completed(completion);
                 }
+                BridgeUiMessage::WebCallCompleted { completion } => {
+                    self.handle_web_completion(completion);
+                }
             }
         }
     }
@@ -682,6 +685,10 @@ impl App {
             }
             crate::app::agents_mcp::ProxyToolCall::GitStatus => {
                 let _ = reply.send(self.proxy_git_status().map(ClientRequestResponse::ProxyValue));
+            }
+            crate::app::agents_mcp::ProxyToolCall::GitLog { limit } => {
+                let _ =
+                    reply.send(self.proxy_git_log(limit).map(ClientRequestResponse::ProxyValue));
             }
             crate::app::agents_mcp::ProxyToolCall::GitDiff => {
                 let _ = reply.send(self.proxy_git_diff().map(ClientRequestResponse::ProxyValue));

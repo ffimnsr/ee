@@ -290,13 +290,10 @@ pub(super) fn validate_read_window(
         }
     }
     let start = line.map(|line| (line - 1) as usize).unwrap_or(0);
-    if let Some(line_count) = line_count
-        && start > line_count
-    {
-        return Err(AgentError::invalid_params(format!(
-            "start line {} is beyond the end of the file ({line_count} lines)",
-            line.unwrap_or(1)
-        )));
+    if let Some(line_count) = line_count {
+        // Starting past EOF is a normal empty read, not an error: clamp to the
+        // end so callers get an empty result with the file length intact.
+        return Ok(start.min(line_count));
     }
     Ok(start)
 }
@@ -383,15 +380,6 @@ pub(super) fn read_disk_text_window(
             break;
         }
     }
-    if max_lines > 0 && line.is_some() {
-        let total_lines = index.max(1);
-        if start > total_lines {
-            return Err(AgentError::invalid_params(format!(
-                "start line {} is beyond the end of the file ({total_lines} lines)",
-                line.unwrap_or(1)
-            )));
-        }
-    }
     Ok(text)
 }
 
@@ -420,6 +408,18 @@ mod tests {
     }
 
     #[test]
+    fn beyond_eof_reads_clamp_to_empty() {
+        let content = "one\ntwo\nthree\n";
+        for line in [4, 5, 150] {
+            assert_eq!(read_text_window(content, Some(line), Some(2)).expect("clamped read"), "");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lines.txt");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        assert_eq!(read_disk_text_window(&path, Some(150), Some(2)).unwrap(), "");
+    }
+
+    #[test]
     fn disk_window_matches_in_memory_window() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("lines.txt");
@@ -437,7 +437,7 @@ mod tests {
         std::fs::write(&empty, "").unwrap();
         assert_eq!(read_disk_text_window(&empty, None, None).unwrap(), "");
         assert_eq!(read_disk_text_window(&empty, Some(1), None).unwrap(), "");
-        assert!(read_disk_text_window(&empty, Some(3), None).is_err());
+        assert_eq!(read_disk_text_window(&empty, Some(3), None).unwrap(), "");
         assert_eq!(
             read_disk_text_window(&empty, Some(2), None).unwrap(),
             read_text_window("", Some(2), None).unwrap()

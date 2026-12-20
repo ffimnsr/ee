@@ -24,7 +24,7 @@ pub use probe::{
 };
 pub use spec::{
     NetworkAccess, ReadAccess, SandboxCommand, SandboxError, SandboxPolicy, SandboxSpec,
-    git_metadata_path,
+    git_metadata_path, is_sandbox_env_name, sandbox_env,
 };
 
 /// Default `PATH` for sandboxed commands when the caller does not supply one.

@@ -43,7 +43,7 @@ pub(super) const CONFIG_TEMPLATE: &str = r#"# ee configuration — every setting
 #
 # [agents.sandbox]
 # read = "broad"            # broad | workspace
-# network = "deny"          # deny | allow
+# network = "allow"         # allow | deny
 # on_unavailable = "prompt" # prompt | deny | warn
 # [agents.sandbox.terminal] # inherits network/on_unavailable/write_paths
 # mode = "granted"          # off | granted | all

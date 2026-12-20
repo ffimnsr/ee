@@ -421,7 +421,13 @@ impl PersistentShellPool {
             .filter(|(name, _)| !super::terminal::is_reserved_env_name(name))
             .collect();
         let env = match sandbox {
-            Some(spec) => super::terminal_spawn::sandbox_toolchain_env(env, spec.read),
+            Some(spec) => {
+                let env = super::terminal_spawn::sandbox_toolchain_env(env, spec.read);
+                // The sandbox backend already installed sandbox-local values for
+                // these keys on the shell process; re-exporting host values here
+                // would point tools back at read-only host home paths.
+                env.into_iter().filter(|(name, _)| !ee_sandbox::is_sandbox_env_name(name)).collect()
+            }
             None => env,
         };
 
@@ -631,6 +637,38 @@ mod tests {
             .expect("submit")
             .expect("shell available");
         assert_eq!(wait_for(&handle).exit_code, Some(0));
+    }
+
+    #[test]
+    fn sandboxed_shell_keeps_host_home_and_xdg_out_of_commands() {
+        if !ee_sandbox::cached_probe().available {
+            return;
+        }
+        let pool = PersistentShellPool::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = ee_sandbox::SandboxSpec::new(dir.path(), dir.path()).expect("sandbox spec");
+        let mut request = request("s-env", Some(dir.path().to_path_buf()));
+        request.env = vec![
+            EnvVariable::new("HOME", "/host/home"),
+            EnvVariable::new("GNUPGHOME", "/host/gnupg"),
+            EnvVariable::new("XDG_CONFIG_HOME", "/host/config"),
+            EnvVariable::new("EE_SANDBOX_TEST", "yes"),
+        ];
+        let (handle, output) = pool
+            .submit(
+                &request,
+                "printf '%s|%s|%s|%s' \"$HOME\" \"$GNUPGHOME\" \"$XDG_CONFIG_HOME\" \"$EE_SANDBOX_TEST\"",
+                4096,
+                Some(&spec),
+            )
+            .expect("submit")
+            .expect("sandboxed shell available");
+        assert_eq!(wait_for(&handle).exit_code, Some(0));
+        let output = output.lock().expect("output").as_string();
+        assert!(!output.contains("/host/"), "host env leaked into sandbox: {output:?}");
+        assert!(output.ends_with("|yes"), "request env missing: {output:?}");
+        #[cfg(target_os = "linux")]
+        assert_eq!(output, "/tmp|/tmp/.gnupg|/tmp/.config|yes");
     }
 
     #[test]

@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn manifest_schema_version_is_eight() {
-        assert_eq!(EE_TOOL_SCHEMA_VERSION, 8);
+        assert_eq!(EE_TOOL_SCHEMA_VERSION, 9);
     }
 
     #[test]

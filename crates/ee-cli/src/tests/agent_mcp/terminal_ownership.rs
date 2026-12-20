@@ -169,15 +169,22 @@ fn proxy_terminal_owner_binds_stably_isolates_sessions_and_cleans_up() {
     let mut stream_a = connect_proxy(&app);
     let mut stream_b = connect_proxy(&app);
 
-    // Two idle sessions sharing one agent process leave proxy ownership
-    // ambiguous; fail closed instead of borrowing an arbitrary session.
-    let ambiguous =
+    // Two idle sessions sharing one agent process resolve deterministically
+    // to the focused session instead of blocking every terminal tool.
+    let initial =
         proxy_call_pumped(&mut app, &mut stream_a, 1, json!({ "method": "terminal_list" }));
     assert!(
-        error_message(&ambiguous).contains("terminal_not_owned"),
-        "ambiguous proxy scope must fail closed: {ambiguous}"
+        error_message(&initial).is_empty(),
+        "focused-session fallback must serve terminal_list: {initial}"
     );
-    assert!(app.agents.proxy_terminal_owners.is_empty());
+    let active_session = app.agents.threads
+        [app.agents.active_thread_index().expect("active session")]
+    .session_id
+    .clone();
+    assert!(
+        app.agents.proxy_terminal_owners.values().any(|owner| owner.session_id == active_session),
+        "proxy scope must bind to the focused session while ownership is ambiguous"
+    );
 
     app.focus_thread(0);
     type_text(&mut app, "turn one");

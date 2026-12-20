@@ -298,7 +298,7 @@ fn manifest_snapshot_matches_versioned_contract() {
     let actual =
         canonical_json(serde_json::to_value(proxy.tools_manifest()).expect("manifest serializes"));
     let expected = canonical_json(
-        serde_json::from_str(include_str!("../../../tests/fixtures/ee_tools_manifest-v8.json"))
+        serde_json::from_str(include_str!("../../../tests/fixtures/ee_tools_manifest-v9.json"))
             .expect("manifest fixture parses"),
     );
     assert_eq!(actual, expected);
@@ -312,7 +312,7 @@ fn regenerate_manifest_snapshot() {
         canonical_json(serde_json::to_value(proxy.tools_manifest()).expect("manifest serializes"));
     let snapshot = serde_json::to_string_pretty(&value).expect("canonical manifest serializes");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ee_tools_manifest-v8.json");
+        .join("tests/fixtures/ee_tools_manifest-v9.json");
     std::fs::write(path, format!("{snapshot}\n")).expect("write manifest fixture");
 }
 
@@ -434,6 +434,9 @@ fn malformed_arguments_fail_closed_before_backend_dispatch() {
         ("ee_terminal_wait_activity", json!({ "terminal_id": "term-1", "after_seq": -1 })),
         ("ee_terminal_wait_activity", json!({ "terminal_id": "term-1", "after_revision": -1 })),
         ("ee_terminal_wait_activity", json!({ "terminal_id": "term-1", "extra": true })),
+        ("ee_git_log", json!({ "limit": 0 })),
+        ("ee_git_log", json!({ "limit": 51 })),
+        ("ee_git_log", json!({ "limit": 5, "extra": true })),
         ("ee_symbol_dependency_map", json!({ "path": "relative.rs", "line": 1, "character": 0 })),
         (
             "ee_symbol_dependency_map",

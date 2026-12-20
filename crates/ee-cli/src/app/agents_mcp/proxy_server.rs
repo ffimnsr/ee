@@ -211,6 +211,7 @@ pub(super) fn start_proxy_call_to_bridge(
             ProxyToolCall::RenameSymbol { path, line, character, new_name }
         }
         ProxyCall::GitStatus => ProxyToolCall::GitStatus,
+        ProxyCall::GitLog { limit } => ProxyToolCall::GitLog { limit },
         ProxyCall::GitDiff => ProxyToolCall::GitDiff,
         ProxyCall::GitDiffStaged => ProxyToolCall::GitDiffStaged,
         ProxyCall::GitDiffFile { path } => ProxyToolCall::GitDiffFile { path },

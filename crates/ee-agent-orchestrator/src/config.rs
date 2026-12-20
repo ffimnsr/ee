@@ -34,6 +34,10 @@ pub const DEFAULT_WRITE_AND_EDIT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEFAULT_TERMINAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Hard ceiling for an explicit terminal `timeout_ms`: 300 seconds.
 pub const DEFAULT_TERMINAL_MAX_TIMEOUT: Duration = Duration::from_secs(300);
+/// Minimum wall-clock budget for web-context and Browser Run tools: 120 seconds.
+/// Matches the maximum host web request timeout and approval wait so transport
+/// timeouts never kill a configured web call first.
+pub const DEFAULT_WEB_CONTEXT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Default per-subagent wall-clock limit: 300 seconds.
 pub const DEFAULT_SUBAGENT_TIMEOUT: Duration = Duration::from_secs(300);
 /// Default maximum idle interval for a running subagent: 60 seconds.
@@ -162,6 +166,9 @@ impl ToolTimeoutPolicy {
         if terminal_tool_name(name) {
             return self.terminal_default;
         }
+        if web_context_tool_name(name) {
+            return self.search_and_mcp.max(DEFAULT_WEB_CONTEXT_TIMEOUT);
+        }
         if fast_local_read_tool(name) {
             return self.fast_local_read;
         }
@@ -186,6 +193,9 @@ impl ToolTimeoutPolicy {
         requested_ms: Option<u64>,
     ) -> Duration {
         let category = self.timeout_for_tool(name, class);
+        if web_context_tool_name(name) {
+            return category.max(DEFAULT_WEB_CONTEXT_TIMEOUT);
+        }
         if !terminal_tool_name(name) {
             return category;
         }
@@ -241,6 +251,23 @@ const FAST_LOCAL_READ_BRIDGE_NAMES: &[&str] = &["read_file"];
 
 fn fast_local_read_tool(name: &str) -> bool {
     FAST_LOCAL_READ_TOOL_NAMES.contains(&name) || FAST_LOCAL_READ_BRIDGE_NAMES.contains(&name)
+}
+
+/// Web-context and Browser Run tools share one longer timeout tier so
+/// approval waits, DNS/TLS setup, redirects, and bounded retries finish
+/// before the transport or executor cancels the call.
+pub(crate) fn web_context_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "ee_web_search"
+            | "ee_fetch_url"
+            | "ee_browser_run_content"
+            | "ee_browser_run_screenshot"
+            | "ee_browser_run_markdown"
+            | "ee_browser_run_scrape"
+            | "ee_browser_run_json"
+            | "ee_browser_run_links"
+    )
 }
 
 /// ee-manifest tools whose latency gets the write/edit tier.
@@ -634,6 +661,18 @@ mod tests {
             policy.timeout_for_tool("wait_for_terminal_exit", SideEffectClass::Execute),
             Duration::from_secs(120)
         );
+        for name in ["ee_web_search", "ee_fetch_url", "ee_browser_run_json"] {
+            assert_eq!(
+                policy.timeout_for_tool(name, SideEffectClass::Read),
+                DEFAULT_WEB_CONTEXT_TIMEOUT,
+                "{name}"
+            );
+            assert_eq!(
+                policy.effective_timeout(name, SideEffectClass::Read, None),
+                DEFAULT_WEB_CONTEXT_TIMEOUT,
+                "{name}"
+            );
+        }
         assert_eq!(
             policy.effective_timeout("ee_terminal_wait", SideEffectClass::Execute, Some(600_000)),
             Duration::from_secs(300) + TERMINAL_WAIT_SLACK

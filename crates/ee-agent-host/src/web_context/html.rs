@@ -222,6 +222,97 @@ pub(super) fn append_html_text(
     }
 }
 
+/// Extracts bounded absolute HTTP(S) links from raw anchor tags. Used only by
+/// the keyless Browser Run links fallback; the result remains untrusted data.
+pub(super) fn extract_html_links(html: &str, base: &Url, max_links: usize) -> Vec<String> {
+    let mut links = Vec::new();
+    let mut cursor = 0usize;
+    while links.len() < max_links {
+        let Some(relative) = html[cursor..].find('<') else {
+            break;
+        };
+        let start = cursor + relative;
+        let Some((end, token)) = next_html_tag(html, start) else {
+            break;
+        };
+        cursor = end;
+        let Some(tag) = parse_html_tag(token) else {
+            continue;
+        };
+        if tag.is_end || !tag.name.eq_ignore_ascii_case("a") {
+            continue;
+        }
+        let Some(href) = html_attribute(token, "href") else {
+            continue;
+        };
+        let href = decode_html_entities(&href);
+        let href = href.trim();
+        if href.is_empty()
+            || href.starts_with('#')
+            || href.to_ascii_lowercase().starts_with("javascript:")
+        {
+            continue;
+        }
+        let Ok(url) = base.join(href) else {
+            continue;
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            continue;
+        }
+        let rendered = url.to_string();
+        if !links.contains(&rendered) {
+            links.push(rendered);
+        }
+    }
+    links
+}
+
+fn html_attribute(token: &str, name: &str) -> Option<String> {
+    let lower = token.to_ascii_lowercase();
+    let name_lower = name.to_ascii_lowercase();
+    let bytes = token.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(relative) = lower[search_from..].find(&name_lower) {
+        let position = search_from + relative;
+        search_from = position + name_lower.len();
+        if position > 0 {
+            let previous = bytes[position - 1];
+            if !previous.is_ascii_whitespace() && previous != b'<' {
+                continue;
+            }
+        }
+        let mut index = position + name_lower.len();
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
+            continue;
+        }
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return None;
+        }
+        let quote = bytes[index];
+        if quote == b'\'' || quote == b'"' {
+            index += 1;
+            let start = index;
+            while index < bytes.len() && bytes[index] != quote {
+                index += 1;
+            }
+            return Some(token[start..index].to_owned());
+        }
+        let start = index;
+        while index < bytes.len() && !bytes[index].is_ascii_whitespace() && bytes[index] != b'>' {
+            index += 1;
+        }
+        return Some(token[start..index].to_owned());
+    }
+    None
+}
+
 pub(super) fn decode_html_entities(value: &str) -> String {
     value
         .replace("&nbsp;", " ")

@@ -5,6 +5,7 @@ use rmcp::model::ClientCapabilities;
 use rmcp::service::{ClientLifecycleMode, RoleClient, RunningService};
 use std::time::Duration;
 
+mod concurrency_tests;
 mod deny_backend;
 mod manifest_tests;
 mod routing_tests;

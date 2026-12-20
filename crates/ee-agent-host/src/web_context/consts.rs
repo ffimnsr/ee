@@ -53,6 +53,7 @@ pub(super) const WEB_CACHE_MAX_ENTRY_BYTES: usize = 256 * 1024;
 pub(super) const WEB_CACHE_TTL: Duration = Duration::from_secs(60);
 pub(super) const WEB_CACHE_STALE_TTL: Duration = Duration::from_secs(5 * 60);
 pub(super) const MAX_CACHE_VALIDATOR_BYTES: usize = 1024;
+pub(super) const MAX_BROWSER_FALLBACK_LINKS: usize = 100;
 
 /// Fixed vendor search endpoints. They are deliberately not configurable.
 pub const EXA_SEARCH_ENDPOINT: &str = "https://api.exa.ai/search";

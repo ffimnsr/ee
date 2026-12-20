@@ -7,7 +7,12 @@ impl Default for AgentWebContextConfig {
             provider: WebSearchProvider::default(),
             provider_options: WebSearchProviderOptions::default(),
             search_endpoint: None,
-            preapproved_hosts: BTreeSet::new(),
+            // Keyless search providers are fixed first-party endpoints; make
+            // the default provider usable without per-host configuration.
+            preapproved_hosts: keyless::KeylessEngine::ALL
+                .iter()
+                .map(|engine| engine.host().to_owned())
+                .collect(),
             limits: WebContextLimits::default(),
             provider_secret_reference: None,
             browser_run_account_id: None,

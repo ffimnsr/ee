@@ -5,7 +5,7 @@ this repository. It covers two independent servers:
 
 | Surface | Server id | Crate | Transports | Tool count | Contract source |
 | --- | --- | --- | --- | --- | --- |
-| ee editor proxy | `ee` | `ee-mcp` | stdio, ACP-native MCP-over-ACP | 79 | `ee_tools_manifest`, schema version `8` |
+| ee editor proxy | `ee` | `ee-mcp` | stdio, ACP-native MCP-over-ACP | 80 | `ee_tools_manifest`, schema version `9` |
 | ee agent remote control | `ee-agent` | `ee-agent-remote` | stdio | 9 | remote protocol `1.0` |
 
 Both servers advertise MCP `2026-07-28`. The ee MCP client additionally
@@ -66,8 +66,12 @@ The user-facing grant choices are:
   terminal execute tools (`ee_terminal_create`, `ee_terminal_open`), the only
   execute tools eligible for server trust.
 - External-network tools (`ee_web_search`, `ee_fetch_url`, all
-  `ee_browser_run_*`) are never covered by a server grant. They require
-  external-network approval on every call.
+  `ee_browser_run_*`) are never covered by a server grant. They follow the
+  network approval policy: configured preapproved hosts (keyless search
+  engines) and read-only web calls in a trusted workspace with a writable
+  session mode auto-approve, while explicit deny rules still win. Browser Run
+  falls back to bounded fetch for content/markdown/links/scrape/json when
+  Cloudflare is not configured; screenshots return `browser_run_not_configured`.
 - Shell wrappers and external working directories stay outside execution trust.
 
 Read-only critic profiles take only tools whose side-effect class is `read`,
@@ -139,7 +143,7 @@ Editor proxy error classes are grouped by tool family:
 | Terminal | `invalid_arguments`, `unsupported_tool`, `permission_denied`, `terminal_not_owned`, `terminal_not_found`, `terminal_kind_mismatch`, `terminal_limit_reached`, `backend_failure`, `output_truncated` |
 | Dependency index | `invalid_arguments`, `unsupported_tool`, `permission_denied`, `dependency_index_unavailable`, `dependency_index_stale`, `backend_failure`, `output_truncated` |
 | Turn evidence | `invalid_arguments`, `unsupported_tool`, `evidence_unavailable`, `backend_failure` |
-| Web context | `web_disabled`, `web_search_unavailable`, `network_approval_required`, `url_rejected`, `dns_rejected`, `redirect_rejected`, `unsupported_content_type`, `response_too_large`, `network_timeout`, `network_failure` |
+| Web context | `web_disabled`, `browser_run_not_configured`, `web_search_unavailable`, `network_approval_required`, `url_rejected`, `dns_rejected`, `redirect_rejected`, `unsupported_content_type`, `response_too_large`, `network_timeout`, `network_failure` |
 
 Redaction rules are also grouped:
 
@@ -224,7 +228,7 @@ Redaction rules are also grouped:
 | `ee_terminal_kill` | execute | required | stdio,acp | terminal | bytes:1048576 | yes | `{ terminalId }` |
 | `ee_terminal_release` | execute | required | stdio,acp | terminal | bytes:1048576 | yes | `{ terminalId }` |
 | `ee_terminal_open` | execute | required | stdio,acp | terminal | result_items:1 | no | terminal id text |
-| `ee_terminal_list` | read | none | stdio,acp | terminal | result_items:8 | yes | `TerminalListResult` |
+| `ee_terminal_list` | read | none | stdio,acp | terminal | result_items:32 | yes | `TerminalListResult` |
 | `ee_terminal_input` | execute | required | stdio,acp | terminal | result_items:1 | yes | `TerminalInputResult` |
 | `ee_terminal_resize` | write | required | stdio,acp | terminal | result_items:1 | yes | `TerminalResizeResult` |
 | `ee_terminal_screen` | read | none | stdio,acp | terminal | bytes:1048576 | yes | `TerminalScreenResult` |
@@ -235,6 +239,7 @@ Redaction rules are also grouped:
 | Tool | Effect | Approval | Transports | Capabilities | Output cap | Structured | Result |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ee_git_status` | read | none | stdio,acp | git | result_items:500 | yes | `GitStatusResult` |
+| `ee_git_log` | read | none | stdio,acp | git | result_items:50 | yes | `GitLogResult` |
 | `ee_git_diff` | read | none | stdio,acp | git | bytes:262144 | yes | `GitDiffResult` |
 | `ee_git_diff_staged` | read | none | stdio,acp | git | bytes:262144 | yes | `GitDiffResult` |
 | `ee_git_diff_file` | read | none | stdio,acp | git | bytes:262144 | yes | `GitDiffResult` |
@@ -320,20 +325,20 @@ guidance, not policy. Policy is the approval metadata above.
 - `ee_list_directory_all` — List one directory level including hidden and ignored entries. Results are bounded by the host default cap.
 - `ee_search_files` — Search workspace files by path or glob pattern. Results are bounded by the host default cap and respect ignore rules.
 - `ee_search_files_all` — Search workspace files including hidden and ignored paths. Results are bounded by the host default cap.
-- `ee_search_text` — Perform literal case-sensitive text search across workspace files. Results are bounded by the host default cap.
+- `ee_search_text` — Perform literal case-sensitive text search across workspace files. Accepts `query` or `pattern` (alias). Results are bounded by the host default cap.
 - `ee_search_text_regex` — Perform regex text search across workspace files. Prefer this over directory traversal for content discovery. Scope results with optional file_glob (e.g. `"**/*.rs"`) to filter files by path; results are bounded by the host default cap and regex execution is safety-limited by the host.
-- `ee_search_text_in_files` — Perform literal case-sensitive text search inside glob-matched files. Results are bounded by the host default cap.
+- `ee_search_text_in_files` — Perform literal case-sensitive text search inside glob-matched files. Accepts `query` or `pattern` (alias). Results are bounded by the host default cap.
 
 #### Web retrieval
 
 - `ee_web_search` — Search configured public web index for URLs only. Requires external-network approval; results are bounded, cached when available, and marked as untrusted external content.
-- `ee_fetch_url` — Fetch configured public URL as bounded text only. Requires external-network approval; never writes downloaded content to workspace and marks output as untrusted external content.
-- `ee_browser_run_content` — Read configured public URL content. Requires external-network approval; response is bounded and untrusted.
-- `ee_browser_run_screenshot` — Capture configured public URL screenshot. Requires external-network approval; response is bounded and untrusted.
-- `ee_browser_run_markdown` — Read configured public URL as markdown. Requires external-network approval; response is bounded and untrusted.
-- `ee_browser_run_scrape` — Scrape configured public URL with required selector. Requires external-network approval; response is bounded and untrusted.
-- `ee_browser_run_json` — Extract configured public URL into JSON for required prompt. Requires external-network approval; response is bounded and untrusted.
-- `ee_browser_run_links` — Read configured public URL links. Requires external-network approval; response is bounded and untrusted.
+- `ee_fetch_url` — Fetch a public HTTPS URL as bounded text or JSON. Prefer this for plain text, HTML, and JSON pages. Network access follows host approval policy; never writes downloaded content to workspace and marks output as untrusted external content.
+- `ee_browser_run_content` — Read public URL content. Uses Cloudflare Browser Run when configured and falls back to bounded fetch otherwise. Prefer ee_fetch_url for plain text/JSON; response is bounded and untrusted.
+- `ee_browser_run_screenshot` — Capture public URL screenshot. Requires configured Cloudflare Browser Run; returns browser_run_not_configured otherwise. Network access follows host approval policy; response is bounded and untrusted.
+- `ee_browser_run_markdown` — Read public URL as markdown. Uses Cloudflare Browser Run when configured and falls back to bounded fetch otherwise. Prefer ee_fetch_url for plain text/JSON; response is bounded and untrusted.
+- `ee_browser_run_scrape` — Scrape public URL with required selector. Uses Cloudflare Browser Run when configured and falls back to bounded fetch text otherwise. Prefer ee_fetch_url for plain text/JSON; response is bounded and untrusted.
+- `ee_browser_run_json` — Extract JSON from a public URL for required prompt. Uses Cloudflare Browser Run when configured and falls back to bounded fetch/JSON parsing otherwise. Prefer ee_fetch_url for plain JSON; response is bounded and untrusted.
+- `ee_browser_run_links` — Read public URL links. Uses Cloudflare Browser Run when configured and falls back to bounded HTML link extraction otherwise. Prefer ee_fetch_url for plain text/JSON; response is bounded and untrusted.
 
 #### Editing and filesystem
 
@@ -384,6 +389,7 @@ The built-in orchestrator tracks terminal ids returned by `ee_terminal_create`, 
 #### Git, review, and context
 
 - `ee_git_status` — Return bounded read-only Git branch, detached state, staged, unstaged, untracked, and conflict paths for active workspace repository.
+- `ee_git_log` — Return bounded recent read-only Git commits (hash, author, timestamp, subject, refs) for the active workspace repository.
 - `ee_git_diff` — Return bounded read-only unstaged unified diff for active workspace repository with truncation metadata.
 - `ee_git_diff_staged` — Return bounded read-only staged unified diff for active workspace repository with truncation metadata.
 - `ee_git_diff_file` — Return bounded read-only unstaged unified diff for one absolute workspace file with truncation metadata.
@@ -500,7 +506,7 @@ Editor proxy tools covered by prompt guidance rows:
 | `tool:dependency-map` | `ee_file_dependency_map`, `ee_symbol_dependency_map` |
 | `tool:terminal-proxy` | `ee_terminal_create`, `ee_terminal_output`, `ee_terminal_output_since`, `ee_terminal_wait`, `ee_terminal_wait_long`, `ee_terminal_kill`, `ee_terminal_release` |
 | `tool:pty-interactive` | `ee_terminal_open`, `ee_terminal_list`, `ee_terminal_input`, `ee_terminal_resize`, `ee_terminal_screen`, `ee_terminal_wait_activity` |
-| `tool:git-status` | `ee_git_status`, `ee_git_diff_staged`, `ee_git_diff_file`, `ee_changed_files` |
+| `tool:git-status` | `ee_git_status`, `ee_git_log`, `ee_git_diff_staged`, `ee_git_diff_file`, `ee_changed_files` |
 | `tool:browser` | `ee_browser_run_content`, `ee_browser_run_markdown`, `ee_browser_run_links`, `ee_browser_run_scrape`, `ee_browser_run_json`, `ee_browser_run_screenshot` |
 | `tool:session-memory` | `ee_save_note`, `ee_update_note`, `ee_delete_note`, `ee_read_notes`, `ee_read_note`, `ee_recall_workspace_facts`, `ee_read_workspace_fact`, `ee_list_workspace_facts` |
 | `tool:workspace-memory-write` | `ee_remember_workspace_fact`, `ee_replace_workspace_fact`, `ee_verify_workspace_fact`, `ee_forget_workspace_fact`, `ee_retract_workspace_fact`, `ee_export_workspace_memory`, `ee_import_workspace_memory`, `ee_clear_workspace_memory` |

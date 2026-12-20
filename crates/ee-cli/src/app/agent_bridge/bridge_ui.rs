@@ -65,6 +65,10 @@ pub(crate) enum BridgeUiMessage {
     TerminalCompleted {
         completion: TerminalCompletion,
     },
+    /// Background web-context call completed. Internal pane signal.
+    WebCallCompleted {
+        completion: super::app_web::WebDispatchCompletion,
+    },
 }
 
 async fn forward_and_await(
@@ -444,6 +448,14 @@ impl ClientRequestHandler for BridgeUiHandler {
                     forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
                         route: ProxyRoute::AcpNative,
                         call: crate::app::agents_mcp::ProxyToolCall::GitStatus,
+                        reply,
+                    })
+                    .await
+                }
+                ClientRequest::ProxyGitLog { limit } => {
+                    forward_and_await(self.tx.clone(), |reply| BridgeUiMessage::ProxyTool {
+                        route: ProxyRoute::AcpNative,
+                        call: crate::app::agents_mcp::ProxyToolCall::GitLog { limit },
                         reply,
                     })
                     .await

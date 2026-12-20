@@ -90,6 +90,7 @@ pub(crate) use agent_permissions::{
 #[allow(unused_imports)]
 pub(crate) use agent_preview::AgentPermissionPreview;
 pub(crate) use app_v2_command::V2CommandPermission;
+pub(crate) use app_web::WebContextBackend;
 #[allow(unused_imports)]
 pub(crate) use approval::{
     ALWAYS_ALLOW_LABEL, ApprovalChoice, ApprovalPolicy, PreparedWrite, ToolApprovalMode,

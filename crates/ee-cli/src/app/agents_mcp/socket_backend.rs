@@ -1,15 +1,29 @@
 //! Socket proxy backend implementing `EeProxyBackend`.
+use std::collections::HashMap;
+use std::io::{BufReader, BufWriter, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+
 use super::proxy_calls::ProxyCall;
 use super::*;
 
+mod wire;
+
+use wire::{proxy_tool_value, proxy_value, reader_loop};
+
 pub(super) struct SocketProxyBackend {
-    pub(super) inner: std::sync::Mutex<SocketProxyState>,
+    pub(super) inner: Arc<SocketProxyState>,
 }
 
-/// The socket state (writer + reader share the same connection).
+/// Shared connection state: one writer lock plus a pending-reply table keyed
+/// by request id. Responses may arrive out of order because the editor
+/// pipelines proxy calls.
 pub(super) struct SocketProxyState {
-    pub(super) writer: std::io::BufWriter<std::os::unix::net::UnixStream>,
-    pub(super) reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    pub(super) writer: Mutex<BufWriter<UnixStream>>,
+    pub(super) pending:
+        Mutex<HashMap<u64, mpsc::Sender<Result<serde_json::Value, ee_mcp::ProxyToolError>>>>,
+    pub(super) next_id: AtomicU64,
 }
 
 /// Read budget for one synchronous proxy reply. Covers the longest bounded
@@ -19,62 +33,58 @@ const PROXY_SOCKET_READ_TIMEOUT: std::time::Duration =
 
 impl SocketProxyBackend {
     pub(super) fn connect(socket: &PathBuf, token: &str) -> std::io::Result<Self> {
-        use std::io::Write;
-        let stream = std::os::unix::net::UnixStream::connect(socket)?;
-        stream.set_read_timeout(Some(PROXY_SOCKET_READ_TIMEOUT))?;
-        let mut writer = std::io::BufWriter::new(stream.try_clone()?);
+        let stream = UnixStream::connect(socket)?;
+        Self::from_stream(stream, token)
+    }
+
+    pub(super) fn from_stream(stream: UnixStream, token: &str) -> std::io::Result<Self> {
+        let mut writer = BufWriter::new(stream.try_clone()?);
         writeln!(writer, "{token}")?;
         writer.flush()?;
-        Ok(Self {
-            inner: std::sync::Mutex::new(SocketProxyState {
-                writer,
-                reader: std::io::BufReader::new(stream),
-            }),
-        })
+        let state = Arc::new(SocketProxyState {
+            writer: Mutex::new(writer),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+        });
+        let reader_state = Arc::clone(&state);
+        std::thread::Builder::new()
+            .name(String::from("ee-proxy-socket-reader"))
+            .spawn(move || reader_loop(BufReader::new(stream), reader_state))?;
+        Ok(Self { inner: state })
     }
 
     fn call_tool_value(
         &self,
         call: ProxyCall,
     ) -> Result<serde_json::Value, ee_mcp::ProxyToolError> {
-        use std::io::{BufRead, Write};
-        let error =
+        let proxy_error =
             |message: String| ee_mcp::ProxyToolError { message, is_permission_denied: false };
-        let mut state = self.inner.lock().expect("proxy socket poisoned");
-        let frame = serde_json::json!({ "id": 1, "params": call });
-        writeln!(state.writer, "{frame}").map_err(|error| error.to_string()).map_err(error)?;
-        state.writer.flush().map_err(|error| error.to_string()).map_err(error)?;
-        let mut response = String::new();
-        let read = state
-            .reader
-            .read_line(&mut response)
-            .map_err(|error| error.to_string())
-            .map_err(error)?;
-        if read == 0 {
-            return Err(error(String::from("editor closed the proxy connection")));
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let frame = serde_json::json!({ "id": id, "params": call });
+        let (tx, rx) = mpsc::channel();
+        self.inner.pending.lock().expect("proxy pending poisoned").insert(id, tx);
+        {
+            let mut writer = self.inner.writer.lock().expect("proxy writer poisoned");
+            let write = writeln!(writer, "{frame}").and_then(|()| writer.flush());
+            if let Err(write_error) = write {
+                drop(writer);
+                self.inner.pending.lock().expect("proxy pending poisoned").remove(&id);
+                return Err(proxy_error(write_error.to_string()));
+            }
         }
-        if response.len() > PROXY_MAX_FRAME_BYTES {
-            return Err(error(String::from("proxy reply exceeds the frame cap")));
+        match rx.recv_timeout(PROXY_SOCKET_READ_TIMEOUT) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.inner.pending.lock().expect("proxy pending poisoned").remove(&id);
+                Err(proxy_error(format!(
+                    "proxy reply timed out after {PROXY_SOCKET_READ_TIMEOUT:?}"
+                )))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.inner.pending.lock().expect("proxy pending poisoned").remove(&id);
+                Err(proxy_error(String::from("proxy connection closed")))
+            }
         }
-        let value: serde_json::Value = serde_json::from_str(response.trim_end())
-            .map_err(|error| error.to_string())
-            .map_err(error)?;
-        let result =
-            value.get("result").ok_or_else(|| error(String::from("proxy reply missing result")))?;
-        if let Some(reply_error) = result.get("error") {
-            return Err(ee_mcp::ProxyToolError {
-                message: reply_error
-                    .get("message")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("proxy error")
-                    .to_string(),
-                is_permission_denied: reply_error
-                    .get("denied")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false),
-            });
-        }
-        result.get("value").cloned().ok_or_else(|| error(String::from("proxy reply missing value")))
     }
 
     pub(super) fn call_value(&self, call: ProxyCall) -> Result<serde_json::Value, String> {
@@ -113,31 +123,6 @@ impl SocketProxyBackend {
             is_permission_denied: false,
         })
     }
-}
-
-pub(super) fn proxy_value<T: serde::de::DeserializeOwned>(
-    value: &Result<serde_json::Value, String>,
-    operation: &str,
-) -> Result<T, ee_mcp::ProxyToolError> {
-    let value = value.as_ref().map_err(|message| ee_mcp::ProxyToolError {
-        message: message.clone(),
-        is_permission_denied: false,
-    })?;
-    serde_json::from_value(value.clone()).map_err(|error| ee_mcp::ProxyToolError {
-        message: format!("proxy {operation} reply invalid: {error}"),
-        is_permission_denied: false,
-    })
-}
-
-fn proxy_tool_value<T: serde::de::DeserializeOwned>(
-    value: Result<serde_json::Value, ee_mcp::ProxyToolError>,
-    operation: &str,
-) -> Result<T, ee_mcp::ProxyToolError> {
-    let value = value?;
-    serde_json::from_value(value).map_err(|error| ee_mcp::ProxyToolError {
-        message: format!("proxy {operation} reply invalid: {error}"),
-        is_permission_denied: false,
-    })
 }
 
 impl ee_mcp::EeProxyBackend for SocketProxyBackend {
@@ -641,6 +626,10 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
 
     fn git_status(&self) -> Result<ee_mcp::GitStatusResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::GitStatus), "git_status")
+    }
+
+    fn git_log(&self, limit: Option<u32>) -> Result<ee_mcp::GitLogResult, ee_mcp::ProxyToolError> {
+        proxy_value(&self.call_value(ProxyCall::GitLog { limit }), "git_log")
     }
 
     fn git_diff(&self) -> Result<ee_mcp::GitDiffResult, ee_mcp::ProxyToolError> {

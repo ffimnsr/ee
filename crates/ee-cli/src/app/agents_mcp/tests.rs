@@ -6,7 +6,9 @@ use super::proxy_calls::ProxyReply;
 use super::proxy_server::proxy_reply_from_bridge;
 use super::proxy_server::serve_proxy_connection;
 use super::proxy_server::start_proxy_call_to_bridge;
+use super::socket_backend::SocketProxyBackend;
 use super::*;
+use ee_mcp::EeProxyBackend;
 use tokio::io::AsyncWriteExt;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -46,6 +48,54 @@ async fn proxy_disconnect_cancels_pending_network_approval() {
         .await
         .expect("proxy disconnect cancels in-flight web request");
     serving.await.expect("proxy connection task completes");
+}
+
+#[test]
+fn socket_proxy_multiplexes_concurrent_requests_out_of_order() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let (client, server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let (first_seen_tx, first_seen_rx) = std::sync::mpsc::channel();
+    let server_task = std::thread::spawn(move || {
+        let mut reader = BufReader::new(server.try_clone().expect("clone server"));
+        let mut writer = server;
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read token");
+        assert_eq!(line, "token\n");
+        line.clear();
+        reader.read_line(&mut line).expect("read first frame");
+        let first: serde_json::Value = serde_json::from_str(line.trim_end()).expect("first json");
+        let first_id = first["id"].as_u64().expect("first id");
+        first_seen_tx.send(()).expect("signal first frame");
+        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).expect("read timeout");
+        line.clear();
+        let second = reader.read_line(&mut line).expect("second pipelined frame must arrive");
+        assert_ne!(second, 0, "proxy closed before the second call was written");
+        let second: serde_json::Value = serde_json::from_str(line.trim_end()).expect("second json");
+        let second_id = second["id"].as_u64().expect("second id");
+        let roots = serde_json::json!({
+            "roots": ["/abs/work"],
+            "activeRoot": "/abs/work",
+            "activeFile": null,
+            "additionalDirectories": []
+        });
+        for id in [second_id, first_id] {
+            let frame = serde_json::json!({ "id": id, "result": { "value": roots } });
+            writeln!(writer, "{frame}").expect("write reply");
+            writer.flush().expect("flush reply");
+        }
+    });
+
+    let backend = Arc::new(SocketProxyBackend::from_stream(client, "token").expect("connect"));
+    let first_backend = Arc::clone(&backend);
+    let first_call = std::thread::spawn(move || first_backend.workspace_roots());
+    first_seen_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("first request reaches the editor socket");
+    let second_call = backend.workspace_roots();
+    assert!(second_call.is_ok(), "second call must not wait for the first reply");
+    assert!(first_call.join().expect("first thread").is_ok());
+    server_task.join().expect("server thread");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

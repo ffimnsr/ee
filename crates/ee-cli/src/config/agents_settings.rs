@@ -217,7 +217,8 @@ impl Default for TerminalSandboxSettings {
         Self {
             mode: TerminalSandboxMode::Granted,
             read: ee_sandbox::ReadAccess::Broad,
-            network: ee_sandbox::NetworkAccess::Deny,
+            // Agent terminal commands routinely need package registries and APIs.
+            network: ee_sandbox::NetworkAccess::Allow,
             on_unavailable: SandboxUnavailable::Prompt,
             write_paths: Vec::new(),
             limits: ee_sandbox::ProcessLimits::default(),

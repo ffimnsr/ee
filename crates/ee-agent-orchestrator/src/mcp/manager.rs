@@ -634,8 +634,8 @@ impl McpSessionManager {
     }
 
     /// Per-call round-trip bound: the configured manager timeout unless a
-    /// bounded `ee_terminal_wait_long` request needs longer to reach its own
-    /// host-side wait deadline.
+    /// bounded `ee_terminal_wait_long` request or a web-context/Browser Run
+    /// tool needs longer than the base transport timeout.
     fn call_timeout(
         &self,
         original_name: &str,
@@ -647,6 +647,9 @@ impl McpSessionManager {
             let wait = Duration::from_millis(timeout_ms.min(TERMINAL_WAIT_LONG_MAX_MS))
                 .saturating_add(TERMINAL_WAIT_LONG_SLACK);
             return self.timeout.max(wait);
+        }
+        if crate::config::web_context_tool_name(original_name) {
+            return self.timeout.max(crate::config::DEFAULT_WEB_CONTEXT_TIMEOUT);
         }
         self.timeout
     }

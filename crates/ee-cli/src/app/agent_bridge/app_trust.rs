@@ -97,9 +97,6 @@ impl App {
         if operation.is_unknown() {
             return false;
         }
-        if matches!(prompt.kind, ApprovalKind::Network { .. }) {
-            return false;
-        }
         if let ApprovalKind::TerminalCreate { request } = &prompt.kind
             && self.command_invocation_for_request(request).is_err()
         {
@@ -118,13 +115,29 @@ impl App {
                 ApprovalKind::TerminalCreate { request } => {
                     self.profile_id_for_request(request).is_some()
                 }
+                ApprovalKind::Network { .. } => operation.category == TrustCategory::Network,
                 ApprovalKind::Filesystem { .. }
                 | ApprovalKind::WorkspaceMemoryApproval { .. }
-                | ApprovalKind::ExternalRead { .. }
-                | ApprovalKind::Network { .. } => false,
+                | ApprovalKind::ExternalRead { .. } => false,
             },
             ToolApprovalMode::Bypass => true,
         }
+    }
+
+    /// Whether a read-only web-context network call may run without a prompt:
+    /// either the target host is explicitly preapproved (keyless web engines)
+    /// or the workspace is trusted and the session mode permits side effects.
+    /// Explicit deny rules still win through the normal trust evaluation
+    /// before this is consulted.
+    pub(super) fn network_read_only_default_allowed(&mut self, prompt: &ApprovalPrompt) -> bool {
+        let ApprovalKind::Network { current_host, .. } = &prompt.kind else {
+            return false;
+        };
+        if self.web_context_service().is_ok_and(|service| service.is_preapproved_host(current_host))
+        {
+            return true;
+        }
+        self.workspace_trusted() && self.trusted_mode_allows(&prompt.session_id)
     }
 
     /// Normalizes one pending approval into the shared policy operation

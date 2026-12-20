@@ -80,6 +80,29 @@ fn unknown_external_tools_get_conservative_definition() {
 }
 
 #[test]
+fn web_context_tools_get_extended_round_trip_timeout() {
+    let (manager, _cancel) = manager_with(Vec::new());
+    let arguments = serde_json::Map::new();
+    for name in ["ee_web_search", "ee_fetch_url", "ee_browser_run_json"] {
+        assert_eq!(
+            manager.call_timeout(name, &arguments),
+            crate::config::DEFAULT_WEB_CONTEXT_TIMEOUT,
+            "{name}"
+        );
+    }
+    assert_eq!(manager.call_timeout("ee_workspace_roots", &arguments), manager.timeout);
+
+    let (_cancel_tx, cancel) = watch::channel(false);
+    let policy = McpToolPolicy { request_timeout_ms: 150_000, ..McpToolPolicy::default() };
+    let raised = McpSessionManager::new(Vec::new(), test_bridge(), cancel, policy);
+    assert_eq!(
+        raised.call_timeout("ee_fetch_url", &arguments),
+        Duration::from_millis(150_000),
+        "configured manager timeout above the web floor must win"
+    );
+}
+
+#[test]
 fn invalid_schemas_fail_closed_per_tool() {
     let policy = McpToolPolicy::default();
     let error = resolve_mcp_tool(

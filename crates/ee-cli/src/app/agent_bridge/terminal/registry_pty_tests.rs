@@ -31,6 +31,40 @@ fn pty_cap_is_enforced_per_owner() {
     assert_eq!(harness.list_owned(&owner("agent", "s-cap-other"), 64).len(), 1);
 }
 
+#[tokio::test]
+async fn exited_command_terminals_are_reaped_before_limit() {
+    let harness = TestTerminals::new();
+    let session = SessionId::new("s-reap");
+    for _ in 0..(MAX_TERMINALS_PER_OWNER + 4) {
+        let response = harness
+            .spawn(&CreateTerminalRequest::new(session.clone(), "true"), Some("agent"))
+            .expect("completed command terminal is reaped before the cap");
+        let wait = WaitForTerminalExitRequest::new(session.clone(), response.terminal_id);
+        harness.wait_for_exit(&wait).await.expect("command exits");
+    }
+    let summaries = harness.list_owned(&owner("agent", "s-reap"), 64);
+    assert!(
+        summaries.len() < MAX_TERMINALS_PER_OWNER,
+        "completed command terminals must not accumulate to the cap"
+    );
+}
+
+#[tokio::test]
+async fn repeated_create_release_cycles_exceed_old_limit() {
+    let harness = TestTerminals::new();
+    let session = SessionId::new("s-cycles");
+    for _ in 0..12 {
+        let response = harness
+            .spawn(&CreateTerminalRequest::new(session.clone(), "true"), Some("agent"))
+            .expect("create/release cycles must not hit the old limit of 8");
+        let terminal_id = response.terminal_id.0.to_string();
+        let wait = WaitForTerminalExitRequest::new(session.clone(), response.terminal_id);
+        harness.wait_for_exit(&wait).await.expect("command exits");
+        harness.release(&release_request("s-cycles", &terminal_id)).expect("release terminal");
+    }
+    assert!(harness.list_owned(&owner("agent", "s-cycles"), 64).is_empty());
+}
+
 #[test]
 fn pty_operations_enforce_owner_and_kind_checks() {
     let harness = TestTerminals::new();

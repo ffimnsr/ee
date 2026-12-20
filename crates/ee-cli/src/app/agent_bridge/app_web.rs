@@ -18,6 +18,7 @@ use crate::app::agents_mcp::ProxyRoute;
 use super::WEB_DISPATCH_TEST_COUNT;
 
 use super::approval::{ApprovalPolicy, WebApprovalCall};
+use super::bridge_ui::BridgeUiMessage;
 use super::prompt::{ApprovalPrompt, WebApprovalPrompt};
 use super::write::ActionLogEntry;
 
@@ -30,6 +31,208 @@ pub(super) struct WebDispatchRequest {
     pub(super) approved_hosts: BTreeSet<String>,
     pub(super) cancellation: CancellationToken,
     pub(super) reply: oneshot::Sender<ClientRequestResult>,
+}
+
+/// Result of one web call executed on a background worker thread.
+pub(crate) enum WebCallOutcome {
+    Search {
+        query: String,
+        provider_label: String,
+        source_url: String,
+        response: Result<ee_agent_host::WebSearchResponse, ee_agent_host::WebContextError>,
+    },
+    Fetch {
+        response: Result<ee_agent_host::WebFetchResponse, ee_agent_host::WebContextError>,
+    },
+    BrowserRun {
+        action: &'static str,
+        provider_label: String,
+        response: Result<ee_mcp::BrowserRunResult, ee_agent_host::WebContextError>,
+    },
+}
+
+/// One completed background web call posted back to the UI loop.
+pub(crate) struct WebDispatchCompletion {
+    pub(crate) route: ProxyRoute,
+    pub(crate) network_session_id: String,
+    pub(crate) requested_host: String,
+    pub(crate) call: WebApprovalCall,
+    pub(crate) approved_hosts: BTreeSet<String>,
+    pub(crate) cancellation: CancellationToken,
+    pub(crate) reply: oneshot::Sender<ClientRequestResult>,
+    pub(crate) outcome: WebCallOutcome,
+}
+
+fn web_runtime_error(error: impl std::fmt::Display) -> ee_agent_host::WebContextError {
+    ee_agent_host::WebContextError {
+        code: ee_agent_host::WebContextErrorCode::NetworkFailure,
+        message: format!("web context runtime failed: {error}"),
+        host: None,
+    }
+}
+
+type WebFuture<'a, T> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<T, ee_agent_host::WebContextError>> + Send + 'a>,
+>;
+
+/// Transport-agnostic web-context operations used by the editor bridge.
+/// Concrete services use the production HTTPS transport; tests inject a
+/// bounded fake without touching the network.
+pub(crate) trait WebContextBackend: Send + Sync {
+    fn is_preapproved_host(&self, host: &str) -> bool;
+    fn search_initial_host(&self) -> Result<String, ee_agent_host::WebContextError>;
+    fn search_provider_approval_label(&self) -> &'static str;
+    fn fetch_initial_host(
+        &self,
+        request: &ee_agent_host::WebFetchRequest,
+    ) -> Result<String, ee_agent_host::WebContextError>;
+    fn browser_run_initial_host(
+        &self,
+        request: &ee_mcp::BrowserRunRequest,
+    ) -> Result<String, ee_agent_host::WebContextError>;
+    fn clear_cache(&self);
+    fn search<'a>(
+        &'a self,
+        request: ee_agent_host::WebSearchRequest,
+        approved_hosts: &'a BTreeSet<String>,
+        cancellation: &'a CancellationToken,
+    ) -> WebFuture<'a, ee_agent_host::WebSearchResponse>;
+    fn fetch<'a>(
+        &'a self,
+        request: ee_agent_host::WebFetchRequest,
+        approved_hosts: &'a BTreeSet<String>,
+        cancellation: &'a CancellationToken,
+    ) -> WebFuture<'a, ee_agent_host::WebFetchResponse>;
+    fn browser_run<'a>(
+        &'a self,
+        request: ee_mcp::BrowserRunRequest,
+        approved_hosts: &'a BTreeSet<String>,
+        cancellation: &'a CancellationToken,
+    ) -> WebFuture<'a, ee_mcp::BrowserRunResult>;
+}
+
+impl<T: ee_agent_host::WebTransport + 'static> WebContextBackend
+    for ee_agent_host::WebContextService<T>
+{
+    fn is_preapproved_host(&self, host: &str) -> bool {
+        ee_agent_host::WebContextService::is_preapproved_host(self, host)
+    }
+
+    fn search_initial_host(&self) -> Result<String, ee_agent_host::WebContextError> {
+        ee_agent_host::WebContextService::search_initial_host(self)
+    }
+
+    fn search_provider_approval_label(&self) -> &'static str {
+        ee_agent_host::WebContextService::search_provider_approval_label(self)
+    }
+
+    fn fetch_initial_host(
+        &self,
+        request: &ee_agent_host::WebFetchRequest,
+    ) -> Result<String, ee_agent_host::WebContextError> {
+        ee_agent_host::WebContextService::fetch_initial_host(self, request)
+    }
+
+    fn browser_run_initial_host(
+        &self,
+        request: &ee_mcp::BrowserRunRequest,
+    ) -> Result<String, ee_agent_host::WebContextError> {
+        ee_agent_host::WebContextService::browser_run_initial_host(self, request)
+    }
+
+    fn clear_cache(&self) {
+        ee_agent_host::WebContextService::clear_cache(self);
+    }
+
+    fn search<'a>(
+        &'a self,
+        request: ee_agent_host::WebSearchRequest,
+        approved_hosts: &'a BTreeSet<String>,
+        cancellation: &'a CancellationToken,
+    ) -> WebFuture<'a, ee_agent_host::WebSearchResponse> {
+        Box::pin(self.search_with_approved_hosts_and_cancellation(
+            request,
+            approved_hosts,
+            cancellation,
+        ))
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        request: ee_agent_host::WebFetchRequest,
+        approved_hosts: &'a BTreeSet<String>,
+        cancellation: &'a CancellationToken,
+    ) -> WebFuture<'a, ee_agent_host::WebFetchResponse> {
+        Box::pin(self.fetch_with_approved_hosts_and_cancellation(
+            request,
+            approved_hosts,
+            cancellation,
+        ))
+    }
+
+    fn browser_run<'a>(
+        &'a self,
+        request: ee_mcp::BrowserRunRequest,
+        approved_hosts: &'a BTreeSet<String>,
+        cancellation: &'a CancellationToken,
+    ) -> WebFuture<'a, ee_mcp::BrowserRunResult> {
+        Box::pin(self.browser_run_with_approved_hosts_and_cancellation(
+            request,
+            approved_hosts,
+            cancellation,
+        ))
+    }
+}
+
+fn execute_web_call(
+    service: Arc<dyn WebContextBackend>,
+    call: WebApprovalCall,
+    approved_hosts: BTreeSet<String>,
+    cancellation: CancellationToken,
+) -> WebCallOutcome {
+    match call {
+        WebApprovalCall::Search { query } => {
+            let provider_label = service.search_provider_approval_label().to_owned();
+            let source_url = service
+                .search_initial_host()
+                .map(|host| format!("https://{host}/"))
+                .unwrap_or_else(|_| String::from("https://search.invalid/"));
+            let response = match TokioBuilder::new_current_thread().enable_all().build() {
+                Ok(runtime) => runtime.block_on(service.search(
+                    ee_agent_host::WebSearchRequest { query: query.clone() },
+                    &approved_hosts,
+                    &cancellation,
+                )),
+                Err(error) => Err(web_runtime_error(error)),
+            };
+            WebCallOutcome::Search { query, provider_label, source_url, response }
+        }
+        WebApprovalCall::Fetch { url } => {
+            let response = match TokioBuilder::new_current_thread().enable_all().build() {
+                Ok(runtime) => runtime.block_on(service.fetch(
+                    ee_agent_host::WebFetchRequest { url },
+                    &approved_hosts,
+                    &cancellation,
+                )),
+                Err(error) => Err(web_runtime_error(error)),
+            };
+            WebCallOutcome::Fetch { response }
+        }
+        WebApprovalCall::BrowserRun { request } => {
+            let action = request.action.as_str();
+            let response = match TokioBuilder::new_current_thread().enable_all().build() {
+                Ok(runtime) => {
+                    runtime.block_on(service.browser_run(request, &approved_hosts, &cancellation))
+                }
+                Err(error) => Err(web_runtime_error(error)),
+            };
+            WebCallOutcome::BrowserRun {
+                action,
+                provider_label: String::from("Cloudflare Browser Run"),
+                response,
+            }
+        }
+    }
 }
 
 /// Compact, redacted metadata retained for one web result.
@@ -70,10 +273,7 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 impl App {
-    pub(super) fn web_context_service(
-        &mut self,
-    ) -> Result<Arc<ee_agent_host::WebContextService<ee_agent_host::ReqwestWebTransport>>, AgentError>
-    {
+    pub(super) fn web_context_service(&mut self) -> Result<Arc<dyn WebContextBackend>, AgentError> {
         // Config is frontend-resolved and secret-redacted in `Debug`. A changed
         // semantic configuration must not reuse prior remote cache entries or
         // session network approvals.
@@ -136,7 +336,7 @@ impl App {
                 .map_err(web_context_agent_error)?;
             let service = ee_agent_host::WebContextService::new(config, transport)
                 .map_err(web_context_config_agent_error)?;
-            self.agents.web_context_service = Some(Arc::new(service));
+            self.agents.web_context_service = Some(Arc::new(service) as Arc<dyn WebContextBackend>);
             self.agents.web_context_config_fingerprint = Some(fingerprint);
         }
         self.agents.web_context_service.clone().ok_or_else(|| {
@@ -157,34 +357,63 @@ impl App {
         #[cfg(test)]
         WEB_DISPATCH_TEST_COUNT.fetch_add(1, Ordering::SeqCst);
 
-        match call {
-            WebApprovalCall::Search { query } => {
-                let service = match self.web_context_service() {
-                    Ok(service) => service,
-                    Err(error) => {
-                        let _ = reply.send(Err(error));
-                        return;
-                    }
+        let service = match self.web_context_service() {
+            Ok(service) => service,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let worker_service = Arc::clone(&service);
+        let worker_call = call.clone();
+        let worker_approved_hosts = approved_hosts.clone();
+        let worker_cancellation = cancellation.clone();
+        let bridge_tx = self.agents.bridge_tx.clone();
+        let spawned =
+            std::thread::Builder::new().name(String::from("ee-web-call")).spawn(move || {
+                let outcome = execute_web_call(
+                    worker_service,
+                    worker_call,
+                    worker_approved_hosts,
+                    worker_cancellation,
+                );
+                let completion = WebDispatchCompletion {
+                    route,
+                    network_session_id,
+                    requested_host,
+                    call,
+                    approved_hosts,
+                    cancellation,
+                    reply,
+                    outcome,
                 };
-                let provider_label = service.search_provider_approval_label();
-                let response = TokioBuilder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("web context runtime")
-                    .block_on(service.search_with_approved_hosts_and_cancellation(
-                        ee_agent_host::WebSearchRequest { query: query.clone() },
-                        &approved_hosts,
-                        &cancellation,
-                    ));
-                if cancellation.is_cancelled() || reply.is_closed() {
-                    return;
-                }
+                let _ = bridge_tx.send(BridgeUiMessage::WebCallCompleted { completion });
+            });
+        if let Err(error) = spawned {
+            eprintln!("ee: failed to spawn ee-web-call: {error}");
+        }
+    }
+
+    /// Applies one web-context result on the UI thread after the background
+    /// network call completes.
+    pub(super) fn handle_web_completion(&mut self, completion: WebDispatchCompletion) {
+        let WebDispatchCompletion {
+            route,
+            network_session_id,
+            requested_host,
+            call,
+            approved_hosts,
+            cancellation,
+            reply,
+            outcome,
+        } = completion;
+        if cancellation.is_cancelled() || reply.is_closed() {
+            return;
+        }
+        match outcome {
+            WebCallOutcome::Search { query, provider_label, source_url, response } => {
                 match response {
                     Ok(response) => {
-                        let source_url = service
-                            .search_initial_host()
-                            .map(|host| format!("https://{host}/"))
-                            .unwrap_or_else(|_| String::from("https://search.invalid/"));
                         let retrieved_at = i64::try_from(response.provenance.retrieved_at_unix_ms)
                             .ok()
                             .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
@@ -221,8 +450,8 @@ impl App {
                             network_session_id,
                             requested_host,
                             current_host: host,
-                            provider_label: Some(provider_label.to_owned()),
-                            call: WebApprovalCall::Search { query },
+                            provider_label: Some(provider_label),
+                            call,
                             approved_hosts,
                             cancellation,
                             reply,
@@ -235,147 +464,106 @@ impl App {
                     }
                 }
             }
-            WebApprovalCall::Fetch { url } => {
-                let response = match self.web_context_service() {
-                    Ok(service) => TokioBuilder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .expect("web context runtime")
-                        .block_on(service.fetch_with_approved_hosts_and_cancellation(
-                            ee_agent_host::WebFetchRequest { url: url.clone() },
-                            &approved_hosts,
-                            &cancellation,
-                        )),
-                    Err(error) => {
-                        let _ = reply.send(Err(error));
-                        return;
-                    }
-                };
-                if cancellation.is_cancelled() || reply.is_closed() {
-                    return;
+            WebCallOutcome::Fetch { response } => match response {
+                Ok(response) => {
+                    let sha256 = sha256_hex(response.text.as_bytes());
+                    let retrieved_at = i64::try_from(response.retrieved_at_unix_ms)
+                        .ok()
+                        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+                        .map(|time| time.to_rfc3339())
+                        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+                    self.record_web_source(WebSourceRecord {
+                        network_session_id: &network_session_id,
+                        action: "fetch",
+                        url: response.final_url.clone(),
+                        retrieved_at: retrieved_at.clone(),
+                        sha256: Some(sha256.clone()),
+                        byte_count: response.text.len(),
+                        result_count: 1,
+                        cached: response.cached,
+                        truncated: response.truncated,
+                        provenance: response.final_url.clone(),
+                    });
+                    let _ = reply.send(
+                        Self::web_fetch_value(response, sha256, retrieved_at)
+                            .map(ClientRequestResponse::ProxyValue),
+                    );
                 }
-                match response {
-                    Ok(response) => {
-                        let sha256 = sha256_hex(response.text.as_bytes());
-                        let retrieved_at = i64::try_from(response.retrieved_at_unix_ms)
-                            .ok()
-                            .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-                            .map(|time| time.to_rfc3339())
-                            .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-                        self.record_web_source(WebSourceRecord {
-                            network_session_id: &network_session_id,
-                            action: "fetch",
-                            url: response.final_url.clone(),
-                            retrieved_at: retrieved_at.clone(),
-                            sha256: Some(sha256.clone()),
-                            byte_count: response.text.len(),
-                            result_count: 1,
-                            cached: response.cached,
-                            truncated: response.truncated,
-                            provenance: response.final_url.clone(),
-                        });
-                        let _ = reply.send(
-                            Self::web_fetch_value(response, sha256, retrieved_at)
-                                .map(ClientRequestResponse::ProxyValue),
-                        );
-                    }
-                    Err(error)
-                        if error.code
-                            == ee_agent_host::WebContextErrorCode::NetworkApprovalRequired =>
-                    {
-                        let Some(host) = error.host else {
-                            let _ = reply.send(Err(web_context_agent_error(error)));
-                            return;
-                        };
-                        self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
-                            route,
-                            network_session_id,
-                            requested_host,
-                            current_host: host,
-                            provider_label: None,
-                            call: WebApprovalCall::Fetch { url },
-                            approved_hosts,
-                            cancellation,
-                            reply,
-                        }));
-                    }
-                    Err(error) => {
-                        let host = error.host.as_deref().unwrap_or("requested host");
-                        self.record_web_failure("fetch", host, error.code.as_str());
+                Err(error)
+                    if error.code
+                        == ee_agent_host::WebContextErrorCode::NetworkApprovalRequired =>
+                {
+                    let Some(host) = error.host else {
                         let _ = reply.send(Err(web_context_agent_error(error)));
-                    }
-                }
-            }
-            WebApprovalCall::BrowserRun { request } => {
-                let action = request.action.as_str();
-                let response = match self.web_context_service() {
-                    Ok(service) => TokioBuilder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .expect("web context runtime")
-                        .block_on(service.browser_run_with_approved_hosts_and_cancellation(
-                            request.clone(),
-                            &approved_hosts,
-                            &cancellation,
-                        )),
-                    Err(error) => {
-                        let _ = reply.send(Err(error));
                         return;
-                    }
-                };
-                if cancellation.is_cancelled() || reply.is_closed() {
-                    return;
+                    };
+                    self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
+                        route,
+                        network_session_id,
+                        requested_host,
+                        current_host: host,
+                        provider_label: None,
+                        call,
+                        approved_hosts,
+                        cancellation,
+                        reply,
+                    }));
                 }
-                match response {
-                    Ok(response) => {
-                        let byte_count =
-                            serde_json::to_vec(&response.result).map_or(0, |result| result.len());
-                        let retrieved_at = chrono::Utc::now().to_rfc3339();
-                        self.record_web_source(WebSourceRecord {
-                            network_session_id: &network_session_id,
-                            action,
-                            url: response.requested_url.clone(),
-                            retrieved_at,
-                            sha256: None,
-                            byte_count,
-                            result_count: 1,
-                            cached: false,
-                            truncated: response.truncated,
-                            provenance: String::from("cloudflare_browser_run"),
-                        });
-                        let _ = reply.send(
-                            serde_json::to_value(response)
-                                .map(ClientRequestResponse::ProxyValue)
-                                .map_err(|error| AgentError::HandlerError(error.to_string())),
-                        );
-                    }
-                    Err(error)
-                        if error.code
-                            == ee_agent_host::WebContextErrorCode::NetworkApprovalRequired =>
-                    {
-                        let Some(host) = error.host else {
-                            let _ = reply.send(Err(web_context_agent_error(error)));
-                            return;
-                        };
-                        self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
-                            route,
-                            network_session_id,
-                            requested_host,
-                            current_host: host,
-                            provider_label: Some(String::from("Cloudflare Browser Run")),
-                            call: WebApprovalCall::BrowserRun { request },
-                            approved_hosts,
-                            cancellation,
-                            reply,
-                        }));
-                    }
-                    Err(error) => {
-                        let host = error.host.as_deref().unwrap_or("requested host");
-                        self.record_web_failure(action, host, error.code.as_str());
+                Err(error) => {
+                    let host = error.host.as_deref().unwrap_or("requested host");
+                    self.record_web_failure("fetch", host, error.code.as_str());
+                    let _ = reply.send(Err(web_context_agent_error(error)));
+                }
+            },
+            WebCallOutcome::BrowserRun { action, provider_label, response } => match response {
+                Ok(response) => {
+                    let byte_count =
+                        serde_json::to_vec(&response.result).map_or(0, |result| result.len());
+                    let retrieved_at = chrono::Utc::now().to_rfc3339();
+                    self.record_web_source(WebSourceRecord {
+                        network_session_id: &network_session_id,
+                        action,
+                        url: response.requested_url.clone(),
+                        retrieved_at,
+                        sha256: None,
+                        byte_count,
+                        result_count: 1,
+                        cached: false,
+                        truncated: response.truncated,
+                        provenance: String::from("cloudflare_browser_run"),
+                    });
+                    let _ = reply.send(
+                        serde_json::to_value(response)
+                            .map(ClientRequestResponse::ProxyValue)
+                            .map_err(|error| AgentError::HandlerError(error.to_string())),
+                    );
+                }
+                Err(error)
+                    if error.code
+                        == ee_agent_host::WebContextErrorCode::NetworkApprovalRequired =>
+                {
+                    let Some(host) = error.host else {
                         let _ = reply.send(Err(web_context_agent_error(error)));
-                    }
+                        return;
+                    };
+                    self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
+                        route,
+                        network_session_id,
+                        requested_host,
+                        current_host: host,
+                        provider_label: Some(provider_label),
+                        call,
+                        approved_hosts,
+                        cancellation,
+                        reply,
+                    }));
                 }
-            }
+                Err(error) => {
+                    let host = error.host.as_deref().unwrap_or("requested host");
+                    self.record_web_failure(action, host, error.code.as_str());
+                    let _ = reply.send(Err(web_context_agent_error(error)));
+                }
+            },
         }
     }
 

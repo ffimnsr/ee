@@ -436,8 +436,7 @@ pub(crate) struct AgentPaneState {
     /// Privacy-safe alignment counters for `/permissions` (counts only).
     pub(crate) alignment_stats: crate::app::agent_bridge::AgentAlignmentStats,
     /// Lazy service instance. Its bounded cache dies with this pane/session scope.
-    pub(crate) web_context_service:
-        Option<Arc<ee_agent_host::WebContextService<ee_agent_host::ReqwestWebTransport>>>,
+    pub(crate) web_context_service: Option<Arc<dyn crate::app::agent_bridge::WebContextBackend>>,
     /// Trusted semantic config used to build `web_context_service`; a mismatch
     /// discards cached remote text and session grants before rebuilding.
     pub(crate) web_context_config_fingerprint: Option<String>,

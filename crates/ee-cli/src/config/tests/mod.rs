@@ -1,4 +1,5 @@
 mod agents;
+mod agents_network;
 mod common;
 mod discovery;
 mod editor;

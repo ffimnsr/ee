@@ -147,7 +147,11 @@ async fn keyless_fallback_stops_when_next_provider_host_is_unapproved() {
         vec![public_ip()],
         vec![response(500, &[("content-type", "application/json")], b"{}")],
     );
-    let service = WebContextService::new(AgentWebContextConfig::default(), transport).unwrap();
+    let config = AgentWebContextConfig {
+        preapproved_hosts: BTreeSet::new(),
+        ..AgentWebContextConfig::default()
+    };
+    let service = WebContextService::new(config, transport).unwrap();
     let approved_hosts = BTreeSet::from([String::from("mcp.exa.ai")]);
 
     let error = service

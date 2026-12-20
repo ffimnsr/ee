@@ -13,6 +13,7 @@ use super::cache::is_cloudflare_account_id;
 use super::cache::normalize_search_query;
 use super::cache::provider_options_digest;
 use super::cache::validate_search_query;
+use super::html::extract_html_links;
 use super::html::extract_html_text;
 use super::html::is_html_mime;
 use super::html::is_json_mime;
@@ -171,18 +172,24 @@ impl<T: WebTransport> WebContextService<T> {
         // existing DNS/connected-peer validation in `request_checked` below.
         self.resolve_public_host(&target, cancellation).await?;
 
-        let account_id = self
+        let Some(account_id) = self
             .config
             .browser_run_account_id
             .as_deref()
             .filter(|account_id| is_cloudflare_account_id(account_id))
-            .ok_or_else(|| WebContextError::new(WebContextErrorCode::WebDisabled))?;
-        let api_token = self
-            .config
-            .browser_run_api_token
-            .as_ref()
-            .filter(|token| !token.trim().is_empty())
-            .ok_or_else(|| WebContextError::new(WebContextErrorCode::WebDisabled))?;
+            .map(str::to_owned)
+        else {
+            return self
+                .browser_run_without_cloudflare(request, &target, &effective_hosts, cancellation)
+                .await;
+        };
+        let Some(api_token) =
+            self.config.browser_run_api_token.as_ref().filter(|token| !token.trim().is_empty())
+        else {
+            return self
+                .browser_run_without_cloudflare(request, &target, &effective_hosts, cancellation)
+                .await;
+        };
         let endpoint = Url::parse(&format!(
             "https://api.cloudflare.com/client/v4/accounts/{account_id}/browser-rendering/{}",
             request.action.as_str()
@@ -279,6 +286,112 @@ impl<T: WebTransport> WebContextService<T> {
             content_type,
             result,
             truncated: false,
+            trust: String::from("untrusted_external_content"),
+        })
+    }
+
+    /// Serves Browser Run read actions through the bounded HTTPS/HTML fetch
+    /// pipeline when Cloudflare credentials are absent. JS-rendered pages and
+    /// screenshots still require configured Cloudflare Browser Run.
+    async fn browser_run_without_cloudflare(
+        &self,
+        request: ee_mcp::BrowserRunRequest,
+        target: &Url,
+        approved_hosts: &BTreeSet<String>,
+        cancellation: &CancellationToken,
+    ) -> Result<ee_mcp::BrowserRunResult, WebContextError> {
+        if request.action == ee_mcp::BrowserRunAction::Screenshot {
+            return Err(WebContextError {
+                code: WebContextErrorCode::BrowserRunNotConfigured,
+                message: String::from(
+                    "Cloudflare Browser Run is not configured; set agents.web_context.browser_run_account_id and browser_run_api_token_reference, or use ee_fetch_url for plain text and JSON",
+                ),
+                host: None,
+            });
+        }
+        let _permit = self.acquire_request()?;
+        let transport_request = WebTransportRequest {
+            method: WebTransportMethod::Get,
+            url: target.clone(),
+            headers: fixed_headers(),
+            body: Vec::new(),
+            max_response_bytes: self.config.limits.max_response_bytes,
+        };
+        let (final_url, response, _redirects) = self
+            .request_checked(transport_request, approved_hosts, cancellation, true, false)
+            .await?;
+        ensure_not_cancelled(cancellation)?;
+        let content_type = header_value(&response.headers, "content-type")
+            .unwrap_or("application/octet-stream")
+            .split(';')
+            .next()
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        if !is_text_mime(Some(&content_type)) && !is_json_mime(Some(&content_type)) {
+            return Err(WebContextError::new(WebContextErrorCode::UnsupportedContentType));
+        }
+        if response.body.len() > self.config.limits.max_response_bytes {
+            return Err(WebContextError::new(WebContextErrorCode::ResponseTooLarge));
+        }
+        let source = std::str::from_utf8(&response.body)
+            .map_err(|_| WebContextError::new(WebContextErrorCode::UnsupportedContentType))?;
+        let max_text = self.config.limits.max_text_bytes;
+        let (raw_text, raw_truncated) = truncate_utf8(source, max_text);
+        let (title, extracted) = if is_html_mime(&content_type) {
+            extract_html_text(source)
+        } else {
+            (None, source.to_owned())
+        };
+        let title = title
+            .map(|title| normalize_text(&title, MAX_TITLE_BYTES.min(max_text)))
+            .filter(|title| !title.is_empty());
+        let (text, text_truncated) = truncate_utf8(&extracted, max_text);
+        let result = match request.action {
+            ee_mcp::BrowserRunAction::Content => serde_json::Value::String(raw_text),
+            ee_mcp::BrowserRunAction::Markdown => {
+                let mut markdown = String::new();
+                if let Some(title) = title {
+                    markdown.push_str("# ");
+                    markdown.push_str(&title);
+                    markdown.push_str("\n\n");
+                }
+                markdown.push_str(&text);
+                let (bounded, _) = truncate_utf8(&markdown, max_text);
+                serde_json::Value::String(bounded)
+            }
+            ee_mcp::BrowserRunAction::Links => {
+                let links = if is_html_mime(&content_type) {
+                    extract_html_links(source, &final_url, MAX_BROWSER_FALLBACK_LINKS)
+                } else {
+                    Vec::new()
+                };
+                serde_json::json!({ "links": links })
+            }
+            ee_mcp::BrowserRunAction::Scrape => serde_json::json!({
+                "selector": request.selector.unwrap_or_default(),
+                "text": text,
+                "fallback": "keyless_http_fetch",
+            }),
+            ee_mcp::BrowserRunAction::Json => {
+                if is_json_mime(Some(&content_type)) {
+                    serde_json::from_str(source.trim())
+                        .unwrap_or_else(|_| serde_json::Value::String(text.clone()))
+                } else {
+                    serde_json::json!({
+                        "prompt": request.prompt.unwrap_or_default(),
+                        "content": text,
+                        "fallback": "keyless_http_fetch",
+                    })
+                }
+            }
+            ee_mcp::BrowserRunAction::Screenshot => unreachable!("screenshot returned above"),
+        };
+        Ok(ee_mcp::BrowserRunResult {
+            action: request.action,
+            requested_url: redact_url_for_display(target),
+            content_type,
+            result,
+            truncated: response.body_truncated || raw_truncated || text_truncated,
             trust: String::from("untrusted_external_content"),
         })
     }

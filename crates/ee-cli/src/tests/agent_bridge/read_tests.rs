@@ -84,6 +84,24 @@ fn line_limited_read_uses_one_based_acp_ranges() {
 }
 
 #[test]
+fn read_beyond_eof_returns_empty_content() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("lines.txt");
+    fs::write(&file, "alpha\nbeta\ngamma\n").unwrap();
+    let path = file.to_string_lossy().to_string();
+    let script = base_script().emit(read_text_file_with_range(104, "s1", &path, 150, 5));
+    let (mut app, fake) = agents_app_in(&temp, script);
+    open_pane_and_wait_ready(&mut app);
+
+    wait_until(&mut app, "beyond-eof read answered", |_| {
+        fake.agent().response_with_id(104).is_some()
+    });
+    let response = fake.agent().response_with_id(104).expect("response");
+    assert!(response.get("error").is_none(), "beyond-eof read must not error: {response}");
+    assert_eq!(response["result"]["content"], "");
+}
+
+#[test]
 fn read_rejects_zero_based_line_numbers() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("lines.txt");

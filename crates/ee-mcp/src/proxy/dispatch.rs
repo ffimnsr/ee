@@ -68,7 +68,7 @@ impl EeMcpProxy {
             }
             "ee_search_text" => {
                 let arguments = require_arguments(request)?;
-                let query = require_nonempty_string(arguments, "query")?;
+                let query = search_text_query(arguments)?;
                 Ok(self
                     .backend
                     .search_text(query.to_owned())
@@ -87,7 +87,7 @@ impl EeMcpProxy {
             }
             "ee_search_text_in_files" => {
                 let arguments = require_arguments(request)?;
-                let query = require_nonempty_string(arguments, "query")?;
+                let query = search_text_query(arguments)?;
                 let file_glob = require_nonempty_string(arguments, "file_glob")?;
                 Ok(self
                     .backend
@@ -438,6 +438,36 @@ impl EeMcpProxy {
                 .git_status()
                 .map(|result| complete(CallToolResult::structured(json!(result))))
                 .unwrap_or_else(backend_error_result)),
+            "ee_git_log" => {
+                let arguments = request.arguments.as_ref();
+                if let Some(arguments) = arguments {
+                    require_exact_argument_keys(arguments, &["limit"])?;
+                }
+                let limit = arguments
+                    .and_then(|arguments| arguments.get("limit"))
+                    .map(|value| {
+                        value
+                            .as_u64()
+                            .filter(|limit| {
+                                (1..=u64::from(MAX_GIT_LOG_LIMIT)).contains(limit)
+                            })
+                            .and_then(|limit| u32::try_from(limit).ok())
+                            .ok_or_else(|| {
+                                ErrorData::invalid_params(
+                                    format!(
+                                        "argument 'limit' must be an integer in 1..={MAX_GIT_LOG_LIMIT}"
+                                    ),
+                                    None,
+                                )
+                            })
+                    })
+                    .transpose()?;
+                Ok(self
+                    .backend
+                    .git_log(limit)
+                    .map(|result| complete(CallToolResult::structured(json!(result))))
+                    .unwrap_or_else(backend_error_result))
+            }
             "ee_git_diff" => Ok(self
                 .backend
                 .git_diff()

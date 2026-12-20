@@ -57,14 +57,14 @@ pub(crate) use ee_agent_protocol::{
 pub(crate) use ee_mcp::{
     BrowserRunRequest, BrowserRunResult, ChangedFilesResult, CodeActionsResult, DiagnosticsResult,
     DocumentSymbolsResult, EditTextResult, EeMcpProxy, EeProxyBackend, FetchUrlRequest,
-    FetchUrlResult, FileDependencyMapResult, FilesystemResult, GitDiffResult, GitStatusResult,
-    ListDirectoryAllResult, ListDirectoryResult, OpenBuffersResult, ProjectInstructionsResult,
-    ProxyToolError, ReferencesResult, RenamePreviewResult, ReviewContextResult,
-    SearchFilesAllResult, SearchFilesResult, SearchTextResult, SessionNoteDeletion,
-    SessionNoteResult, SessionNotesResult, SymbolDependencyMapResult, TerminalInputResult,
-    TerminalListResult, TerminalOpenParams, TerminalOutputResult, TerminalResizeResult,
-    TerminalScreenResult, TerminalWaitActivityResult, TerminalWaitResult, TextEdit,
-    WebSearchRequest, WebSearchResult, WorkspaceEditResult, WorkspaceFact,
+    FetchUrlResult, FileDependencyMapResult, FilesystemResult, GitDiffResult, GitLogResult,
+    GitStatusResult, ListDirectoryAllResult, ListDirectoryResult, OpenBuffersResult,
+    ProjectInstructionsResult, ProxyToolError, ReferencesResult, RenamePreviewResult,
+    ReviewContextResult, SearchFilesAllResult, SearchFilesResult, SearchTextResult,
+    SessionNoteDeletion, SessionNoteResult, SessionNotesResult, SymbolDependencyMapResult,
+    TerminalInputResult, TerminalListResult, TerminalOpenParams, TerminalOutputResult,
+    TerminalResizeResult, TerminalScreenResult, TerminalWaitActivityResult, TerminalWaitResult,
+    TextEdit, WebSearchRequest, WebSearchResult, WorkspaceEditResult, WorkspaceFact,
     WorkspaceFactMutationResult, WorkspaceFactsResult, WorkspaceRootsResult,
 };
 pub(crate) use rmcp::model::{

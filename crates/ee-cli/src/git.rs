@@ -122,6 +122,45 @@ impl GitRepository {
         Ok(report)
     }
 
+    /// Returns bounded recent commit history, newest first.
+    #[cfg(any(feature = "agents", test))]
+    pub(crate) fn log(&self, limit: usize) -> Result<GitLogReport, git2::Error> {
+        let repository = self.open()?;
+        let limit = limit.clamp(1, MAX_GIT_LOG_LIMIT);
+        let mut report = GitLogReport { entries: Vec::new(), limit, truncated: false };
+        match repository.head() {
+            Ok(_) => {}
+            Err(error) if error.code() == ErrorCode::UnbornBranch => return Ok(report),
+            Err(error) => return Err(error),
+        }
+        let mut revwalk = repository.revwalk()?;
+        revwalk.set_sorting(git2::Sort::TIME)?;
+        revwalk.push_head()?;
+        for oid in revwalk {
+            let oid = oid?;
+            if report.entries.len() >= limit {
+                report.truncated = true;
+                break;
+            }
+            let commit = repository.find_commit(oid)?;
+            let author = commit.author();
+            let name = author.name().unwrap_or("unknown");
+            let email = author.email().unwrap_or("");
+            let author_text =
+                if email.is_empty() { name.to_owned() } else { format!("{name} <{email}>") };
+            let date = chrono::DateTime::<chrono::Utc>::from_timestamp(commit.time().seconds(), 0)
+                .map(|time| time.to_rfc3339())
+                .unwrap_or_default();
+            report.entries.push(GitLogEntry {
+                commit: oid.to_string(),
+                author: bounded_chars(&author_text, 256),
+                date,
+                subject: bounded_chars(commit.summary().unwrap_or(""), 512),
+            });
+        }
+        Ok(report)
+    }
+
     #[cfg(any(feature = "agents", test))]
     pub(crate) fn unstaged_diff(&self, limits: GitReadLimits) -> Result<GitDiff, git2::Error> {
         self.unstaged_diff_for_relative_path(None, limits)
@@ -209,6 +248,32 @@ pub(crate) struct GitStatusReport {
     pub(crate) total_file_count: usize,
     pub(crate) omitted_file_count: usize,
     pub(crate) truncated: bool,
+}
+
+/// Default number of commits returned by `ee_git_log`.
+pub(crate) const DEFAULT_GIT_LOG_LIMIT: usize = 10;
+/// Hard ceiling for `ee_git_log` entries.
+pub(crate) const MAX_GIT_LOG_LIMIT: usize = 50;
+
+/// One bounded commit entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitLogEntry {
+    pub(crate) commit: String,
+    pub(crate) author: String,
+    pub(crate) date: String,
+    pub(crate) subject: String,
+}
+
+/// Bounded recent-commit history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitLogReport {
+    pub(crate) entries: Vec<GitLogEntry>,
+    pub(crate) limit: usize,
+    pub(crate) truncated: bool,
+}
+
+fn bounded_chars(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
 }
 
 /// Bounded unified diff output.

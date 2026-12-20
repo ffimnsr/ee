@@ -145,6 +145,10 @@ pub(crate) enum ProxyCall {
         new_name: String,
     },
     GitStatus,
+    GitLog {
+        #[serde(default)]
+        limit: Option<u32>,
+    },
     GitDiff,
     GitDiffStaged,
     GitDiffFile {
@@ -503,6 +507,9 @@ pub(crate) enum ProxyToolCall {
         new_name: String,
     },
     GitStatus,
+    GitLog {
+        limit: Option<u32>,
+    },
     GitDiff,
     GitDiffStaged,
     GitDiffFile {

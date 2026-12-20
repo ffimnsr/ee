@@ -194,6 +194,41 @@ fn git_diffs_are_path_scoped_staged_and_byte_bounded() {
 }
 
 #[test]
+fn git_log_returns_bounded_recent_commits_newest_first() {
+    let (directory, repository) = fixture();
+    commit_all(&repository, "second commit");
+    let git = GitRepository::discover(directory.path())
+        .expect("discover repository")
+        .expect("repository found");
+
+    let latest = git.log(10).expect("git log");
+    assert_eq!(latest.entries.len(), 2);
+    assert_eq!(latest.entries[0].subject, "second commit");
+    assert_eq!(latest.entries[1].subject, "initial");
+    assert!(!latest.truncated);
+    assert_eq!(latest.entries[0].author, "Test Author <test@example.invalid>");
+    assert!(!latest.entries[0].commit.is_empty());
+    assert!(!latest.entries[0].date.is_empty());
+
+    let bounded = git.log(1).expect("bounded git log");
+    assert_eq!(bounded.entries.len(), 1);
+    assert_eq!(bounded.entries[0].subject, "second commit");
+    assert!(bounded.truncated);
+}
+
+#[test]
+fn git_log_unborn_repository_is_empty() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    Repository::init(directory.path()).expect("initialize repository");
+    let git = GitRepository::discover(directory.path())
+        .expect("discover repository")
+        .expect("repository found");
+    let log = git.log(crate::git::DEFAULT_GIT_LOG_LIMIT).expect("unborn log");
+    assert!(log.entries.is_empty());
+    assert!(!log.truncated);
+}
+
+#[test]
 fn inspect_buffer_discovers_repository_for_root_level_relative_path() {
     // Regression: `ee CHANGELOG.md` keeps a bare relative buffer path whose
     // `parent()` is empty. Repository discovery used to start from "" and

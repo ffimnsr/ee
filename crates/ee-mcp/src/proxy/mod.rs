@@ -53,27 +53,28 @@ pub use backend::EeProxyBackend;
 pub use errors::{ProxyToolError, WebToolError, WebToolErrorCode};
 pub use types::{
     BrowserRunAction, BrowserRunRequest, BrowserRunResult, ChangedFileEntry, ChangedFilesResult,
-    CodeActionEntry, CodeActionsResult, DEFAULT_TERMINAL_WAIT_ACTIVITY_MS, DiagnosticEntry,
-    DiagnosticsResult, DirectoryEntry, DirectoryEntryAll, DocumentSymbolEntry,
+    CodeActionEntry, CodeActionsResult, DEFAULT_GIT_LOG_LIMIT, DEFAULT_TERMINAL_WAIT_ACTIVITY_MS,
+    DiagnosticEntry, DiagnosticsResult, DirectoryEntry, DirectoryEntryAll, DocumentSymbolEntry,
     DocumentSymbolsResult, EditTextResult, FetchUrlRequest, FetchUrlResult, FileDependencyEdge,
-    FileDependencyMapResult, FileMatch, FilesystemResult, GitDiffResult, GitStatusResult,
-    ListDirectoryAllResult, ListDirectoryResult, MAX_TERMINAL_COLS, MAX_TERMINAL_ID_BYTES,
-    MAX_TERMINAL_INPUT_BYTES, MAX_TERMINAL_LIST_RESULTS, MAX_TERMINAL_NAME_BYTES,
-    MAX_TERMINAL_ROWS, MAX_TERMINAL_WAIT_ACTIVITY_MS, MAX_TOOL_ARGUMENT_BYTES,
-    MAX_WORKSPACE_FACT_KEY_BYTES, MAX_WORKSPACE_FACT_LIST_RESULTS, MAX_WORKSPACE_FACT_QUERY_BYTES,
-    MAX_WORKSPACE_FACT_VALUE_BYTES, MAX_WORKSPACE_MEMORY_IMPORT_BYTES, MIN_TERMINAL_COLS,
-    MIN_TERMINAL_ROWS, OpenBufferEntry, OpenBuffersResult, PlannedFileEdit, PlannedTextEdit,
-    ProjectInstructionSource, ProjectInstructionsResult, ReferenceEntry, ReferencesResult,
-    RenamePreviewResult, ReviewContextResult, SearchFilesAllResult, SearchFilesResult,
-    SearchTextResult, SessionNoteDeletion, SessionNoteResult, SessionNotesResult,
-    SymbolDependencyLocation, SymbolDependencyMapResult, SymbolDependencyModuleHint,
-    SymbolDependencyRelatedFile, SymbolDependencyRelation, SymbolDependencyTotals,
-    TerminalInputResult, TerminalListResult, TerminalOpenParams, TerminalOutputChunk,
-    TerminalOutputResult, TerminalResizeResult, TerminalScreenResult, TerminalSummary,
-    TerminalWaitActivityResult, TerminalWaitResult, TextEdit, TextMatch, TextRange,
-    ToolManifestEntry, ToolOutputCap, ToolsManifestResult, WebSearchEntry, WebSearchRequest,
-    WebSearchResult, WorkspaceEditResult, WorkspaceFact, WorkspaceFactMutationResult,
-    WorkspaceFactProvenance, WorkspaceFactsResult, WorkspaceRootsResult,
+    FileDependencyMapResult, FileMatch, FilesystemResult, GitDiffResult, GitLogEntry, GitLogResult,
+    GitStatusResult, ListDirectoryAllResult, ListDirectoryResult, MAX_GIT_LOG_LIMIT,
+    MAX_TERMINAL_COLS, MAX_TERMINAL_ID_BYTES, MAX_TERMINAL_INPUT_BYTES, MAX_TERMINAL_LIST_RESULTS,
+    MAX_TERMINAL_NAME_BYTES, MAX_TERMINAL_ROWS, MAX_TERMINAL_WAIT_ACTIVITY_MS,
+    MAX_TOOL_ARGUMENT_BYTES, MAX_WORKSPACE_FACT_KEY_BYTES, MAX_WORKSPACE_FACT_LIST_RESULTS,
+    MAX_WORKSPACE_FACT_QUERY_BYTES, MAX_WORKSPACE_FACT_VALUE_BYTES,
+    MAX_WORKSPACE_MEMORY_IMPORT_BYTES, MIN_TERMINAL_COLS, MIN_TERMINAL_ROWS, OpenBufferEntry,
+    OpenBuffersResult, PlannedFileEdit, PlannedTextEdit, ProjectInstructionSource,
+    ProjectInstructionsResult, ReferenceEntry, ReferencesResult, RenamePreviewResult,
+    ReviewContextResult, SearchFilesAllResult, SearchFilesResult, SearchTextResult,
+    SessionNoteDeletion, SessionNoteResult, SessionNotesResult, SymbolDependencyLocation,
+    SymbolDependencyMapResult, SymbolDependencyModuleHint, SymbolDependencyRelatedFile,
+    SymbolDependencyRelation, SymbolDependencyTotals, TerminalInputResult, TerminalListResult,
+    TerminalOpenParams, TerminalOutputChunk, TerminalOutputResult, TerminalResizeResult,
+    TerminalScreenResult, TerminalSummary, TerminalWaitActivityResult, TerminalWaitResult,
+    TextEdit, TextMatch, TextRange, ToolManifestEntry, ToolOutputCap, ToolsManifestResult,
+    WebSearchEntry, WebSearchRequest, WebSearchResult, WorkspaceEditResult, WorkspaceFact,
+    WorkspaceFactMutationResult, WorkspaceFactProvenance, WorkspaceFactsResult,
+    WorkspaceRootsResult,
 };
 
 /// An in-process MCP server exposing ee editor operations as MCP tools.
@@ -185,13 +186,28 @@ impl rmcp::ServerHandler for EeMcpProxy {
         std::future::ready(Ok(ListToolsResult::with_all_items(self.tools())))
     }
 
-    /// Dispatches a tool call to the backend via `EeMcpProxy::dispatch_tool`.
+    /// Dispatches a tool call off the async runtime so one slow or pending
+    /// backend call cannot stall concurrent MCP traffic.
     fn call_tool(
         &self,
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> + MaybeSendFuture + '_ {
-        std::future::ready(self.dispatch_tool(&request))
+        let backend = Arc::clone(&self.backend);
+        let supported_tools = self.supported_tools.clone();
+        async move {
+            match tokio::task::spawn_blocking(move || {
+                EeMcpProxy { backend, supported_tools }.dispatch_tool(&request)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(error) => Err(ErrorData::internal_error(
+                    "tool dispatch failed",
+                    Some(json!({ "reason": error.to_string() })),
+                )),
+            }
+        }
     }
 }
 
@@ -390,6 +406,16 @@ fn require_nonempty_string<'a>(arguments: &'a JsonObject, key: &str) -> Result<&
         return Err(ErrorData::invalid_params(format!("argument '{key}' must not be empty"), None));
     }
     Ok(value)
+}
+
+/// Accepts `query` plus the `pattern` alias models commonly send for text
+/// search tools. Missing both keeps the canonical `query` error message.
+fn search_text_query(arguments: &JsonObject) -> Result<&str, ErrorData> {
+    if arguments.contains_key("query") || !arguments.contains_key("pattern") {
+        require_nonempty_string(arguments, "query")
+    } else {
+        require_nonempty_string(arguments, "pattern")
+    }
 }
 
 /// Reads a required non-empty string and enforces a UTF-8 byte cap.

@@ -287,12 +287,42 @@ impl AgentTerminals {
     }
 
     fn ensure_capacity(&self, owner: &TerminalOwner) -> Result<(), AgentError> {
-        let registry = self.inner.lock().expect("terminals poisoned");
-        let count = registry.active.values().filter(|track| &track.owner == owner).count();
+        let mut registry = self.inner.lock().expect("terminals poisoned");
+        let mut count = registry.active.values().filter(|track| &track.owner == owner).count();
+        if count >= MAX_TERMINALS_PER_OWNER {
+            self.reap_exited_command_tracks(&mut registry, owner);
+            count = registry.active.values().filter(|track| &track.owner == owner).count();
+        }
         if count >= MAX_TERMINALS_PER_OWNER {
             return Err(TerminalError::LimitReached { limit: MAX_TERMINALS_PER_OWNER }.into());
         }
         Ok(())
+    }
+
+    /// Drops exited command terminals owned by `owner` so completed commands
+    /// never hold slots until explicit release. PTYs and running commands stay.
+    fn reap_exited_command_tracks(
+        &self,
+        registry: &mut AgentTerminalRegistry,
+        owner: &TerminalOwner,
+    ) {
+        let mut candidates = Vec::new();
+        for track in registry
+            .active
+            .values_mut()
+            .filter(|track| &track.owner == owner && track.metadata.kind == TerminalKind::Command)
+        {
+            self.refresh_exit(track);
+            if track.exit_status.is_some() {
+                candidates.push((track.metadata.started_at, track.terminal_id.clone()));
+            }
+        }
+        candidates.sort_by_key(|(started_at, _)| *started_at);
+        for (_, terminal_id) in candidates {
+            if let Some(mut track) = registry.active.remove(&terminal_id) {
+                let _ = Self::kill_track(&mut track);
+            }
+        }
     }
 
     fn register_track(&self, mut track: AgentTerminalTrack) -> Result<String, AgentError> {
@@ -305,8 +335,13 @@ impl AgentTerminals {
             let _ = Self::kill_track(&mut track);
             return Err(AgentError::HandlerError("terminal id collision".into()));
         }
-        let count =
+        let mut count =
             registry.active.values().filter(|existing| existing.owner == track.owner).count();
+        if count >= MAX_TERMINALS_PER_OWNER {
+            self.reap_exited_command_tracks(&mut registry, &track.owner);
+            count =
+                registry.active.values().filter(|existing| existing.owner == track.owner).count();
+        }
         if count >= MAX_TERMINALS_PER_OWNER {
             drop(registry);
             let _ = Self::kill_track(&mut track);

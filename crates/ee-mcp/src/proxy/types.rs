@@ -516,6 +516,30 @@ pub struct GitDiffResult {
     pub truncated: bool,
 }
 
+/// Default number of commits returned by `ee_git_log`.
+pub const DEFAULT_GIT_LOG_LIMIT: u32 = 10;
+/// Hard ceiling for `ee_git_log` entries.
+pub const MAX_GIT_LOG_LIMIT: u32 = 50;
+
+/// One bounded commit entry returned by `ee_git_log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitLogEntry {
+    pub commit: String,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+}
+
+/// Bounded recent-commit history returned by `ee_git_log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitLogResult {
+    pub entries: Vec<GitLogEntry>,
+    pub limit: u32,
+    pub truncated: bool,
+}
+
 /// One source-control change merged with editor buffer state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -822,7 +846,7 @@ pub const DEFAULT_TERMINAL_WAIT_ACTIVITY_MS: u64 = 30_000;
 /// Maximum bounded wait for `ee_terminal_wait_activity` (5 minutes).
 pub const MAX_TERMINAL_WAIT_ACTIVITY_MS: u64 = 300_000;
 /// Maximum terminals listed by one `ee_terminal_list` call (owner cap).
-pub const MAX_TERMINAL_LIST_RESULTS: usize = 8;
+pub const MAX_TERMINAL_LIST_RESULTS: usize = 32;
 /// Maximum UTF-8 bytes accepted for a workspace-fact key.
 pub const MAX_WORKSPACE_FACT_KEY_BYTES: usize = 128;
 /// Maximum UTF-8 bytes accepted for a workspace-fact value.

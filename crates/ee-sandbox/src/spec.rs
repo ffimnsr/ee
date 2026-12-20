@@ -65,6 +65,53 @@ impl ReadAccess {
     }
 }
 
+/// Environment names replaced by the sandbox runtime. Host home, XDG, and
+/// GnuPG paths point at read-only mounts inside the sandbox, so tools that
+/// honor them would fail or leak diagnostics about the host home.
+const SANDBOX_ENV_NAMES: &[&str] = &[
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "GNUPGHOME",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+];
+
+/// Whether `name` is owned by the sandbox runtime and must not be re-exported
+/// from host values after the sandbox process starts.
+#[must_use]
+pub fn is_sandbox_env_name(name: &str) -> bool {
+    SANDBOX_ENV_NAMES.contains(&name)
+}
+
+/// Normalizes a child environment so tools use the sandbox-owned home, temp,
+/// XDG, and GnuPG directories instead of read-only host paths.
+#[must_use]
+pub fn sandbox_env(env: &[(String, String)], temp_dir: &Path) -> Vec<(String, String)> {
+    let mut normalized: Vec<(String, String)> =
+        env.iter().filter(|(name, _)| !is_sandbox_env_name(name)).cloned().collect();
+    if !normalized.iter().any(|(name, _)| name == "PATH") {
+        normalized.push((String::from("PATH"), String::from(crate::DEFAULT_SANDBOX_PATH)));
+    }
+    let temp = temp_dir.to_string_lossy().into_owned();
+    let entries = [
+        ("HOME", temp.clone()),
+        ("TMPDIR", temp.clone()),
+        ("TMP", temp.clone()),
+        ("TEMP", temp.clone()),
+        ("GNUPGHOME", temp_dir.join(".gnupg").to_string_lossy().into_owned()),
+        ("XDG_CACHE_HOME", temp_dir.join(".cache").to_string_lossy().into_owned()),
+        ("XDG_CONFIG_HOME", temp_dir.join(".config").to_string_lossy().into_owned()),
+        ("XDG_DATA_HOME", temp_dir.join(".local").join("share").to_string_lossy().into_owned()),
+        ("XDG_STATE_HOME", temp_dir.join(".local").join("state").to_string_lossy().into_owned()),
+    ];
+    normalized.extend(entries.into_iter().map(|(name, value)| (name.to_owned(), value)));
+    normalized
+}
+
 /// One validated sandbox request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxSpec {

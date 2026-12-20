@@ -109,7 +109,8 @@ impl App {
         since: Option<u64>,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
-        let owner = match self.resolve_proxy_terminal_owner(&session_id) {
+        let owner = match self.resolve_proxy_terminal_owner_for_terminal(&session_id, &terminal_id)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -139,7 +140,8 @@ impl App {
         route: ProxyRoute,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
-        let owner = match self.resolve_proxy_terminal_owner(&session_id) {
+        let owner = match self.resolve_proxy_terminal_owner_for_terminal(&session_id, &terminal_id)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -211,7 +213,8 @@ impl App {
         terminal_id: String,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
-        let owner = match self.resolve_proxy_terminal_owner(&session_id) {
+        let owner = match self.resolve_proxy_terminal_owner_for_terminal(&session_id, &terminal_id)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -237,7 +240,8 @@ impl App {
         terminal_id: String,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
-        let owner = match self.resolve_proxy_terminal_owner(&session_id) {
+        let owner = match self.resolve_proxy_terminal_owner_for_terminal(&session_id, &terminal_id)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -364,7 +368,8 @@ impl App {
         input: String,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
-        let owner = match self.resolve_proxy_terminal_owner(&session_id) {
+        let owner = match self.resolve_proxy_terminal_owner_for_terminal(&session_id, &terminal_id)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -413,7 +418,8 @@ impl App {
         rows: u16,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
-        let owner = match self.resolve_proxy_terminal_owner(&session_id) {
+        let owner = match self.resolve_proxy_terminal_owner_for_terminal(&session_id, &terminal_id)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -474,7 +480,8 @@ impl App {
         terminal_id: String,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
-        let owner = match self.resolve_proxy_terminal_owner(&session_id) {
+        let owner = match self.resolve_proxy_terminal_owner_for_terminal(&session_id, &terminal_id)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -530,7 +537,8 @@ impl App {
         after_revision: Option<u64>,
         reply: oneshot::Sender<ClientRequestResult>,
     ) {
-        let owner = match self.resolve_proxy_terminal_owner(&session_id) {
+        let owner = match self.resolve_proxy_terminal_owner_for_terminal(&session_id, &terminal_id)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -643,9 +651,20 @@ impl App {
             let known = self.agents.threads.iter().any(|thread| {
                 thread.agent_id == owner.agent_id && thread.session_id == owner.session_id
             });
-            let shared_agent_scope = proxy_scope_agent_id(scope).is_some_and(|agent_id| {
-                self.agents.threads.iter().filter(|thread| thread.agent_id == agent_id).count() > 1
-            });
+            let scope_is_session =
+                self.agents.threads.iter().any(|thread| thread.session_id == scope);
+            let shared_agent_scope = !scope_is_session
+                && match proxy_scope_agent_id(scope) {
+                    Some(agent_id) => {
+                        self.agents
+                            .threads
+                            .iter()
+                            .filter(|thread| thread.agent_id == agent_id)
+                            .count()
+                            > 1
+                    }
+                    None => self.agents.threads.len() > 1,
+                };
             if known && !shared_agent_scope {
                 return Ok(owner);
             }
@@ -656,6 +675,27 @@ impl App {
             self.agents.proxy_terminal_owners.insert(scope.to_owned(), owner.clone());
         }
         Ok(owner)
+    }
+
+    /// Resolves the owning session for one terminal operation. A terminal
+    /// created through a proxy scope is pinned to that scope's recorded owner
+    /// so later focus or running-state changes cannot borrow it across
+    /// sessions; unknown ids still report `terminal_not_found` through the
+    /// registry.
+    fn resolve_proxy_terminal_owner_for_terminal(
+        &mut self,
+        scope: &str,
+        terminal_id: &str,
+    ) -> Result<TerminalOwner, AgentError> {
+        if let Some(owners) = self.agents.proxy_terminal_ids.get(scope) {
+            if let Some(owner) = owners.get(terminal_id) {
+                return Ok(owner.clone());
+            }
+            if !owners.is_empty() {
+                return Err(terminal::TerminalError::NotOwned.into());
+            }
+        }
+        self.resolve_proxy_terminal_owner(scope)
     }
 
     fn unbound_proxy_terminal_owner(&self, scope: &str) -> Result<TerminalOwner, AgentError> {
@@ -687,6 +727,18 @@ impl App {
                 return Ok(TerminalOwner {
                     agent_id: thread.agent_id.clone(),
                     session_id: thread.session_id.clone(),
+                });
+            }
+            // Deterministic fallback for multi-session agents: bind to the
+            // focused thread instead of failing every terminal tool while
+            // other sessions merely exist.
+            if let Some(active) =
+                self.agents.active_thread_index().and_then(|index| self.agents.threads.get(index))
+                && candidates.iter().any(|candidate| candidate.session_id == active.session_id)
+            {
+                return Ok(TerminalOwner {
+                    agent_id: active.agent_id.clone(),
+                    session_id: active.session_id.clone(),
                 });
             }
         }

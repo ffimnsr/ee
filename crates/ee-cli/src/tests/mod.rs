@@ -60,5 +60,7 @@ pub(crate) mod undolist;
 pub(crate) mod vim_keys;
 pub(crate) mod vlf_cache;
 pub(crate) mod vlf_edit;
+#[cfg(feature = "agents")]
+pub(crate) mod web_context_dispatch;
 pub(crate) mod workspace_read_trust;
 pub(crate) mod write_trust;

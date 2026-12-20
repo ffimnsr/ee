@@ -55,6 +55,7 @@ impl std::error::Error for WebContextConfigError {}
 #[serde(rename_all = "snake_case")]
 pub enum WebContextErrorCode {
     WebDisabled,
+    BrowserRunNotConfigured,
     WebSearchUnavailable,
     NetworkApprovalRequired,
     UrlRejected,
@@ -71,6 +72,7 @@ impl WebContextErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::WebDisabled => "web_disabled",
+            Self::BrowserRunNotConfigured => "browser_run_not_configured",
             Self::WebSearchUnavailable => "web_search_unavailable",
             Self::NetworkApprovalRequired => "network_approval_required",
             Self::UrlRejected => "url_rejected",
@@ -86,6 +88,7 @@ impl WebContextErrorCode {
     pub(super) const fn message(self) -> &'static str {
         match self {
             Self::WebDisabled => "web context is disabled",
+            Self::BrowserRunNotConfigured => "Cloudflare Browser Run is not configured",
             Self::WebSearchUnavailable => "web search is unavailable",
             Self::NetworkApprovalRequired => "network host approval is required",
             Self::UrlRejected => "URL was rejected by web safety policy",

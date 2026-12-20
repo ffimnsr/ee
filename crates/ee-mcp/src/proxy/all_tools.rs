@@ -57,13 +57,17 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_search_text",
-                "Perform literal case-sensitive text search across workspace files. Results are bounded by the host default cap.",
+                "Perform literal case-sensitive text search across workspace files. Accepts query or pattern (alias). Results are bounded by the host default cap.",
                 schema(json!({
                     "type": "object",
                     "properties": {
                         "query": { "type": "string" },
+                        "pattern": { "type": "string" },
                     },
-                    "required": ["query"],
+                    "anyOf": [
+                        { "required": ["query"] },
+                        { "required": ["pattern"] },
+                    ],
                 })),
             ),
             Tool::new(
@@ -80,14 +84,18 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_search_text_in_files",
-                "Perform literal case-sensitive text search inside glob-matched files. Results are bounded by the host default cap.",
+                "Perform literal case-sensitive text search inside glob-matched files. Accepts query or pattern (alias). Results are bounded by the host default cap.",
                 schema(json!({
                     "type": "object",
                     "properties": {
                         "query": { "type": "string" },
+                        "pattern": { "type": "string" },
                         "file_glob": { "type": "string" },
                     },
-                    "required": ["query", "file_glob"],
+                    "anyOf": [
+                        { "required": ["query", "file_glob"] },
+                        { "required": ["pattern", "file_glob"] },
+                    ],
                 })),
             ),
             Tool::new(
@@ -102,7 +110,7 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_fetch_url",
-                "Fetch configured public URL as bounded text only. Requires external-network approval; never writes downloaded content to workspace and marks output as untrusted external content.",
+                "Fetch a public HTTPS URL as bounded text or JSON. Prefer this for plain text, HTML, and JSON pages. Network access follows host approval policy; never writes downloaded content to workspace and marks output as untrusted external content.",
                 schema(json!({
                     "type": "object",
                     "properties": { "url": { "type": "string", "minLength": 1 } },
@@ -112,7 +120,7 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_browser_run_content",
-                "Read configured public URL content. Requires external-network approval; response is bounded and untrusted.",
+                "Read public URL content. Uses Cloudflare Browser Run when configured and falls back to bounded fetch otherwise. Prefer ee_fetch_url for plain text/JSON; response is bounded and untrusted.",
                 schema(json!({
                     "type": "object",
                     "properties": { "url": { "type": "string", "minLength": 1 } },
@@ -122,7 +130,7 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_browser_run_screenshot",
-                "Capture configured public URL screenshot. Requires external-network approval; response is bounded and untrusted.",
+                "Capture public URL screenshot. Requires configured Cloudflare Browser Run; returns browser_run_not_configured otherwise. Network access follows host approval policy; response is bounded and untrusted.",
                 schema(json!({
                     "type": "object",
                     "properties": { "url": { "type": "string", "minLength": 1 } },
@@ -132,7 +140,7 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_browser_run_markdown",
-                "Read configured public URL as markdown. Requires external-network approval; response is bounded and untrusted.",
+                "Read public URL as markdown. Uses Cloudflare Browser Run when configured and falls back to bounded fetch otherwise. Prefer ee_fetch_url for plain text/JSON; response is bounded and untrusted.",
                 schema(json!({
                     "type": "object",
                     "properties": { "url": { "type": "string", "minLength": 1 } },
@@ -142,7 +150,7 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_browser_run_scrape",
-                "Scrape configured public URL with required selector. Requires external-network approval; response is bounded and untrusted.",
+                "Scrape public URL with required selector. Uses Cloudflare Browser Run when configured and falls back to bounded fetch text otherwise. Prefer ee_fetch_url for plain text/JSON; response is bounded and untrusted.",
                 schema(json!({
                     "type": "object",
                     "properties": {
@@ -155,7 +163,7 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_browser_run_json",
-                "Extract configured public URL into JSON for required prompt. Requires external-network approval; response is bounded and untrusted.",
+                "Extract JSON from a public URL for required prompt. Uses Cloudflare Browser Run when configured and falls back to bounded fetch/JSON parsing otherwise. Prefer ee_fetch_url for plain JSON; response is bounded and untrusted.",
                 schema(json!({
                     "type": "object",
                     "properties": {
@@ -168,7 +176,7 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_browser_run_links",
-                "Read configured public URL links. Requires external-network approval; response is bounded and untrusted.",
+                "Read public URL links. Uses Cloudflare Browser Run when configured and falls back to bounded HTML link extraction otherwise. Prefer ee_fetch_url for plain text/JSON; response is bounded and untrusted.",
                 schema(json!({
                     "type": "object",
                     "properties": { "url": { "type": "string", "minLength": 1 } },
@@ -416,7 +424,7 @@ impl EeMcpProxy {
             ),
             Tool::new(
                 "ee_read_text_file",
-                "Read a text file from the editor workspace (absolute path).",
+                "Read a text file from the editor workspace (absolute path). A start line past EOF returns empty text instead of an error.",
                 schema(json!({
                     "type": "object",
                     "properties": {
@@ -448,6 +456,17 @@ impl EeMcpProxy {
                 schema(
                     json!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 ),
+            ),
+            Tool::new(
+                "ee_git_log",
+                "Read bounded recent Git commit history (newest first). Optional limit is clamped to 1..=50 and defaults to 10; output is bounded and untrusted repository metadata.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+                    },
+                    "additionalProperties": false,
+                })),
             ),
             Tool::new(
                 "ee_git_diff",

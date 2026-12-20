@@ -55,6 +55,32 @@ impl App {
         serde_json::to_value(result).map_err(|error| AgentError::HandlerError(error.to_string()))
     }
 
+    pub(super) fn proxy_git_log(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<serde_json::Value, AgentError> {
+        let limit = limit.map_or(crate::git::DEFAULT_GIT_LOG_LIMIT, |limit| limit as usize);
+        let report = self
+            .proxy_git_repository()?
+            .log(limit)
+            .map_err(|error| AgentError::HandlerError(format!("Git log failed: {error}")))?;
+        let result = ee_mcp::GitLogResult {
+            entries: report
+                .entries
+                .into_iter()
+                .map(|entry| ee_mcp::GitLogEntry {
+                    commit: entry.commit,
+                    author: entry.author,
+                    date: entry.date,
+                    subject: entry.subject,
+                })
+                .collect(),
+            limit: u32::try_from(report.limit).unwrap_or(u32::MAX),
+            truncated: report.truncated,
+        };
+        serde_json::to_value(result).map_err(|error| AgentError::HandlerError(error.to_string()))
+    }
+
     pub(crate) fn proxy_git_diff(&self) -> Result<serde_json::Value, AgentError> {
         let diff = self
             .proxy_git_repository()?

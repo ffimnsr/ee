@@ -413,3 +413,113 @@ async fn browser_run_retries_transient_cloudflare_rate_limit_with_capped_retry_a
     assert_eq!(result.result, serde_json::Value::String(String::from("retried")));
     assert_eq!(service.transport.requests.lock().unwrap().len(), 2);
 }
+
+fn browser_fallback_request(
+    action: ee_mcp::BrowserRunAction,
+    selector: Option<&str>,
+    prompt: Option<&str>,
+) -> ee_mcp::BrowserRunRequest {
+    ee_mcp::BrowserRunRequest {
+        action,
+        url: String::from("https://docs.example/page"),
+        selector: selector.map(str::to_owned),
+        prompt: prompt.map(str::to_owned),
+    }
+}
+
+async fn run_browser_fallback(
+    request: ee_mcp::BrowserRunRequest,
+    content_type: &str,
+    body: &[u8],
+) -> Result<ee_mcp::BrowserRunResult, WebContextError> {
+    let service = WebContextService::new(
+        config(),
+        FakeTransport::new(
+            vec![public_ip()],
+            vec![response(200, &[("content-type", content_type)], body)],
+        ),
+    )
+    .unwrap();
+    service
+        .browser_run_with_approved_hosts_and_cancellation(
+            request,
+            &BTreeSet::new(),
+            &CancellationToken::new(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn browser_run_without_cloudflare_falls_back_to_bounded_fetch() {
+    let html = br#"<html><head><title>Docs Page</title></head><body><p>Hello fallback</p><a href="/guide">Guide</a></body></html>"#;
+
+    let markdown = run_browser_fallback(
+        browser_fallback_request(ee_mcp::BrowserRunAction::Markdown, None, None),
+        "text/html",
+        html,
+    )
+    .await
+    .unwrap();
+    let markdown = markdown.result.as_str().expect("markdown string").to_owned();
+    assert!(markdown.contains("Docs Page"), "{markdown:?}");
+    assert!(markdown.contains("Hello fallback"), "{markdown:?}");
+
+    let content = run_browser_fallback(
+        browser_fallback_request(ee_mcp::BrowserRunAction::Content, None, None),
+        "text/html",
+        html,
+    )
+    .await
+    .unwrap();
+    assert!(
+        content.result.as_str().is_some_and(|text| text.contains("Hello fallback")),
+        "content fallback must return the bounded source"
+    );
+
+    let links = run_browser_fallback(
+        browser_fallback_request(ee_mcp::BrowserRunAction::Links, None, None),
+        "text/html",
+        html,
+    )
+    .await
+    .unwrap();
+    assert_eq!(links.result["links"], serde_json::json!(["https://docs.example/guide"]));
+
+    let scrape = run_browser_fallback(
+        browser_fallback_request(ee_mcp::BrowserRunAction::Scrape, Some("main"), None),
+        "text/html",
+        html,
+    )
+    .await
+    .unwrap();
+    assert_eq!(scrape.result["fallback"], "keyless_http_fetch");
+    assert!(scrape.result["text"].as_str().is_some_and(|text| text.contains("Hello fallback")));
+
+    let json = run_browser_fallback(
+        browser_fallback_request(ee_mcp::BrowserRunAction::Json, None, Some("extract")),
+        "application/json",
+        br#"{"ok":true}"#,
+    )
+    .await
+    .unwrap();
+    assert_eq!(json.result, serde_json::json!({"ok": true}));
+}
+
+#[tokio::test]
+async fn browser_run_screenshot_without_cloudflare_returns_actionable_configuration_error() {
+    let error = run_browser_fallback(
+        browser_fallback_request(ee_mcp::BrowserRunAction::Screenshot, None, None),
+        "text/html",
+        b"",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, WebContextErrorCode::BrowserRunNotConfigured);
+    assert!(
+        error.message.contains("Cloudflare Browser Run is not configured"),
+        "{}: {}",
+        error.code.as_str(),
+        error.message
+    );
+    assert_ne!(error.code, WebContextErrorCode::WebDisabled);
+}

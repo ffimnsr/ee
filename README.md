@@ -845,7 +845,7 @@ Prompt-free terminal commands can additionally run inside an OS sandbox. Linux u
 ```toml
 [agents.sandbox]
 read = "broad"            # broad | workspace
-network = "deny"          # deny | allow
+network = "allow"         # allow | deny
 on_unavailable = "prompt" # prompt | deny | warn
 write_paths = []
 
@@ -863,8 +863,11 @@ on_unavailable = "deny"   # fail the launch; "warn" runs explicitly unsandboxed
 
 The baseline profile reads broadly, writes only inside the workspace plus
 granted paths and a per-command temp directory, keeps workspace `.git`
-read-only, masks host `/run` and IPC sockets, and denies network unless
-`network = "allow"`. Missing, setuid, or unusable `bwrap` and missing
+read-only, masks host `/run` and IPC sockets, and allows network by default;
+set `network = "deny"` to isolate commands from the network. Sandbox `HOME`,
+temp, `GNUPGHOME`, and XDG cache/config/data/state directories point at the
+per-command temp tree; host `CARGO_HOME` and `RUSTUP_HOME` stay read-only when
+present so toolchains work. Missing, setuid, or unusable `bwrap` and missing
 `sandbox-exec` fall back to the approval prompt by default, deny with
 `on_unavailable = "deny"`, or run with an explicit warning when
 `on_unavailable = "warn"`; there is no silent unsandboxed run. Remote

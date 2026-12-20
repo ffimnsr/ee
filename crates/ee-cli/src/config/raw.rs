@@ -227,7 +227,7 @@ pub(crate) struct AgentSandboxToml {
 pub(crate) struct SandboxCommonToml {
     /// `broad` (default) or `workspace`.
     pub read: Option<String>,
-    /// `deny` (default) or `allow`.
+    /// `allow` (default) or `deny`.
     pub network: Option<String>,
     /// `prompt` (default), `deny`, or `warn` when the backend is unavailable.
     pub on_unavailable: Option<String>,

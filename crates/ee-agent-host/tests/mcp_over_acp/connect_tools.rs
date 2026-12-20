@@ -135,6 +135,7 @@ async fn mcp_over_acp_connect_and_tools_list_round_trip() {
             "ee_terminal_screen",
             "ee_terminal_wait_activity",
             "ee_git_status",
+            "ee_git_log",
             "ee_git_diff",
             "ee_git_diff_staged",
             "ee_git_diff_file",

@@ -4,9 +4,16 @@ use std::sync::Mutex;
 use super::*;
 
 /// Records every backend invocation for assertions.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct ScriptedBackend {
     calls: Mutex<Vec<String>>,
+    web_search_gate: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for ScriptedBackend {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ScriptedBackend").finish_non_exhaustive()
+    }
 }
 
 impl ScriptedBackend {
@@ -16,6 +23,11 @@ impl ScriptedBackend {
 
     pub(crate) fn calls(&self) -> Vec<String> {
         self.calls.lock().expect("calls poisoned").clone()
+    }
+
+    pub(crate) fn with_web_search_gate(mut self, gate: impl Fn() + Send + Sync + 'static) -> Self {
+        self.web_search_gate = Some(Arc::new(gate));
+        self
     }
 }
 impl EeProxyBackend for ScriptedBackend {
@@ -102,6 +114,9 @@ impl EeProxyBackend for ScriptedBackend {
 
     fn web_search(&self, request: WebSearchRequest) -> Result<WebSearchResult, ProxyToolError> {
         self.record(format!("web_search:{}", request.query));
+        if let Some(gate) = &self.web_search_gate {
+            gate();
+        }
         Ok(WebSearchResult {
             query: request.query,
             results: vec![WebSearchEntry {
@@ -479,6 +494,20 @@ impl EeProxyBackend for ScriptedBackend {
                 saved: true,
                 dirty: false,
             }],
+        })
+    }
+
+    fn git_log(&self, limit: Option<u32>) -> Result<GitLogResult, ProxyToolError> {
+        self.record(format!("git_log:{}", limit.unwrap_or(0)));
+        Ok(GitLogResult {
+            entries: vec![GitLogEntry {
+                commit: String::from("0123456789abcdef"),
+                author: String::from("Test Author <test@example.invalid>"),
+                date: String::from("2026-01-01T00:00:00+00:00"),
+                subject: String::from("Recent commit"),
+            }],
+            limit: limit.unwrap_or(10),
+            truncated: false,
         })
     }
 

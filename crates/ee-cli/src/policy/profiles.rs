@@ -70,6 +70,7 @@ pub(crate) const EE_MCP_SAFE_READ_TOOLS: &[&str] = &[
     "ee_terminal_wait",
     "ee_terminal_wait_long",
     "ee_git_status",
+    "ee_git_log",
     "ee_git_diff",
     "ee_git_diff_staged",
     "ee_git_diff_file",

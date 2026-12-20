@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use ee_agent_host::AgentError;
 use tempfile::TempDir;
 
+use tokio_util::sync::CancellationToken;
+
 use crate::app::{ActionLogEntry, AgentPaneLayout, App, ApprovalChoice, Mode, ToolApprovalMode};
 use crate::policy::session::SessionChoice;
 use crate::policy::{
@@ -18,7 +20,7 @@ use crate::policy::{
     WriteOperationKind, WriteRule,
 };
 use crate::tests::agent_bridge::{agents_app_in, base_script};
-use crate::tests::helpers::render_screen_rows;
+use crate::tests::helpers::{pin_workspace_root, render_screen_rows, trust_test_workspace};
 
 const SESSION: &str = "persistent-deny-session";
 const AGENT: &str = "persistent-deny-agent";
@@ -315,11 +317,95 @@ fn persistent_deny_matching_network_dispatches_nothing_and_queues_no_approval() 
     );
     App::reset_web_dispatch_count_for_test();
 
-    let mut reply = app.queue_network_fetch_approval_for_test("deny.example");
+    let mut reply =
+        app.queue_network_fetch_request_for_test("deny.example", CancellationToken::new());
 
     assert!(app.agents.approvals.is_empty(), "matching deny must not queue approval");
     assert!(assert_denied(&mut reply).contains(id));
     assert_eq!(App::web_dispatch_count_for_test(), 0, "network transport must not dispatch");
+}
+
+#[test]
+fn persistent_deny_blocks_preapproved_web_host_without_dispatch() {
+    let (mut app, temp, state_dir) = app_with_store();
+    let store = TrustStore::at(&state_dir, temp.path()).expect("trust store");
+    let id = "network_preapproved_host_persistent_deny";
+    seed_rule(
+        &mut app,
+        &state_dir,
+        temp.path(),
+        TrustRule::Network(
+            NetworkRule::deny(crate::policy::rules::NetworkDenySpec {
+                id: id.into(),
+                scope: deny_scope(&store, None),
+                scheme: NetworkScheme::Https,
+                host: "mcp.exa.ai".into(),
+                host_match: HostMatchMode::Exact,
+                port: 443,
+                method: NetworkMethodClass::Read,
+                browser_action: BrowserActionClass::Fetch,
+            })
+            .expect("network deny"),
+        ),
+    );
+    App::reset_web_dispatch_count_for_test();
+
+    let mut reply = app.queue_network_fetch_request_for_test("mcp.exa.ai", {
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        cancellation
+    });
+
+    assert!(app.agents.approvals.is_empty(), "explicit deny must not queue approval");
+    assert!(assert_denied(&mut reply).contains(id));
+    assert_eq!(
+        App::web_dispatch_count_for_test(),
+        0,
+        "explicit deny must win over preapproved hosts"
+    );
+}
+
+#[test]
+fn preapproved_web_host_dispatches_without_approval() {
+    let (mut app, _temp, _state_dir) = app_with_store();
+    App::reset_web_dispatch_count_for_test();
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+
+    let _reply = app.queue_network_fetch_request_for_test("mcp.exa.ai", cancellation);
+
+    assert!(app.agents.approvals.is_empty(), "preapproved host must not prompt");
+    assert_eq!(App::web_dispatch_count_for_test(), 1);
+}
+
+#[test]
+fn trusted_workspace_web_fetch_dispatches_without_approval() {
+    let (mut app, temp, _state_dir) = app_with_store();
+    pin_workspace_root(&mut app, &temp);
+    trust_test_workspace(&mut app, temp.path());
+    App::reset_web_dispatch_count_for_test();
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+
+    let _reply = app.queue_network_fetch_request_for_test("docs.example", cancellation);
+
+    assert!(app.agents.approvals.is_empty(), "trusted workspace read-only fetch must not prompt");
+    assert_eq!(App::web_dispatch_count_for_test(), 1);
+}
+
+#[test]
+fn cancelled_network_approval_is_pruned_without_dispatch() {
+    let (mut app, _temp, _state_dir) = app_with_store();
+    App::reset_web_dispatch_count_for_test();
+
+    let reply =
+        app.queue_network_fetch_request_for_test("unapproved.example", CancellationToken::new());
+    assert_eq!(app.agents.approvals.len(), 1, "unapproved host must queue an approval");
+    drop(reply);
+    app.prune_cancelled_bridge_approvals();
+
+    assert!(app.agents.approvals.is_empty(), "cancelled caller must prune its pending approval");
+    assert_eq!(App::web_dispatch_count_for_test(), 0, "pruned approval must not dispatch");
 }
 
 #[test]

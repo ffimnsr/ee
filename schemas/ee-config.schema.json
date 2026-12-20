@@ -1697,7 +1697,7 @@
           ]
         },
         "network": {
-          "description": "`deny` (default) or `allow`.",
+          "description": "`allow` (default) or `deny`.",
           "type": [
             "string",
             "null"
@@ -1829,7 +1829,7 @@
           ]
         },
         "network": {
-          "description": "`deny` (default) or `allow`.",
+          "description": "`allow` (default) or `deny`.",
           "type": [
             "string",
             "null"
@@ -1884,7 +1884,7 @@
           ]
         },
         "network": {
-          "description": "`deny` (default) or `allow`.",
+          "description": "`allow` (default) or `deny`.",
           "type": [
             "string",
             "null"

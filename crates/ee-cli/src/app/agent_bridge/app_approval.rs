@@ -21,7 +21,7 @@ use crate::policy::{
 
 use super::agent_permissions::AgentPermissionAlignment;
 use super::app_trust::TrustEvaluationFlags;
-use super::app_web::{NEXT_WEB_LIFECYCLE_ID, WebDispatchRequest, web_context_agent_error};
+use super::app_web::{NEXT_WEB_LIFECYCLE_ID, web_context_agent_error};
 use super::approval::{
     ApprovalChoice, ApprovalKind, DenyScopePreview, MandatoryConfirmation, PersistentDenyCandidate,
     WebApprovalCall, WorkspaceMemoryApprovalOperation, WorkspaceMemoryApprovalTarget,
@@ -31,8 +31,8 @@ use super::bridge_ui::BridgeUiMessage;
 use super::prompt::{ApprovalPrompt, WebApprovalPrompt, format_expiry_utc};
 
 impl App {
-    /// Queues or dispatches one network tool call. Trusted global hosts bypass
-    /// UI; all other hosts require an isolated route-and-host session decision.
+    /// Queues or dispatches one network tool call through trust evaluation so
+    /// explicit deny rules always win, including for preapproved keyless hosts.
     pub(super) fn queue_web_approval(
         &mut self,
         route: ProxyRoute,
@@ -72,33 +72,19 @@ impl App {
                 return;
             }
         };
-        let preapproved =
-            self.web_context_service().is_ok_and(|service| service.is_preapproved_host(&host));
         let network_session_id =
             format!("proxy-network:{}:{approval_scope}", route.transport_identity());
-        if preapproved {
-            self.dispatch_web_call(WebDispatchRequest {
-                route,
-                network_session_id,
-                requested_host: host,
-                call,
-                approved_hosts: BTreeSet::new(),
-                cancellation,
-                reply,
-            });
-        } else {
-            self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
-                route,
-                network_session_id,
-                requested_host: host.clone(),
-                current_host: host,
-                provider_label,
-                call,
-                approved_hosts: BTreeSet::new(),
-                cancellation,
-                reply,
-            }));
-        }
+        self.request_web_approval(ApprovalPrompt::web(WebApprovalPrompt {
+            route,
+            network_session_id,
+            requested_host: host.clone(),
+            current_host: host,
+            provider_label,
+            call,
+            approved_hosts: BTreeSet::new(),
+            cancellation,
+            reply,
+        }));
     }
 
     fn attach_persistent_deny(&self, prompt: &mut ApprovalPrompt, operation: &TrustOperation) {
@@ -315,6 +301,19 @@ impl App {
                 return;
             }
             TrustDecision { outcome: TrustOutcome::Confirm, .. } => {}
+        }
+        if matches!(decision.outcome, TrustOutcome::Confirm)
+            && decision.reason != crate::policy::DecisionReason::MandatoryConfirm
+            && self.network_read_only_default_allowed(&prompt)
+        {
+            let status = if self.workspace_trusted() {
+                "trusted workspace web request"
+            } else {
+                "preapproved web host"
+            };
+            self.backend.status_message = Some(String::from(status));
+            self.resolve_approval(prompt, ApprovalChoice::AllowOnce);
+            return;
         }
         if let ApprovalKind::Network { current_host, call, .. } = &prompt.kind {
             let action = match call {

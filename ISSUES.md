@@ -147,3 +147,113 @@ Existing tools operate on both kinds:
 - [x] MCP schema version 8 manifest snapshot and docs updated; all relevant unit/integration tests, `cargo fmt --all -- --check`, clippy with `-D warnings`, and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` pass.
 - [x] No `ee-config.schema.json` change required (no new config keys); if a later implementation adds config, regenerate schema and run config schema test per `AGENTS.md`.
 - [x] No file exceeds 1,000 LOC; new modules and tests stay cohesive; all terminal tests run under repo test/mem-guard rules with `--quiet`.
+
+---
+
+# Live session transcript issues — tgx session-7
+
+Source: `/home/pastel/Projects/tgx` live session `session-7` transcript. Found 55 non-completed tool calls plus web lifecycle failures. Items below cover every failure and notable friction observed. Severity is impact on agent productivity; all unchecked until fixed and tested.
+
+## P0 — Blocking failures
+
+### LS-001 Sandbox blocks network for agent terminal commands
+- [x] Default `[agents.sandbox.terminal]` network to `allow` so agent terminal calls can reach the network without host config; keep explicit `network = "deny"` supported.
+- [x] Update default doc comment in `crates/ee-cli/src/config/raw.rs` (`network`: currently documents `deny` default), regenerate `schemas/ee-config.schema.json`, update `crates/ee-cli/src/config/tests/agents.rs` and docs.
+- [x] Evidence: `cargo search iced --limit 5` exit 101 (`Could not resolve host: crates.io`); `curl -I https://crates.io` exit 6 DNS failure.
+- [x] Root cause: `TerminalSandboxSettings::default()` in `crates/ee-cli/src/config/agents_settings.rs` sets `network: NetworkAccess::Deny`; user config had no override. Agent process default already allows network.
+- [x] Add regression test: default terminal sandbox policy allows network; explicit `deny` still applies.
+
+### LS-002 Pending tool approval stalls entire MCP connection and causes timeout cascade
+- [x] Make MCP proxy tool dispatch non-blocking so one pending approval cannot block later tool calls.
+- [x] Fix `HostProxyBackend::call_with_timeout` (`crates/ee-agent-host/src/mcp_over_acp/backend.rs`) blocking the MCP serve thread up to 120s; use async oneshot/timeout or offload blocking host round trips.
+- [x] Fix `EeMcpProxy::call_tool` (`crates/ee-mcp/src/proxy/mod.rs`) executing synchronous `dispatch_tool` inside `std::future::ready(...)` on the serve thread.
+- [x] Fix `SocketProxyBackend` (`crates/ee-cli/src/app/agents_mcp/socket_backend.rs`) holding a mutex across a blocking socket round trip; pipeline/multiplex requests or make calls concurrent.
+- [x] Evidence: two `ee_web_search` calls timed out 30s; then `ee_terminal_create` x3, `ee_terminal_list` x2, `ee_terminal_release` x2, `ee_create_directory` x2, `ee_read_text_file` x6, `ee_workspace_roots` x2, `ee_list_directory` x1 timed out 15s/30s in bursts.
+- [x] Root cause: web calls entered a pending approval state while blocking the MCP serve thread; all later MCP calls queued behind the blocked thread and hit orchestrator timeouts.
+- [x] Add regression test: one tool call waiting on approval while a concurrent `ee_workspace_roots`/`ee_read_text_file` call succeeds without waiting.
+- [x] Prune/resolve pending approvals promptly when the caller times out or cancels.
+
+### LS-003 Web context execution blocks the editor UI thread
+- [x] Move `dispatch_web_call` search/fetch/browser execution off the App main thread in `crates/ee-cli/src/app/agent_bridge/app_web.rs`.
+- [x] Post result/lifecycle/source metadata back to the UI event loop after background completion; preserve cancellation and reply semantics.
+- [x] Evidence: `dispatch_web_call` uses `TokioBuilder::new_current_thread().enable_all().build().block_on(...)` for search, fetch, and browser run; approved web calls freeze the App event loop for network duration/retries, causing other tool timeouts.
+- [x] Add test proving a slow web context call does not block unrelated tool handling/UI updates.
+
+### LS-004 Web context requires per-host network approval by default
+- [x] Default-allow read-only web context external network calls for trusted workspace agent calls, or preapprove the keyless search provider hosts by default, while keeping explicit deny rules/config.
+- [x] Update network approval path (`crates/ee-cli/src/app/agent_bridge/app_approval.rs`, `app_trust.rs`): `ApprovalKind::Network` is currently always forced through confirmation even in bypass/trusted modes.
+- [x] Evidence: `web/search` lifecycle status `approval required` for `mcp.exa.ai` (2x), `web/json` `approval required` for `crates.io`; default `preapproved_hosts` is empty in `crates/ee-agent-host/src/web_context/defaults.rs`.
+- [x] Root cause: keyless provider search calls require host approval before any network request; unapproved requests block waiting for user decision and time out.
+- [x] Add tests: default/trusted workspace web search/fetch succeeds without approval; explicit deny still blocks.
+
+### LS-005 Browser Run failures hide missing configuration as `web_disabled`
+- [x] Add distinct typed error code/message for missing Browser Run configuration (e.g. `browser_run_not_configured`) instead of reusing `web_disabled: web context is disabled`.
+- [x] Provide keyless fallback when Cloudflare account id/API token are absent: serve `content`, `markdown`, `links`, `json` (best-effort `scrape`) through the existing fetch/HTML pipeline; keep Cloudflare optional for JS-rendered pages/screenshot.
+- [x] Update tool descriptions and agent guidance so plain JSON/text fetches prefer `ee_fetch_url`.
+- [x] Evidence: `ee_browser_run_json` failed 4x with `client request handler failed: web_disabled: web context is disabled`; web lifecycle `web/json` showed `approval required` then `web_disabled` 4x.
+- [x] Root cause: `crates/ee-agent-host/src/web_context/service.rs` returns `WebContextErrorCode::WebDisabled` when `browser_run_account_id` or `browser_run_api_token` is missing, conflating unconfigured Browser Run with disabled web context.
+- [x] Add tests: default config browser JSON works via fallback or returns actionable configuration error; never reports `web_disabled` when web context is enabled.
+
+## P1 — Tool reliability and operator friction
+
+### LS-006 Terminal limit 8 reached repeatedly; completed terminals not reaped
+- [x] Raise terminal caps (`MAX_TERMINALS_PER_OWNER = 8` in `crates/ee-cli/src/app/agent_bridge/terminal/mod.rs`; `MAX_TERMINAL_LIST_RESULTS = 8` in `crates/ee-mcp/src/proxy/types.rs`).
+- [x] Auto-reap or LRU-evict exited idle command terminals on create instead of failing with `terminal_limit_reached`; add idle TTL/cleanup for abandoned command terminals.
+- [x] Ensure timed-out/cancelled/rejected terminal create requests do not leave registry slots consumed.
+- [x] Evidence: `ee_terminal_create` failed 15x with `terminal_limit_reached: terminal limit of 8 reached for this owner`.
+- [x] Root cause: completed command terminals stay active until explicit `ee_terminal_release`; queued/timed-out calls led to eight retained terminals per owner.
+- [x] Add regression test covering more than 8 sequential/parallel create+release cycles without limit errors.
+
+### LS-007 Proxy terminal ownership ambiguous when multiple sessions share an agent
+- [x] Make MCP proxy terminal ownership session-explicit: include session identity in proxy server/connection scope from `session/new` (`crates/ee-agent-host/src/connection/sessions.rs`, `crates/ee-agent-host/src/mcp_over_acp/registry.rs`), or add deterministic fallback to the unique active/focused thread.
+- [x] Ensure ownership mapping survives reconnects/restores and clears only on real session/proxy close.
+- [x] Evidence: 6x `terminal_not_owned: proxy connection has no unambiguous owning session` (`ee_terminal_create` x5, `ee_terminal_list` x1).
+- [x] Root cause: `resolve_proxy_terminal_owner` in `crates/ee-cli/src/app/agent_bridge/pump/terminal.rs` resolves scope by agent id; tgx had multiple open `opencode` sessions (`session-1/4/6/7`) and running state was not unique, so resolution failed closed.
+- [x] Add multi-session regression test (multiple open sessions sharing one agent; terminal list/create resolves to correct owner).
+
+### LS-008 Safeguard parser falsely denies benign command substitution in shell wrapper
+- [x] Fix `crates/ee-cli/src/policy/safeguards.rs` nested shell parsing: treat `$()`/backtick substitutions as opaque segments and continue scanning instead of aborting.
+- [x] Only classify parse ambiguity as `guarded_shell_parse_failure` when a guarded command (`rm`/`rmdir`/`rd`/`remove-item`/shell wrappers as applicable) is involved; do not deny all nested shell parse errors unconditionally.
+- [x] Preserve existing denials: `rm -rf "$TARGET"` and `bash -lc 'X=$(...); rm -rf /'` must still be blocked.
+- [x] Evidence: `bash -lc "SRC=$(ls -d ~/.cargo/registry/src/*/grammers-client-0.9.0); rg -n ... | head"` denied by `builtin.v1.guarded-shell-parse-failure`.
+- [x] Root cause: `inspect_commands` maps any `Err(_)` from nested `parse_script` to the guard denial, and nested parsing rejects `$`/backticks based on `command_guarded`, which treats shell wrappers as guarded.
+- [x] Add tests for benign command substitution allowed and dangerous variants still denied.
+
+### LS-009 Tool timeout budget mismatch for web/browser calls
+- [x] Align orchestrator MCP/tool timeouts with web context timeout and browser retry counts: MCP default is 30s (`DEFAULT_MCP_REQUEST_TIMEOUT_MS`), web request timeout default is 30s, Browser Run retries can exceed both, fast local read timeout is 15s.
+- [x] Add per-tool timeout extension for web/browser tools (like terminal wait) or bound retries/request timeout so configured work is not killed by the transport timeout.
+- [x] Evidence: `timeout: MCP call "ee_web_search" timed out after 30s`; `timeout: tool ee_read_text_file timed out after 30s`; `timeout: tool ee_workspace_roots timed out after 15s`.
+- [x] Root cause: timeout values collide with expected request duration and retry budgets; compounded by LS-002 blocking.
+- [x] Add tests locking per-tool timeout expectations.
+
+## P2 — Secondary failures and UX polish
+
+### LS-010 External MCP `atlas` trust denied with opaque error
+- [x] Improve external MCP trust failure to include actionable grant commands (`ee agent mcp trust atlas` / `/mcp trust atlas`) and surface a first-use trust prompt in the UI.
+- [x] Decide whether trusted workspaces should auto-grant workspace-declared external MCP servers; otherwise keep explicit host grant and document required step.
+- [x] Evidence: `mcp server "atlas" unavailable: ... mcp trust denied: external server "atlas" has no host-pinned trust manifest (jsonrpc code -32603), when send discover request`.
+- [x] Root cause: `crates/ee-agent-host/src/mcp_over_acp/external.rs` fails closed before spawning when no host-pinned trust manifest exists; `.agents/mcp.json` declares `atlas` but no grant existed for tgx.
+- [x] Add test for error hint/trust prompt path.
+
+### LS-011 `ee_search_text` argument schema mismatch (`pattern` vs `query`)
+- [x] Accept `pattern` as an alias for `query` in `ee_search_text` dispatch (`crates/ee-mcp/src/proxy/dispatch.rs`), or align naming/documentation with `ee_search_text_regex` to prevent model confusion.
+- [x] Evidence: `ee_search_text` failed with `invalid_arguments: missing required argument: query` when caller passed `{"pattern": "tdesktop"}`.
+- [x] Add validation test for alias/accepted arguments.
+
+### LS-012 Unknown tool `ee_git_log` lacked helpful recovery
+- [x] Add bounded read-only `ee_git_log` tool (or improve unknown-tool error to suggest valid git tools: `ee_git_status`, `ee_git_diff`, `ee_git_diff_staged`, `ee_git_diff_file`).
+- [x] Evidence: `ee_git_log` failed with `backend: unknown tool: ee_git_log`; no `ee_git_log` exists in manifest.
+- [x] Add schema/dispatch/tests if adding the tool.
+
+### LS-013 `ee_read_text_file` errors on start line beyond EOF
+- [x] Clamp out-of-range start line to an empty/partial result with explicit metadata instead of returning invalid params when the file is shorter than requested.
+- [x] Evidence: `ee_read_text_file` on `ISSUES.md` with line 150 failed: `invalid params: start line 150 is beyond the end of the file (133 lines)`.
+- [x] Root cause: `crates/ee-cli/src/app/agent_bridge/read.rs` rejects line starts past EOF.
+- [x] Add tests for beyond-EOF reads.
+
+### LS-014 Terminal sandbox login-shell noise on every command
+- [x] Reduce noisy per-command output from sandboxed login shells: `stty: 'standard input': Inappropriate ioctl for device` and `gpg-connect-agent ... /home/pastel/.gnupg/... Read-only file system`.
+- [x] Consider setting a sandbox-local writable `GNUPGHOME`/XDG path or avoiding login-shell profile execution for command-mode terminals; keep secret/home protections intact.
+- [x] Evidence: every `bash -lc` terminal output included stty and gpg-connect-agent errors (exit code still 0).
+- [x] Root cause: sandbox home is read-only and command-mode terminal has no tty while `bash -lc` runs host shell startup snippets.
+- [x] Add test covering clean stdout/stderr or documented filtering behavior.

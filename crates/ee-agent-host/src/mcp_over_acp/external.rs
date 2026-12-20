@@ -234,6 +234,13 @@ impl ExternalMcpConnection {
             .clone()
     }
 
+    fn trust_denied(&self) -> String {
+        format!(
+            "mcp trust denied: external server {:?} has no host-pinned trust manifest; grant it from a trusted workspace with `ee agent mcp trust {}` or `/mcp trust {}`",
+            self.server_id, self.server_id, self.server_id
+        )
+    }
+
     /// Forwards one inner MCP request and returns the raw result value.
     pub(super) async fn request(
         &self,
@@ -243,12 +250,7 @@ impl ExternalMcpConnection {
         // Fail closed before spawning the child: an untrusted external server
         // must not even be started, let alone enumerate tools or serve
         // prompts through the agent.
-        let trust = self.trust.as_ref().ok_or_else(|| {
-            format!(
-                "mcp trust denied: external server {:?} has no host-pinned trust manifest",
-                self.server_id
-            )
-        })?;
+        let trust = self.trust.as_ref().ok_or_else(|| self.trust_denied())?;
         let tool_name = if method == "tools/call" {
             Some(
                 params
@@ -281,10 +283,7 @@ impl ExternalMcpConnection {
         // Notifications carry no tool authority, but they still must not start
         // or reach an external server without a host-pinned trust manifest.
         if self.trust.is_none() {
-            return Err(format!(
-                "mcp trust denied: external server {:?} has no host-pinned trust manifest",
-                self.server_id
-            ));
+            return Err(self.trust_denied());
         }
         self.ensure_started().await?;
         self.manager
@@ -359,11 +358,14 @@ mod tests {
         let connection = ExternalMcpConnection::connect(&external("untrusted"), None);
         let request = connection.request("tools/list", None).await.expect_err("untrusted request");
         assert!(request.contains("no host-pinned trust manifest"), "{request}");
+        assert!(request.contains("ee agent mcp trust untrusted"), "{request}");
+        assert!(request.contains("/mcp trust untrusted"), "{request}");
         let notify = connection
             .notify("notifications/initialized", None)
             .await
             .expect_err("untrusted notify");
         assert!(notify.contains("no host-pinned trust manifest"), "{notify}");
+        assert!(notify.contains("ee agent mcp trust untrusted"), "{notify}");
         assert!(connection.started.get().is_none(), "deny must run before ensure_started");
     }
 

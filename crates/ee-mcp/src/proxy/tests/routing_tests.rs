@@ -15,6 +15,21 @@ async fn git_and_review_tools_return_structured_content() {
     .expect("status call failed");
     assert_eq!(status.structured_content.expect("status content")["branch"], json!("main"));
 
+    let log = tokio::time::timeout(
+        REQUEST_TIMEOUT,
+        client.call_tool(
+            CallToolRequestParams::new("ee_git_log")
+                .with_arguments(arguments(json!({ "limit": 5 }))),
+        ),
+    )
+    .await
+    .expect("git log timed out")
+    .expect("git log failed");
+    assert_eq!(
+        log.structured_content.expect("git log content")["entries"][0]["subject"],
+        json!("Recent commit")
+    );
+
     let staged_diff = tokio::time::timeout(
         REQUEST_TIMEOUT,
         client.call_tool(CallToolRequestParams::new("ee_git_diff_staged")),
@@ -70,6 +85,7 @@ async fn git_and_review_tools_return_structured_content() {
         backend.calls(),
         vec![
             "git_status",
+            "git_log:5",
             "git_diff_staged",
             "git_diff_file:/abs/work/src/main.rs",
             "changed_files",
@@ -117,6 +133,27 @@ async fn list_directory_returns_structured_content() {
     assert_eq!(structured["entries"][0]["path"], json!("/abs/work/src"));
     assert_eq!(structured["entries"][0]["kind"], json!("directory"));
     assert_eq!(backend.calls(), vec![String::from("list_directory:/abs/work")]);
+
+    shutdown(&client, &server);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_text_accepts_pattern_alias() {
+    let backend = Arc::new(ScriptedBackend::default());
+    let (client, server) = connect(backend.clone()).await;
+
+    let result = tokio::time::timeout(
+        REQUEST_TIMEOUT,
+        client.call_tool(
+            CallToolRequestParams::new("ee_search_text")
+                .with_arguments(arguments(json!({ "pattern": "tdesktop" }))),
+        ),
+    )
+    .await
+    .expect("search_text timed out")
+    .expect("search_text failed");
+    assert_eq!(result.is_error, Some(false));
+    assert_eq!(backend.calls(), vec![String::from("search_text:tdesktop")]);
 
     shutdown(&client, &server);
 }

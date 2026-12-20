@@ -62,7 +62,8 @@ pub(super) struct ProxyWriteSpec {
     pub(super) prepared: PreparedWrite,
 }
 
-pub(super) enum WebApprovalCall {
+#[derive(Clone)]
+pub(crate) enum WebApprovalCall {
     Search { query: String },
     Fetch { url: String },
     BrowserRun { request: ee_mcp::BrowserRunRequest },

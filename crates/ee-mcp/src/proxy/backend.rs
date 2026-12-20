@@ -339,6 +339,15 @@ pub trait EeProxyBackend: Send + Sync + 'static {
         })
     }
 
+    /// Returns bounded recent commit history for active workspace context.
+    fn git_log(&self, limit: Option<u32>) -> Result<GitLogResult, ProxyToolError> {
+        let _ = limit;
+        Err(ProxyToolError {
+            message: String::from("Git log is unavailable in this proxy mode"),
+            is_permission_denied: false,
+        })
+    }
+
     /// Returns bounded unstaged unified diff for active workspace context.
     fn git_diff(&self) -> Result<GitDiffResult, ProxyToolError> {
         Err(ProxyToolError {

@@ -508,6 +508,10 @@ impl EeProxyBackend for HostProxyBackend {
         proxy_value(self.call(ClientRequest::ProxyGitStatus)?, "git_status")
     }
 
+    fn git_log(&self, limit: Option<u32>) -> Result<GitLogResult, ProxyToolError> {
+        proxy_value(self.call(ClientRequest::ProxyGitLog { limit })?, "git_log")
+    }
+
     fn git_diff(&self) -> Result<GitDiffResult, ProxyToolError> {
         proxy_value(self.call(ClientRequest::ProxyGitDiff)?, "git_diff")
     }

@@ -142,6 +142,7 @@ impl HandlerCapabilities {
             | "_ee/preview_rename_symbol"
             | "_ee/rename_symbol"
             | "_ee/git_status"
+            | "_ee/git_log"
             | "_ee/git_diff"
             | "_ee/git_diff_staged"
             | "_ee/git_diff_file"
@@ -295,6 +296,9 @@ pub enum ClientRequest {
         new_name: String,
     },
     ProxyGitStatus,
+    ProxyGitLog {
+        limit: Option<u32>,
+    },
     ProxyGitDiff,
     ProxyGitDiffStaged,
     ProxyGitDiffFile {
@@ -436,6 +440,7 @@ impl ClientRequest {
             Self::ProxyPreviewRenameSymbol { .. } => "_ee/preview_rename_symbol",
             Self::ProxyRenameSymbol { .. } => "_ee/rename_symbol",
             Self::ProxyGitStatus => "_ee/git_status",
+            Self::ProxyGitLog { .. } => "_ee/git_log",
             Self::ProxyGitDiff => "_ee/git_diff",
             Self::ProxyGitDiffStaged => "_ee/git_diff_staged",
             Self::ProxyGitDiffFile { .. } => "_ee/git_diff_file",
@@ -605,6 +610,7 @@ impl ClientRequest {
             | Self::ProxyPreviewRenameSymbol { .. }
             | Self::ProxyRenameSymbol { .. }
             | Self::ProxyGitStatus
+            | Self::ProxyGitLog { .. }
             | Self::ProxyGitDiff
             | Self::ProxyGitDiffStaged
             | Self::ProxyGitDiffFile { .. }

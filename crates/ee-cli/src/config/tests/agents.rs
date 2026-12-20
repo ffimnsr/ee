@@ -20,7 +20,7 @@ fn agents_settings_enabled_by_default() {
     assert!(settings.mcp.servers.is_empty());
     assert_eq!(settings.agents.sandbox.terminal.mode, TerminalSandboxMode::Granted);
     assert_eq!(settings.agents.sandbox.terminal.read, ee_sandbox::ReadAccess::Broad);
-    assert_eq!(settings.agents.sandbox.terminal.network, ee_sandbox::NetworkAccess::Deny);
+    assert_eq!(settings.agents.sandbox.terminal.network, ee_sandbox::NetworkAccess::Allow);
     assert_eq!(settings.agents.sandbox.terminal.on_unavailable, SandboxUnavailable::Prompt);
     assert!(!settings.agents.sandbox.terminal.limits.is_enabled());
     assert_eq!(settings.agents.sandbox.agent_process.mode, AgentProcessSandboxMode::Off);
