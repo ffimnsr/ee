@@ -1436,7 +1436,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ee-agent-acp-server"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "ee-agent-acp-server",
  "ee-agent-protocol",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "ee-agent-harnessing"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "ee-agent-orchestrator",
  "ee-agent-remote",
@@ -1465,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "ee-agent-host"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "ee-agent-memory"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "chrono",
  "ee-paths",
@@ -1509,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "ee-agent-opencode"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "clap",
  "dirs",
@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "ee-agent-openrouter"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "clap",
  "dirs",
@@ -1544,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "ee-agent-orchestrator"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "base64 0.22.1",
  "ee-agent-acp-server",
@@ -1573,7 +1573,7 @@ dependencies = [
 
 [[package]]
 name = "ee-agent-protocol"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "agent-client-protocol",
  "serde",
@@ -1583,7 +1583,7 @@ dependencies = [
 
 [[package]]
 name = "ee-agent-remote"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "chrono",
  "ee-agent-host",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "ee-chat-completions"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "ee-agent-acp-server",
  "ee-agent-orchestrator",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "ee-cli"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "ee-mcp"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "ee-sandbox",
  "http",
@@ -1711,14 +1711,14 @@ dependencies = [
 
 [[package]]
 name = "ee-paths"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "dirs",
 ]
 
 [[package]]
 name = "ee-plugin-api"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "futures",
  "schemars 1.2.2",
@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "ee-plugin-derive"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "ee-plugin-api",
  "proc-macro2",
@@ -1741,7 +1741,7 @@ dependencies = [
 
 [[package]]
 name = "ee-plugin-example-wasm"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "ee-plugin-sdk",
  "serde_json",
@@ -1749,7 +1749,7 @@ dependencies = [
 
 [[package]]
 name = "ee-plugin-runtime"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "ee-plugin-api",
  "ee-sandbox",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "ee-plugin-sdk"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "ee-plugin-api",
  "ee-plugin-derive",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "ee-sandbox"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "serde",
  "tempfile",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "ee-ts-test-grammars"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "tree-sitter",
  "tree-sitter-bash",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "ee-web-frontend"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "js-sys",
  "pulldown-cmark",
@@ -1826,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "ee-xi-core"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "chrono",
  "dirs",
@@ -1840,7 +1840,7 @@ dependencies = [
 
 [[package]]
 name = "ee-xi-core-lib"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "bytecount",
  "cc",
@@ -1878,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "ee-xi-lsp-lib"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "chrono",
  "ee-plugin-api",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "ee-xi-rope"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "bytecount",
  "criterion",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "ee-xi-rpc"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "jsonrpc-lite",
  "log",
@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "ee-xi-unicode"
-version = "0.11.25"
+version = "0.11.26"
 dependencies = [
  "criterion",
 ]

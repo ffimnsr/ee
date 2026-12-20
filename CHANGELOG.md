@@ -113,6 +113,31 @@
 - add `scripts/language-catalog/sync.sh` + `generate.py` pipeline emitting `references/language-catalog.json` and checked-in Rust catalogs
 - add runtime catalog validation tests for git-pinned grammar sources and detection data
 
+## 0.11.26 - 2026-12-20
+
+### Features
+
+- add persistent PTY terminals and read-only live attach (`4ef77313`)
+- add editable terminal attach and terminal cleanup (`3e764224`)
+
+
+### Fixes
+
+- sync agent read/search buffers and line-bound tune pruning (`2bda1816`)
+- repair agent tool evidence, read/search, and wait timeouts (`d9424c16`)
+- render tool content as output section (`e69cb108`)
+
+
+### Documentation
+
+- add persistent PTY terminal session plan (`718ea62d`)
+
+
+### Maintenance
+
+- remove dead_code and too_many_arguments lint allows (`fa75dabf`)
+
+
 ## 0.11.25 - 2026-12-19
 
 ### Features
