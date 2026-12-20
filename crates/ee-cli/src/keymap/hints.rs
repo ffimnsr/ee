@@ -351,6 +351,7 @@ pub(crate) fn action_hint_description(action: &Action) -> String {
         Action::AgentToggleTranscriptDetails => String::from("agent transcript details"),
         Action::AgentToggleTranscriptRaw => String::from("agent transcript raw view"),
         Action::AgentForkSelectedResponse => String::from("agent fork from selected response"),
+        Action::AgentQueuePicker => String::from("agent prompt queue picker"),
         Action::ToggleAgentsPane => String::from("toggle agents pane"),
         Action::EnterMode(mode) => format!("enter {}", mode_hint_description(*mode)),
         Action::Edit(method) => edit_hint_description(method),

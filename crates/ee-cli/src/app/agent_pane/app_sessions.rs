@@ -356,6 +356,7 @@ impl App {
             prompt_history_cursor: None,
             prompt_history_restore_draft: None,
             queued_prompts: VecDeque::new(),
+            pending_steers: Vec::new(),
             stashed_draft: None,
             transcript_raw: false,
             transcript_detail: false,

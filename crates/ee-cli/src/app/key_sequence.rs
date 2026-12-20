@@ -590,6 +590,18 @@ impl App {
         true
     }
     pub(super) fn handle_picker_text_input(&mut self, key: KeyEvent) {
+        #[cfg(feature = "agents")]
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.kind == crate::picker::PickerKind::AgentQueue)
+            && (key.code == KeyCode::Delete
+                || (key.code == KeyCode::Char('d')
+                    && key.modifiers.contains(KeyModifiers::CONTROL)))
+        {
+            self.agents_queue_picker_confirm_selected();
+            return;
+        }
         if let KeyCode::Char(c) = key.code
             && !key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT)

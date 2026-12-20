@@ -22,6 +22,7 @@ impl App {
             KeyCode::F(5) => self.agents_stash_draft(),
             KeyCode::F(6) => self.agents_restore_draft(),
             KeyCode::F(7) => self.agents_append_draft("\n"),
+            KeyCode::F(8) => self.agents_open_queue_picker(),
             _ => return false,
         }
         true

@@ -427,7 +427,7 @@ pub(super) const LOCAL_AGENT_SLASH_HELP: &[(&str, &str)] = &[
         "/mode",
         "select agent-advertised mode; ask and plan share the read-only tool policy (plan only adds planning), write allows writes/execute/delegates, unclassified custom ids fail closed for trusted writes",
     ),
-    ("/queue <message>", "run message after current turn; /queue list manages follow-ups"),
+    ("/queue <message>", "queue after current turn; /queue or F8 opens the prompt-queue picker"),
     ("/transcript", "raw|grouped|toggle|details on|off|toggle|open|export local transcript"),
     ("/draft", "restore|clear long prompt draft; Ctrl-S/F5 stash, Ctrl-Shift-E/F3 edit"),
     ("/keys", "show Agents TUI keyboard shortcuts"),

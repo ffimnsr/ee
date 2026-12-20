@@ -35,6 +35,15 @@ pub(crate) struct QueuedPrompt {
     pub(crate) next_prompt_context_files: Vec<AgentContextFile>,
 }
 
+/// One `/steer` message queued into the running turn that has not yet been
+/// consumed by the agent. Shown in the prompt-queue modal with a steer marker
+/// until the running turn settles.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingSteer {
+    pub(crate) text: String,
+    pub(crate) context_snapshots: usize,
+}
+
 /// Frontend handoff request for editing one draft outside the TUI. The terminal
 /// owning loop consumes it; this pane never spawns an interactive process.
 #[derive(Debug, Clone)]
@@ -199,6 +208,8 @@ pub(crate) struct AgentThreadUi {
     pub(crate) prompt_history_restore_draft: Option<String>,
     /// Local follow-ups waiting for current agent turn to finish.
     pub(crate) queued_prompts: VecDeque<QueuedPrompt>,
+    /// Steer messages queued into the running turn, pending agent consumption.
+    pub(crate) pending_steers: Vec<PendingSteer>,
     /// Explicit user stash for a long composer draft. Session-local only.
     pub(crate) stashed_draft: Option<String>,
     /// Scrollback mode suppresses response-group UI and shows safe tool detail.

@@ -14,6 +14,7 @@ impl App {
             | Action::AgentToggleTranscriptDetails
             | Action::AgentToggleTranscriptRaw
             | Action::AgentForkSelectedResponse
+            | Action::AgentQueuePicker
             | Action::SetPrefix(_)
             | Action::PendingCharFind { .. }
             | Action::SetOperator(_)
@@ -34,7 +35,8 @@ impl App {
             | Action::AgentDraftExternalEdit
             | Action::AgentToggleTranscriptDetails
             | Action::AgentToggleTranscriptRaw
-            | Action::AgentForkSelectedResponse => {}
+            | Action::AgentForkSelectedResponse
+            | Action::AgentQueuePicker => {}
             #[cfg(feature = "agents")]
             Action::ToggleAgentsPane => self.agents_toggle_focus(),
             #[cfg(not(feature = "agents"))]

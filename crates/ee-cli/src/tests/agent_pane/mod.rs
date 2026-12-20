@@ -710,6 +710,7 @@ mod mode_config_tests;
 mod onboarding_tests;
 mod pane_tests;
 mod permissions_tests;
+mod queue_tests;
 mod reconnect_tests;
 mod render_tests;
 mod rubber_duck_command_tests;

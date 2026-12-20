@@ -44,6 +44,8 @@ pub(crate) enum PickerKind {
     AgentModels,
     #[cfg(feature = "agents")]
     AgentMentions,
+    #[cfg(feature = "agents")]
+    AgentQueue,
 }
 
 /// Marks an agent-archive choice as an archived entry. Open-session choices
@@ -445,6 +447,22 @@ impl PickerState {
         Self {
             kind: PickerKind::AgentMentions,
             title: String::from("Insert Mention"),
+            query: String::new(),
+            cwd: PathBuf::from("."),
+            items,
+            filtered,
+            selected: 0,
+            grep_rx: None,
+        }
+    }
+
+    /// Open the agent prompt-queue picker: pending steers and queued follow-ups.
+    #[cfg(feature = "agents")]
+    pub(crate) fn new_agent_queue(items: Vec<PickerItem>) -> Self {
+        let filtered: Vec<usize> = (0..items.len()).collect();
+        Self {
+            kind: PickerKind::AgentQueue,
+            title: String::from("Prompt Queue"),
             query: String::new(),
             cwd: PathBuf::from("."),
             items,

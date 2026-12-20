@@ -16,6 +16,7 @@ const SECTIONS: &[Section] = &[
         "Composer",
         &[
             ("Enter", "send, or queue while the turn runs"),
+            ("F8", "prompt queue picker"),
             ("Alt-Enter / F7", "insert newline"),
             ("Ctrl-U", "clear draft"),
             ("Ctrl-W / Ctrl-H", "delete previous word"),
@@ -77,12 +78,13 @@ const SECTIONS: &[Section] = &[
             ("F4", "collapse selected response group"),
             ("F5 / F6", "stash / restore draft"),
             ("F7", "insert newline"),
+            ("F8", "prompt queue"),
         ],
     ),
 ];
 
 const FOOTER: &[&str] = &[
-    "Portable aliases F2-F7 work on Linux and macOS, including",
+    "Portable aliases F2-F8 work on Linux and macOS, including",
     "Terminal.app and legacy tmux. Configure mode=agent bindings",
     "in [keymap].",
 ];

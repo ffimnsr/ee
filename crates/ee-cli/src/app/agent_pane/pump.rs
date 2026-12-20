@@ -67,6 +67,7 @@ impl App {
             self.handle_agent_event(event);
         }
 
+        self.agents_prune_settled_pending_steers();
         self.pump_cancel_reply();
         self.pump_thread_action_reply();
         self.pump_turn_changes();

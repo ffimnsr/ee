@@ -148,9 +148,11 @@ impl App {
             return;
         };
         // Queued follow-ups would dispatch the moment the turn ends, defeating
-        // the cancellation; drop them as part of the full stop.
+        // the cancellation; drop them as part of the full stop. Pending steer
+        // rows are attached to the same running turn and stop being queued too.
         let cleared_queued = !self.agents.threads[active].queued_prompts.is_empty();
         self.agents.threads[active].queued_prompts.clear();
+        self.agents.threads[active].pending_steers.clear();
         if self.agents.pending_external_critic.as_ref().is_some_and(|pending| {
             pending.root_session_id == self.agents.threads[active].session_id
         }) {
@@ -204,6 +206,7 @@ impl App {
                 self.agents.threads[index].queued_prompts.clear();
                 cleared += 1;
             }
+            self.agents.threads[index].pending_steers.clear();
             if !thread.is_turn_running() || self.agents.pending_cancels.contains_key(&session_id) {
                 continue;
             }
@@ -280,92 +283,6 @@ impl App {
         self.backend.status_message = Some(summary);
     }
 
-    pub(super) fn agents_queue_command(&mut self, args: &str) {
-        let secrets = self.agents_secret_values();
-        let Some(active) = self.agents.active_thread_index() else {
-            self.backend.status_message = Some(String::from("no active agent session"));
-            return;
-        };
-        let thread = &mut self.agents.threads[active];
-        let mut parts = args.splitn(3, char::is_whitespace);
-        match (parts.next().unwrap_or_default(), parts.next(), parts.next()) {
-            ("" | "list", None, None) => {
-                let entries = thread
-                    .queued_prompts
-                    .iter()
-                    .enumerate()
-                    .map(|(index, prompt)| {
-                        format!(
-                            "{}: {}",
-                            index + 1,
-                            ee_agent_host::redact::redact_secret_values(&prompt.text, &secrets)
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                self.backend.status_message = Some(if entries.is_empty() {
-                    String::from("queued follow-ups: none")
-                } else {
-                    format!(
-                        "queued follow-ups (dispatch after current turn): {}",
-                        entries.join(" · ")
-                    )
-                });
-            }
-            ("remove", Some(raw_index), None) => match raw_index.parse::<usize>() {
-                Ok(index) if index > 0 && index <= thread.queued_prompts.len() => {
-                    thread.queued_prompts.remove(index - 1);
-                    self.backend.status_message = Some(format!("queued follow-up {index} removed"));
-                }
-                _ => self.backend.status_message = Some(String::from("usage: /queue remove <N>")),
-            },
-            ("edit", Some(raw_index), Some(text)) if !text.trim().is_empty() => {
-                match raw_index.parse::<usize>() {
-                    Ok(index) if index > 0 && index <= thread.queued_prompts.len() => {
-                        thread.queued_prompts[index - 1].text = text.trim_end().to_string();
-                        self.backend.status_message =
-                            Some(format!("queued follow-up {index} updated"));
-                    }
-                    _ => {
-                        self.backend.status_message =
-                            Some(String::from("usage: /queue edit <N> <prompt>"))
-                    }
-                }
-            }
-            ("move", Some(raw_index), Some(raw_target)) => {
-                let parsed = raw_index.parse::<usize>().ok();
-                let target = raw_target.trim().parse::<usize>().ok();
-                match (parsed, target) {
-                    (Some(index), Some(target))
-                        if index > 0
-                            && index <= thread.queued_prompts.len()
-                            && target > 0
-                            && target <= thread.queued_prompts.len() =>
-                    {
-                        let prompt =
-                            thread.queued_prompts.remove(index - 1).expect("validated queue index");
-                        thread.queued_prompts.insert(target - 1, prompt);
-                        self.backend.status_message =
-                            Some(format!("queued follow-up {index} moved to {target}"));
-                    }
-                    _ => {
-                        self.backend.status_message =
-                            Some(String::from("usage: /queue move <N> <position>"))
-                    }
-                }
-            }
-            ("clear", None, None) => {
-                let count = thread.queued_prompts.len();
-                thread.queued_prompts.clear();
-                self.backend.status_message = Some(format!("cleared {count} queued follow-ups"));
-            }
-            _ => {
-                self.backend.status_message = Some(String::from(
-                    "usage: /queue <message> | /queue [list|edit <N> <prompt>|move <N> <position>|remove <N>|clear]",
-                ));
-            }
-        }
-    }
-
     /// Queues an explicit follow-up while a turn runs, or sends it immediately once ready.
     pub(super) fn agents_queue_prompt_command(&mut self, args: &str) {
         let prompt_text = args.trim_end().to_string();
@@ -410,12 +327,17 @@ impl App {
                 };
                 {
                     let thread = &mut self.agents.threads[active];
+                    let context_snapshots = thread.next_prompt_context_files.len();
                     thread.draft.clear();
                     thread.draft_cursor = 0;
                     thread.next_prompt_context_files.clear();
                     thread.record_prompt_history(&prompt_text);
                     thread.push_message("you", &prompt_text, MessageRenderKind::User, None, None);
                     thread.last_prompt = Some(blocks.clone());
+                    thread.pending_steers.push(super::thread_ui::PendingSteer {
+                        text: prompt_text.clone(),
+                        context_snapshots,
+                    });
                 }
                 let handle = self.agents.threads[active].host.clone();
                 let host = self.agents.host.as_ref().expect("host present");

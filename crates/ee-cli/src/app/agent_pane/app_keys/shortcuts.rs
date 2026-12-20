@@ -25,6 +25,12 @@ impl App {
             crate::keymap::Action::AgentForkSelectedResponse => {
                 self.agents_fork_selected_response()
             }
+            crate::keymap::Action::AgentQueuePicker => {
+                if self.agents_picker_shortcut_blocked() {
+                    return false;
+                }
+                self.agents_open_queue_picker();
+            }
             crate::keymap::Action::FilePickerInCurrentDirectory => {
                 if self.agents_picker_shortcut_blocked() {
                     return false;

@@ -813,3 +813,10 @@ fn agent_fork_selected_response_action_roundtrips_through_spec() {
         Action::AgentForkSelectedResponse
     );
 }
+
+#[test]
+fn agent_queue_picker_action_roundtrips_through_spec() {
+    let spec = format_action_spec(&Action::AgentQueuePicker);
+    assert_eq!(spec, "agent_queue_picker");
+    assert_eq!(parse_action_spec("agent_queue_picker").unwrap(), Action::AgentQueuePicker);
+}

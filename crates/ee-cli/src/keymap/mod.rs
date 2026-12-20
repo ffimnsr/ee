@@ -20,6 +20,8 @@ pub(crate) enum Action {
     /// Fork a seeded session from the response group selected in the agents
     /// pane transcript (Ctrl+Left/Ctrl+Right navigation).
     AgentForkSelectedResponse,
+    /// Open the prompt-queue picker for the active agent thread.
+    AgentQueuePicker,
     /// Toggle between the agents pane and the editor from any mode (the
     /// agents-pane equivalent of `:agents` / `:agents_close`).
     ToggleAgentsPane,

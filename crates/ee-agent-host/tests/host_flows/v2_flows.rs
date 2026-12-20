@@ -135,6 +135,7 @@ async fn v2_handshake_with_v2_agent_succeeds() {
                 "prompt": { "image": {} },
                 "mcp": { "stdio": {}, "http": {} },
             },
+            "_meta": { "ee": { "mentions": true } },
         },
         "authMethods": [],
     }));
@@ -162,6 +163,15 @@ async fn v2_handshake_with_v2_agent_succeeds() {
     assert!(capabilities.prompt_capabilities.image, "v2 prompt image carried over");
     assert!(capabilities.mcp_capabilities.http, "v2 mcp http carried over");
     assert!(!capabilities.load_session, "v2 never advertises session/load");
+    assert_eq!(
+        capabilities
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("ee"))
+            .and_then(|ee| ee.get("mentions")),
+        Some(&json!(true)),
+        "provider capability _meta survives the v2 handshake"
+    );
     // v2 baseline: list/resume/close are always supported when `session` is
     // advertised — no marker probes.
     assert!(connection.supports_session_list());

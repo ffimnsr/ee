@@ -435,7 +435,7 @@ impl App {
             return;
         };
         self.backend.status_message = Some(format!(
-            "follow-up queued ({queued_count}/{AGENT_PROMPT_QUEUE_MAX}); /stop cancels turn and queued follow-ups, /stop all stops every thread, /queue edits pending prompts"
+            "follow-up queued ({queued_count}/{AGENT_PROMPT_QUEUE_MAX}); /queue or F8 manages pending prompts, /stop cancels turn and queue, /stop all stops every thread"
         ));
         if let Some(thread) = self.agents.threads.get_mut(active) {
             thread.push_system(format!(
@@ -510,6 +510,10 @@ impl App {
         mut blocks: Vec<ContentBlock>,
         persisted_prompt: Option<&str>,
     ) {
+        // A new turn settles any steer rows tracked for the previous turn.
+        if let Some(thread) = self.agents.threads.get_mut(active) {
+            thread.pending_steers.clear();
+        }
         // I25: read-only reference sources travel with every prompt so the
         // model knows the `<name>/path` prefixes without extra client setup.
         if let Some(block) = self.reference_prompt_block() {

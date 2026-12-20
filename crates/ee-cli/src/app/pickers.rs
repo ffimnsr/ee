@@ -154,6 +154,15 @@ impl App {
     }
     /// Confirm the currently selected picker item and close the overlay.
     pub(super) fn handle_picker_confirm(&mut self) {
+        #[cfg(feature = "agents")]
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.kind == crate::picker::PickerKind::AgentQueue)
+        {
+            self.agents_queue_picker_confirm_selected();
+            return;
+        }
         let Some(picker) = self.picker.take() else { return };
         let Some(item) = picker.selected_item().cloned() else { return };
 
@@ -315,6 +324,8 @@ impl App {
                     self.agents_insert_mention(mention);
                 }
             }
+            #[cfg(feature = "agents")]
+            crate::picker::PickerKind::AgentQueue => {}
             crate::picker::PickerKind::Symbols => {
                 let Some(path) = item.path else { return };
                 match self.backend.open_buffer(Some(path)) {
