@@ -461,6 +461,43 @@ fn transcript_cache_metadata_tracks_incremental_group_changes() {
 }
 
 #[test]
+fn transcript_cache_labels_post_write_validation_group_header() {
+    let (mut app, _temp, _fake) = fake_agents_app(base_script());
+    open_pane_and_wait_ready(&mut app);
+    app.agents.threads[0].transcript.push(TranscriptItem::ToolCall {
+        id: String::from("validation-task-1"),
+        title: String::from("cargo_check"),
+        status: String::from("failed"),
+        detail: String::from("kind: execute"),
+        response_group: 8,
+        at: SystemTime::UNIX_EPOCH,
+    });
+
+    let rendered = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("post-write validation: 0 reasoning, 1 tools"), "{rendered}");
+    assert!(!rendered.contains("response: 0 reasoning, 1 tools"), "{rendered}");
+
+    app.agents.threads[0].transcript.push(TranscriptItem::ToolCall {
+        id: String::from("validation-task-2"),
+        title: String::from("cargo_check"),
+        status: String::from("completed"),
+        detail: String::from("kind: execute"),
+        response_group: 8,
+        at: SystemTime::UNIX_EPOCH,
+    });
+    let rendered = crate::ui::agents_pane::agent_transcript_lines(&app, &app.agents.threads[0], 80)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("post-write validation: 0 reasoning, 2 tools"), "{rendered}");
+}
+
+#[test]
 fn scrolled_viewport_applies_range_highlight_at_absolute_row_offset() {
     let (mut app, _temp, _fake) = fake_agents_app(base_script());
     open_pane_and_wait_ready(&mut app);

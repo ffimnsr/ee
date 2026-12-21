@@ -175,6 +175,7 @@ pub enum ToolFailureReason {
     PolicyDenial,
     StaleState,
     Timeout,
+    CommandFailed,
     TransportFailure,
     UnavailableCapability,
     InternalError,
@@ -190,6 +191,7 @@ impl ToolFailureReason {
             ToolErrorKind::InvalidArguments => Some(Self::InvalidInput),
             ToolErrorKind::PermissionDenied => Some(Self::PolicyDenial),
             ToolErrorKind::Timeout => Some(Self::Timeout),
+            ToolErrorKind::CommandFailed => Some(Self::CommandFailed),
             ToolErrorKind::Backend => Some(Self::InternalError),
             ToolErrorKind::Cancelled => None,
         }

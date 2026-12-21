@@ -391,6 +391,8 @@ pub enum ToolErrorKind {
     InvalidArguments,
     /// The tool backend failed.
     Backend,
+    /// The tool ran and its command exited non-zero.
+    CommandFailed,
     /// The tool exceeded its wall-clock limit.
     Timeout,
     /// The tool was cancelled.
@@ -406,6 +408,7 @@ impl ToolErrorKind {
         match self {
             Self::InvalidArguments => "invalid_arguments",
             Self::Backend => "backend",
+            Self::CommandFailed => "command_failed",
             Self::Timeout => "timeout",
             Self::Cancelled => "cancelled",
             Self::PermissionDenied => "permission_denied",

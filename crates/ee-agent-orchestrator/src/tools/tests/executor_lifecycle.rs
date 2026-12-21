@@ -415,3 +415,73 @@ async fn tool_executor_relative_read_path_fails_without_request() {
     assert!(matches!(next_update(&mut rx).await, SessionUpdate::ToolCallUpdate(_)));
     assert!(rx.try_recv().is_err(), "relative path must not reach the transport");
 }
+
+#[tokio::test]
+async fn native_cargo_check_nonzero_exit_is_command_failed() {
+    let (_sink, bridge, mut rx) = plumbing();
+    let cargo_check = crate::tools::registry::builtin_tools(&SessionId::new("s-1"))
+        .into_iter()
+        .find(|tool| tool.definition().name == "cargo_check")
+        .expect("cargo_check builtin registered");
+    let task_bridge = bridge.clone();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        cargo_check
+            .execute(
+                json!({}),
+                task_bridge,
+                cancel_rx,
+                ToolCallContext {
+                    task: task_fixture(),
+                    transcript: Vec::new(),
+                    events: EventRecorder::new(),
+                    scope: None,
+                    model_id: None,
+                    terminal_wait: TerminalWaitLimits::default(),
+                    auto_approved: false,
+                },
+            )
+            .await
+    });
+
+    let RawJsonRpcMessage::Request(create) = next_client_request(&mut rx).await else {
+        panic!("expected terminal create request");
+    };
+    assert_eq!(create.method.as_ref(), "terminal/create");
+    let params = create.params.clone().expect("params").into_value();
+    assert_eq!(params["command"], "cargo check --quiet");
+    bridge.handle_response(Response::Result {
+        id: create.id,
+        result: json!({ "terminalId": "term-1" }),
+    });
+
+    let RawJsonRpcMessage::Request(wait) = next_client_request(&mut rx).await else {
+        panic!("expected terminal wait request");
+    };
+    assert_eq!(wait.method.as_ref(), "terminal/wait_for_exit");
+    bridge.handle_response(Response::Result { id: wait.id, result: json!({ "exitCode": 101 }) });
+
+    let RawJsonRpcMessage::Request(output) = next_client_request(&mut rx).await else {
+        panic!("expected terminal output request");
+    };
+    assert_eq!(output.method.as_ref(), "terminal/output");
+    bridge.handle_response(Response::Result {
+        id: output.id,
+        result: json!({
+            "output": "could not resolve host: index.crates.io",
+            "truncated": false,
+            "exitStatus": { "exitCode": 101 },
+        }),
+    });
+
+    let RawJsonRpcMessage::Request(release) = next_client_request(&mut rx).await else {
+        panic!("expected terminal release request");
+    };
+    assert_eq!(release.method.as_ref(), "terminal/release");
+    bridge.handle_response(Response::Result { id: release.id, result: json!({}) });
+
+    let result = task.await.expect("task joins");
+    assert!(!result.success);
+    assert_eq!(result.error_kind, Some(ToolErrorKind::CommandFailed));
+    assert!(result.text_output.contains("exit: 101"), "{}", result.text_output);
+}

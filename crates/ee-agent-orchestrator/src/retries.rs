@@ -46,6 +46,7 @@ pub fn classify_tool_error(kind: ToolErrorKind) -> RetryErrorClass {
     match kind {
         ToolErrorKind::Timeout | ToolErrorKind::Backend => RetryErrorClass::Transient,
         ToolErrorKind::InvalidArguments
+        | ToolErrorKind::CommandFailed
         | ToolErrorKind::PermissionDenied
         | ToolErrorKind::Cancelled => RetryErrorClass::Permanent,
     }
@@ -268,6 +269,7 @@ mod tests {
     fn classification_maps_transient_and_permanent_kinds() {
         assert_eq!(classify_tool_error(ToolErrorKind::Timeout), RetryErrorClass::Transient);
         assert_eq!(classify_tool_error(ToolErrorKind::Backend), RetryErrorClass::Transient);
+        assert_eq!(classify_tool_error(ToolErrorKind::CommandFailed), RetryErrorClass::Permanent);
         assert_eq!(
             classify_tool_error(ToolErrorKind::InvalidArguments),
             RetryErrorClass::Permanent
@@ -311,6 +313,7 @@ mod tests {
         let policy = ToolRetryPolicy::default();
         assert!(policy.is_transient(&ToolResult::failure(ToolErrorKind::Timeout, "t")));
         assert!(policy.is_transient(&ToolResult::failure(ToolErrorKind::Backend, "b")));
+        assert!(!policy.is_transient(&ToolResult::failure(ToolErrorKind::CommandFailed, "c")));
         assert!(!policy.is_transient(&ToolResult::failure(ToolErrorKind::PermissionDenied, "p")));
         assert!(!policy.is_transient(&ToolResult::failure(ToolErrorKind::InvalidArguments, "i")));
         assert!(!policy.is_transient(&ToolResult::success("ok")), "success is never retried");
@@ -353,6 +356,17 @@ mod tests {
         let result = run_once(&retrier, &sink, &client).await.expect("returns the failure");
         assert_eq!(result.error_kind, Some(ToolErrorKind::PermissionDenied));
         assert_eq!(tool.call_count(), 1, "permission denials are never retried");
+    }
+
+    #[tokio::test]
+    async fn command_failures_are_not_retried() {
+        let tool = Arc::new(FlakyTool::new(5, ToolErrorKind::CommandFailed));
+        let (retrier, tool) = retrier_with(tool, ToolRetryPolicy::default());
+        let (sink, client, _rx) = plumbing();
+
+        let result = run_once(&retrier, &sink, &client).await.expect("returns the failure");
+        assert_eq!(result.error_kind, Some(ToolErrorKind::CommandFailed));
+        assert_eq!(tool.call_count(), 1, "non-zero command exits are never retried");
     }
 
     #[tokio::test]

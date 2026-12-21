@@ -7,7 +7,8 @@
 //! bounded, timestamped results per command.
 //!
 //! The planner is deterministic: file-type rules are ordered by extension,
-//! plans iterate changed files in first-occurrence order, and a validation
+//! plans iterate changed files in first-occurrence order, workspace-scoped
+//! file-type rules collapse to one check per tool/command, and a validation
 //! tool is only planned when it is actually registered — otherwise the plan
 //! is empty and nothing runs.
 
@@ -31,93 +32,12 @@ use crate::sensitive_data::redact;
 use crate::tasks::{TaskGraph, TaskId, TaskStatus};
 use crate::tools::{ToolDefinition, ToolErrorKind, ToolExecutor, ToolIntent, ToolResult};
 
-/// Default file-type → validation-tool inference rules.  Deterministic and
-/// documented; rules only produce plan entries when the named tool is
-/// registered with the runtime.
-pub fn default_file_type_rules() -> BTreeMap<String, FileTypeRule> {
-    let mut rules = BTreeMap::new();
-    rules.insert(
-        ".rs".into(),
-        FileTypeRule::new("cargo_check", "cargo check", "compiles the Rust crate"),
-    );
-    rules.insert(
-        ".toml".into(),
-        FileTypeRule::new("cargo_check", "cargo check", "compiles the Rust crate"),
-    );
-    rules.insert(".py".into(), FileTypeRule::new("pytest", "pytest", "runs the Python tests"));
-    rules.insert(
-        ".js".into(),
-        FileTypeRule::new("npm_test", "npm test", "runs the JavaScript tests"),
-    );
-    rules.insert(
-        ".ts".into(),
-        FileTypeRule::new("npm_test", "npm test", "runs the TypeScript tests"),
-    );
-    rules.insert(".go".into(), FileTypeRule::new("go_test", "go test", "runs the Go tests"));
-    rules
-}
+mod rules;
 
-/// One file-type → validation-tool inference rule.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct FileTypeRule {
-    /// The registered tool the command maps to.
-    pub tool_name: String,
-    /// Human-readable command line, used for the plan entry and records.
-    pub command: String,
-    /// Human-readable description of the check.
-    pub description: String,
-    /// Argument template; the literal `"<path>"` string is replaced with the
-    /// changed file path.
-    pub argument_template: serde_json::Value,
-}
+pub use self::rules::{FileTypeRule, default_file_type_rules};
 
-impl FileTypeRule {
-    /// Creates a rule whose arguments are `{"path": "<path>"}`.
-    #[must_use]
-    pub fn new(
-        tool_name: impl Into<String>,
-        command: impl Into<String>,
-        description: impl Into<String>,
-    ) -> Self {
-        Self {
-            tool_name: tool_name.into(),
-            command: command.into(),
-            description: description.into(),
-            argument_template: serde_json::json!({ "path": "<path>" }),
-        }
-    }
-
-    /// Sets a custom argument template; `"<path>"` placeholders are replaced
-    /// per changed file.
-    #[must_use]
-    pub fn with_argument_template(mut self, template: serde_json::Value) -> Self {
-        self.argument_template = template;
-        self
-    }
-
-    /// Renders the arguments for one changed file path.
-    #[must_use]
-    pub fn render_arguments(&self, path: &str) -> serde_json::Value {
-        substitute_path(&self.argument_template, path)
-    }
-}
-
-/// Replaces every literal `"<path>"` string in the value tree with `path`.
-fn substitute_path(value: &serde_json::Value, path: &str) -> serde_json::Value {
-    match value {
-        serde_json::Value::String(text) if text == "<path>" => {
-            serde_json::Value::String(path.to_string())
-        }
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(|item| substitute_path(item, path)).collect())
-        }
-        serde_json::Value::Object(map) => serde_json::Value::Object(
-            map.iter().map(|(key, value)| (key.clone(), substitute_path(value, path))).collect(),
-        ),
-        other => other.clone(),
-    }
-}
+/// Prefix for tool-call ids created by automatic post-write validation.
+pub const VALIDATION_TOOL_CALL_PREFIX: &str = "validation-";
 
 /// Why the planner selected a validation entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,7 +164,7 @@ impl<'a> ValidationPlanningContext<'a> {
 static EMPTY_WORKSPACE_VALIDATION_CONFIG: WorkspaceValidationConfig =
     WorkspaceValidationConfig { declared_tasks: Vec::new(), declared_commands: Vec::new() };
 
-/// One planned validation execution for one changed file.
+/// One planned validation execution for one changed file or workspace command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ValidationPlanEntry {
@@ -252,7 +172,7 @@ pub struct ValidationPlanEntry {
     pub tool_name: String,
     /// Human-readable command line.
     pub command: String,
-    /// The changed file that triggered the check.
+    /// The first changed file that triggered the check.
     pub changed_file: String,
     /// Rendered tool arguments.
     pub arguments: serde_json::Value,
@@ -264,8 +184,9 @@ pub struct ValidationPlanEntry {
     pub escalation: ValidationEscalation,
 }
 
-/// A deterministic validation plan: entries in changed-file order, each
-/// paired with the task id created for it via [`ValidationPlanner::create_tasks`].
+/// A deterministic validation plan: entries in first-triggered changed-file
+/// order, each paired with the task id created for it via
+/// [`ValidationPlanner::create_tasks`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationPlan {
     /// Planned checks in deterministic order.
@@ -642,7 +563,7 @@ impl ValidationRunner {
         let ValidationRunContext { sink, client, cancel, task, transcript } = context;
         let started = Instant::now();
         let intent = ToolIntent::new(
-            format!("validation-{task_id}"),
+            format!("{VALIDATION_TOOL_CALL_PREFIX}{task_id}"),
             entry.tool_name.clone(),
             entry.arguments.clone(),
         );
@@ -857,7 +778,9 @@ fn validation_failure_from_tool(result: &ToolResult) -> Option<ValidationCommand
         Some(ToolErrorKind::Cancelled) => ValidationCommandFailure::Cancelled,
         Some(ToolErrorKind::PermissionDenied) => ValidationCommandFailure::PolicyDenied,
         Some(ToolErrorKind::InvalidArguments) => ValidationCommandFailure::InvalidArguments,
-        Some(ToolErrorKind::Backend) | None => ValidationCommandFailure::CommandFailed,
+        Some(ToolErrorKind::CommandFailed | ToolErrorKind::Backend) | None => {
+            ValidationCommandFailure::CommandFailed
+        }
     })
 }
 

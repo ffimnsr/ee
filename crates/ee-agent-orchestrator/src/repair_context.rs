@@ -131,9 +131,10 @@ fn required_value(
             Some(ToolErrorKind::PermissionDenied) => RepairStopReason::PolicyDenial,
             Some(ToolErrorKind::Cancelled) => RepairStopReason::Cancellation,
             Some(ToolErrorKind::Timeout) => RepairStopReason::Timeout,
-            Some(ToolErrorKind::InvalidArguments) | Some(ToolErrorKind::Backend) | None => {
-                RepairStopReason::UnavailableEnvironment
-            }
+            Some(ToolErrorKind::InvalidArguments)
+            | Some(ToolErrorKind::CommandFailed)
+            | Some(ToolErrorKind::Backend)
+            | None => RepairStopReason::UnavailableEnvironment,
         });
     }
     observation

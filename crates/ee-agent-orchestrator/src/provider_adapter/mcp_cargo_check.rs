@@ -219,7 +219,7 @@ async fn run_cargo_check(
         )
     } else {
         ToolResult::failure(
-            ToolErrorKind::Backend,
+            ToolErrorKind::CommandFailed,
             format!(
                 "cargo check failed (exit: {}): {}",
                 exit_code.map_or_else(|| "unknown".into(), |code| code.to_string()),
@@ -344,7 +344,7 @@ mod tests {
         )));
         let result = call_tool(caller.clone(), json!({})).await;
         assert!(!result.success);
-        assert_eq!(result.error_kind, Some(ToolErrorKind::Backend));
+        assert_eq!(result.error_kind, Some(ToolErrorKind::CommandFailed));
         assert!(result.text_output.contains("exit: 101"), "{}", result.text_output);
         assert!(result.text_output.contains("finished"), "{}", result.text_output);
     }

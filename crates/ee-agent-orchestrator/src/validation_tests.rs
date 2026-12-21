@@ -54,7 +54,7 @@ fn validation_planner_rust_file_infers_cargo_check() {
     assert_eq!(entry.tool_name, "cargo_check");
     assert_eq!(entry.command, "cargo check");
     assert_eq!(entry.changed_file, "src/lib.rs");
-    assert_eq!(entry.arguments, json!({ "path": "src/lib.rs" }));
+    assert_eq!(entry.arguments, json!({}));
     assert_eq!(entry.reason, ValidationPlanReason::ChangedFileType);
 }
 
@@ -80,16 +80,22 @@ fn validation_planner_skips_unknown_file_types() {
 }
 
 #[test]
-fn validation_planner_deduplicates_changed_files() {
+fn validation_planner_deduplicates_workspace_file_type_checks() {
     let planner = ValidationPlanner::new();
     let tools = tool_definitions(&cargo_check_tool());
     let plan = planner.plan(
-        &[changed_file("src/lib.rs"), changed_file("src/lib.rs"), changed_file("Cargo.toml")],
+        &[
+            changed_file("src/lib.rs"),
+            changed_file("tests/foo.rs"),
+            changed_file("src/lib.rs"),
+            changed_file("Cargo.toml"),
+        ],
         &tools,
     );
-    assert_eq!(plan.entries.len(), 2);
+    assert_eq!(plan.entries.len(), 1);
+    assert_eq!(plan.entries[0].tool_name, "cargo_check");
     assert_eq!(plan.entries[0].changed_file, "src/lib.rs");
-    assert_eq!(plan.entries[1].changed_file, "Cargo.toml");
+    assert_eq!(plan.entries[0].arguments, json!({}));
 }
 
 #[test]
@@ -156,7 +162,7 @@ fn validation_planner_creates_pending_tasks_under_parent() {
     let mut graph = TaskGraph::new();
     let root = graph.create_root("implement", "implement");
     let ids = planner.create_tasks(&mut graph, &plan, &root.id).expect("creates tasks");
-    assert_eq!(ids, vec![TaskId::new("task-2"), TaskId::new("task-3")]);
+    assert_eq!(ids, vec![TaskId::new("task-2")]);
     for id in &ids {
         let task = graph.get(id).expect("stored");
         assert_eq!(task.status, TaskStatus::Pending);
@@ -250,7 +256,7 @@ fn validation_runner_records_failed_tool_as_failed() {
     let failing = Arc::new(FakeTool::new(
         ToolDefinition::new("cargo_check", "compiles the Rust crate")
             .side_effect_class(SideEffectClass::Execute),
-        ToolResult::failure(ToolErrorKind::Backend, "compile error"),
+        ToolResult::failure(ToolErrorKind::CommandFailed, "compile error"),
     ));
     let mut runner = runner_with(failing, OrchestratorConfig::default());
     let planner = ValidationPlanner::new();
@@ -274,6 +280,7 @@ fn validation_runner_records_failed_tool_as_failed() {
         ))
         .expect("records failure, does not abort");
     assert_eq!(result.status, ValidationOutcome::Failed);
+    assert_eq!(result.attempts, 1, "deterministic command failures are not retried");
     assert_eq!(runner.store().failed().len(), 1);
     assert_eq!(validation.failed_commands(), vec!["cargo check"]);
 }
@@ -340,9 +347,10 @@ fn validation_runner_cancellation_propagates() {
 #[test]
 fn validation_runner_run_plan_records_all_outcomes_in_order() {
     let mut runner = runner_with(cargo_check_tool(), OrchestratorConfig::default());
-    let planner = ValidationPlanner::new();
+    let mut planner = ValidationPlanner::new();
+    planner.register(&[".md"], FileTypeRule::new("cargo_check", "cargo check", "docs check"));
     let plan = planner.plan(
-        &[changed_file("src/lib.rs"), changed_file("Cargo.toml")],
+        &[changed_file("src/lib.rs"), changed_file("README.md")],
         &[cargo_check_tool().definition()],
     );
     let mut graph = TaskGraph::new();
@@ -540,7 +548,7 @@ fn validation_runner_blocks_broader_escalation_after_target_failure() {
     let planner = ValidationPlanner::new();
     let focused_tool = Arc::new(ScriptedTool::new(
         "focused_test",
-        [ToolResult::failure(ToolErrorKind::Backend, "target failure")],
+        [ToolResult::failure(ToolErrorKind::CommandFailed, "target failure")],
     ));
     let broad_tool =
         Arc::new(ScriptedTool::new("workspace_test", [ToolResult::success("must not run")]));
@@ -629,6 +637,43 @@ fn validation_runner_retries_only_bounded_transient_failures_and_records_reason(
     assert_eq!(tool.call_count(), 2, "max_retries=1 means two total attempts");
     assert_eq!(result.attempts, 2);
     assert_eq!(result.retry_reasons, vec!["backend"]);
+    assert_eq!(result.failure, Some(ValidationCommandFailure::CommandFailed));
+}
+
+#[test]
+fn validation_runner_does_not_retry_deterministic_command_failures() {
+    let planner = ValidationPlanner::new();
+    let tool = Arc::new(ScriptedTool::new(
+        "cargo_check",
+        [
+            ToolResult::failure(ToolErrorKind::CommandFailed, "exit 101"),
+            ToolResult::success("must not run"),
+        ],
+    ));
+    let plan = planner.plan(&[changed_file("src/lib.rs")], &[tool.definition()]);
+    let mut graph = TaskGraph::new();
+    let root = graph.create_root("implement", "implement");
+    let ids = planner.create_tasks(&mut graph, &plan, &root.id).expect("creates");
+    let mut runner = runner_with_tools(vec![tool.clone()]);
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let mut validation = ValidationRecorder::new();
+
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime")
+        .block_on(runner.run_entry(
+            &plan.entries[0],
+            &ids[0],
+            &mut validation,
+            run_context(&sink, &client, cancel_rx, &root),
+        ))
+        .expect("failure records");
+
+    assert_eq!(tool.call_count(), 1, "command failures are not transient");
+    assert_eq!(result.attempts, 1);
+    assert!(result.retry_reasons.is_empty());
     assert_eq!(result.failure, Some(ValidationCommandFailure::CommandFailed));
 }
 

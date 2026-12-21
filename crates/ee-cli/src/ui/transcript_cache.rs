@@ -94,6 +94,7 @@ pub(super) struct ResponseGroupRenderMeta {
     tools: usize,
     /// `item index -> changed paths`, kept sorted by transcript order.
     path_entries: BTreeMap<usize, Vec<String>>,
+    validation_tools: usize,
     summary: RefCell<Option<String>>,
     summary_dirty: Cell<bool>,
 }
@@ -101,6 +102,10 @@ pub(super) struct ResponseGroupRenderMeta {
 impl ResponseGroupRenderMeta {
     pub(super) fn counts(&self) -> (usize, usize) {
         (self.thoughts, self.tools)
+    }
+
+    pub(super) fn is_post_write_validation(&self) -> bool {
+        self.validation_tools > 0
     }
 
     pub(super) fn change_summary(&self) -> Option<String> {
@@ -138,6 +143,7 @@ struct ItemMeta {
     group: Option<ResponseGroupId>,
     thought: bool,
     tool: bool,
+    post_write_validation: bool,
     paths: Vec<String>,
 }
 
@@ -163,11 +169,19 @@ fn item_meta(item: &TranscriptItem) -> ItemMeta {
             kind: MessageRenderKind::Thought,
             response_group: Some(group),
             ..
-        } => ItemMeta { group: Some(*group), thought: true, tool: false, paths: Vec::new() },
-        TranscriptItem::ToolCall { detail, response_group, .. } => ItemMeta {
+        } => ItemMeta {
+            group: Some(*group),
+            thought: true,
+            tool: false,
+            post_write_validation: false,
+            paths: Vec::new(),
+        },
+        TranscriptItem::ToolCall { id, detail, response_group, .. } => ItemMeta {
             group: Some(*response_group),
             thought: false,
             tool: true,
+            post_write_validation: id
+                .starts_with(ee_agent_orchestrator::VALIDATION_TOOL_CALL_PREFIX),
             paths: detail_change_paths(detail),
         },
         _ => ItemMeta::default(),
@@ -285,6 +299,9 @@ impl TranscriptDataCache {
         if meta.tool {
             entry.tools += 1;
         }
+        if meta.post_write_validation {
+            entry.validation_tools += 1;
+        }
         if !meta.paths.is_empty() {
             entry.path_entries.insert(index, meta.paths.clone());
             entry.summary_dirty.set(true);
@@ -303,11 +320,17 @@ impl TranscriptDataCache {
             if meta.tool {
                 entry.tools = entry.tools.saturating_sub(1);
             }
+            if meta.post_write_validation {
+                entry.validation_tools = entry.validation_tools.saturating_sub(1);
+            }
             if !meta.paths.is_empty() {
                 entry.path_entries.remove(&index);
                 entry.summary_dirty.set(true);
             }
-            empty = entry.thoughts == 0 && entry.tools == 0 && entry.path_entries.is_empty();
+            empty = entry.thoughts == 0
+                && entry.tools == 0
+                && entry.validation_tools == 0
+                && entry.path_entries.is_empty();
         }
         if empty {
             self.groups.remove(&group);

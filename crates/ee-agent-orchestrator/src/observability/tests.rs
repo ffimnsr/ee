@@ -160,6 +160,10 @@ fn legacy_tool_error_mapping_is_explicit_and_cancellation_is_not_failure() {
         ToolFailureReason::from_tool_error_kind(ToolErrorKind::PermissionDenied),
         Some(ToolFailureReason::PolicyDenial)
     );
+    assert_eq!(
+        ToolFailureReason::from_tool_error_kind(ToolErrorKind::CommandFailed),
+        Some(ToolFailureReason::CommandFailed)
+    );
     assert_eq!(ToolFailureReason::from_tool_error_kind(ToolErrorKind::Cancelled), None);
 }
 

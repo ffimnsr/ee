@@ -563,10 +563,10 @@ pub use trace::{TraceLine, export_jsonl, is_sensitive_key, redact_assignments, r
 pub use trust::{TrustLevel, trust_for_role};
 pub use validation::{
     DeclaredValidationCommand, DeclaredValidationTask, FileTypeRule,
-    VALIDATION_COMMAND_OUTPUT_MAX_BYTES, ValidationPlan, ValidationPlanEntry, ValidationPlanReason,
-    ValidationPlanner, ValidationPlanningContext, ValidationResult, ValidationResultStore,
-    ValidationRunner, WorkspaceValidationConfig, default_file_type_rules,
-    finalize_validation_tasks,
+    VALIDATION_COMMAND_OUTPUT_MAX_BYTES, VALIDATION_TOOL_CALL_PREFIX, ValidationPlan,
+    ValidationPlanEntry, ValidationPlanReason, ValidationPlanner, ValidationPlanningContext,
+    ValidationResult, ValidationResultStore, ValidationRunner, WorkspaceValidationConfig,
+    default_file_type_rules, finalize_validation_tasks,
 };
 pub use workspace_scope::WorkspaceScope;
 pub use write_conflicts::WriteScopeConflictDetector;

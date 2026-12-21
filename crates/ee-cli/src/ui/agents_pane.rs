@@ -557,7 +557,12 @@ pub(super) fn response_group_header_line(
         format!("{selected_marker}[{marker}] rubber-duck review")
     } else {
         let (thoughts, tools) = group_meta.map(|meta| meta.counts()).unwrap_or((0, 0));
-        format!("{selected_marker}[{marker}] response: {thoughts} reasoning, {tools} tools")
+        let label = if group_meta.is_some_and(|meta| meta.is_post_write_validation()) {
+            "post-write validation"
+        } else {
+            "response"
+        };
+        format!("{selected_marker}[{marker}] {label}: {thoughts} reasoning, {tools} tools")
     };
     if let Some(summary) = group_meta.and_then(|meta| meta.change_summary()) {
         header.push_str(&format!(" · {summary}"));
