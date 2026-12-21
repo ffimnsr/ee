@@ -221,7 +221,7 @@ impl BufferManager {
         let deadline = Instant::now() + timeout;
         let mut target_generation = None;
         loop {
-            self.sync_pending_events_for_whole_document()?;
+            self.sync_pending_events_without_idle(LineRequestScope::WholeDocument)?;
 
             let idx = self
                 .bufs

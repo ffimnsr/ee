@@ -7,12 +7,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use ee_plugin_api::error::ErrorClass;
 use ee_plugin_api::manifest::{MANIFEST_VERSION, ManifestV2};
+use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::diagnostics::{Diagnostic, DiagnosticPhase};
 
@@ -329,19 +330,57 @@ fn load_discovered(manifest_path: PathBuf, root: RootKind) -> Result<DiscoveredP
 /// The entrypoint path itself is not hashed, so moving an unchanged plugin
 /// keeps the same origin hash.
 pub fn origin_hash(manifest_bytes: &[u8], entry_path: Option<&Path>) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"ee-plugin-origin-v2\0");
-    hasher.update((manifest_bytes.len() as u64).to_le_bytes());
-    hasher.update(manifest_bytes);
-    match entry_path.and_then(|path| fs::read(path).ok()) {
-        Some(entry_bytes) => {
-            hasher.update(b"\0entry\0");
-            hasher.update((entry_bytes.len() as u64).to_le_bytes());
-            hasher.update(entry_bytes);
-        }
-        None => hasher.update(b"\0entry-missing\0"),
+    let mut hasher = origin_hasher(manifest_bytes);
+    let hashed_entry = entry_path.is_some_and(|path| hash_entry_file(&mut hasher, path));
+    if !hashed_entry {
+        hasher = origin_hasher(manifest_bytes);
+        hasher.update(b"\0entry-missing\0");
     }
-    format!("sha256:{:x}", hasher.finalize())
+    format!("sha256:{}", encode_hex(hasher.finish().as_ref()))
+}
+
+fn origin_hasher(manifest_bytes: &[u8]) -> Context {
+    let mut hasher = Context::new(&SHA256);
+    hasher.update(b"ee-plugin-origin-v2\0");
+    hasher.update(&(manifest_bytes.len() as u64).to_le_bytes());
+    hasher.update(manifest_bytes);
+    hasher
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+/// Streams one entrypoint into the origin hasher without buffering the whole
+/// binary in memory. The caller restores the manifest prefix when this returns
+/// `false` so the missing-entry digest matches `fs::read` failure semantics.
+fn hash_entry_file(hasher: &mut Context, path: &Path) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    hasher.update(b"\0entry\0");
+    hasher.update(&metadata.len().to_le_bytes());
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return true,
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -379,6 +418,19 @@ entry = "bin/plugin"
         fs::write(dir.join("manifest.toml"), manifest_text(name)).unwrap();
         fs::write(dir.join("bin/plugin"), b"#!/bin/sh\nexit 0\n").unwrap();
         dir
+    }
+
+    #[test]
+    fn origin_hash_matches_documented_digest_and_missing_entry_fallback() {
+        let temp = TempDir::new().unwrap();
+        let entry = temp.path().join("entry");
+        fs::write(&entry, b"entry").unwrap();
+        assert_eq!(
+            origin_hash(b"manifest", Some(&entry)),
+            "sha256:d12634aec960606a85634adb4de6cc80bea443aacbc295bb7a1e037370e12812"
+        );
+        let missing = temp.path().join("missing");
+        assert_eq!(origin_hash(b"manifest", None), origin_hash(b"manifest", Some(&missing)));
     }
 
     #[test]

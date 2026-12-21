@@ -18,7 +18,7 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, BufWriter};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -361,25 +361,25 @@ fn spawn_stderr_thread(
 }
 
 pub fn shutdown_language_server(ls_client: &Arc<Mutex<LanguageServerClient>>) -> Result<(), Error> {
-    let (tx, rx) = mpsc::channel();
     let process = {
         let mut client =
             ls_client.lock().map_err(|_| Error::LockPoisoned("language server client"))?;
         let _ = client.try_send_request(
             "shutdown",
             jsonrpc_lite::Params::None(()),
-            Box::new(move |client: &mut LanguageServerClient, result| {
+            Box::new(|client: &mut LanguageServerClient, result| {
                 if let Err(err) = result {
                     client.record_server_failure(format!("shutdown request failed: {err:?}"));
                 }
-                let _ = tx.send(());
             }),
         );
         let _ = client.send_notification("exit", jsonrpc_lite::Params::None(()));
         client.process_handle()
     };
 
-    let _ = rx.recv_timeout(SHUTDOWN_TIMEOUT);
+    // Wait for the process itself rather than burning a separate response
+    // timeout first: a server that exits on "exit" finishes immediately, and a
+    // hung server is still killed at the single shutdown deadline.
     let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
     loop {
         let mut process_guard =
@@ -393,7 +393,7 @@ pub fn shutdown_language_server(ls_client: &Arc<Mutex<LanguageServerClient>>) ->
             }
             None => drop(process_guard),
         }
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -565,7 +565,12 @@ mod tests {
     fn start_new_server_records_visible_stderr() {
         let client = start_new_server(
             String::from("sh"),
-            vec![String::from("-c"), String::from("echo request failed 1>&2; tail -f /dev/null")],
+            vec![
+                String::from("-c"),
+                // Emit diagnostics, then exit once shutdown writes the LSP
+                // request header instead of sleeping out the shutdown grace.
+                String::from("echo request failed 1>&2; read line"),
+            ],
             "rust",
             test_core_proxy(),
             ResultQueue::new(),
@@ -576,11 +581,16 @@ mod tests {
         )
         .expect("test language server should spawn");
 
-        thread::sleep(Duration::from_millis(50));
-
-        let client_guard = client.lock().expect("client lock should succeed");
-        assert!(client_guard.status_items.contains("lsp:rust:status"));
-        drop(client_guard);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let client_guard = client.lock().expect("client lock should succeed");
+            if client_guard.status_items.contains("lsp:rust:status") {
+                break;
+            }
+            drop(client_guard);
+            assert!(Instant::now() < deadline, "stderr status was never recorded");
+            thread::sleep(Duration::from_millis(2));
+        }
         shutdown_language_server(&client).expect("shutdown helper should succeed");
     }
 

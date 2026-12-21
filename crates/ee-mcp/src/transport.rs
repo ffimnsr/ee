@@ -351,7 +351,9 @@ mod tests {
             id: "srv".to_string(),
             kind: McpServerKind::Stdio(crate::config::StdioMcpConfig {
                 command: "sh".to_string(),
-                args: vec!["-c".to_string(), "echo diag-line >&2; sleep 30".to_string()],
+                // Exits when rmcp closes stdin, so the test exercises the
+                // graceful shutdown path without waiting out the 3s kill grace.
+                args: vec!["-c".to_string(), "echo diag-line >&2; cat".to_string()],
                 env: BTreeMap::new(),
                 cwd: None,
                 stderr_cap: 4096,
@@ -370,15 +372,16 @@ mod tests {
                 break;
             }
             assert!(tokio::time::Instant::now() < deadline, "stderr diagnostics never captured");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::task::yield_now().await;
         }
 
-        // Graceful shutdown kills the sleeping child within a bounded window.
-        let start = tokio::time::Instant::now();
+        // Graceful shutdown closes stdin and waits for the cooperative child
+        // to exit instead of falling through the kill timeout.
+        let start = std::time::Instant::now();
         process.shutdown().await;
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(5),
-            "shutdown must not hang on a live child"
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "graceful shutdown must not wait for the kill grace window"
         );
     }
 }

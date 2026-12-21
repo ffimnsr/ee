@@ -303,7 +303,7 @@ mod tests {
     use std::io::Write;
     use std::sync::mpsc;
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     impl PartialEq<usize> for WatchToken {
         fn eq(&self, other: &usize) -> bool {
@@ -335,18 +335,16 @@ mod tests {
         }
     }
 
-    pub fn recv_all<T>(rx: &mpsc::Receiver<T>, duration: Duration) -> Vec<T> {
-        let start = Instant::now();
-        let mut events = Vec::new();
-
-        while start.elapsed() < duration {
-            match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(event) => events.push(event),
-                Err(mpsc::RecvTimeoutError::Timeout) => (),
-                Err(e) => panic!("unexpected channel err: {:?}", e),
-            }
+    /// Waits for one watcher-thread notification. The watcher appends the
+    /// matching event to its queue before notifying, so the caller can take
+    /// the queued event immediately instead of sleeping through a full window.
+    pub fn recv_notification(rx: &mpsc::Receiver<bool>, timeout: Duration) {
+        match rx.recv_timeout(timeout) {
+            Ok(true) => (),
+            Ok(false) => panic!("unexpected watcher notification payload"),
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("watcher notification timed out"),
+            Err(e) => panic!("unexpected channel err: {:?}", e),
         }
-        events
     }
 
     // from https://github.com/passcod/notify/blob/master/tests/utils/mod.rs
@@ -451,7 +449,7 @@ mod tests {
         w.unwatch(&tmp.mkpath("adir"), 1.into());
         sleep(10);
         tmp.write("adir/dir2/file");
-        let _ = recv_all(&rx, Duration::from_millis(1000));
+        recv_notification(&rx, Duration::from_secs(1));
         let events = w.take_events();
         // token 1 (recursive watcher on adir) was unwatched before write, so
         // only token 2 events expected.
@@ -472,8 +470,8 @@ mod tests {
         sleep_if_macos(10);
         tmp.write("my_file");
 
-        let _ = recv_all(&rx, Duration::from_millis(1000));
-        // Drain any write events before unwatching token 1, so the final
+        recv_notification(&rx, Duration::from_secs(1));
+        // Drain the write event before unwatching token 1, so the final
         // take_events() only contains events from the subsequent remove.
         let _ = w.take_events();
 
@@ -483,7 +481,7 @@ mod tests {
         sleep_if_macos(1000);
         tmp.remove("my_file");
         sleep_if_macos(1000);
-        let _ = recv_all(&rx, Duration::from_millis(1000));
+        recv_notification(&rx, Duration::from_secs(1));
         let events = w.take_events();
         // token 1 was unwatched before remove, so only token 2 events expected.
         assert!(events.iter().all(|(t, _)| *t == WatchToken(2)));

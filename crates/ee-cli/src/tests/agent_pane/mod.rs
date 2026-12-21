@@ -484,7 +484,7 @@ fn wait_until_timeout(
         if condition(app) {
             return;
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(2));
     }
     let thread_state =
         app.agents.threads.first().map(|thread| format!("{:?}", thread.state)).unwrap_or_default();

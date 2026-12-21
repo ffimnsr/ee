@@ -10,6 +10,41 @@ impl BufferManager {
         self.sync_pending_events_with_scope(LineRequestScope::WholeDocument)
     }
 
+    /// Drain events already produced by a completed RPC barrier and any line
+    /// work they expose. Unlike [`Self::sync_pending_events`] this does not
+    /// wait through an idle grace window when no line work remains: callers
+    /// either have a barrier response proving prior events were queued, or own
+    /// their surrounding retry loop.
+    pub(super) fn sync_pending_events_without_idle(
+        &mut self,
+        scope: LineRequestScope,
+    ) -> io::Result<()> {
+        for _ in 0..24 {
+            let mut drained = false;
+            while let Ok(event) = self.backend_rx.try_recv() {
+                self.apply_event_to_buffer(event)?;
+                drained = true;
+            }
+            self.request_all_invalid_lines(scope)?;
+            if !self.has_pending_line_work(scope) {
+                if drained {
+                    continue;
+                }
+                break;
+            }
+            match recv_with_timeout(&mut self.backend_rx, Duration::from_millis(10)) {
+                Some(event) => {
+                    self.apply_event_to_buffer(event)?;
+                    while let Ok(event) = self.backend_rx.try_recv() {
+                        self.apply_event_to_buffer(event)?;
+                    }
+                }
+                None => continue,
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn sync_pending_events_with_scope(
         &mut self,
         scope: LineRequestScope,

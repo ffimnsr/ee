@@ -7,7 +7,7 @@ impl BufferManager {
             return Ok(());
         };
         let _ = self.send_request("selections_preview", json!({ "view_id": view_id }))?;
-        self.sync_pending_events_for_whole_document()
+        self.sync_pending_events_without_idle(LineRequestScope::WholeDocument)
     }
 
     /// Flushes pending editor edits for one buffer instead of every open

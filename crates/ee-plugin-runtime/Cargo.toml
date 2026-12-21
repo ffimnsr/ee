@@ -28,7 +28,7 @@ jsonschema.workspace = true
 semver.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2.workspace = true
+ring.workspace = true
 toml.workspace = true
 wasmtime = { workspace = true, optional = true }
 
