@@ -184,6 +184,10 @@ impl<P: AgentProvider> RequestDispatcher<P> {
                 config_options: init.config_options.clone().unwrap_or_default(),
                 metadata: Value::Null,
             })?;
+        } else {
+            // A live resume can refresh session-scoped MCP configuration
+            // (for example after a host trust grant) without replaying history.
+            self.sessions.set_mcp_servers(&init.session_id, request.mcp_servers.clone());
         }
         // Same command advertisement as `session/new`/`session/load`: the
         // resumed session re-advertises its available commands and usage.

@@ -554,14 +554,85 @@ impl App {
     }
 
     /// Rebuilds the MCP host from the current config and trust state. Used by
-    /// `:config_reload` and `/mcp reload`; live server caches must never
-    /// outlive a config change.
+    /// `:config_reload`, `/mcp reload`, and trust grant/revoke; live server
+    /// caches must never outlive a config change. Open agent sessions receive
+    /// a no-replay MCP descriptor refresh so trust changes apply without a
+    /// reconnect.
     pub(in crate::app) fn reload_mcp_host(&mut self) {
         let active = self.agents.mcp.host.is_some();
+        let had_proxy = self.agents.mcp.proxy.is_some();
         self.shutdown_mcp();
         let _ = self.reload_all_trust_state();
         if active || self.mcp_servers_configured() {
             self.start_mcp_servers();
+        }
+        if active || had_proxy || self.mcp_servers_configured() {
+            self.refresh_agent_sessions_mcp();
+        }
+    }
+
+    /// Enqueues a live MCP descriptor refresh for every open agent session.
+    /// Does not replay or replace UI transcripts; failures leave the existing
+    /// session intact for an explicit `/reconnect`.
+    fn refresh_agent_sessions_mcp(&mut self) {
+        if self.agents.host.is_none() {
+            return;
+        }
+        let roots = self.agents_workspace_roots();
+        let Some(cwd) = roots.first().cloned() else {
+            return;
+        };
+        let additional_directories: Vec<PathBuf> = roots.iter().skip(1).cloned().collect();
+        let sessions: Vec<(String, String)> = self
+            .agents
+            .threads
+            .iter()
+            .filter(|thread| {
+                !matches!(
+                    thread.state,
+                    crate::app::ThreadUiState::Starting
+                        | crate::app::ThreadUiState::Closed
+                        | crate::app::ThreadUiState::Failed
+                )
+            })
+            .filter(|thread| {
+                !self.agents.pending_session_mcp_refreshes.contains_key(&thread.session_id)
+            })
+            .filter(|thread| {
+                !self.agents.pending_sessions.keys().any(|key| {
+                    key.agent_id == thread.agent_id
+                        && key.session_id.as_deref() == Some(thread.session_id.as_str())
+                })
+            })
+            .map(|thread| (thread.agent_id.clone(), thread.session_id.clone()))
+            .collect();
+        if sessions.is_empty() {
+            return;
+        }
+        let mut requests = Vec::with_capacity(sessions.len());
+        for (agent_id, session_id) in sessions {
+            let mcp_servers = self.mcp_forward_entries(&agent_id);
+            let ee_proxy_stdio_fallback = self
+                .agents
+                .mcp
+                .proxy
+                .as_ref()
+                .map(crate::app::agents_mcp::proxy_stdio_fallback_entry);
+            requests.push((agent_id, session_id, mcp_servers, ee_proxy_stdio_fallback));
+        }
+        let Some(host) = &self.agents.host else {
+            return;
+        };
+        for (agent_id, session_id, mcp_servers, ee_proxy_stdio_fallback) in requests {
+            let reply = host.request_refresh_session_mcp(
+                agent_id,
+                session_id.clone(),
+                cwd.clone(),
+                additional_directories.clone(),
+                mcp_servers,
+                ee_proxy_stdio_fallback,
+            );
+            self.agents.pending_session_mcp_refreshes.insert(session_id, reply);
         }
     }
 

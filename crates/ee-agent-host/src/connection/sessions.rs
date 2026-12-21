@@ -391,14 +391,97 @@ impl AgentConnection {
         if !self.supports_session_resume() {
             return Err(AgentError::CapabilityUnsupported { method: "session/resume".into() });
         }
+        if !additional_directories.is_empty() && !self.supports_additional_directories() {
+            return Err(AgentError::CapabilityUnsupported { method: "session/resume".into() });
+        }
+        let (request, proxy_mode) = self.prepare_resume_request(
+            session_id.clone(),
+            cwd,
+            additional_directories,
+            mcp_servers,
+            ee_proxy_stdio_fallback,
+        )?;
+        let response =
+            self.send_command(|tx| ConnectionCommand::ResumeSession { request, tx }).await?;
+        Ok(self.spawn_thread(session_id, response.modes, response.config_options, proxy_mode))
+    }
+
+    /// Refreshes a live session's MCP entries without replaying history or
+    /// replacing the thread handle.
+    ///
+    /// Sends a no-replay `session/resume` to the already registered session
+    /// so agents that support live resume (including the ee orchestrator) can
+    /// replace their session-scoped MCP descriptors in place. Host-mediated
+    /// external servers are re-registered with the forwarded trust manifest
+    /// before the request is sent, so a grant or revocation applies without
+    /// reconnecting. Agents that do not implement `session/resume` return an
+    /// RPC error; callers retain their existing thread and may reconnect
+    /// explicitly.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the connection is not ready, the session is not live on this
+    /// connection, roots are invalid, or the agent rejects the resume.
+    pub async fn refresh_session_mcp_servers(
+        &self,
+        session_id: SessionId,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+        mcp_servers: Vec<McpServer>,
+        ee_proxy_stdio_fallback: Option<McpServerStdio>,
+    ) -> Result<(), AgentError> {
+        self.wait_ready().await?;
+        let live = self.inner.threads.lock().expect("threads poisoned").contains_key(&session_id);
+        if !live {
+            return Err(AgentError::invalid_params(format!(
+                "session {session_id} is not live on this connection"
+            )));
+        }
+        let additional_directories = if self.supports_additional_directories() {
+            additional_directories
+        } else {
+            Vec::new()
+        };
+        let (request, _proxy_mode) = self.prepare_resume_request(
+            session_id.clone(),
+            cwd,
+            additional_directories,
+            mcp_servers,
+            ee_proxy_stdio_fallback,
+        )?;
+        let response =
+            self.send_command(|tx| ConnectionCommand::ResumeSession { request, tx }).await?;
+        let thread = self.inner.threads.lock().expect("threads poisoned").get(&session_id).cloned();
+        if let Some(thread) = thread {
+            if let Some(modes) = response.modes {
+                *thread.modes.lock().expect("modes poisoned") = Some(modes);
+            }
+            if let Some(config_options) = response.config_options {
+                thread
+                    .state
+                    .lock()
+                    .expect("session state poisoned")
+                    .set_config_options(config_options);
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates paths and builds a no-replay resume request, updating the
+    /// host-mediated external MCP registry with the current trust metadata.
+    fn prepare_resume_request(
+        &self,
+        session_id: SessionId,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+        mcp_servers: Vec<McpServer>,
+        ee_proxy_stdio_fallback: Option<McpServerStdio>,
+    ) -> Result<(ResumeSessionRequest, EeProxyMode), AgentError> {
         if !cwd.is_absolute() {
             return Err(AgentError::invalid_params(format!(
                 "session/resume cwd must be absolute, got {}",
                 cwd.display()
             )));
-        }
-        if !additional_directories.is_empty() && !self.supports_additional_directories() {
-            return Err(AgentError::CapabilityUnsupported { method: "session/resume".into() });
         }
         for directory in &additional_directories {
             if !directory.is_absolute() {
@@ -412,12 +495,10 @@ impl AgentConnection {
         self.mediate_external_mcp_servers(&mut mcp_servers);
         let proxy_mode = self.append_ee_proxy_entry(&mut mcp_servers, ee_proxy_stdio_fallback);
         self.require_v2_client_tool_route(proxy_mode, "session/resume")?;
-        let request = ResumeSessionRequest::new(session_id.clone(), cwd)
+        let request = ResumeSessionRequest::new(session_id, cwd)
             .additional_directories(additional_directories)
             .mcp_servers(mcp_servers);
-        let response =
-            self.send_command(|tx| ConnectionCommand::ResumeSession { request, tx }).await?;
-        Ok(self.spawn_thread(session_id, response.modes, response.config_options, proxy_mode))
+        Ok((request, proxy_mode))
     }
 
     /// Closes one active session; only allowed when the agent advertises

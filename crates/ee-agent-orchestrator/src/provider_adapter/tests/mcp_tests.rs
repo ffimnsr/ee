@@ -212,6 +212,39 @@ async fn provider_adapter_session_new_retains_redacted_mcp_servers() {
 }
 
 #[tokio::test]
+async fn provider_adapter_live_session_resume_refreshes_mcp_servers_without_recovery() {
+    let model = Arc::new(FakeModel::new(Vec::new()));
+    let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), model);
+    let probe = provider.clone();
+    let (handle, task) = spawn_server(provider);
+
+    let session_id = mcp_new_session(&handle, 1, json!([])).await;
+    assert!(probe.session_mcp_servers(&session_id).is_empty());
+
+    handle.send(request(
+        2,
+        "session/resume",
+        json!({
+            "sessionId": session_id,
+            "cwd": "/work",
+            "mcpServers": [{
+                "name": "atlas",
+                "command": "/usr/bin/atlas",
+                "args": ["serve"],
+                "env": []
+            }]
+        }),
+    ));
+    let result = request_result(next_response(&handle).await);
+    assert_eq!(result["modes"]["currentModeId"], ASK_MODE_ID);
+    let descriptors = probe.session_mcp_servers(&session_id);
+    assert_eq!(descriptors.len(), 1, "live resume refreshes descriptors");
+    assert_eq!(descriptors[0].name, "atlas");
+
+    handle.shutdown(task).await;
+}
+
+#[tokio::test]
 async fn provider_adapter_session_new_accepts_http_and_rejects_sse() {
     let model = Arc::new(FakeModel::new(Vec::new()));
     let provider = OrchestratorProvider::new(OrchestratorProviderConfig::default(), model);

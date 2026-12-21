@@ -132,6 +132,16 @@ impl SessionStore {
         true
     }
 
+    /// Replaces a live session's advertised MCP servers.
+    pub fn set_mcp_servers(&self, session_id: &SessionId, mcp_servers: Vec<McpServer>) -> bool {
+        let mut sessions = self.sessions.write().expect("session store poisoned");
+        let Some(session) = sessions.get_mut(&session_id.to_string()) else {
+            return false;
+        };
+        session.mcp_servers = mcp_servers;
+        true
+    }
+
     /// Returns the session's advertised configuration options.
     #[must_use]
     pub fn config_options(&self, session_id: &SessionId) -> Vec<SessionConfigOption> {
@@ -140,6 +150,17 @@ impl SessionStore {
             .expect("session store poisoned")
             .get(&session_id.to_string())
             .map(|session| session.config_options.clone())
+            .unwrap_or_default()
+    }
+
+    /// Returns the session's advertised MCP servers.
+    #[must_use]
+    pub fn mcp_servers(&self, session_id: &SessionId) -> Vec<McpServer> {
+        self.sessions
+            .read()
+            .expect("session store poisoned")
+            .get(&session_id.to_string())
+            .map(|session| session.mcp_servers.clone())
             .unwrap_or_default()
     }
 
@@ -166,6 +187,17 @@ mod tests {
             config_options: Vec::new(),
             metadata: serde_json::Value::Null,
         }
+    }
+
+    #[test]
+    fn set_mcp_servers_updates_live_session() {
+        let store = SessionStore::new();
+        store.insert_new(session("s-1")).expect("inserts");
+        let server =
+            McpServer::Stdio(ee_agent_protocol::McpServerStdio::new("atlas", "/usr/bin/atlas"));
+        assert!(store.set_mcp_servers(&SessionId::new("s-1"), vec![server.clone()]));
+        assert_eq!(store.mcp_servers(&SessionId::new("s-1")), vec![server]);
+        assert!(!store.set_mcp_servers(&SessionId::new("missing"), Vec::new()));
     }
 
     #[test]

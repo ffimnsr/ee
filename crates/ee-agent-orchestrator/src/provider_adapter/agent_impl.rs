@@ -358,18 +358,11 @@ impl AgentProvider for OrchestratorProvider {
         let plugins = self.plugins.clone();
         let reasoning_control = self.config.reasoning_effort.clone();
         Box::pin(async move {
-            if !recovery_durable {
-                return Err(ProviderError::BackendFailure(
-                    "recovery is memory-only; provider restart cannot be resumed without EE_CHECKPOINT_DIR"
-                        .to_string(),
-                ));
-            }
             // `session/resume` restores context with NO replay (ACP v1): the
             // interrupted turn is continued by the next `session/prompt` via
             // the pending-checkpoint detection.  A live session (same
-            // process) is reused as-is.
-            let workspace_roots = normalize_workspace_roots(&ctx.cwd, &ctx.additional_directories);
-            let (provider_label, model_label) = default_model_labels(&models);
+            // process) is reused as-is and refreshes its MCP descriptors even
+            // when crash recovery is disabled or memory-only.
             let mcp_servers = validate_mcp_servers(&ctx.mcp_servers)?;
             let live_mode = {
                 let mut sessions = sessions.lock().expect("adapter sessions poisoned");
@@ -383,6 +376,15 @@ impl AgentProvider for OrchestratorProvider {
             let mode = if let Some(mode) = live_mode {
                 mode
             } else {
+                if !recovery_durable {
+                    return Err(ProviderError::BackendFailure(
+                        "recovery is memory-only; provider restart cannot be resumed without EE_CHECKPOINT_DIR"
+                            .to_string(),
+                    ));
+                }
+                let workspace_roots =
+                    normalize_workspace_roots(&ctx.cwd, &ctx.additional_directories);
+                let (provider_label, model_label) = default_model_labels(&models);
                 let store = CheckpointStore::new(&config.recovery);
                 let Some((_id, checkpoint)) =
                     store.load_latest(&session_id.to_string()).map_err(|error| {

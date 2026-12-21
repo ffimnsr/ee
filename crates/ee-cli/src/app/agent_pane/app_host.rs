@@ -164,6 +164,7 @@ impl App {
         self.agents.web_context_service = None;
         self.agents.web_context_config_fingerprint = None;
         self.agents.pending_sessions.clear();
+        self.agents.pending_session_mcp_refreshes.clear();
         self.agents.workspace_restore = None;
         self.agents.approval_policy = crate::app::agent_bridge::ApprovalPolicy::default();
         self.agents.approval_modes.clear();

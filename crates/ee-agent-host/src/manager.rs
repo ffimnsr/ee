@@ -628,6 +628,28 @@ impl AgentManager {
             .await
     }
 
+    /// Refreshes one live session's MCP entries without replaying history.
+    pub async fn refresh_session_mcp_servers(
+        &self,
+        agent_id: &str,
+        session_id: ee_agent_protocol::SessionId,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+        mcp_servers: Vec<ee_agent_protocol::McpServer>,
+        ee_proxy_stdio_fallback: Option<ee_agent_protocol::McpServerStdio>,
+    ) -> Result<(), AgentError> {
+        self.connection(agent_id)
+            .await?
+            .refresh_session_mcp_servers(
+                session_id,
+                cwd,
+                additional_directories,
+                mcp_servers,
+                ee_proxy_stdio_fallback,
+            )
+            .await
+    }
+
     /// Closes one active session on `agent_id`; only when the agent
     /// advertises `sessionCapabilities.close`.
     pub async fn close_session(

@@ -324,6 +324,9 @@ pub(crate) struct AgentPaneState {
     >,
     /// In-flight `session/delete` replies keyed by session id.
     pub(crate) pending_session_deletes: BTreeMap<String, std_mpsc::Receiver<Result<(), String>>>,
+    /// In-flight live MCP refresh replies keyed by session id.
+    pub(crate) pending_session_mcp_refreshes:
+        BTreeMap<String, std_mpsc::Receiver<Result<(), ee_agent_host::AgentError>>>,
     /// In-flight login/logout replies keyed by agent id.
     pub(crate) pending_auth: BTreeMap<String, std_mpsc::Receiver<Result<(), String>>>,
     /// Latest ACP-listed sessions available for remote reconnection.
@@ -523,6 +526,7 @@ impl Default for AgentPaneState {
             pending_cancels: BTreeMap::new(),
             pending_session_lists: BTreeMap::new(),
             pending_session_deletes: BTreeMap::new(),
+            pending_session_mcp_refreshes: BTreeMap::new(),
             pending_auth: BTreeMap::new(),
             remote_sessions: Vec::new(),
 

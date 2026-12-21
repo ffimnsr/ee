@@ -460,3 +460,62 @@ async fn resume_session_requires_capabilities_and_absolute_paths() {
     host.close().await;
     fake.join(TEST_TIMEOUT).await;
 }
+
+#[tokio::test]
+async fn refresh_session_mcp_servers_resumes_live_session_without_replay() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "sessionCapabilities": { "additionalDirectories": {} }
+            }
+        }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "s1" }))
+        .wait_for("session/resume")
+        .respond(json!({}));
+    let (fake, host) = spawn_host(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let thread = connection
+        .new_session(vec![PathBuf::from("/work")], Vec::new(), None)
+        .await
+        .expect("session/new");
+
+    let mcp_servers = vec![ee_agent_protocol::McpServer::Stdio(
+        ee_agent_protocol::McpServerStdio::new("tools", "agent-proxy"),
+    )];
+    connection
+        .refresh_session_mcp_servers(
+            SessionId::new("s1"),
+            PathBuf::from("/work"),
+            vec![PathBuf::from("/extra")],
+            mcp_servers,
+            None,
+        )
+        .await
+        .expect("live MCP refresh");
+
+    let request = &fake.requests_by_method("session/resume")[0];
+    assert_eq!(request["params"]["sessionId"], json!("s1"));
+    assert_eq!(request["params"]["additionalDirectories"], json!(["/extra"]));
+    assert_eq!(request["params"]["mcpServers"][0]["name"], json!("tools"));
+    assert!(fake.requests_by_method("session/load").is_empty());
+    assert_eq!(thread.session_id(), &SessionId::new("s1"));
+    assert!(thread.snapshot().messages.is_empty(), "refresh must not replay");
+
+    let error = connection
+        .refresh_session_mcp_servers(
+            SessionId::new("missing"),
+            PathBuf::from("/work"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .await
+        .expect_err("unknown live session is rejected");
+    assert!(matches!(error, AgentError::InvalidParams(_)), "{error:?}");
+
+    host.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}

@@ -348,3 +348,4 @@ mod mcp_basics;
 mod proxy_core;
 mod proxy_editor_tools;
 mod terminal_ownership;
+mod trust_refresh;

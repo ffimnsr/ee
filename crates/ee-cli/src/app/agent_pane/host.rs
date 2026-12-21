@@ -52,6 +52,17 @@ pub(super) enum HostCommand {
         ee_proxy_stdio_fallback: Option<McpServerStdio>,
         reply: std_mpsc::Sender<Result<AgentThread, AgentError>>,
     },
+    /// Refreshes a live session's MCP entries without replaying history or
+    /// replacing its thread handle.
+    RefreshSessionMcp {
+        agent_id: String,
+        session_id: String,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+        mcp_servers: Vec<McpServer>,
+        ee_proxy_stdio_fallback: Option<McpServerStdio>,
+        reply: std_mpsc::Sender<Result<(), AgentError>>,
+    },
     ForkSession {
         agent_id: String,
         parent_session_id: String,
@@ -266,6 +277,37 @@ pub(super) fn host_worker(
                             Err(error) => Err(error),
                         };
                         let result = ensure_default_agent_mode(result).await;
+                        let _ = reply.send(result);
+                    });
+                }
+                HostCommand::RefreshSessionMcp {
+                    agent_id,
+                    session_id,
+                    cwd,
+                    additional_directories,
+                    mcp_servers,
+                    ee_proxy_stdio_fallback,
+                    reply,
+                } => {
+                    let manager = manager.clone();
+                    let lifecycle_slots = lifecycle_slots.clone();
+                    lifecycle_tasks.spawn(async move {
+                        let Ok(_slot) = lifecycle_slots.acquire_owned().await else {
+                            let _ = reply.send(Err(AgentError::Io(String::from(
+                                "agent lifecycle scheduler stopped",
+                            ))));
+                            return;
+                        };
+                        let result = manager
+                            .refresh_session_mcp_servers(
+                                &agent_id,
+                                ee_agent_protocol::SessionId::new(session_id),
+                                cwd,
+                                additional_directories,
+                                mcp_servers,
+                                ee_proxy_stdio_fallback,
+                            )
+                            .await;
                         let _ = reply.send(result);
                     });
                 }
@@ -507,6 +549,29 @@ impl AgentHostBridge {
         let _ = self.commands.send(HostCommand::NewSession {
             agent_id,
             roots,
+            mcp_servers,
+            ee_proxy_stdio_fallback,
+            reply: reply_tx,
+        });
+        reply_rx
+    }
+
+    /// Enqueues a live-session MCP refresh (no replay, same thread handle).
+    pub(crate) fn request_refresh_session_mcp(
+        &self,
+        agent_id: String,
+        session_id: String,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+        mcp_servers: Vec<McpServer>,
+        ee_proxy_stdio_fallback: Option<McpServerStdio>,
+    ) -> std_mpsc::Receiver<Result<(), AgentError>> {
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        let _ = self.commands.send(HostCommand::RefreshSessionMcp {
+            agent_id,
+            session_id,
+            cwd,
+            additional_directories,
             mcp_servers,
             ee_proxy_stdio_fallback,
             reply: reply_tx,

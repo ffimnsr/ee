@@ -286,6 +286,51 @@ impl App {
         }
     }
 
+    /// Polls live-session MCP refresh replies after trust/config changes.
+    pub(super) fn pump_session_mcp_refreshes(&mut self) {
+        let completed: Vec<(String, ReplyOutcome<()>)> = self
+            .agents
+            .pending_session_mcp_refreshes
+            .iter()
+            .filter_map(|(session_id, reply)| match reply.try_recv() {
+                Ok(result) => {
+                    Some((session_id.clone(), Ok(result.map_err(|error| error.to_string()))))
+                }
+                Err(std_mpsc::TryRecvError::Empty) => None,
+                Err(std_mpsc::TryRecvError::Disconnected) => {
+                    Some((session_id.clone(), Err(String::from("agent host stopped"))))
+                }
+            })
+            .collect();
+        for (session_id, result) in completed {
+            self.agents.pending_session_mcp_refreshes.remove(&session_id);
+            match result {
+                Ok(Ok(())) => {
+                    if let Some(index) = self.agents.thread_index(&session_id) {
+                        self.sync_thread_snapshot_fields(index);
+                    }
+                }
+                Ok(Err(error)) => {
+                    let message = format!(
+                        "live MCP refresh failed for session {session_id}: {error}; run /reconnect to apply trust"
+                    );
+                    if let Some(index) = self.agents.thread_index(&session_id) {
+                        self.agents.threads[index].push_system(message.clone());
+                    }
+                    self.backend.status_message = Some(message);
+                }
+                Err(error) => {
+                    let message =
+                        format!("live MCP refresh reply lost for session {session_id}: {error}");
+                    if let Some(index) = self.agents.thread_index(&session_id) {
+                        self.agents.threads[index].push_system(message.clone());
+                    }
+                    self.backend.status_message = Some(message);
+                }
+            }
+        }
+    }
+
     /// `/login [method-id]` — authenticate through the agent's advertised method.
     pub(super) fn agents_login_command(&mut self, args: &str) {
         let Some(active) = self.agents.active_thread else {

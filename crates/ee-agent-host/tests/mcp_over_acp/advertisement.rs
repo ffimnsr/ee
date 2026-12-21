@@ -284,6 +284,80 @@ async fn mediated_external_servers_keep_forwarded_trust_metadata() {
 }
 
 #[tokio::test]
+async fn refresh_session_mcp_servers_replaces_mediated_external_trust() {
+    let script = FakeAgentScript::new()
+        .wait_for("initialize")
+        .respond(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": { "mcpCapabilities": { "acp": true } }
+        }))
+        .wait_for("session/new")
+        .respond(json!({ "sessionId": "s1" }))
+        .capture(
+            CaptureSource::Request { method: "session/resume".into() },
+            "params.mcpServers[0].serverId",
+            "server_id",
+        )
+        .respond(json!({}))
+        .emit(emit_connect(200))
+        .capture(CaptureSource::Response { id: 200 }, "result.connectionId", "conn_id")
+        .emit(emit_message(
+            201,
+            "initialize",
+            Some(json!({
+                "protocolVersion": "2026-07-28",
+                "capabilities": {},
+                "clientInfo": { "name": "fake-agent", "version": "0" }
+            })),
+        ))
+        .wait_for_response(201);
+    let (fake, host) = spawn_host(script, Arc::new(DenyAllHandler)).await;
+    let connection = ready_connection(&fake, &host).await;
+    let untrusted = McpServer::Stdio(McpServerStdio::new("atlas", "/usr/bin/mcp-server"));
+    connection
+        .new_session(vec![PathBuf::from("/work")], vec![untrusted], Some(stdio_fallback()))
+        .await
+        .expect("session starts");
+
+    let trusted =
+        McpServer::Stdio(McpServerStdio::new("atlas", "/usr/bin/mcp-server").meta(trust_meta(
+            "atlas",
+            Some("pinned"),
+            &[("query_graph", "read")],
+        )));
+    connection
+        .refresh_session_mcp_servers(
+            ee_agent_protocol::SessionId::new("s1"),
+            PathBuf::from("/work"),
+            Vec::new(),
+            vec![trusted],
+            Some(stdio_fallback()),
+        )
+        .await
+        .expect("live refresh");
+
+    let refresh = fake.requests_by_method("session/resume");
+    let entry = refresh[0]["params"]["mcpServers"]
+        .as_array()
+        .and_then(|servers| {
+            servers.iter().find(|entry| entry.get("name").and_then(Value::as_str) == Some("atlas"))
+        })
+        .expect("mediated atlas forwarded on refresh");
+    assert_eq!(entry["type"], json!("acp"));
+    assert_eq!(entry["_meta"]["ee"]["mcp_trust"]["trust_mode"], json!("pinned"));
+
+    let response = await_response(&fake, 201).await;
+    let reason = response.get("error").cloned().unwrap_or(Value::Null).to_string();
+    assert!(!reason.is_empty(), "missing binary still fails closed: {response}");
+    assert!(
+        !reason.contains("no host-pinned trust manifest"),
+        "refreshed trust must replace the stale denial: {response}"
+    );
+    host.connection.close().await;
+    fake.join(TEST_TIMEOUT).await;
+}
+
+#[tokio::test]
 async fn mediated_external_servers_keep_trust_diagnostics() {
     let (fake, host) = spawn_host(acp_base_script_with_index(0), Arc::new(DenyAllHandler)).await;
     let connection = ready_connection(&fake, &host).await;
