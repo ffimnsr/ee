@@ -149,6 +149,16 @@ pub(crate) struct AgentApprovalToml {
     /// Optional classifier model slot (`default`, `rubber_duck`, or a
     /// registered model id). Host-global config only.
     pub classifier_model: Option<String>,
+    /// Milliseconds an unanswered approval or agent permission prompt waits
+    /// before its configured timeout action runs (default `30000`). `0`
+    /// disables the countdown and timeout. Host-global config sets any value;
+    /// repository layers may only lengthen or disable it.
+    pub prompt_timeout_ms: Option<u64>,
+    /// Action applied when an unanswered prompt's timeout expires: `"allow"`
+    /// (default) or `"deny"`. Hard deny safeguards and policy denials never
+    /// reach a prompt and are unaffected. Host-global config sets either;
+    /// repository layers may only tighten to `"deny"`.
+    pub on_timeout: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]

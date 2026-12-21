@@ -260,6 +260,12 @@ pub(super) fn approval_composer_lines(
             "  Enter save and execute · Esc back",
             theme_style(theme::FG_DIM),
         )));
+        if let Some(timeout) = app.approval_prompt_timeout(approval) {
+            lines.push(Line::from(Span::styled(
+                format!("  timeout: {}", timeout.label()),
+                Style::default().fg(theme::FG_WARNING),
+            )));
+        }
         return Some((lines, 0));
     }
     if let Some(preview) = approval.deny_confirmation_preview() {
@@ -292,6 +298,12 @@ pub(super) fn approval_composer_lines(
             "  Enter save and deny · Esc back",
             theme_style(theme::FG_DIM),
         )));
+        if let Some(timeout) = app.approval_prompt_timeout(approval) {
+            lines.push(Line::from(Span::styled(
+                format!("  timeout: {}", timeout.label()),
+                Style::default().fg(theme::FG_WARNING),
+            )));
+        }
         return Some((lines, 0));
     }
     let count = approval.options.len();
@@ -403,6 +415,12 @@ pub(super) fn approval_composer_lines(
         },
         theme_style(theme::FG_DIM),
     )));
+    if let Some(timeout) = app.approval_prompt_timeout(approval) {
+        lines.push(Line::from(Span::styled(
+            format!("  timeout: {}", timeout.label()),
+            Style::default().fg(theme::FG_WARNING),
+        )));
+    }
 
     Some((lines, first_option_row + selected))
 }
@@ -509,6 +527,12 @@ pub(super) fn agents_composer_line(
             // The full validated summary (or heuristic note) renders in the
             // transcript line above.
             spans.push(Span::styled(format!(" {marker}"), Style::default().fg(theme::FG_KEY)));
+        }
+        if let Some(timeout) = app.permission_prompt_timeout(permission) {
+            spans.push(Span::styled(
+                format!(" · {}", timeout.label()),
+                Style::default().fg(theme::FG_WARNING),
+            ));
         }
         spans.push(Span::styled(
             " (Enter confirm, ←/→ change, Esc back)",

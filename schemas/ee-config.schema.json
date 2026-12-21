@@ -944,6 +944,22 @@
             "string",
             "null"
           ]
+        },
+        "prompt_timeout_ms": {
+          "description": "Milliseconds an unanswered approval or agent permission prompt waits\nbefore its configured timeout action runs (default `30000`). `0`\ndisables the countdown and timeout. Host-global config sets any value;\nrepository layers may only lengthen or disable it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "on_timeout": {
+          "description": "Action applied when an unanswered prompt's timeout expires: `\"allow\"`\n(default) or `\"deny\"`. Hard deny safeguards and policy denials never\nreach a prompt and are unaffected. Host-global config sets either;\nrepository layers may only tighten to `\"deny\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

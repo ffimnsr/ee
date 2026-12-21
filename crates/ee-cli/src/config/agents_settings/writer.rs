@@ -15,6 +15,8 @@ pub(crate) fn agents_settings_to_toml(agents: &AgentsSettings) -> Option<AgentsT
             alignment: Some(agents.approval.alignment.label().to_string()),
             classifier: agents.approval.classifier.map(|mode| mode.label().to_string()),
             classifier_model: agents.approval.classifier_model.clone(),
+            prompt_timeout_ms: Some(agents.approval.prompt_timeout_ms),
+            on_timeout: Some(agents.approval.on_timeout.label().to_string()),
         }),
         permissions: agents.permissions.clone(),
         remote_permission_mode: agents.remote_permission_mode.clone(),

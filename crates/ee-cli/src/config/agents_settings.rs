@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "agents")]
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 #[cfg(any(feature = "agents", test))]
 use ee_agent_host::AgentWebContextConfig;
@@ -295,7 +296,7 @@ struct SandboxFields<'a> {
 }
 
 /// Resolved `[agents.approval]` policy.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentApprovalSettings {
     pub alignment: AgentAlignmentMode,
     /// Typed approval-classifier mode. `None` keeps whatever the agent server
@@ -305,12 +306,94 @@ pub(crate) struct AgentApprovalSettings {
     /// Typed classifier model slot (`default`, `rubber_duck`, or a registered
     /// model id). `None` keeps the server environment value.
     pub classifier_model: Option<String>,
+    /// Countdown before an unanswered approval or agent permission prompt
+    /// auto-resolves (default 30 seconds). `0` disables the timeout.
+    pub prompt_timeout_ms: u64,
+    /// Action used when the countdown expires. Default `Allow` keeps a stalled
+    /// agent productive; set `"deny"` for a fail-closed posture.
+    pub on_timeout: AgentApprovalTimeoutAction,
+}
+
+/// Default unanswered approval prompt countdown.
+pub(crate) const DEFAULT_AGENT_APPROVAL_PROMPT_TIMEOUT_MS: u64 = 30_000;
+/// Upper bound for the configurable approval prompt countdown (24 hours).
+pub(crate) const MAX_AGENT_APPROVAL_PROMPT_TIMEOUT_MS: u64 = 86_400_000;
+
+/// Resolution applied when an approval prompt countdown expires.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AgentApprovalTimeoutAction {
+    /// Resolve as allow once; hard deny safeguards never reach a prompt.
+    #[default]
+    Allow,
+    /// Resolve as deny once (fail closed).
+    Deny,
+}
+
+impl AgentApprovalTimeoutAction {
+    /// Parses a configured timeout action; unknown values return an error.
+    pub(super) fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "allow" => Ok(Self::Allow),
+            "deny" => Ok(Self::Deny),
+            other => {
+                Err(format!("unsupported on_timeout {other:?}; expected \"allow\" or \"deny\""))
+            }
+        }
+    }
+
+    /// Stable config label.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+impl Default for AgentApprovalSettings {
+    fn default() -> Self {
+        Self {
+            alignment: AgentAlignmentMode::default(),
+            classifier: None,
+            classifier_model: None,
+            prompt_timeout_ms: DEFAULT_AGENT_APPROVAL_PROMPT_TIMEOUT_MS,
+            on_timeout: AgentApprovalTimeoutAction::Allow,
+        }
+    }
+}
+
+impl AgentApprovalSettings {
+    /// Configured prompt countdown, or `None` when timeout is disabled.
+    #[must_use]
+    pub(crate) fn prompt_timeout(&self) -> Option<Duration> {
+        (self.prompt_timeout_ms != 0).then(|| Duration::from_millis(self.prompt_timeout_ms))
+    }
+
+    /// Remaining countdown for a prompt armed at `started_at`.
+    #[must_use]
+    pub(crate) fn prompt_remaining(
+        &self,
+        started_at: SystemTime,
+        now: SystemTime,
+    ) -> Option<Duration> {
+        let timeout = self.prompt_timeout()?;
+        let elapsed = now.duration_since(started_at).unwrap_or(Duration::ZERO);
+        Some(timeout.saturating_sub(elapsed))
+    }
+
+    /// Whether a prompt armed at `started_at` has reached its timeout.
+    #[must_use]
+    pub(crate) fn prompt_expired(&self, started_at: SystemTime, now: SystemTime) -> bool {
+        self.prompt_remaining(started_at, now).is_some_and(|remaining| remaining.is_zero())
+    }
 }
 
 /// Merges one `[agents.approval]` patch.  `heuristic` alignment is
 /// host-global only: repository (ancestor) config may restrict to `exact` or
 /// `off` but can never broaden approval reuse.  Invalid values keep the
-/// previous mode and print a bounded warning.
+/// previous mode and print a bounded warning.  Repository layers may also
+/// only tighten the prompt timeout and its expiry action.
 pub(super) fn merge_agent_approval(
     settings: &mut AgentApprovalSettings,
     patch: &AgentApprovalToml,
@@ -354,6 +437,44 @@ pub(super) fn merge_agent_approval(
                 "ee: warning: {kind} agents.approval.classifier_model requires host-global config; ignoring layer",
                 kind = kind.label()
             );
+        }
+    }
+    if let Some(value) = patch.prompt_timeout_ms {
+        if value > MAX_AGENT_APPROVAL_PROMPT_TIMEOUT_MS {
+            eprintln!(
+                "ee: warning: agents.approval.prompt_timeout_ms must not exceed {MAX_AGENT_APPROVAL_PROMPT_TIMEOUT_MS}; keeping {}",
+                settings.prompt_timeout_ms
+            );
+        } else if kind.is_host_global()
+            || value == 0
+            || (settings.prompt_timeout_ms != 0 && value >= settings.prompt_timeout_ms)
+        {
+            settings.prompt_timeout_ms = value;
+        } else {
+            eprintln!(
+                "ee: warning: {kind} agents.approval.prompt_timeout_ms may only lengthen or disable the host timeout; keeping {}",
+                settings.prompt_timeout_ms,
+                kind = kind.label()
+            );
+        }
+    }
+    if let Some(value) = patch.on_timeout.as_deref() {
+        match AgentApprovalTimeoutAction::parse(value) {
+            Ok(AgentApprovalTimeoutAction::Deny) => {
+                settings.on_timeout = AgentApprovalTimeoutAction::Deny;
+            }
+            Ok(AgentApprovalTimeoutAction::Allow) if kind.is_host_global() => {
+                settings.on_timeout = AgentApprovalTimeoutAction::Allow;
+            }
+            Ok(AgentApprovalTimeoutAction::Allow) => eprintln!(
+                "ee: warning: {kind} agents.approval.on_timeout may only tighten to \"deny\"; keeping {}",
+                settings.on_timeout.label(),
+                kind = kind.label()
+            ),
+            Err(error) => eprintln!(
+                "ee: warning: invalid agents.approval.on_timeout: {error}; keeping {}",
+                settings.on_timeout.label()
+            ),
         }
     }
 }

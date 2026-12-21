@@ -337,6 +337,9 @@ pub(crate) struct AgentPaneState {
     pub(crate) last_verified_critique: BTreeMap<String, LastVerifiedCritique>,
     /// Pending permission requests, FIFO within each session.
     pub(crate) permissions: BTreeMap<String, VecDeque<PermissionPrompt>>,
+    /// Clock time each queued permission prompt first reached the UI.
+    pub(crate) permission_prompt_started:
+        BTreeMap<(String, PermissionRequestId), std::time::SystemTime>,
     pub(crate) mode_selection: Option<ModeSelectionPrompt>,
     pub(crate) approval_mode_confirmation: Option<ApprovalModeConfirmation>,
     pub(crate) session_deletion_confirmation: Option<SessionDeletionConfirmation>,
@@ -534,6 +537,7 @@ impl Default for AgentPaneState {
             pending_external_critic: None,
             last_verified_critique: BTreeMap::new(),
             permissions: BTreeMap::new(),
+            permission_prompt_started: BTreeMap::new(),
             mode_selection: None,
             approval_mode_confirmation: None,
             session_deletion_confirmation: None,

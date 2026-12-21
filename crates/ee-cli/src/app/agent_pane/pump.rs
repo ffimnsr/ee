@@ -81,5 +81,7 @@ impl App {
         self.pump_mcp_events();
         self.pump_mcp_replies();
         self.pump_pending_proxy_ops();
+        self.pump_permission_prompt_timeouts();
+        self.pump_bridge_prompt_timeouts();
     }
 }

@@ -51,6 +51,8 @@ mod operators;
 mod parsing;
 mod pickers;
 mod plugin_ui;
+#[cfg(feature = "agents")]
+pub(crate) mod prompt_timeout;
 mod quickfix;
 mod registers;
 mod shell;

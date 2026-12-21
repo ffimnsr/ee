@@ -57,6 +57,9 @@ pub(crate) struct ApprovalPrompt {
     /// `(label, choice)` option list; the user picks one with Enter.
     pub(crate) options: Vec<(String, ApprovalChoice)>,
     pub(crate) selected: usize,
+    /// Clock time this prompt first reached the approval queue; assigned by
+    /// the prompt timeout sweep.
+    pub(super) started_at: Option<SystemTime>,
     pub(super) kind: ApprovalKind,
     /// Phase 3: validated generic MCP invocation behind this prompt, when
     /// the request is an eligible proxy tool call.  Presence gates the
@@ -193,6 +196,7 @@ impl ApprovalPrompt {
                 (String::from("Deny"), ApprovalChoice::DenyOnce),
             ],
             selected: 0,
+            started_at: None,
             kind: ApprovalKind::WorkspaceMemoryApproval { operation, key, target },
             mcp: None,
             mcp_server_candidate: None,
@@ -237,6 +241,7 @@ impl ApprovalPrompt {
             detail: operation.detail(),
             options: approval_options(false),
             selected: 0,
+            started_at: None,
             kind: ApprovalKind::Filesystem { operation },
             mcp: None,
             mcp_server_candidate: None,
@@ -297,6 +302,7 @@ impl ApprovalPrompt {
             detail,
             options: approval_options(always_allowed),
             selected: 0,
+            started_at: None,
             kind: ApprovalKind::Write {
                 path: prepared.path,
                 content: prepared.content,
@@ -342,6 +348,7 @@ impl ApprovalPrompt {
             detail: mcp.as_ref().map(mcp_approval_detail).unwrap_or(detail),
             options: approval_options(always_allowed),
             selected: 0,
+            started_at: None,
             kind: ApprovalKind::WriteBatch { writes, total_edit_count },
             mcp,
             mcp_server_candidate: None,
@@ -400,6 +407,7 @@ impl ApprovalPrompt {
             },
             options: approval_options(false),
             selected: 0,
+            started_at: None,
             kind: ApprovalKind::Network {
                 route,
                 requested_host,
@@ -452,6 +460,7 @@ impl ApprovalPrompt {
                 (String::from("Deny"), ApprovalChoice::DenyOnce),
             ],
             selected: 0,
+            started_at: None,
             kind: ApprovalKind::ExternalRead { directory, read },
             mcp: None,
             mcp_server_candidate: None,
@@ -566,6 +575,7 @@ impl ApprovalPrompt {
             detail: format!("{command} · cwd: {cwd} · env: {env_text}{pty_detail}"),
             options: approval_options(always_allowed),
             selected: 0,
+            started_at: None,
             kind: ApprovalKind::TerminalCreate { request: request.clone() },
             mcp: None,
             mcp_server_candidate: None,
