@@ -632,4 +632,16 @@ mod tests {
         assert_eq!(find.occurrences().first(), Some(&SelRegion::new(3, 4)));
         assert_eq!(find.occurrences().last(), Some(&SelRegion::new(9, 10)));
     }
+
+    #[test]
+    fn update_find_case_insensitive_crosses_leaf_boundary() {
+        let mut builder = xi_rope::RopeBuilder::new();
+        builder.push_owned(format!("{}p", "a".repeat(510)));
+        builder.push_owned(format!("t{}", "b".repeat(510)));
+        let base_text = builder.finish();
+        let mut find = Find::new(1);
+        find.set_find("pr", false, false, false);
+        find.update_find(&base_text, 0, base_text.len(), true);
+        assert_eq!(find.occurrences().len(), 0);
+    }
 }

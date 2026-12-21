@@ -362,7 +362,9 @@ impl BufferManager {
                 }
             }
             BackendEvent::PluginHealth { event } => {
-                self.bufs[current].status_message = Some(event.diagnostic().message());
+                if !matches!(event.state.as_str(), "loaded" | "reloaded") {
+                    self.bufs[current].status_message = Some(event.diagnostic().message());
+                }
                 self.plugin_ui.apply_health(event);
             }
             BackendEvent::PluginProtocolError { message } => {

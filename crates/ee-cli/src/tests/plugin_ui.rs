@@ -8,6 +8,7 @@ use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::backend::BackendEvent;
 use crate::buffer::BufferManager;
 use crate::keymap::parse_action_spec;
 use crate::plugin_ui::{
@@ -491,6 +492,36 @@ fn status_and_health_snapshots_become_displayable_diagnostics() {
         .unwrap(),
     );
     assert!(state.diagnostics().iter().any(|diagnostic| diagnostic.message().contains("reloaded")));
+}
+
+#[test]
+fn benign_plugin_health_does_not_become_a_status_toast() {
+    let (record_tx, _record_rx) = mpsc::channel::<String>();
+    let (backend_tx, backend_rx) = mpsc::channel();
+    let mut manager = BufferManager::test_new(record_tx, backend_rx, String::from("view-id-1"));
+
+    let loaded = PluginHealthEvent::parse(&json!({
+        "plugin": "xi-lsp-plugin",
+        "state": "loaded",
+        "reason": "startup"
+    }))
+    .unwrap();
+    backend_tx.send(BackendEvent::PluginHealth { event: loaded }).unwrap();
+    manager.pump().unwrap();
+    assert!(manager.status_message.is_none());
+
+    let blocked = PluginHealthEvent::parse(&json!({
+        "plugin": "xi-lsp-plugin",
+        "state": "blocked",
+        "reason": "duplicate"
+    }))
+    .unwrap();
+    backend_tx.send(BackendEvent::PluginHealth { event: blocked }).unwrap();
+    manager.pump().unwrap();
+    assert_eq!(
+        manager.status_message.as_deref(),
+        Some("plugin xi-lsp-plugin: blocked (duplicate)")
+    );
 }
 
 #[test]

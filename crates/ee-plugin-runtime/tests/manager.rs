@@ -2,6 +2,7 @@
 //! fixture native binary.
 
 use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -14,8 +15,8 @@ use ee_plugin_api::ids::ServiceId;
 use ee_plugin_api::manifest::{Activation, HostTarget, ManifestV2, Requires};
 use ee_plugin_api::service::Service;
 use ee_plugin_runtime::{
-    BuiltinCatalog, BuiltinDescriptor, DiscoveryOptions, MemoryContributionSink, PluginManager,
-    PluginManagerConfig, RootKind, builtin_manifest,
+    BuiltinCatalog, BuiltinDescriptor, DiscoveryOptions, HealthState, MemoryContributionSink,
+    PluginManager, PluginManagerConfig, RootKind, builtin_manifest,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -456,4 +457,92 @@ fn disabled_plugin_is_blocked_and_deferred_activation_waits_for_language() {
 
     manager.activate_for_language("python");
     assert!(manager.is_active("deferred"));
+}
+
+fn write_native_plugin(root: &Path, dir_name: &str, manifest_name: &str) -> std::path::PathBuf {
+    let dir = root.join(dir_name);
+    fs::create_dir_all(&dir).unwrap();
+    let manifest_path = dir.join("manifest.toml");
+    fs::write(
+        &manifest_path,
+        format!(
+            r#"
+manifest_version = 2
+name = "{manifest_name}"
+version = "1.0.0"
+api = "ee-plugin/2"
+targets = ["editor"]
+kind = "native"
+entry = "{FIXTURE}"
+activation = {{ on_startup = true }}
+"#
+        ),
+    )
+    .unwrap();
+    manifest_path
+}
+
+#[test]
+fn duplicate_discovered_plugin_keeps_first_copy_active() {
+    let temp = TempDir::new().unwrap();
+    let user_root = temp.path().join("user-plugins");
+    let extra_root = temp.path().join("extra-plugins");
+    let name = "dup.plugin";
+    let user_manifest = write_native_plugin(&user_root, "user-copy", name);
+    write_native_plugin(&extra_root, "extra-copy", name);
+
+    let config = PluginManagerConfig::new(
+        HostKind::Editor,
+        temp.path().join("config"),
+        temp.path().join("workspace"),
+    )
+    .with_discovery(
+        DiscoveryOptions::new()
+            .with_root(RootKind::User, user_root)
+            .with_root(RootKind::ClientExtra, extra_root),
+    );
+    let mut manager = PluginManager::new(Arc::new(TestAdapter), config);
+    manager.start().unwrap();
+
+    assert!(manager.is_active(name));
+    let status = manager.status();
+    let plugin = status.plugins.iter().find(|plugin| plugin.name == name).unwrap();
+    assert_eq!(plugin.health.state, HealthState::Loaded);
+    assert_eq!(plugin.origin.as_deref(), Some(user_manifest.as_path()));
+    assert!(manager.diagnostics().iter().any(|diagnostic| {
+        diagnostic.plugin.as_deref() == Some(name)
+            && diagnostic.message.contains("duplicate plugin name")
+    }));
+    manager.stop();
+}
+
+#[test]
+fn external_plugin_conflicting_with_builtin_does_not_block_builtin() {
+    let temp = TempDir::new().unwrap();
+    let user_root = temp.path().join("user-plugins");
+    let name = "demo";
+    write_native_plugin(&user_root, name, name);
+
+    let log: Log = Arc::new(Mutex::new(Vec::new()));
+    let fail = Arc::new(AtomicBool::new(false));
+    let config = PluginManagerConfig::new(
+        HostKind::Editor,
+        temp.path().join("config"),
+        temp.path().join("workspace"),
+    )
+    .with_discovery(DiscoveryOptions::new().with_root(RootKind::User, user_root));
+    let mut manager = PluginManager::new(Arc::new(TestAdapter), config)
+        .with_builtins(catalog(vec![descriptor(name, &[], &[], &log, fail)]));
+    manager.start().unwrap();
+
+    assert!(manager.is_active(name));
+    let status = manager.status();
+    let plugin = status.plugins.iter().find(|plugin| plugin.name == name).unwrap();
+    assert_eq!(plugin.kind, "builtin");
+    assert_eq!(plugin.health.state, HealthState::Loaded);
+    assert!(manager.diagnostics().iter().any(|diagnostic| {
+        diagnostic.plugin.as_deref() == Some(name)
+            && diagnostic.message.contains("already provided by a builtin")
+    }));
+    manager.stop();
 }

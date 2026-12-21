@@ -931,4 +931,20 @@ mod tests {
         assert_eq!(find_in_slice(&mut cursor, &mut raw_lines, Exact, "needle", None), None);
         assert_eq!(cursor.pos(), view.len());
     }
+
+    #[test]
+    fn find_in_slice_case_insensitive_crosses_leaf_boundary() {
+        // A mismatch starting on the last byte of a leaf used to send the
+        // cursor back to the previous leaf start, re-finding the same match
+        // forever. Keep the pattern and boundary layout that triggered it.
+        let left = format!("{}p", "a".repeat(510));
+        let right = format!("t{}", "b".repeat(510));
+        let rope = crate::tree::Node::concat(Rope::from(left), Rope::from(right));
+        let view = rope.slice_view(..);
+        let mut cursor = view.cursor(0);
+        let mut raw_lines = view.lines_raw();
+
+        assert_eq!(find_in_slice(&mut cursor, &mut raw_lines, CaseInsensitive, "pr", None), None);
+        assert_eq!(cursor.pos(), view.len());
+    }
 }

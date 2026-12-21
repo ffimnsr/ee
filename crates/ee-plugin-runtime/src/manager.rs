@@ -423,22 +423,23 @@ impl PluginManager {
         for discovered in discovery.plugins {
             let name = discovered.manifest.name.clone();
             if self.manifests.contains_key(&name) {
-                let diagnostic = Diagnostic::new(
-                    ErrorClass::Manifest,
-                    "plugin.manifest",
-                    DiagnosticPhase::Discovery,
-                    format!(
-                        "plugin `{name}` is already provided by a builtin; external `{}` is blocked",
-                        discovered.manifest_path.display()
-                    ),
-                )
-                .with_plugin(name.clone())
-                .with_origin(discovered.manifest_path.clone());
-                self.block_plugin(
-                    name.clone(),
-                    diagnostic,
-                    HealthReason::Other("duplicate".into()),
-                );
+                if self.builtins.contains(&name) {
+                    let diagnostic = Diagnostic::new(
+                        ErrorClass::Manifest,
+                        "plugin.manifest",
+                        DiagnosticPhase::Discovery,
+                        format!(
+                            "plugin `{name}` is already provided by a builtin; external `{}` is blocked",
+                            discovered.manifest_path.display()
+                        ),
+                    )
+                    .with_plugin(name)
+                    .with_origin(discovered.manifest_path);
+                    self.diagnostics.push(diagnostic);
+                }
+                // Losing duplicate roots are already recorded in
+                // `discovery.diagnostics`; never block the winning plugin
+                // under the same name.
                 continue;
             }
 

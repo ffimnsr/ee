@@ -366,7 +366,7 @@ install_openrouter_agent() {
 }
 
 install_runtime_assets() {
-    local _package_root _runtime_src
+    local _package_root _runtime_src _asset _plugin_dir _plugin_name
     _package_root="$1"
     _runtime_src=""
 
@@ -379,7 +379,31 @@ install_runtime_assets() {
     [ -n "${_runtime_src}" ] || return 0
 
     ensure try_sudo mkdir -p -- "${RUNTIME_DIR}"
-    ensure try_sudo cp -R -- "${_runtime_src}/." "${RUNTIME_DIR}/"
+    # Bundled plugins live only in PLUGIN_DIR. Copying share/ee wholesale also
+    # copied plugins into the runtime tree, making discovery see duplicate
+    # plugin roots on every install.
+    for _asset in "${_runtime_src}"/*; do
+        [ -e "${_asset}" ] || continue
+        if [ "$(basename -- "${_asset}")" = "plugins" ]; then
+            continue
+        fi
+        ensure try_sudo cp -R -- "${_asset}" "${RUNTIME_DIR}/"
+    done
+
+    # Remove stale bundled plugin copies left in the runtime tree by older
+    # installers, while keeping unrelated user plugins untouched.
+    if [ -d "${_runtime_src}/plugins" ] && [ -d "${RUNTIME_DIR}/plugins" ]; then
+        for _plugin_dir in "${_runtime_src}"/plugins/*/; do
+            [ -d "${_plugin_dir}" ] || continue
+            _plugin_name=$(basename -- "${_plugin_dir}")
+            [ -n "${_plugin_name}" ] || continue
+            if [ -e "${RUNTIME_DIR}/plugins/${_plugin_name}" ]; then
+                ensure try_sudo rm -rf -- "${RUNTIME_DIR}/plugins/${_plugin_name}"
+            fi
+        done
+        rmdir -- "${RUNTIME_DIR}/plugins" 2>/dev/null || true
+    fi
+
     echo "Installed tree-sitter runtime to ${RUNTIME_DIR}"
     echo "Default runtime grammars: rust, toml, yaml"
     echo "Install more with: ee runtime install <language> (or --all)"

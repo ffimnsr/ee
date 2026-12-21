@@ -111,9 +111,6 @@ impl<'a, N: NodeInfo> Cursor<'a, N> {
             {
                 return;
             }
-            if self.position + 1 == self.offset_of_leaf && self.prev_leaf().is_some() {
-                return;
-            }
         }
         self.descend();
     }

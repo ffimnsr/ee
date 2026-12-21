@@ -204,6 +204,21 @@ fn set_can_step_into_adjacent_leaf() {
 }
 
 #[test]
+fn set_can_step_back_into_previous_leaf() {
+    let left = "a".repeat(511);
+    let right = "b".repeat(511);
+    let boundary = left.len();
+    let rope = Node::concat(Rope::from(left), Rope::from(right));
+    let mut cursor = Cursor::new(&rope, boundary);
+
+    cursor.set(boundary - 1);
+
+    assert_eq!(cursor.pos(), boundary - 1);
+    assert_eq!(cursor.get_leaf().map(|(_, offset)| offset), Some(510));
+    assert_eq!(cursor.get_leaf().map(|(leaf, _)| leaf.len()), Some(511));
+}
+
+#[test]
 fn balance_invariant() {
     let mut tb = TreeBuilder::<RopeInfo>::new();
     let leaves: Vec<String> = (0..1000).map(|i| i.to_string()).collect();

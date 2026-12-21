@@ -78,6 +78,7 @@ output="$({
 [[ -f "$bin_dir/ee" ]]
 [[ -f "$bin_dir/ee-agent-openrouter" ]]
 [[ -f "$runtime_dir/queries/rust/indents.scm" ]]
+[[ ! -e "$runtime_dir/plugins" ]]
 [[ -f "$plugin_dir/xi-lsp-plugin/manifest.toml" ]]
 [[ -f "$plugin_dir/xi-lsp-plugin/bin/xi-lsp-plugin" ]]
 [[ -f "$doc_dir/ee/README.md" ]]
@@ -107,6 +108,9 @@ else
 fi
 [[ -f "$platform_data_home/ee/queries/rust/indents.scm" ]]
 [[ -f "$platform_config_home/ee/plugins/xi-lsp-plugin/manifest.toml" ]]
+if [ "$(uname -s)" != "Darwin" ]; then
+  [[ ! -e "$platform_data_home/ee/plugins" ]]
+fi
 [[ -f "$platform_data_home/doc/ee/README.md" ]]
 [[ -f "$platform_data_home/licenses/ee/LICENSE" ]]
 [[ "$platform_output" == *"Installed tree-sitter runtime to $platform_data_home/ee"* ]]
@@ -129,6 +133,12 @@ EE_INSTALL_LOCAL_PACKAGE="$tarball" \
 printf 'legacy\n' >"$plugin_dir/xi-lsp-plugin/stale-v1-artifact"
 mkdir -p "$plugin_dir/user-plugin"
 printf 'keep\n' >"$plugin_dir/user-plugin/keep.txt"
+# Older installers also copied bundled plugins into the runtime tree; a
+# reinstall must clear that stale copy without touching user plugins there.
+mkdir -p "$runtime_dir/plugins/xi-lsp-plugin"
+printf 'legacy\n' >"$runtime_dir/plugins/xi-lsp-plugin/stale-runtime-artifact"
+mkdir -p "$runtime_dir/plugins/user-extra"
+printf 'keep\n' >"$runtime_dir/plugins/user-extra/keep.txt"
 
 EE_INSTALL_LOCAL_PACKAGE="$tarball" \
   sh "$script_path" \
@@ -144,6 +154,8 @@ EE_INSTALL_LOCAL_PACKAGE="$tarball" \
 [[ -f "$plugin_dir/xi-lsp-plugin/manifest.toml" ]]
 [[ -f "$plugin_dir/xi-lsp-plugin/bin/xi-lsp-plugin" ]]
 [[ -f "$plugin_dir/user-plugin/keep.txt" ]]
+[[ ! -e "$runtime_dir/plugins/xi-lsp-plugin" ]]
+[[ -f "$runtime_dir/plugins/user-extra/keep.txt" ]]
 
 # ── plugin manifest validation ──────────────────────────────────────────────
 invalid_root="$tmpdir/ee-invalid-plugin"
