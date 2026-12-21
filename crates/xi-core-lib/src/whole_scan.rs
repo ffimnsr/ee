@@ -229,11 +229,16 @@ impl SaveTask {
         self.start_save(SaveTaskInput::Vlf { request, plan }, saved_rev_id)
     }
 
-    fn start_save(&mut self, input: SaveTaskInput, saved_rev_id: RevId) -> u64 {
+    pub(crate) fn record_immediate_failure(&mut self) -> u64 {
         let task_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         drop(self.handle.take());
         *self.result.lock().unwrap() = None;
         *self.progress.lock().unwrap() = None;
+        task_gen
+    }
+
+    fn start_save(&mut self, input: SaveTaskInput, saved_rev_id: RevId) -> u64 {
+        let task_gen = self.record_immediate_failure();
 
         let gen_arc = Arc::clone(&self.generation);
         let result_arc = Arc::clone(&self.result);

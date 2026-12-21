@@ -86,7 +86,8 @@ impl BufferManager {
         )?;
 
         let mut from_core_rx = from_core_rx;
-        let view_id_val = block_for_response(&mut from_core_rx, &to_core_tx, new_view_id)?;
+        let (view_id_val, mut init_events) =
+            block_for_response(&mut from_core_rx, &to_core_tx, new_view_id)?;
         let new_view_rpc = new_view_started.elapsed();
         let view_id = view_id_val
             .as_str()
@@ -102,7 +103,7 @@ impl BufferManager {
         )?;
 
         let init_drain_started = Instant::now();
-        let init_events = drain_sync_notifications(&mut from_core_rx, &to_core_tx);
+        init_events.extend(drain_sync_notifications(&mut from_core_rx, &to_core_tx));
         let init_notification_drain = init_drain_started.elapsed();
 
         let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));

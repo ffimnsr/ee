@@ -522,6 +522,32 @@ impl CoreState {
         Ok(json!(selections))
     }
 
+    fn report_save_failure(
+        &self,
+        view_id: ViewId,
+        buffer_id: BufferId,
+        path: &Path,
+        message: String,
+        permission_denied: bool,
+    ) {
+        let generation = self
+            .editors
+            .get(&buffer_id)
+            .map(|editor| editor.borrow_mut().save_task.record_immediate_failure())
+            .unwrap_or(0);
+        self.peer.save_progress(view_id, 0, 0, true, generation);
+        self.peer.save_result(
+            view_id,
+            path,
+            generation,
+            false,
+            permission_denied,
+            Some(message.as_str()),
+        );
+        error!("File error: {:?}", message);
+        self.peer.alert(message);
+    }
+
     pub(super) fn do_save<P>(&mut self, view_id: ViewId, path: P)
     where
         P: AsRef<Path>,
@@ -539,21 +565,33 @@ impl CoreState {
             if let Some(store) = editor.vlf_store.as_ref() {
                 match store.edit_permission() {
                     EditPermission::Forbidden { reason } => {
-                        self.peer.alert(format!("save disabled in VLF: {reason}"));
+                        let message = format!("save disabled in VLF: {reason}");
+                        drop(editor);
+                        self.report_save_failure(view_id, buffer_id, path, message, false);
                         return;
                     }
                     EditPermission::Allowed => {}
                 }
 
                 if !editor.vlf_save_enabled() {
-                    self.peer.alert("save disabled in VLF: streaming save path is not ready");
+                    let message =
+                        String::from("save disabled in VLF: streaming save path is not ready");
+                    drop(editor);
+                    self.report_save_failure(view_id, buffer_id, path, message, false);
                     return;
                 }
 
                 let Some(current_path) =
                     self.file_manager.get_info(buffer_id).map(|info| info.path.clone())
                 else {
-                    self.peer.alert("VLF save missing file metadata");
+                    drop(editor);
+                    self.report_save_failure(
+                        view_id,
+                        buffer_id,
+                        path,
+                        String::from("VLF save missing file metadata"),
+                        false,
+                    );
                     return;
                 };
 
@@ -566,9 +604,11 @@ impl CoreState {
                 if !explicit_save_as
                     && matches!(suggested_policy, crate::vlf::overlay::VlfSavePolicy::SaveAs(_))
                 {
-                    self.peer.alert(
+                    let message = String::from(
                         "save-as required for VLF: explicit destination must be chosen before saving",
                     );
+                    drop(editor);
+                    self.report_save_failure(view_id, buffer_id, path, message, false);
                     return;
                 }
 
@@ -581,9 +621,15 @@ impl CoreState {
                 let request = match self.file_manager.prepare_vlf_save(path, buffer_id, policy) {
                     Ok(request) => request,
                     Err(e) => {
-                        let error_message = save_error_alert(&e, path);
-                        error!("File error: {:?}", error_message);
-                        self.peer.alert(error_message);
+                        let (error_message, permission_denied) = save_error_details(&e, path);
+                        drop(editor);
+                        self.report_save_failure(
+                            view_id,
+                            buffer_id,
+                            path,
+                            error_message,
+                            permission_denied,
+                        );
                         return;
                     }
                 };
@@ -592,8 +638,8 @@ impl CoreState {
                     Ok(plan) => plan,
                     Err(e) => {
                         let error_message = format!("save failed: {}", e);
-                        error!("File error: {:?}", error_message);
-                        self.peer.alert(error_message);
+                        drop(editor);
+                        self.report_save_failure(view_id, buffer_id, path, error_message, false);
                         return;
                     }
                 };
@@ -610,9 +656,14 @@ impl CoreState {
         let request = match self.file_manager.prepare_rope_save(path, buffer_id) {
             Ok(request) => request,
             Err(e) => {
-                let error_message = save_error_alert(&e, path);
-                error!("File error: {:?}", error_message);
-                self.peer.alert(error_message);
+                let (error_message, permission_denied) = save_error_details(&e, path);
+                self.report_save_failure(
+                    view_id,
+                    buffer_id,
+                    path,
+                    error_message,
+                    permission_denied,
+                );
                 return;
             }
         };
@@ -629,8 +680,7 @@ impl CoreState {
             self.peer.schedule_idle(SAVE_VIEW_IDLE_MASK | view_id_usize);
         } else {
             let error_message = format!("missing editor for buffer {:?}", buffer_id);
-            error!("File error: {:?}", error_message);
-            self.peer.alert(error_message);
+            self.report_save_failure(view_id, buffer_id, path, error_message, false);
         }
     }
 

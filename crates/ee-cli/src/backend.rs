@@ -3,8 +3,7 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ee_plugin_api::model::{CodeAction as CodeActionDescriptor, Diagnostic, SymbolItem};
 use serde::Deserialize;
@@ -691,7 +690,8 @@ pub(crate) fn block_for_response(
     rx: &mut std_mpsc::Receiver<Frame>,
     tx: &mpsc::Sender<String>,
     expected_id: u64,
-) -> io::Result<Value> {
+) -> io::Result<(Value, Vec<BackendEvent>)> {
+    let mut events = Vec::new();
     loop {
         let raw = match rx.recv() {
             Ok(Frame::Text(raw)) => raw,
@@ -711,16 +711,16 @@ pub(crate) fn block_for_response(
             if let Some(id) = msg.get("id").cloned() {
                 respond_to_frontend_request(method, params, id, tx);
             } else if let Some(event) = parse_notification(method, params) {
-                // Startup notifications can carry an update blob too; consume it
-                // from the stream even though this path drops the event, or the
-                // binary frame would be read as a malformed message later.
-                let _ = attach_blob_frame(event, rx);
+                // Startup notifications (including plugin contributions/status)
+                // must survive until the frontend applies them after the initial
+                // view response.
+                events.push(attach_blob_frame(event, rx));
             }
             continue;
         }
 
         if msg.get("id").and_then(Value::as_u64) == Some(expected_id) {
-            return parse_response(msg);
+            return Ok((parse_response(msg)?, events));
         }
     }
 }
@@ -751,17 +751,5 @@ pub(crate) fn drain_sync_notifications(
 }
 
 pub(crate) fn recv_with_timeout<T>(rx: &mut std_mpsc::Receiver<T>, timeout: Duration) -> Option<T> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match rx.try_recv() {
-            Ok(value) => return Some(value),
-            Err(std_mpsc::TryRecvError::Disconnected) => return None,
-            Err(std_mpsc::TryRecvError::Empty) => {
-                if Instant::now() >= deadline {
-                    return None;
-                }
-                thread::yield_now();
-            }
-        }
-    }
+    rx.recv_timeout(timeout).ok()
 }

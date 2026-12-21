@@ -100,10 +100,6 @@ fn save_error_details(error: &crate::file::FileError, path: &Path) -> (String, b
     }
 }
 
-fn save_error_alert(error: &crate::file::FileError, path: &Path) -> String {
-    save_error_details(error, path).0
-}
-
 fn elevated_save_temp_path(target_path: &Path) -> Result<PathBuf, std::io::Error> {
     let stem = target_path
         .file_name()

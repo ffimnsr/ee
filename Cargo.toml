@@ -53,6 +53,17 @@ inherits = "dev"
 opt-level = 2
 debug = "line-tables-only"
 
+# Plugin discovery hashes entrypoint binaries at startup. At dev opt-level 0
+# the pure-Rust SHA-256 runs ~15 MB/s, adding seconds to every plugin-host
+# startup with a real binary; keep the tiny hash crate optimized.
+[profile.dev.package.sha2]
+opt-level = 3
+
+# Tree-sitter query compilation runs in vendored C. Unoptimized debug builds
+# spend seconds compiling bundled highlight queries; optimize the runtime C.
+[profile.dev.package.tree-sitter]
+opt-level = 3
+
 # Bench binaries are the largest link inputs in the tree (~1.2 GB each) and are
 # never debugged, so drop their debug info entirely.
 [profile.bench]

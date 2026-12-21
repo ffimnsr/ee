@@ -657,3 +657,67 @@ fn finish_async_save_reports_failed_message() {
         Some("save failed: permission denied. File path: /tmp/failed.txt")
     );
 }
+
+#[test]
+fn synchronous_save_preparation_failure_reports_save_result() {
+    let peer = RecordingPeer::default();
+    let ctx = RpcCtx::new(Box::new(peer.clone()));
+    let mut core = crate::XiCore::new();
+    core.handle_notification(
+        &ctx,
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+            workspace_root: None,
+            plugins: serde_json::json!({}),
+        },
+    );
+
+    let mut tmp = tempfile::NamedTempFile::new().unwrap();
+    tmp.write_all(b"alpha\n").unwrap();
+    tmp.flush().unwrap();
+
+    let view_id_value = core.inner().do_new_view(Some(tmp.path().to_path_buf())).unwrap();
+    let view_id: ViewId = serde_json::from_value(view_id_value).unwrap();
+    core.inner().handle_idle(NEW_VIEW_IDLE_TOKEN);
+    let buffer_id = core.inner().views.get(&view_id).unwrap().borrow().get_buffer_id();
+
+    fs::write(tmp.path(), b"changed externally").unwrap();
+    assert!(core.inner().file_manager.check_file(tmp.path(), buffer_id));
+    let _ = peer.take_notifications();
+
+    core.handle_notification(
+        &ctx,
+        crate::rpc::CoreNotification::Save { view_id, file_path: tmp.path().display().to_string() },
+    );
+
+    let notifications = peer.take_notifications();
+    let (_, progress) = notifications
+        .iter()
+        .find(|(method, _)| method == "save_progress")
+        .expect("expected save_progress for synchronous failure");
+    let generation = progress["generation"].as_u64().expect("generation");
+    assert!(generation > 0);
+    assert_eq!(progress["complete"], true);
+
+    let (_, result) = notifications
+        .iter()
+        .find(|(method, _)| method == "save_result")
+        .expect("expected save_result for synchronous failure");
+    assert_eq!(result["generation"].as_u64(), Some(generation));
+    assert_eq!(result["success"], false);
+    assert_eq!(result["permission_denied"], false);
+    let message = result["message"].as_str().expect("failure message");
+    assert!(message.contains("save failed"));
+    assert!(
+        notifications.iter().any(|(method, params)| {
+            method == "alert" && params["msg"].as_str() == Some(message)
+        })
+    );
+
+    let inner = core.inner();
+    let editor = inner.editors.get(&buffer_id).unwrap().borrow();
+    assert_eq!(editor.save_task.generation(), generation);
+    assert!(!editor.save_task.is_in_progress());
+}

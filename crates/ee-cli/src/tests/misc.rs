@@ -272,6 +272,8 @@ fn markdown_symbols_use_tree_sitter_when_lsp_is_disabled() {
     fs::write(&file, "# Parent\n\n## Child\n\nNext\n====\n").unwrap();
 
     let mut app = App::from_path(Some(file)).unwrap();
+    let is_benign_startup_health =
+        |message: &str| message.starts_with("plugin ") && message.ends_with(": loaded (startup)");
 
     // The v2 plugin owns the symbol flow. A disabled/missing language server
     // must fail closed without hanging the editor; the plugin falls back to the
@@ -279,14 +281,34 @@ fn markdown_symbols_use_tree_sitter_when_lsp_is_disabled() {
     app.backend.send_plugin_command("lsp.document_symbols", json!({})).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
+        // A read-only request forces one core/plugin pump cycle while the
+        // plugin response is in flight.
+        let _ = app.backend.selections_preview();
         let _ = app.backend.pump();
+        if app.backend.plugin_ui.picker.is_some()
+            || app
+                .backend
+                .status_message
+                .as_deref()
+                .is_some_and(|message| !is_benign_startup_health(message))
+        {
+            break;
+        }
         thread::sleep(Duration::from_millis(10));
     }
     assert!(
-        app.backend.status_message.is_none(),
+        app.backend.status_message.as_deref().is_none_or(is_benign_startup_health),
         "missing language server must not surface an error: {:?}",
         app.backend.status_message,
     );
+    let picker = app
+        .backend
+        .plugin_ui
+        .picker
+        .as_ref()
+        .expect("disabled server must publish Tree-sitter symbol picker");
+    assert_eq!(picker.id.as_str(), "lsp.ui.symbols");
+    assert!(picker.visible_count() > 0, "expected fallback markdown symbols");
 }
 
 #[test]
