@@ -640,6 +640,7 @@ impl LoopEngine {
                         },
                     );
                     if let Some(reason) = detector.observe_tool_call(&intent, class, &result) {
+                        transcript.push_aborted_results_for_unanswered();
                         return Err(OrchestratorError::Stuck(reason.to_string()));
                     }
                     let path = crate::tool_cache::path_argument(&intent.arguments);
@@ -780,6 +781,7 @@ impl LoopEngine {
                         );
                     }
                     if let Some(reason) = detector.observe_tool_call(&intent, class, &result) {
+                        transcript.push_aborted_results_for_unanswered();
                         return Err(OrchestratorError::Stuck(reason.to_string()));
                     }
                     let path = crate::tool_cache::path_argument(&intent.arguments);

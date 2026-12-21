@@ -260,7 +260,7 @@ impl App {
         match self.current_text_revision(&path) {
             Ok(Some(_)) => {
                 let _ = reply.send(Err(AgentError::invalid_params(format!(
-                    "target already exists: {}",
+                    "target already exists: {} (use ee_overwrite_text_file to replace an existing file)",
                     path.display()
                 ))));
             }

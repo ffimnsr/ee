@@ -2,7 +2,7 @@
 //!
 //! [`StuckDetector`] watches one loop run for four kinds of spinning:
 //! repeated identical model responses, repeated identical tool calls,
-//! consecutive failed edit (write-class) attempts, and iterations that make
+//! consecutive failed edit (write-class) iterations, and iterations that make
 //! no task-graph progress.  Each observation returns a [`StuckReason`] the
 //! moment its configured threshold is reached, so the loop can stop with a
 //! deterministic `stuck` stop reason instead of running to the iteration cap.
@@ -34,7 +34,8 @@ pub struct StuckConfig {
     /// Consecutive identical tool calls (same name and arguments) that
     /// trigger a stop.
     pub max_repeated_tool_calls: usize,
-    /// Consecutive failed write-class tool calls that trigger a stop.
+    /// Consecutive iterations with failed write-class tool calls that trigger
+    /// a stop. Multiple failed writes inside one model response count once.
     pub max_failed_edit_attempts: usize,
     /// Consecutive iterations with no tool execution and an unchanged task
     /// graph that trigger a stop.
@@ -124,6 +125,7 @@ pub struct StuckDetector {
     last_tool_fingerprint: Option<String>,
     repeated_tool_count: usize,
     failed_edit_count: usize,
+    failed_edit_this_iteration: bool,
     last_graph_signature: Option<String>,
     no_progress_iterations: usize,
     tools_this_iteration: bool,
@@ -140,6 +142,7 @@ impl StuckDetector {
             last_tool_fingerprint: None,
             repeated_tool_count: 0,
             failed_edit_count: 0,
+            failed_edit_this_iteration: false,
             last_graph_signature: None,
             no_progress_iterations: 0,
             tools_this_iteration: false,
@@ -163,6 +166,10 @@ impl StuckDetector {
     /// Observes one executed tool call; returns a reason when the repeated
     /// tool-call or repeated failed-edit threshold is reached.  `class` is the
     /// registered side-effect class (`None` for unknown tools).
+    ///
+    /// Failed write-class calls are grouped per loop iteration: a batch of
+    /// parallel writes that fail before the model sees any result is one
+    /// failed edit attempt, not a retry loop.
     pub fn observe_tool_call(
         &mut self,
         intent: &ToolIntent,
@@ -180,7 +187,9 @@ impl StuckDetector {
         if class == Some(SideEffectClass::Write) {
             if result.success {
                 self.failed_edit_count = 0;
-            } else {
+                self.failed_edit_this_iteration = false;
+            } else if !self.failed_edit_this_iteration {
+                self.failed_edit_this_iteration = true;
                 self.failed_edit_count += 1;
             }
         }
@@ -223,6 +232,7 @@ impl StuckDetector {
             self.no_progress_iterations = 0;
         }
         self.tools_this_iteration = false;
+        self.failed_edit_this_iteration = false;
         (self.no_progress_iterations >= self.config.max_no_progress_iterations)
             .then_some(StuckReason::NoTaskProgress { iterations: self.no_progress_iterations })
     }
@@ -333,6 +343,7 @@ mod tests {
                 ),
                 None
             );
+            assert_eq!(detector.observe_iteration(None), None);
         }
         let reason = detector
             .observe_tool_call(&intent, Some(SideEffectClass::Write), &write_result(false))
@@ -346,11 +357,50 @@ mod tests {
         let mut detector = StuckDetector::new(StuckConfig::default());
         for _ in 0..2 {
             detector.observe_tool_call(&intent, Some(SideEffectClass::Write), &write_result(false));
+            detector.observe_iteration(None);
         }
         assert_eq!(
             detector.observe_tool_call(&intent, Some(SideEffectClass::Write), &write_result(true)),
             None,
             "successful edit breaks the failed streak"
+        );
+    }
+
+    #[test]
+    fn stuck_detection_failed_edits_group_within_one_iteration() {
+        let mut detector = StuckDetector::new(StuckConfig::default());
+        for index in 0..4 {
+            let intent = tool_intent("ee_create_text_file", &format!("/tmp/existing-{index}.rs"));
+            assert_eq!(
+                detector.observe_tool_call(
+                    &intent,
+                    Some(SideEffectClass::Write),
+                    &write_result(false)
+                ),
+                None,
+                "failed writes in one model response are one failed edit attempt"
+            );
+        }
+        assert_eq!(detector.observe_iteration(None), None);
+        for index in 0..2 {
+            let intent = tool_intent("ee_create_text_file", &format!("/tmp/existing-{index}.rs"));
+            assert_eq!(
+                detector.observe_tool_call(
+                    &intent,
+                    Some(SideEffectClass::Write),
+                    &write_result(false)
+                ),
+                None
+            );
+        }
+        assert_eq!(detector.observe_iteration(None), None);
+        let intent = tool_intent("ee_create_text_file", "/tmp/existing-3.rs");
+        let reason = detector
+            .observe_tool_call(&intent, Some(SideEffectClass::Write), &write_result(false))
+            .expect("third failed-edit iteration trips the detector");
+        assert_eq!(
+            reason,
+            StuckReason::RepeatedFailedEdit { tool_name: "ee_create_text_file".into(), count: 3 }
         );
     }
 

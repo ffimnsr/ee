@@ -604,7 +604,7 @@ impl App {
             WriteExpectation::MustNotExist => {
                 if self.current_text_revision(path)?.is_some() {
                     Err(AgentError::invalid_params(format!(
-                        "target already exists or was created before approval: {}",
+                        "target already exists or was created before approval: {} (use ee_overwrite_text_file to replace an existing file)",
                         path.display()
                     )))
                 } else {

@@ -491,6 +491,51 @@ async fn stuck_detection_repeated_failed_edits_stop_loop() {
 }
 
 #[tokio::test]
+async fn stuck_detection_failed_writes_in_one_response_continue_turn() {
+    let intents = (0..4)
+        .map(|index| {
+            ToolIntent::new(
+                format!("tc-{index}"),
+                "write_file",
+                json!({ "path": format!("/tmp/existing-{index}.rs") }),
+            )
+        })
+        .collect();
+    let model = FakeModel::new(vec![
+        ModelResponse::new().tool_intents(intents),
+        ModelResponse::new().text("retrying with overwrite").completed(),
+    ]);
+    let tool = Arc::new(FakeTool::new(
+        ToolDefinition::new("write_file", "writes a file")
+            .side_effect_class(SideEffectClass::Write),
+        ToolResult::failure(ToolErrorKind::Backend, "target already exists"),
+    ));
+    let tools = Arc::new(Mutex::new(ToolRegistry::new()));
+    tools.lock().expect("registry poisoned").register(tool.clone()).expect("registers");
+    let config = OrchestratorConfig::default();
+    let budget = Arc::new(Mutex::new(BudgetTracker::new(&config)));
+    let engine = LoopEngine::new(
+        config,
+        Arc::new(model.clone()),
+        tools,
+        budget,
+        crate::policy::PolicyEngine::new(crate::policy::ToolPolicy {
+            allow_write: true,
+            ..crate::policy::ToolPolicy::default()
+        }),
+        EventRecorder::new(),
+        LoopOptions::default(),
+    );
+
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let result = engine.run(prompt("hello"), sink, client, cancel_rx, task(), None).await;
+    assert!(result.is_ok(), "one failed write batch is not stuck: {:?}", result.as_ref().err());
+    assert_eq!(tool.call_count(), 4, "all write intents in the response run");
+    assert_eq!(model.call_count(), 2, "the model sees the results and gets another step");
+}
+
+#[tokio::test]
 async fn stuck_detection_no_progress_stops_spinning_turn() {
     // Model returns new text every iteration but never completes and
     // never calls tools: the no-progress detector stops the turn before
