@@ -1720,6 +1720,7 @@ dependencies = [
 name = "ee-plugin-api"
 version = "0.11.26"
 dependencies = [
+ "ee-plugin-derive",
  "futures",
  "schemars 1.2.2",
  "semver",
@@ -1732,10 +1733,16 @@ dependencies = [
 name = "ee-plugin-derive"
 version = "0.11.26"
 dependencies = [
- "ee-plugin-api",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "ee-plugin-derive-ui"
+version = "0.11.26"
+dependencies = [
+ "ee-plugin-derive",
  "trybuild",
 ]
 

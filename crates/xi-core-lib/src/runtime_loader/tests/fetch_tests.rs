@@ -104,53 +104,22 @@ fn runtime_loader_builds_runtime_assets_from_fetched_sources() {
     let temp_dir = TempDir::new().unwrap();
     let source_root = temp_dir.path().join("sources");
     let output_root = temp_dir.path().join("runtime");
-    let cache_home = temp_dir.path().join("cache");
-    fs::create_dir_all(&cache_home).unwrap();
-    let original_host = env::var_os("HOST");
-    let original_target = env::var_os("TARGET");
-    let original_home = env::var_os("HOME");
-    let original_xdg_cache_home = env::var_os("XDG_CACHE_HOME");
 
-    unsafe {
-        env::remove_var("HOST");
-        env::remove_var("TARGET");
-        env::set_var("HOME", temp_dir.path());
-        env::set_var("XDG_CACHE_HOME", &cache_home);
-    }
-
-    let built = loader.build_runtime_assets(
-        &[String::from("rust")],
-        false,
-        &source_root,
-        &output_root,
-        true,
-        false,
-    );
-
-    unsafe {
-        if let Some(value) = original_host {
-            env::set_var("HOST", value);
-        } else {
-            env::remove_var("HOST");
-        }
-        if let Some(value) = original_target {
-            env::set_var("TARGET", value);
-        } else {
-            env::remove_var("TARGET");
-        }
-        if let Some(value) = original_home {
-            env::set_var("HOME", value);
-        } else {
-            env::remove_var("HOME");
-        }
-        if let Some(value) = original_xdg_cache_home {
-            env::set_var("XDG_CACHE_HOME", value);
-        } else {
-            env::remove_var("XDG_CACHE_HOME");
-        }
-    }
-
-    let (built, failures) = built.unwrap();
+    // Use JSON: a real generated tree-sitter parser small enough to compile
+    // quickly, while still exercising staging from the cargo registry, query
+    // copying, and host load validation for the built shared library. Keep the
+    // ambient cargo/rustup env: overriding HOME here makes rustup-backed cargo
+    // reinstall a toolchain into the temp home.
+    let (built, failures) = loader
+        .build_runtime_assets(
+            &[String::from("json")],
+            false,
+            &source_root,
+            &output_root,
+            true,
+            false,
+        )
+        .unwrap();
     assert!(failures.is_empty());
 
     assert_eq!(built.len(), 1);
@@ -161,15 +130,15 @@ fn runtime_loader_builds_runtime_assets_from_fetched_sources() {
         built[0]
             .query_paths
             .iter()
-            .any(|path| path.ends_with(Path::new("rust").join("highlights.scm")))
+            .any(|path| path.ends_with(Path::new("json").join("highlights.scm")))
     );
     assert!(
         built[0]
             .query_paths
             .iter()
-            .any(|path| path.ends_with(Path::new("rust").join("indents.scm")))
+            .any(|path| path.ends_with(Path::new("json").join("indents.scm")))
     );
-    assert!(output_root.join("queries").join("rust").join("indents.scm").exists());
+    assert!(output_root.join("queries").join("json").join("indents.scm").exists());
     assert!(output_root.join("queries").join("toml").join("highlights.scm").exists());
     assert!(output_root.join("queries").join("graphql").join("highlights.scm").exists());
 }
@@ -184,7 +153,7 @@ fn runtime_loader_builds_runtime_assets_without_host_load_validation() {
 
     let (built, _failures) = loader
         .build_runtime_assets(
-            &[String::from("rust")],
+            &[String::from("json")],
             false,
             &source_root,
             &output_root,

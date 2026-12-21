@@ -1,3 +1,8 @@
+//! Positive integration tests for the `#[plugin]` derive macro.
+//!
+//! Kept in this crate so `ee-plugin-derive`'s trybuild scratch project does not
+//! inherit `ee-plugin-api`'s full serde/schemars dependency closure.
+
 use ee_plugin_api::{Plugin, PluginContext, PluginError};
 use ee_plugin_derive::plugin;
 
@@ -35,10 +40,4 @@ fn derive_implements_plugin_with_explicit_name() {
 fn derive_defaults_name_to_type_identifier() {
     let mut plugin = DefaultNamePlugin;
     assert_eq!(assert_plugin(&mut plugin), "DefaultNamePlugin");
-}
-
-#[test]
-fn derive_rejects_impl_without_apply() {
-    let t = trybuild::TestCases::new();
-    t.compile_fail("tests/ui/missing_apply.rs");
 }
