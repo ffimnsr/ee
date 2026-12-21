@@ -114,6 +114,31 @@ fn fake_plugin_vlf_mutation_is_rejected_before_effects() {
 }
 
 #[test]
+fn stop_and_restart_plugin_update_status_and_contributions() {
+    let (_dir, host, notifier) = single_host();
+    host.start().unwrap();
+    assert!(host.is_active("fake"));
+
+    host.stop_plugin("fake").unwrap();
+    assert!(!host.is_active("fake"));
+    assert!(!host.commands().contains(&CommandId::new("fake.run").unwrap()));
+    assert!(
+        notifier
+            .health
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, state, _)| { name == "fake" && state == "disabled" })
+    );
+
+    host.restart_plugin("fake").unwrap();
+    assert!(host.is_active("fake"));
+    assert!(host.commands().contains(&CommandId::new("fake.run").unwrap()));
+    assert!(host.stop_plugin("missing").is_err());
+    assert!(host.restart_plugin("missing").is_err());
+}
+
+#[test]
 fn deferred_plugin_activates_on_event() {
     let order = Arc::new(Mutex::new(Vec::new()));
     let (_dir, host) = host(

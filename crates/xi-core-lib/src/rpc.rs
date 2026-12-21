@@ -160,12 +160,22 @@ pub enum CoreNotification {
         #[serde(default)]
         value: Value,
     },
-    /// The 'plugin' namespace was removed in the v2 cutover. Plugin commands
-    /// are delivered through [`CoreNotification::Command`].
+    /// Lifecycle controls for the v2 plugin host (`stop` / `restart`).
+    Plugin {
+        command: String,
+        #[serde(default)]
+        view_id: Option<ViewId>,
+        plugin_name: String,
+    },
     /// Tells `xi-core` to close the specified view.
     CloseView { view_id: ViewId },
     /// Replaces frontend-owned editor config for one domain.
     SetConfig { domain: ConfigDomainExternal, changes: Table },
+    /// Replaces host-level `[plugins.<name>]` settings consumed by the v2 plugin runtime.
+    SetPluginSettings {
+        #[serde(default)]
+        plugins: Table,
+    },
     /// Tells `xi-core` to save the contents of the specified view's
     /// buffer to the specified path.
     Save { view_id: ViewId, file_path: String },
@@ -185,6 +195,9 @@ pub enum CoreNotification {
         /// `.ee/plugins` root the trust store is keyed by.
         #[serde(default)]
         workspace_root: Option<PathBuf>,
+        /// Per-plugin settings from merged `[plugins.<name>]` config.
+        #[serde(default)]
+        plugins: Value,
     },
     /// Updates the workspace trust decision after a `/trust` grant or revoke
     /// without restarting the editor core. Rebuilds workspace plugin

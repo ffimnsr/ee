@@ -417,6 +417,30 @@ impl EditorPluginHost {
         self.publish_contributions();
     }
 
+    /// Stop one running plugin by manifest name.
+    pub fn stop_plugin(&self, name: &str) -> Result<(), PluginError> {
+        {
+            let mut manager = self.manager.lock().expect("manager lock poisoned");
+            manager.stop_plugin(name)?;
+        }
+        self.sync_permissions();
+        self.publish_contributions();
+        self.publish_status();
+        Ok(())
+    }
+
+    /// Restart one plugin, preserving the old instance if a reload fails.
+    pub fn restart_plugin(&self, name: &str) -> Result<(), PluginError> {
+        {
+            let mut manager = self.manager.lock().expect("manager lock poisoned");
+            manager.restart_plugin(name)?;
+        }
+        self.sync_permissions();
+        self.publish_contributions();
+        self.publish_status();
+        Ok(())
+    }
+
     /// Re-discover plugin roots. Existing instances are stopped first.
     pub fn reload_paths(&self, _paths: &[PathBuf]) -> Result<u64, PluginError> {
         {

@@ -7,6 +7,7 @@ mod init;
 mod lsp;
 mod mcp;
 mod mcp_json;
+mod plugins;
 mod runtime;
 mod value;
 mod web_context;

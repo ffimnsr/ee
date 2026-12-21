@@ -20,9 +20,16 @@ impl BufferManager {
     }
 
     pub(crate) fn reload_editor_config(&mut self) -> io::Result<()> {
+        let active_path = self.active().path.clone();
+        let plugins_config = crate::config::plugins_config_table_for_file(active_path.as_deref());
+        send_rpc_notification(
+            &self.tx,
+            "set_plugin_settings",
+            json!({ "plugins": plugins_config }),
+        )?;
         let (_, general_config, _) = crate::config::xi_config_tables_for_file(None);
         send_config_notification(&self.tx, json!("general"), general_config)?;
-        send_lsp_config_notification(&self.tx, self.active().path.as_deref())?;
+        send_lsp_config_notification(&self.tx, active_path.as_deref())?;
         for idx in 0..self.bufs.len() {
             self.sync_buffer_editor_config(idx)?;
         }

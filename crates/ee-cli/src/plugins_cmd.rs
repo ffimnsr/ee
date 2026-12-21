@@ -103,11 +103,18 @@ pub(crate) fn workspace_plugin_manifest_count(root: &Path) -> usize {
         .count()
 }
 
+fn plugin_host_config(workspace: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "plugins": config::load_config(Some(workspace)).plugins_config_table(),
+    })
+}
+
 fn diagnostics_manager(discovery: DiscoveryOptions) -> PluginManager {
     let workspace = workspace_root();
     let config_dir = config::xi_core_config_dir().unwrap_or_default();
-    let config =
-        PluginManagerConfig::new(HostKind::Editor, config_dir, workspace).with_discovery(discovery);
+    let config = PluginManagerConfig::new(HostKind::Editor, config_dir, workspace.clone())
+        .with_discovery(discovery)
+        .with_host_config(plugin_host_config(&workspace));
     PluginManager::new(Arc::new(DiagnosticsAdapter), config)
 }
 
@@ -149,7 +156,8 @@ pub(crate) fn available_plugins_with_discovery(
 ) -> Result<Vec<PluginListRow>, String> {
     let config_dir = config::xi_core_config_dir().unwrap_or_default();
     let config = PluginManagerConfig::new(HostKind::Editor, config_dir, workspace.to_path_buf())
-        .with_discovery(discovery);
+        .with_discovery(discovery)
+        .with_host_config(plugin_host_config(workspace));
     let mut manager = PluginManager::new(Arc::new(DiagnosticsAdapter), config);
     manager.load().map_err(|error| error.to_string())?;
     Ok(plugin_list_rows(&manager)
@@ -405,6 +413,18 @@ mod tests {
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
         assert_eq!(written, manifest_schema());
+    }
+
+    #[test]
+    fn plugin_host_config_reads_disabled_plugin_from_workspace_toml() {
+        let workspace = TempDir::new().unwrap();
+        std::fs::write(workspace.path().join(".ee.toml"), "[plugins.demo]\nenabled = false\n")
+            .unwrap();
+
+        let host = plugin_host_config(workspace.path());
+
+        assert_eq!(host["plugins"]["demo"]["enabled"], false);
+        assert!(host["plugins"]["demo"].get("config").is_none());
     }
 
     #[test]

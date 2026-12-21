@@ -13,6 +13,7 @@ fn edit_notification_vlf_replace_range_delete_and_insert_reuse_undo_group() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -103,6 +104,7 @@ fn vlf_save_does_not_mark_own_watcher_event_as_external_change() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -178,6 +180,7 @@ fn external_modification_after_vlf_save_is_still_detected() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -263,6 +266,7 @@ fn save_notification_save_as_keeps_vlf_mode_and_updates_buffer_path() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -347,6 +351,7 @@ fn save_notification_requires_explicit_vlf_save_as_policy() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -413,6 +418,7 @@ fn vlf_second_save_after_rebase_uses_new_base_file() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -509,6 +515,7 @@ fn save_notification_completes_async_and_appends_newline() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -564,6 +571,7 @@ fn finish_async_save_reports_cancelled_message() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -611,6 +619,7 @@ fn finish_async_save_reports_failed_message() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 

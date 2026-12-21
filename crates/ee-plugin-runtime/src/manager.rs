@@ -23,6 +23,8 @@ use serde_json::Value;
 /// Maximum queued events per native plugin between pumps.
 pub const MAX_PENDING_EVENTS: usize = 256;
 
+mod lifecycle;
+
 use crate::activation::{self, ActivationTrigger};
 use crate::builtin::BuiltinCatalog;
 use crate::config::{
@@ -161,6 +163,7 @@ pub struct PluginManager {
     origins: BTreeMap<String, OriginInfo>,
     running: Vec<RunningPlugin>,
     deferred: BTreeSet<String>,
+    stopped: BTreeSet<String>,
     activating: BTreeSet<String>,
     health: BTreeMap<String, HealthTracker>,
     blocked: BTreeMap<String, Diagnostic>,
@@ -185,6 +188,7 @@ impl PluginManager {
             origins: BTreeMap::new(),
             running: Vec::new(),
             deferred: BTreeSet::new(),
+            stopped: BTreeSet::new(),
             activating: BTreeSet::new(),
             health: BTreeMap::new(),
             blocked: BTreeMap::new(),
@@ -544,6 +548,9 @@ impl PluginManager {
         if self.running.iter().any(|plugin| plugin.manifest.name == name) {
             return Ok(());
         }
+        if self.stopped.contains(name) {
+            return Err(PluginError::Runtime { message: format!("plugin `{name}` is stopped") });
+        }
         if self.blocked.contains_key(name) {
             return Err(PluginError::Dependency { message: format!("plugin `{name}` is blocked") });
         }
@@ -600,9 +607,10 @@ impl PluginManager {
             .deferred
             .iter()
             .filter(|name| {
-                self.manifests.get(*name).is_some_and(|manifest| {
-                    activation::should_activate(&manifest.activation, trigger)
-                })
+                !self.stopped.contains(*name)
+                    && self.manifests.get(*name).is_some_and(|manifest| {
+                        activation::should_activate(&manifest.activation, trigger)
+                    })
             })
             .cloned()
             .collect();
@@ -613,150 +621,6 @@ impl PluginManager {
             }
         }
         failures
-    }
-
-    /// Stop every running plugin in reverse activation order.
-    pub fn stop(&mut self) {
-        let running = std::mem::take(&mut self.running);
-        for mut plugin in running.into_iter().rev() {
-            for disposer in plugin.contribution_disposers.drain(..).rev() {
-                disposer.dispose();
-            }
-            let name = plugin.manifest.name.clone();
-            let provided = plugin.provided.clone();
-            drop(plugin);
-            if let Ok(mut registry) = self.services.write() {
-                for id in &provided {
-                    registry.remove(id);
-                }
-            }
-            if let Some(health) = self.health.get_mut(&name) {
-                health.mark_disabled(HealthReason::Stopped);
-            }
-        }
-        self.deferred.clear();
-        self.activating.clear();
-        self.pending_events.clear();
-    }
-
-    /// Reload one plugin. A failed candidate keeps the old instance live.
-    pub fn reload(&mut self, name: &str) -> Result<(), PluginError> {
-        let Some(index) = self.running.iter().position(|plugin| plugin.manifest.name == name)
-        else {
-            return self.activate(name);
-        };
-
-        let old_manifest = self.running[index].manifest.clone();
-        let provided = self.running[index].provided.clone();
-
-        // Temporarily release provided services so the candidate can register.
-        let mut stash: Vec<(ServiceId, Arc<dyn Any + Send + Sync>)> = Vec::new();
-        if let Ok(mut registry) = self.services.write() {
-            for id in &provided {
-                if let Some(service) = registry.remove(id) {
-                    stash.push((id.clone(), service));
-                }
-            }
-        }
-
-        let old_disposers = std::mem::take(&mut self.running[index].contribution_disposers);
-        for disposer in old_disposers.iter().rev() {
-            disposer.dispose();
-        }
-        drop(old_disposers);
-
-        match self.build_plugin(&old_manifest) {
-            Ok(mut candidate) => {
-                if old_manifest.kind == PluginKind::Builtin {
-                    let missing = candidate
-                        .provided
-                        .iter()
-                        .filter(|id| {
-                            self.services
-                                .read()
-                                .map(|registry| !registry.contains(id))
-                                .unwrap_or(true)
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if !missing.is_empty() {
-                        let error = PluginError::Dependency {
-                            message: format!(
-                                "plugin `{name}` did not register advertised services: {}",
-                                missing
-                                    .iter()
-                                    .map(ToString::to_string)
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                        };
-                        for disposer in candidate.contribution_disposers.drain(..).rev() {
-                            disposer.dispose();
-                        }
-                        drop(candidate);
-                        self.rollback_reload(name, index, &old_manifest, stash, &error)?;
-                        return Err(error);
-                    }
-                }
-
-                for disposer in candidate.contribution_disposers.drain(..) {
-                    self.running[index].contribution_disposers.push(disposer);
-                }
-                let old = std::mem::replace(&mut self.running[index], candidate);
-                drop(old);
-                drop(stash);
-                if let Some(health) = self.health.get_mut(name) {
-                    health.mark_reloaded();
-                }
-                self.generation = self.generation.saturating_add(1);
-                Ok(())
-            }
-            Err(error) => {
-                self.rollback_reload(name, index, &old_manifest, stash, &error)?;
-                Err(error)
-            }
-        }
-    }
-
-    fn rollback_reload(
-        &mut self,
-        name: &str,
-        index: usize,
-        old_manifest: &ManifestV2,
-        stash: Vec<(ServiceId, Arc<dyn Any + Send + Sync>)>,
-        error: &PluginError,
-    ) -> Result<(), PluginError> {
-        // Remove any services the failed candidate may have registered.
-        if let Ok(mut registry) = self.services.write() {
-            for raw in &old_manifest.provides.services {
-                if let Ok(id) = raw.parse::<ServiceId>() {
-                    registry.remove(&id);
-                }
-            }
-            for (id, service) in stash {
-                let _ = registry.register_erased(id, service);
-            }
-        }
-
-        let mut restored = Vec::new();
-        for contribution in collect_manifest_contributions(old_manifest) {
-            if let Ok(disposer) = self.contributions.contribute(contribution) {
-                restored.push(disposer);
-            }
-        }
-        self.running[index].contribution_disposers = restored;
-
-        let diagnostic = Diagnostic::from_plugin_error(
-            error,
-            DiagnosticPhase::Activation,
-            name.to_owned(),
-            self.origins.get(name).map(|origin| origin.manifest_path.clone()),
-        );
-        self.diagnostics.push(diagnostic);
-        if let Some(health) = self.health.get_mut(name) {
-            health.mark_degraded(HealthReason::ApplyFailed);
-        }
-        Ok(())
     }
 
     /// Record a crash for a known plugin and return the restart backoff.
@@ -831,6 +695,7 @@ impl PluginManager {
         self.manifests.clear();
         self.origins.clear();
         self.deferred.clear();
+        self.stopped.clear();
         self.activating.clear();
         self.health.clear();
         self.blocked.clear();

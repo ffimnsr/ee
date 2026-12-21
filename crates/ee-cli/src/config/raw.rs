@@ -89,7 +89,7 @@ pub(crate) struct EeToml {
 }
 
 /// Raw `[plugins.<name>]` table consumed by the v2 plugin runtime.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PluginSettingsToml {
     /// When `false`, the plugin is discovered but never activated.

@@ -51,6 +51,8 @@ impl CoreState {
             Save { view_id, file_path } => self.do_save(view_id, file_path),
             CloseView { view_id } => self.do_close_view(view_id),
             SetConfig { domain, changes } => self.do_set_config(domain, changes),
+            SetPluginSettings { plugins } => self.set_plugin_settings(plugins),
+            Plugin { command, plugin_name, .. } => self.do_plugin_control(command, plugin_name),
             // handled at the top level
             ClientStarted { .. } | SetWorkspaceTrust { .. } => (),
         }
@@ -806,6 +808,14 @@ impl CoreState {
                     None
                 }),
         }
+    }
+
+    pub(super) fn do_plugin_control(&mut self, command: String, plugin_name: String) {
+        if self.plugin_host.is_none() {
+            warn!("plugin control `{command}` for `{plugin_name}` received with no plugin host");
+            return;
+        }
+        self.queued_plugin_controls.push((command, plugin_name));
     }
 
     pub(super) fn do_plugin_command_notification(

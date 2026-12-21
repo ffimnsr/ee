@@ -22,6 +22,7 @@ fn large_file_line_ending_detection_is_deferred_after_open() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
     let mut tmp = tempfile::NamedTempFile::new().unwrap();
@@ -47,6 +48,64 @@ fn large_file_line_ending_detection_is_deferred_after_open() {
 }
 
 #[test]
+fn client_started_and_set_plugin_settings_reach_plugin_host_config() {
+    let peer = Box::new(DummyPeer);
+    let ctx = RpcCtx::new(peer.box_clone());
+    let mut core = crate::XiCore::new();
+    core.handle_notification(
+        &ctx,
+        crate::rpc::CoreNotification::ClientStarted {
+            config_dir: None,
+            client_extras_dir: None,
+            workspace_trusted: false,
+            workspace_root: None,
+            plugins: json!({"xi-lsp-plugin": {"enabled": false}}),
+        },
+    );
+    let host_config =
+        core.inner().plugin_host.as_ref().expect("plugin host").config().host_config();
+    assert_eq!(host_config["plugins"]["xi-lsp-plugin"]["enabled"], json!(false));
+
+    let mut plugins = serde_json::Map::new();
+    plugins.insert("xi-lsp-plugin".to_owned(), json!({"enabled": true}));
+    core.handle_notification(&ctx, crate::rpc::CoreNotification::SetPluginSettings { plugins });
+    let host_config = core.inner().plugin_host.as_ref().unwrap().config().host_config();
+    assert_eq!(host_config["plugins"]["xi-lsp-plugin"]["enabled"], json!(true));
+}
+
+#[test]
+fn plugin_lifecycle_notifications_deserialize_from_rpc_params() {
+    let control: crate::rpc::CoreNotification = serde_json::from_value(json!({
+        "method": "plugin",
+        "params": {
+            "command": "stop",
+            "view_id": "view-id-1",
+            "plugin_name": "xi-lsp-plugin",
+        },
+    }))
+    .unwrap();
+    match control {
+        crate::rpc::CoreNotification::Plugin { command, plugin_name, .. } => {
+            assert_eq!(command, "stop");
+            assert_eq!(plugin_name, "xi-lsp-plugin");
+        }
+        other => panic!("unexpected notification: {other:?}"),
+    }
+
+    let settings: crate::rpc::CoreNotification = serde_json::from_value(json!({
+        "method": "set_plugin_settings",
+        "params": {"plugins": {"xi-lsp-plugin": {"enabled": false}}},
+    }))
+    .unwrap();
+    match settings {
+        crate::rpc::CoreNotification::SetPluginSettings { plugins } => {
+            assert_eq!(plugins["xi-lsp-plugin"]["enabled"], json!(false));
+        }
+        other => panic!("unexpected notification: {other:?}"),
+    }
+}
+
+#[test]
 fn normalize_line_endings_edit_updates_buffer_config() {
     let peer = Box::new(DummyPeer);
     let ctx = RpcCtx::new(peer.box_clone());
@@ -58,6 +117,7 @@ fn normalize_line_endings_edit_updates_buffer_config() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -99,6 +159,7 @@ fn save_notification_reports_clear_vlf_status() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -156,6 +217,7 @@ fn save_notification_saves_editable_vlf_buffer() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -242,6 +304,7 @@ fn edit_notification_vlf_replace_range_updates_search_and_viewport() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -358,6 +421,7 @@ fn plugin_status_effects_forward_plugin_ui_updates() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 
@@ -412,6 +476,7 @@ fn agent_tool_result_routes_to_requested_view_and_kind() {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
 

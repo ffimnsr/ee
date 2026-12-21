@@ -389,6 +389,27 @@ fn reload_failure_keeps_old_generation_live() {
 }
 
 #[test]
+fn stop_plugin_disposes_and_restart_reactivates() {
+    let temp = TempDir::new().unwrap();
+    let log: Log = Arc::new(Mutex::new(Vec::new()));
+    let fail = Arc::new(AtomicBool::new(false));
+    let catalog = catalog(vec![descriptor("a", &[], &[], &log, fail)]);
+    let mut manager = manager(&temp, catalog, Arc::new(MemoryContributionSink::new()));
+
+    manager.start().unwrap();
+    assert!(manager.is_active("a"));
+    manager.stop_plugin("a").unwrap();
+    assert!(!manager.is_active("a"));
+    assert_eq!(manager.status().plugins[0].health.state.as_str(), "disabled");
+    assert!(manager.activate("a").is_err());
+    manager.restart_plugin("a").unwrap();
+    assert!(manager.is_active("a"));
+    assert_eq!(*log.lock().unwrap(), vec!["apply a", "stop a", "apply a"]);
+    assert!(manager.stop_plugin("missing").is_err());
+    assert!(manager.restart_plugin("missing").is_err());
+}
+
+#[test]
 fn disabled_plugin_is_blocked_and_deferred_activation_waits_for_language() {
     let temp = TempDir::new().unwrap();
     let log: Log = Arc::new(Mutex::new(Vec::new()));

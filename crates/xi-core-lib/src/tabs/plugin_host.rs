@@ -69,7 +69,7 @@ impl CoreState {
         }
         let manager_config = PluginManagerConfig::new(HostKind::Editor, config_dir, workspace)
             .with_discovery(discovery)
-            .with_host_config(json!({}));
+            .with_host_config(json!({ "plugins": self.plugin_settings.clone() }));
         let mut manager_config = manager_config;
         manager_config.env = env;
 

@@ -17,6 +17,7 @@ impl BufferManager {
         general_config: Table,
         initial_overrides: Table,
         lsp_config: Table,
+        plugins_config: Table,
     ) -> io::Result<Self> {
         let trust_anchor = path
             .clone()
@@ -63,6 +64,7 @@ impl BufferManager {
                 "client_extras_dir": crate::config::xi_core_client_extras_dir(),
                 "workspace_trusted": initial_path_trust,
                 "workspace_root": workspace_root,
+                "plugins": plugins_config,
                 "capabilities": crate::plugin_ui::FrontendCapabilities::ee_cli().to_json(),
             }),
         )?;

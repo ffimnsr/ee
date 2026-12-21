@@ -159,6 +159,8 @@ pub struct CoreState {
     /// A weak reference to the main state container, stashed so that
     /// it can be passed to plugins.
     self_ref: Option<WeakXiCore>,
+    /// Host plugin settings from merged `[plugins.<name>]` config.
+    pub(crate) plugin_settings: Value,
     /// Views which need to have setup finished.
     pending_views: Vec<(ViewId, Table)>,
     pending_line_ending_verifications: Vec<BufferId>,
@@ -168,6 +170,9 @@ pub struct CoreState {
     pub(crate) plugin_host: Option<Arc<crate::plugin_runtime::host::EditorPluginHost>>,
     pub(crate) plugin_notifier: Option<Arc<crate::plugin_runtime::host::QueuedNotifier>>,
     pub(crate) plugin_generation: u64,
+    /// Plugin lifecycle controls queued by the frontend and dispatched outside
+    /// the core mutex.
+    pub(crate) queued_plugin_controls: Vec<(String, String)>,
     /// Plugin commands queued by the frontend and dispatched outside the core
     /// mutex so service callbacks can borrow editor state.
     pub(crate) queued_plugin_commands:

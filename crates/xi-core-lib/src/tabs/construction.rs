@@ -8,7 +8,12 @@ impl CoreState {
         extras_dir: Option<PathBuf>,
         workspace_trusted: bool,
         workspace_root: Option<PathBuf>,
+        plugin_settings: Value,
     ) -> Self {
+        let plugin_settings = match plugin_settings {
+            Value::Object(map) => Value::Object(map),
+            _ => Value::Object(serde_json::Map::new()),
+        };
         #[cfg(feature = "notify")]
         let mut watcher = FileWatcher::new(peer.clone());
 
@@ -36,6 +41,7 @@ impl CoreState {
             workspace_trusted,
             workspace_root,
             self_ref: None,
+            plugin_settings,
             pending_views: Vec::new(),
             pending_line_ending_verifications: Vec::new(),
             peer: Client::new(peer.clone()),
@@ -43,6 +49,7 @@ impl CoreState {
             plugin_host: None,
             plugin_notifier: None,
             plugin_generation: 0,
+            queued_plugin_controls: Vec::new(),
             queued_plugin_commands: Vec::new(),
             pending_plugin_language_activations: Vec::new(),
         }
@@ -60,6 +67,21 @@ impl CoreState {
         if let Some(root) = workspace_root {
             self.workspace_root = root;
         }
+        self.restart_plugin_host();
+    }
+
+    /// Applies merged `[plugins.<name>]` settings to the v2 plugin host. An
+    /// unchanged table is a no-op so config reloads do not restart plugins.
+    pub(crate) fn set_plugin_settings(&mut self, settings: Table) {
+        let next = Value::Object(settings);
+        if next == self.plugin_settings {
+            return;
+        }
+        self.plugin_settings = next;
+        self.restart_plugin_host();
+    }
+
+    fn restart_plugin_host(&mut self) {
         self.plugin_host = None;
         self.plugin_notifier = None;
         self.plugin_host_start();

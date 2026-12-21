@@ -21,11 +21,12 @@ use super::discovery::ConfigLayerKind;
 use super::init::load_config;
 use super::lsp::LspSettings;
 use super::mcp::{McpPartialServer, McpServerSettings, McpSettings, merge_mcp_server_onto};
-use super::raw::{AgentsToml, EeToml, KeymapToml, McpToml, McpTransportToml};
+use super::raw::{AgentsToml, EeToml, KeymapToml, McpToml, McpTransportToml, PluginSettingsToml};
 use super::rubber_duck::merge_rubber_duck;
 use super::workspace_memory::merge_workspace_memory;
 use crate::clipboard::{ClipboardBackendKind, ClipboardRouting, DEFAULT_OSC52_MAX_BYTES};
 use crate::keymap::{self, KeymapOperation, KeymapSettings, SequenceBinding};
+use std::collections::BTreeMap;
 #[cfg(any(feature = "agents", test))]
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -131,6 +132,8 @@ pub(crate) struct EditorSettings {
     pub agents: AgentsSettings,
     /// Effective shared MCP server configuration resolved from ee TOML layers.
     pub mcp: McpSettings,
+    /// Effective per-plugin enablement and configuration from `[plugins.<name>]`.
+    pub plugins: BTreeMap<String, PluginSettingsToml>,
 }
 
 impl Default for EditorSettings {
@@ -164,6 +167,7 @@ impl Default for EditorSettings {
             keymap: KeymapSettings::default(),
             agents: AgentsSettings::default(),
             mcp: McpSettings::default(),
+            plugins: BTreeMap::new(),
         }
     }
 }
@@ -224,6 +228,10 @@ pub(crate) fn xi_config_tables_for_file(
 
 pub(crate) fn lsp_config_table_for_file(file_path: Option<&Path>) -> XiConfigTable {
     load_config(file_path).lsp.to_config_table()
+}
+
+pub(crate) fn plugins_config_table_for_file(file_path: Option<&Path>) -> XiConfigTable {
+    load_config(file_path).plugins_config_table()
 }
 
 fn diff_xi_config_tables(base: &XiConfigTable, updated: &XiConfigTable) -> XiConfigTable {
@@ -377,6 +385,33 @@ impl EditorSettings {
         if let Some(mcp) = &patch.mcp {
             self.merge_mcp_toml(mcp, kind);
         }
+        for (name, patch) in &patch.plugins {
+            let plugin = self.plugins.entry(name.clone()).or_default();
+            if let Some(enabled) = patch.enabled {
+                plugin.enabled = Some(enabled);
+            }
+            if let Some(config) = &patch.config {
+                match &mut plugin.config {
+                    Some(existing) => ee_plugin_runtime::config::merge_into(existing, config),
+                    None => plugin.config = Some(config.clone()),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn plugins_config_table(&self) -> XiConfigTable {
+        let mut table = XiConfigTable::new();
+        for (name, settings) in &self.plugins {
+            let mut entry = serde_json::Map::new();
+            if let Some(enabled) = settings.enabled {
+                entry.insert(String::from("enabled"), Value::Bool(enabled));
+            }
+            if let Some(config) = &settings.config {
+                entry.insert(String::from("config"), config.clone());
+            }
+            table.insert(name.clone(), Value::Object(entry));
+        }
+        table
     }
 
     fn merge_keymap_toml(&mut self, patch: &KeymapToml) {

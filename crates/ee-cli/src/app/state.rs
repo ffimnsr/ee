@@ -422,6 +422,7 @@ impl App {
         let (config, general_config, initial_overrides) =
             crate::config::xi_config_tables_for_file(path.as_deref());
         let lsp_config = crate::config::lsp_config_table_for_file(path.as_deref());
+        let plugins_config = config.plugins_config_table();
         let key_bindings = crate::keymap::bindings_for(&config.keymap);
         let key_sequences = crate::keymap::sequence_bindings_for(&config.keymap);
         let working_dir = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
@@ -430,6 +431,7 @@ impl App {
             general_config,
             initial_overrides,
             lsp_config,
+            plugins_config,
         )?;
         let initial_buf_id = backend.active().id;
 

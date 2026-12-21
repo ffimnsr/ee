@@ -99,6 +99,7 @@ impl Handler for XiCore {
             ref client_extras_dir,
             workspace_trusted,
             ref workspace_root,
+            ref plugins,
         } = rpc
         {
             assert!(self.is_waiting(), "client_started can only be sent once");
@@ -108,6 +109,7 @@ impl Handler for XiCore {
                 client_extras_dir.clone(),
                 workspace_trusted,
                 workspace_root.clone(),
+                plugins.clone(),
             );
             let state = Arc::new(Mutex::new(state));
             *self = XiCore::Running(state);
@@ -161,15 +163,16 @@ impl WeakXiCore {
     /// for `Arc::upgrade`.
     /// Pump native plugin transports and apply queued effects.
     pub(crate) fn plugin_cycle(&self) {
-        let (host, queued_commands, languages) = self
+        let (host, queued_controls, queued_commands, languages) = self
             .with_state(|core| {
                 (
                     core.plugin_host.clone(),
+                    std::mem::take(&mut core.queued_plugin_controls),
                     std::mem::take(&mut core.queued_plugin_commands),
                     std::mem::take(&mut core.pending_plugin_language_activations),
                 )
             })
-            .unwrap_or((None, Vec::new(), Vec::new()));
+            .unwrap_or((None, Vec::new(), Vec::new(), Vec::new()));
         let Some(host) = host else {
             return;
         };
@@ -178,6 +181,19 @@ impl WeakXiCore {
             && let Err(error) = host.start()
         {
             tracing::warn!("failed to start plugin host: {error}");
+        }
+        for (command, plugin_name) in queued_controls {
+            let result = match command.as_str() {
+                "stop" => host.stop_plugin(&plugin_name),
+                "restart" => host.restart_plugin(&plugin_name),
+                other => {
+                    tracing::warn!("unknown plugin control `{other}` for `{plugin_name}`");
+                    continue;
+                }
+            };
+            if let Err(error) = result {
+                tracing::warn!("plugin control `{command}` failed for `{plugin_name}`: {error}");
+            }
         }
         for language in languages {
             for (plugin, error) in host.activate_for_language(&language) {
@@ -216,7 +232,14 @@ pub fn dummy_weak_core() -> WeakXiCore {
     use xi_rpc::Peer;
     use xi_rpc::test_utils::DummyPeer;
     let peer = Box::new(DummyPeer);
-    let state = CoreState::new(&peer.box_clone(), None, None, false, None);
+    let state = CoreState::new(
+        &peer.box_clone(),
+        None,
+        None,
+        false,
+        None,
+        Value::Object(serde_json::Map::new()),
+    );
     let core = Arc::new(Mutex::new(state));
     WeakXiCore(Arc::downgrade(&core))
 }

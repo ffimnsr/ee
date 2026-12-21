@@ -122,6 +122,7 @@ fn open_once(path: &Path) -> (OpenStageTimings, FixtureStats) {
             client_extras_dir: None,
             workspace_trusted: false,
             workspace_root: None,
+            plugins: serde_json::json!({}),
         },
     );
     // Startup traffic (plugin/config notifications) is not part of the open.
