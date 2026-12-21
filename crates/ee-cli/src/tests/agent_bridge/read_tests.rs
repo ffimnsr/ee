@@ -4,6 +4,41 @@ use super::*;
 // ── fs/read_text_file ────────────────────────────────────────────────────────
 
 #[test]
+fn read_open_buffer_wins_over_warm_ephemeral_file_cache() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("notes.txt");
+    fs::write(&file, "seed\n").unwrap();
+    let path = file.to_string_lossy().to_string();
+    let script = base_script().emit(wire::read_text_file("s1", &path));
+    let (mut app, fake) = agents_app_in(&temp, script);
+
+    // Warm the stat-validated disk cache with the on-disk bytes first.
+    assert!(app.ephemeral_file_cache.get_or_load(&file).is_some(), "disk read caches");
+
+    // Opening the file and editing it must shadow the warm cache entry.
+    open_buffer_and_wait(&mut app, &file);
+    wait_until(&mut app, "buffer content loaded", |app| {
+        app.backend.lines == vec![String::from("seed"), String::new()]
+    });
+    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+    for ch in "unsaved".chars() {
+        press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    wait_until(&mut app, "typed text lands", |app| {
+        app.backend.lines.first().is_some_and(|line| line.starts_with("unsaved"))
+    });
+
+    open_pane_and_wait_ready(&mut app);
+
+    wait_until(&mut app, "read answered", |_| fake.agent().response_with_id(101).is_some());
+    let response = fake.agent().response_with_id(101).expect("read response");
+    let content = response["result"]["content"].as_str().expect("content");
+    assert!(content.contains("unsaved"), "open buffer must beat warm cache: {content:?}");
+    assert!(!content.starts_with("seed"), "cached disk bytes must not win");
+}
+
+#[test]
 fn read_open_buffer_returns_unsaved_in_memory_text() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("notes.txt");

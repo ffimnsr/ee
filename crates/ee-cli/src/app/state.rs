@@ -391,6 +391,14 @@ pub(crate) struct App {
     /// only when `agents.workspace_memory.persist_notes` is enabled.
     #[cfg(feature = "agents")]
     pub(crate) project_knowledge: super::agent_knowledge::ProjectKnowledge,
+    /// Stat-validated ephemeral cache for unopened disk reads performed by
+    /// the bridge and proxy read paths.
+    #[cfg(feature = "agents")]
+    pub(crate) ephemeral_file_cache: super::agent_bridge::EphemeralFileCache,
+    /// Workspace scope `(working_dir, additional_roots)` last observed by the
+    /// ephemeral file cache; changes clear cached entries lazily.
+    #[cfg(feature = "agents")]
+    pub(super) ephemeral_file_cache_scope: Option<(PathBuf, Vec<PathBuf>)>,
     /// Injectable trust-policy clock (Phase 6): production uses the system
     /// clock; tests substitute a deterministic fake.
     #[cfg(feature = "agents")]
@@ -462,6 +470,8 @@ impl App {
             ClipboardEnvironment::detect(),
         );
         let registers = RegisterStore::with_clipboard(config.clipboard, clipboard);
+        #[cfg(feature = "agents")]
+        let ephemeral_file_cache_scope = Some((working_dir.clone(), Vec::new()));
 
         Ok(Self {
             config,
@@ -532,6 +542,10 @@ impl App {
             agents: super::agent_pane::AgentPaneState::default(),
             #[cfg(feature = "agents")]
             project_knowledge: super::agent_knowledge::ProjectKnowledge::new(notes_persist_path),
+            #[cfg(feature = "agents")]
+            ephemeral_file_cache: super::agent_bridge::EphemeralFileCache::new(),
+            #[cfg(feature = "agents")]
+            ephemeral_file_cache_scope,
             #[cfg(feature = "agents")]
             trust_clock: crate::policy::PolicyClock::default(),
             #[cfg(all(test, feature = "agents"))]

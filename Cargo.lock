@@ -1468,6 +1468,7 @@ name = "ee-agent-host"
 version = "0.11.27"
 dependencies = [
  "aho-corasick",
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "ee-agent-acp-server",
@@ -1628,6 +1629,7 @@ name = "ee-cli"
 version = "0.11.27"
 dependencies = [
  "arboard",
+ "async-trait",
  "base64 0.22.1",
  "bzip2",
  "chacha20poly1305",
@@ -1694,6 +1696,7 @@ dependencies = [
 name = "ee-mcp"
 version = "0.11.27"
 dependencies = [
+ "async-trait",
  "ee-sandbox",
  "http",
  "reqwest 0.13.5",

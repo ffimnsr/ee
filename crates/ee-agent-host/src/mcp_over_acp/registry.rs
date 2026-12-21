@@ -198,10 +198,9 @@ impl McpOverAcpRegistry {
         let shutdown = CancellationToken::new();
         let connection = Arc::new(LogicalConnection::new(rx_tx, pending.clone(), shutdown.clone()));
 
-        // The serve thread runs its own current_thread runtime. Proxy tool
-        // calls await host-side approvals on blocking workers (see
-        // `EeMcpProxy::call_tool`), so one pending approval never stalls
-        // other MCP traffic on the connection.
+        // The serve thread runs its own current_thread runtime. The host
+        // backend awaits approvals and proxy replies asynchronously, so one
+        // pending approval never stalls other MCP traffic on the connection.
         let backend = HostProxyBackend {
             jobs: self.jobs.clone(),
             process: self.process.clone(),

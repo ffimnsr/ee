@@ -1,5 +1,7 @@
 //! Socket proxy backend implementing `EeProxyBackend`.
 use std::collections::HashMap;
+
+use async_trait::async_trait;
 use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -125,8 +127,9 @@ impl SocketProxyBackend {
     }
 }
 
+#[async_trait]
 impl ee_mcp::EeProxyBackend for SocketProxyBackend {
-    fn remember_workspace_fact(
+    async fn remember_workspace_fact(
         &self,
         key: String,
         value: String,
@@ -137,7 +140,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn replace_workspace_fact(
+    async fn replace_workspace_fact(
         &self,
         key: String,
         value: String,
@@ -148,7 +151,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn recall_workspace_facts(
+    async fn recall_workspace_facts(
         &self,
         query: String,
     ) -> Result<ee_mcp::WorkspaceFactsResult, ee_mcp::ProxyToolError> {
@@ -158,14 +161,14 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn read_workspace_fact(
+    async fn read_workspace_fact(
         &self,
         key: String,
     ) -> Result<ee_mcp::WorkspaceFact, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::ReadWorkspaceFact { key }), "read_workspace_fact")
     }
 
-    fn forget_workspace_fact(
+    async fn forget_workspace_fact(
         &self,
         key: String,
     ) -> Result<ee_mcp::WorkspaceFactMutationResult, ee_mcp::ProxyToolError> {
@@ -175,7 +178,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn list_workspace_facts(
+    async fn list_workspace_facts(
         &self,
         limit: u32,
     ) -> Result<ee_mcp::WorkspaceFactsResult, ee_mcp::ProxyToolError> {
@@ -185,7 +188,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn retract_workspace_fact(
+    async fn retract_workspace_fact(
         &self,
         key: String,
     ) -> Result<ee_mcp::WorkspaceFactMutationResult, ee_mcp::ProxyToolError> {
@@ -195,7 +198,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn export_workspace_memory(
+    async fn export_workspace_memory(
         &self,
         include_values: bool,
     ) -> Result<serde_json::Value, ee_mcp::ProxyToolError> {
@@ -205,7 +208,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn import_workspace_memory(
+    async fn import_workspace_memory(
         &self,
         export_json: String,
     ) -> Result<serde_json::Value, ee_mcp::ProxyToolError> {
@@ -215,32 +218,34 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn clear_workspace_memory(&self) -> Result<serde_json::Value, ee_mcp::ProxyToolError> {
+    async fn clear_workspace_memory(&self) -> Result<serde_json::Value, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::ClearWorkspaceMemory), "clear_workspace_memory")
     }
 
-    fn web_search(
+    async fn web_search(
         &self,
         request: ee_mcp::WebSearchRequest,
     ) -> Result<ee_mcp::WebSearchResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::WebSearch { query: request.query }), "web_search")
     }
 
-    fn fetch_url(
+    async fn fetch_url(
         &self,
         request: ee_mcp::FetchUrlRequest,
     ) -> Result<ee_mcp::FetchUrlResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::FetchUrl { url: request.url }), "fetch_url")
     }
 
-    fn browser_run(
+    async fn browser_run(
         &self,
         request: ee_mcp::BrowserRunRequest,
     ) -> Result<ee_mcp::BrowserRunResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::BrowserRun { request }), "browser_run")
     }
 
-    fn workspace_roots(&self) -> Result<ee_mcp::WorkspaceRootsResult, ee_mcp::ProxyToolError> {
+    async fn workspace_roots(
+        &self,
+    ) -> Result<ee_mcp::WorkspaceRootsResult, ee_mcp::ProxyToolError> {
         serde_json::from_value(
             self.call_value(ProxyCall::WorkspaceRoots).map_err(|message| {
                 ee_mcp::ProxyToolError { message, is_permission_denied: false }
@@ -252,7 +257,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn list_directory(
+    async fn list_directory(
         &self,
         path: String,
     ) -> Result<ee_mcp::ListDirectoryResult, ee_mcp::ProxyToolError> {
@@ -267,7 +272,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn list_directory_all(
+    async fn list_directory_all(
         &self,
         path: String,
     ) -> Result<ee_mcp::ListDirectoryAllResult, ee_mcp::ProxyToolError> {
@@ -282,7 +287,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn search_files(
+    async fn search_files(
         &self,
         pattern: String,
     ) -> Result<ee_mcp::SearchFilesResult, ee_mcp::ProxyToolError> {
@@ -297,7 +302,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn search_files_all(
+    async fn search_files_all(
         &self,
         pattern: String,
     ) -> Result<ee_mcp::SearchFilesAllResult, ee_mcp::ProxyToolError> {
@@ -312,7 +317,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn search_text(
+    async fn search_text(
         &self,
         query: String,
     ) -> Result<ee_mcp::SearchTextResult, ee_mcp::ProxyToolError> {
@@ -327,7 +332,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn search_text_regex(
+    async fn search_text_regex(
         &self,
         pattern: String,
         file_glob: Option<String>,
@@ -343,7 +348,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn search_text_in_files(
+    async fn search_text_in_files(
         &self,
         query: String,
         file_glob: String,
@@ -359,7 +364,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn replace_text(
+    async fn replace_text(
         &self,
         path: String,
         old_text: String,
@@ -376,7 +381,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn apply_patch(
+    async fn apply_patch(
         &self,
         path: String,
         edits: Vec<ee_mcp::TextEdit>,
@@ -392,7 +397,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn create_text_file(
+    async fn create_text_file(
         &self,
         path: String,
         content: String,
@@ -408,7 +413,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn overwrite_text_file(
+    async fn overwrite_text_file(
         &self,
         path: String,
         content: String,
@@ -424,21 +429,21 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn create_directory(
+    async fn create_directory(
         &self,
         path: String,
     ) -> Result<ee_mcp::FilesystemResult, ee_mcp::ProxyToolError> {
         self.filesystem_call(ProxyCall::CreateDirectory { path }, "create_directory")
     }
 
-    fn delete_path(
+    async fn delete_path(
         &self,
         path: String,
     ) -> Result<ee_mcp::FilesystemResult, ee_mcp::ProxyToolError> {
         self.filesystem_call(ProxyCall::DeletePath { path }, "delete_path")
     }
 
-    fn copy_path(
+    async fn copy_path(
         &self,
         source_path: String,
         destination_path: String,
@@ -446,7 +451,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         self.filesystem_call(ProxyCall::CopyPath { source_path, destination_path }, "copy_path")
     }
 
-    fn move_path(
+    async fn move_path(
         &self,
         source_path: String,
         destination_path: String,
@@ -454,12 +459,12 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         self.filesystem_call(ProxyCall::MovePath { source_path, destination_path }, "move_path")
     }
 
-    fn read_buffer(&self, path: String) -> Result<String, ee_mcp::ProxyToolError> {
+    async fn read_buffer(&self, path: String) -> Result<String, ee_mcp::ProxyToolError> {
         self.call_text(ProxyCall::ReadBuffer { path })
             .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
     }
 
-    fn read_buffer_lines(
+    async fn read_buffer_lines(
         &self,
         path: String,
         line: u32,
@@ -469,7 +474,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
             .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
     }
 
-    fn open_buffers(&self) -> Result<ee_mcp::OpenBuffersResult, ee_mcp::ProxyToolError> {
+    async fn open_buffers(&self) -> Result<ee_mcp::OpenBuffersResult, ee_mcp::ProxyToolError> {
         serde_json::from_value(
             self.call_value(ProxyCall::OpenBuffers).map_err(|message| ee_mcp::ProxyToolError {
                 message,
@@ -482,7 +487,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn get_diagnostics(&self) -> Result<ee_mcp::DiagnosticsResult, ee_mcp::ProxyToolError> {
+    async fn get_diagnostics(&self) -> Result<ee_mcp::DiagnosticsResult, ee_mcp::ProxyToolError> {
         serde_json::from_value(
             self.call_value(ProxyCall::GetDiagnostics).map_err(|message| {
                 ee_mcp::ProxyToolError { message, is_permission_denied: false }
@@ -494,7 +499,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn get_file_diagnostics(
+    async fn get_file_diagnostics(
         &self,
         path: String,
     ) -> Result<ee_mcp::DiagnosticsResult, ee_mcp::ProxyToolError> {
@@ -509,7 +514,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn document_symbols(
+    async fn document_symbols(
         &self,
         path: String,
     ) -> Result<ee_mcp::DocumentSymbolsResult, ee_mcp::ProxyToolError> {
@@ -524,7 +529,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn references(
+    async fn references(
         &self,
         path: String,
         line: u32,
@@ -541,7 +546,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn list_code_actions(
+    async fn list_code_actions(
         &self,
         path: String,
         line: u32,
@@ -558,7 +563,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn apply_code_action(
+    async fn apply_code_action(
         &self,
         path: String,
         action_id: String,
@@ -574,7 +579,10 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn format_file(&self, path: String) -> Result<ee_mcp::EditTextResult, ee_mcp::ProxyToolError> {
+    async fn format_file(
+        &self,
+        path: String,
+    ) -> Result<ee_mcp::EditTextResult, ee_mcp::ProxyToolError> {
         serde_json::from_value(
             self.call_value(ProxyCall::FormatFile { path }).map_err(|message| {
                 ee_mcp::ProxyToolError { message, is_permission_denied: false }
@@ -586,7 +594,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn preview_rename_symbol(
+    async fn preview_rename_symbol(
         &self,
         path: String,
         line: u32,
@@ -606,7 +614,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn rename_symbol(
+    async fn rename_symbol(
         &self,
         path: String,
         line: u32,
@@ -624,41 +632,47 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         })
     }
 
-    fn git_status(&self) -> Result<ee_mcp::GitStatusResult, ee_mcp::ProxyToolError> {
+    async fn git_status(&self) -> Result<ee_mcp::GitStatusResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::GitStatus), "git_status")
     }
 
-    fn git_log(&self, limit: Option<u32>) -> Result<ee_mcp::GitLogResult, ee_mcp::ProxyToolError> {
+    async fn git_log(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<ee_mcp::GitLogResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::GitLog { limit }), "git_log")
     }
 
-    fn git_diff(&self) -> Result<ee_mcp::GitDiffResult, ee_mcp::ProxyToolError> {
+    async fn git_diff(&self) -> Result<ee_mcp::GitDiffResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::GitDiff), "git_diff")
     }
 
-    fn git_diff_staged(&self) -> Result<ee_mcp::GitDiffResult, ee_mcp::ProxyToolError> {
+    async fn git_diff_staged(&self) -> Result<ee_mcp::GitDiffResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::GitDiffStaged), "git_diff_staged")
     }
 
-    fn git_diff_file(&self, path: String) -> Result<ee_mcp::GitDiffResult, ee_mcp::ProxyToolError> {
+    async fn git_diff_file(
+        &self,
+        path: String,
+    ) -> Result<ee_mcp::GitDiffResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::GitDiffFile { path }), "git_diff_file")
     }
 
-    fn changed_files(&self) -> Result<ee_mcp::ChangedFilesResult, ee_mcp::ProxyToolError> {
+    async fn changed_files(&self) -> Result<ee_mcp::ChangedFilesResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::ChangedFiles), "changed_files")
     }
 
-    fn review_context(&self) -> Result<ee_mcp::ReviewContextResult, ee_mcp::ProxyToolError> {
+    async fn review_context(&self) -> Result<ee_mcp::ReviewContextResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::ReviewContext), "review_context")
     }
 
-    fn project_instructions(
+    async fn project_instructions(
         &self,
     ) -> Result<ee_mcp::ProjectInstructionsResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::ProjectInstructions), "project_instructions")
     }
 
-    fn save_note(
+    async fn save_note(
         &self,
         key: String,
         content: String,
@@ -666,15 +680,18 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         proxy_value(&self.call_value(ProxyCall::SaveNote { key, content }), "save_note")
     }
 
-    fn read_notes(&self) -> Result<ee_mcp::SessionNotesResult, ee_mcp::ProxyToolError> {
+    async fn read_notes(&self) -> Result<ee_mcp::SessionNotesResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::ReadNotes), "read_notes")
     }
 
-    fn read_note(&self, key: String) -> Result<ee_mcp::SessionNoteResult, ee_mcp::ProxyToolError> {
+    async fn read_note(
+        &self,
+        key: String,
+    ) -> Result<ee_mcp::SessionNoteResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::ReadNote { key }), "read_note")
     }
 
-    fn update_note(
+    async fn update_note(
         &self,
         key: String,
         content: String,
@@ -682,21 +699,21 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         proxy_value(&self.call_value(ProxyCall::UpdateNote { key, content }), "update_note")
     }
 
-    fn delete_note(
+    async fn delete_note(
         &self,
         key: String,
     ) -> Result<ee_mcp::SessionNoteDeletion, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::DeleteNote { key }), "delete_note")
     }
 
-    fn file_dependency_map(
+    async fn file_dependency_map(
         &self,
         path: String,
     ) -> Result<ee_mcp::FileDependencyMapResult, ee_mcp::ProxyToolError> {
         proxy_value(&self.call_value(ProxyCall::FileDependencyMap { path }), "file_dependency_map")
     }
 
-    fn symbol_dependency_map(
+    async fn symbol_dependency_map(
         &self,
         path: String,
         line: u32,
@@ -708,7 +725,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn read_text_file(
+    async fn read_text_file(
         &self,
         path: String,
         line: Option<u32>,
@@ -719,7 +736,11 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
             .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
     }
 
-    fn write_text_file(&self, path: String, content: String) -> Result<(), ee_mcp::ProxyToolError> {
+    async fn write_text_file(
+        &self,
+        path: String,
+        content: String,
+    ) -> Result<(), ee_mcp::ProxyToolError> {
         let call = ProxyCall::WriteTextFile { path, content };
         let _ = self
             .call_text(call)
@@ -727,7 +748,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         Ok(())
     }
 
-    fn terminal_create(
+    async fn terminal_create(
         &self,
         command: String,
         args: Vec<String>,
@@ -739,7 +760,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
             .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
     }
 
-    fn terminal_output(
+    async fn terminal_output(
         &self,
         terminal_id: String,
     ) -> Result<ee_mcp::TerminalOutputResult, ee_mcp::ProxyToolError> {
@@ -749,7 +770,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn terminal_output_since(
+    async fn terminal_output_since(
         &self,
         terminal_id: String,
         since_seq: u64,
@@ -760,7 +781,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn terminal_wait(
+    async fn terminal_wait(
         &self,
         terminal_id: String,
     ) -> Result<ee_mcp::TerminalWaitResult, ee_mcp::ProxyToolError> {
@@ -770,7 +791,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn terminal_wait_long(
+    async fn terminal_wait_long(
         &self,
         terminal_id: String,
         timeout_ms: u64,
@@ -781,19 +802,19 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn terminal_kill(&self, terminal_id: String) -> Result<(), ee_mcp::ProxyToolError> {
+    async fn terminal_kill(&self, terminal_id: String) -> Result<(), ee_mcp::ProxyToolError> {
         self.call_text(ProxyCall::TerminalKill { terminal_id })
             .map(|_| ())
             .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
     }
 
-    fn terminal_release(&self, terminal_id: String) -> Result<(), ee_mcp::ProxyToolError> {
+    async fn terminal_release(&self, terminal_id: String) -> Result<(), ee_mcp::ProxyToolError> {
         self.call_text(ProxyCall::TerminalRelease { terminal_id })
             .map(|_| ())
             .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
     }
 
-    fn terminal_open(
+    async fn terminal_open(
         &self,
         request: ee_mcp::TerminalOpenParams,
     ) -> Result<String, ee_mcp::ProxyToolError> {
@@ -809,11 +830,11 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         self.call_tool_text(call)
     }
 
-    fn terminal_list(&self) -> Result<ee_mcp::TerminalListResult, ee_mcp::ProxyToolError> {
+    async fn terminal_list(&self) -> Result<ee_mcp::TerminalListResult, ee_mcp::ProxyToolError> {
         proxy_tool_value(self.call_tool_value(ProxyCall::TerminalList), "terminal_list")
     }
 
-    fn terminal_input(
+    async fn terminal_input(
         &self,
         terminal_id: String,
         input: String,
@@ -824,7 +845,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn terminal_resize(
+    async fn terminal_resize(
         &self,
         terminal_id: String,
         cols: u16,
@@ -836,7 +857,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn terminal_screen(
+    async fn terminal_screen(
         &self,
         terminal_id: String,
     ) -> Result<ee_mcp::TerminalScreenResult, ee_mcp::ProxyToolError> {
@@ -846,7 +867,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn terminal_wait_activity(
+    async fn terminal_wait_activity(
         &self,
         terminal_id: String,
         timeout_ms: u64,
@@ -864,7 +885,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
         )
     }
 
-    fn turn_evidence_summary(
+    async fn turn_evidence_summary(
         &self,
         session_id: Option<String>,
         turn_id: Option<u64>,
@@ -873,7 +894,7 @@ impl ee_mcp::EeProxyBackend for SocketProxyBackend {
             .map_err(|message| ee_mcp::ProxyToolError { message, is_permission_denied: false })
     }
 
-    fn verify_workspace_fact(
+    async fn verify_workspace_fact(
         &self,
         session_id: String,
         turn_id: u64,

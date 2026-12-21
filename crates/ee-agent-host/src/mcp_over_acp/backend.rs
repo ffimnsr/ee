@@ -14,7 +14,7 @@ pub(crate) struct HostProxyBackend {
 
 impl Drop for HostProxyBackend {
     fn drop(&mut self) {
-        let (reply, _reply_rx) = std::sync::mpsc::channel();
+        let (reply, _reply_rx) = oneshot::channel();
         let _ = self.jobs.send(ProxyJob {
             request: ClientRequest::ProxyTerminalConnectionClosed {
                 session_id: SessionId::new(self.scope.clone()),
@@ -26,14 +26,14 @@ impl Drop for HostProxyBackend {
 }
 
 impl HostProxyBackend {
-    pub(super) fn call_with_timeout(
+    pub(super) async fn call_with_timeout(
         &self,
         request: ClientRequest,
         timeout: Duration,
     ) -> Result<Option<ClientRequestResponse>, ProxyToolError> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        let (reply, reply_rx) = oneshot::channel();
         let cancel = self.shutdown.child_token();
-        if self.jobs.send(ProxyJob { request, cancel: cancel.clone(), reply: reply_tx }).is_err() {
+        if self.jobs.send(ProxyJob { request, cancel: cancel.clone(), reply }).is_err() {
             return Err(ProxyToolError {
                 message: String::from("agent host is shutting down"),
                 is_permission_denied: false,
@@ -47,9 +47,9 @@ impl HostProxyBackend {
             cancel.cancel();
             return Err(cancelled());
         }
-        match reply_rx.recv_timeout(timeout) {
-            Ok(Ok(response)) => Ok(Some(response)),
-            Ok(Err(error)) => {
+        match tokio::time::timeout(timeout, reply_rx).await {
+            Ok(Ok(Ok(response))) => Ok(Some(response)),
+            Ok(Ok(Err(error))) => {
                 if self.shutdown.is_cancelled() {
                     return Err(cancelled());
                 }
@@ -58,13 +58,13 @@ impl HostProxyBackend {
                     is_permission_denied: matches!(error, AgentError::PermissionDenied { .. }),
                 })
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err(_) => {
                 // The ACP response timeout is a normal `completed: false` for
                 // terminal waits, so cancel the queued/blocked handler job.
                 cancel.cancel();
                 if self.shutdown.is_cancelled() { Err(cancelled()) } else { Ok(None) }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Ok(Err(_)) => {
                 if self.shutdown.is_cancelled() {
                     Err(cancelled())
                 } else {
@@ -77,11 +77,11 @@ impl HostProxyBackend {
         }
     }
 
-    pub(super) fn call(
+    pub(super) async fn call(
         &self,
         request: ClientRequest,
     ) -> Result<ClientRequestResponse, ProxyToolError> {
-        self.call_with_timeout(request, MCP_OVER_ACP_APPROVAL_TIMEOUT)?.ok_or_else(|| {
+        self.call_with_timeout(request, MCP_OVER_ACP_APPROVAL_TIMEOUT).await?.ok_or_else(|| {
             ProxyToolError {
                 message: format!("approval timed out after {MCP_OVER_ACP_APPROVAL_TIMEOUT:?}"),
                 is_permission_denied: false,
@@ -89,12 +89,12 @@ impl HostProxyBackend {
         })
     }
 
-    pub(super) fn approve_workspace_memory_mutation(
+    pub(super) async fn approve_workspace_memory_mutation(
         &self,
         operation: WorkspaceMemoryMutationOperation,
         key: String,
     ) -> Result<(), ProxyToolError> {
-        match self.call(ClientRequest::ApproveWorkspaceMemoryMutation { operation, key })? {
+        match self.call(ClientRequest::ApproveWorkspaceMemoryMutation { operation, key }).await? {
             ClientRequestResponse::WorkspaceMemoryApproval { approved: true } => Ok(()),
             ClientRequestResponse::WorkspaceMemoryApproval { approved: false } => {
                 Err(ProxyToolError {

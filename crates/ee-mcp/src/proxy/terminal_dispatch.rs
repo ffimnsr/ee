@@ -5,7 +5,7 @@ use serde_json::json;
 
 impl EeMcpProxy {
     /// Dispatches one terminal proxy tool call, returning `None` for non-terminal names.
-    pub(super) fn dispatch_terminal_tool(
+    pub(super) async fn dispatch_terminal_tool(
         &self,
         request: &CallToolRequestParams,
     ) -> Option<Result<CallToolResponse, ErrorData>> {
@@ -27,10 +27,10 @@ impl EeMcpProxy {
         ) {
             return None;
         }
-        Some(self.dispatch_terminal_tool_checked(request))
+        Some(self.dispatch_terminal_tool_checked(request).await)
     }
 
-    fn dispatch_terminal_tool_checked(
+    async fn dispatch_terminal_tool_checked(
         &self,
         request: &CallToolRequestParams,
     ) -> Result<CallToolResponse, ErrorData> {
@@ -56,6 +56,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_create(command.to_owned(), args, cwd, env)
+                    .await
                     .map(|id| complete(CallToolResult::success(vec![ContentBlock::text(id)])))
                     .unwrap_or_else(backend_error_result))
             }
@@ -65,6 +66,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_output(terminal_id.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -78,6 +80,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_output_since(terminal_id.to_owned(), since_seq)
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -87,6 +90,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_wait(terminal_id.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -97,6 +101,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_wait_long(terminal_id.to_owned(), timeout_ms)
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -106,6 +111,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_kill(terminal_id.to_owned())
+                    .await
                     .map(|()| {
                         complete(CallToolResult::structured(json!({ "terminalId": terminal_id })))
                     })
@@ -117,6 +123,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_release(terminal_id.to_owned())
+                    .await
                     .map(|()| {
                         complete(CallToolResult::structured(json!({ "terminalId": terminal_id })))
                     })
@@ -163,6 +170,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_open(params)
+                    .await
                     .map(|id| complete(CallToolResult::success(vec![ContentBlock::text(id)])))
                     .unwrap_or_else(backend_error_result))
             }
@@ -171,6 +179,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_list()
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -188,6 +197,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_input(terminal_id.to_owned(), input.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -202,6 +212,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_resize(terminal_id.to_owned(), cols, rows)
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -212,6 +223,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .terminal_screen(terminal_id.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -246,6 +258,7 @@ impl EeMcpProxy {
                         after_seq,
                         after_revision,
                     )
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }

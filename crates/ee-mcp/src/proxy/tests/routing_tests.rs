@@ -336,13 +336,15 @@ async fn browser_run_tools_dispatch_exact_flat_requests() {
     shutdown(&client, &server);
 }
 
-#[test]
-fn default_web_backend_failures_are_stable_structured_errors() {
+#[tokio::test]
+async fn default_web_backend_failures_are_stable_structured_errors() {
     let search = DenyWriteBackend
         .web_search(WebSearchRequest { query: String::from("rust") })
+        .await
         .expect_err("default web search must fail closed");
     let fetch = DenyWriteBackend
         .fetch_url(FetchUrlRequest { url: String::from("https://example.com") })
+        .await
         .expect_err("default URL fetch must fail closed");
     let browser = DenyWriteBackend
         .browser_run(BrowserRunRequest {
@@ -351,6 +353,7 @@ fn default_web_backend_failures_are_stable_structured_errors() {
             selector: None,
             prompt: None,
         })
+        .await
         .expect_err("default browser run must fail closed");
     assert_eq!(search.message, "web_search_unavailable: no configured web search backend");
     assert_eq!(fetch.message, "web_disabled: web fetching is unavailable in this proxy mode");

@@ -316,19 +316,20 @@ fn regenerate_manifest_snapshot() {
     std::fs::write(path, format!("{snapshot}\n")).expect("write manifest fixture");
 }
 
-#[test]
-fn turn_evidence_summary_requires_owned_session_for_specified_turn_and_preserves_typed_unavailable()
-{
+#[tokio::test]
+async fn turn_evidence_summary_requires_owned_session_for_specified_turn_and_preserves_typed_unavailable()
+ {
     let backend = Arc::new(ScriptedBackend::default());
     let proxy = EeMcpProxy::new(backend.clone());
 
     let missing_session = CallToolRequestParams::new("ee_turn_evidence_summary")
         .with_arguments(arguments(json!({ "turn_id": 1 })));
-    assert!(proxy.dispatch_tool(&missing_session).is_err());
+    assert!(proxy.dispatch_tool(&missing_session).await.is_err());
     assert!(backend.calls().is_empty());
 
     let current = proxy
         .dispatch_tool(&CallToolRequestParams::new("ee_turn_evidence_summary"))
+        .await
         .expect("current host summary is a tool response");
     assert!(format!("{current:?}").contains("turn:1:evidence:1"));
 
@@ -337,12 +338,13 @@ fn turn_evidence_summary_requires_owned_session_for_specified_turn_and_preserves
             &CallToolRequestParams::new("ee_turn_evidence_summary")
                 .with_arguments(arguments(json!({ "session_id": "foreign", "turn_id": 1 }))),
         )
+        .await
         .expect("unavailable evidence is a tool-level response");
     assert!(format!("{unavailable:?}").contains("evidence_unavailable"));
 }
 
-#[test]
-fn argument_cap_rejects_oversized_input_before_backend_dispatch() {
+#[tokio::test]
+async fn argument_cap_rejects_oversized_input_before_backend_dispatch() {
     let backend = Arc::new(ScriptedBackend::default());
     let proxy = EeMcpProxy::new(backend.clone());
     let oversized = "x".repeat(MAX_TOOL_ARGUMENT_BYTES);
@@ -350,12 +352,12 @@ fn argument_cap_rejects_oversized_input_before_backend_dispatch() {
         "key": "note",
         "content": oversized,
     })));
-    assert!(proxy.dispatch_tool(&request).is_err());
+    assert!(proxy.dispatch_tool(&request).await.is_err());
     assert!(backend.calls().is_empty(), "oversized arguments never reach the backend");
 }
 
-#[test]
-fn argument_cap_accepts_exact_boundary_and_rejects_one_byte_over() {
+#[tokio::test]
+async fn argument_cap_accepts_exact_boundary_and_rejects_one_byte_over() {
     let empty = arguments(json!({ "path": "/abs/work/a", "content": "" }));
     let overhead = serde_json::to_vec(&empty).expect("arguments serialize").len();
     let content_len = MAX_TOOL_ARGUMENT_BYTES.checked_sub(overhead).expect("cap exceeds overhead");
@@ -365,7 +367,7 @@ fn argument_cap_accepts_exact_boundary_and_rejects_one_byte_over() {
         "path": "/abs/work/a",
         "content": "x".repeat(content_len),
     })));
-    assert!(EeMcpProxy::new(exact_backend.clone()).dispatch_tool(&exact).is_ok());
+    assert!(EeMcpProxy::new(exact_backend.clone()).dispatch_tool(&exact).await.is_ok());
     assert_eq!(exact_backend.calls().len(), 1, "exact boundary dispatches");
 
     let over_backend = Arc::new(ScriptedBackend::default());
@@ -373,28 +375,31 @@ fn argument_cap_accepts_exact_boundary_and_rejects_one_byte_over() {
         "path": "/abs/work/a",
         "content": "x".repeat(content_len + 1),
     })));
-    assert!(EeMcpProxy::new(over_backend.clone()).dispatch_tool(&over).is_err());
+    assert!(EeMcpProxy::new(over_backend.clone()).dispatch_tool(&over).await.is_err());
     assert!(over_backend.calls().is_empty(), "over-boundary input never dispatches");
 }
 
-#[test]
-fn search_text_regex_rejects_bad_file_glob_before_backend_dispatch() {
+#[tokio::test]
+async fn search_text_regex_rejects_bad_file_glob_before_backend_dispatch() {
     let backend = Arc::new(ScriptedBackend::default());
     let proxy = EeMcpProxy::new(backend.clone());
 
     let empty = CallToolRequestParams::new("ee_search_text_regex")
         .with_arguments(arguments(json!({ "pattern": "main", "file_glob": "" })));
-    assert!(proxy.dispatch_tool(&empty).is_err(), "empty file_glob must be rejected");
+    assert!(proxy.dispatch_tool(&empty).await.is_err(), "empty file_glob must be rejected");
     assert!(backend.calls().is_empty(), "empty file_glob never reaches the backend");
 
     let non_string = CallToolRequestParams::new("ee_search_text_regex")
         .with_arguments(arguments(json!({ "pattern": "main", "file_glob": 7 })));
-    assert!(proxy.dispatch_tool(&non_string).is_err(), "non-string file_glob must be rejected");
+    assert!(
+        proxy.dispatch_tool(&non_string).await.is_err(),
+        "non-string file_glob must be rejected"
+    );
     assert!(backend.calls().is_empty(), "non-string file_glob never reaches the backend");
 
     let valid = CallToolRequestParams::new("ee_search_text_regex")
         .with_arguments(arguments(json!({ "pattern": "main", "file_glob": "**/*.rs" })));
-    assert!(proxy.dispatch_tool(&valid).is_ok(), "valid file_glob dispatches");
+    assert!(proxy.dispatch_tool(&valid).await.is_ok(), "valid file_glob dispatches");
     assert_eq!(
         backend.calls(),
         vec![String::from("search_text_regex:main:**/*.rs")],
@@ -402,8 +407,8 @@ fn search_text_regex_rejects_bad_file_glob_before_backend_dispatch() {
     );
 }
 
-#[test]
-fn malformed_arguments_fail_closed_before_backend_dispatch() {
+#[tokio::test]
+async fn malformed_arguments_fail_closed_before_backend_dispatch() {
     let cases = [
         ("ee_list_directory", json!({})),
         ("ee_list_directory", json!({ "path": 1 })),
@@ -466,7 +471,7 @@ fn malformed_arguments_fail_closed_before_backend_dispatch() {
     for (name, value) in cases {
         let backend = Arc::new(ScriptedBackend::default());
         let request = CallToolRequestParams::new(name).with_arguments(arguments(value));
-        assert!(EeMcpProxy::new(backend.clone()).dispatch_tool(&request).is_err(), "{name}");
+        assert!(EeMcpProxy::new(backend.clone()).dispatch_tool(&request).await.is_err(), "{name}");
         assert!(backend.calls().is_empty(), "{name} must not reach backend");
     }
 }
@@ -523,8 +528,8 @@ fn workspace_fact_dtos_serialize_complete_camel_case_contract() {
     );
 }
 
-#[test]
-fn workspace_memory_tools_dispatch_strict_bounded_arguments_and_structured_results() {
+#[tokio::test]
+async fn workspace_memory_tools_dispatch_strict_bounded_arguments_and_structured_results() {
     let backend = Arc::new(ScriptedBackend::default());
     let proxy = EeMcpProxy::new(backend.clone());
     for (name, args, expected_call) in [
@@ -568,11 +573,13 @@ fn workspace_memory_tools_dispatch_strict_bounded_arguments_and_structured_resul
     ] {
         proxy
             .dispatch_tool(&CallToolRequestParams::new(name).with_arguments(arguments(args)))
+            .await
             .expect("workspace-memory dispatch");
         assert_eq!(backend.calls().last().map(String::as_str), Some(expected_call));
     }
     proxy
         .dispatch_tool(&CallToolRequestParams::new("ee_clear_workspace_memory"))
+        .await
         .expect("clear dispatch");
     assert_eq!(backend.calls().last().map(String::as_str), Some("clear_workspace_memory"));
 
@@ -605,28 +612,32 @@ fn workspace_memory_tools_dispatch_strict_bounded_arguments_and_structured_resul
     ] {
         let before = backend.calls().len();
         let request = CallToolRequestParams::new(name).with_arguments(arguments(args));
-        assert!(proxy.dispatch_tool(&request).is_err(), "{name}");
+        assert!(proxy.dispatch_tool(&request).await.is_err(), "{name}");
         assert_eq!(backend.calls().len(), before, "{name} must fail before dispatch");
     }
 }
 
-#[test]
-fn default_workspace_memory_backend_methods_fail_closed() {
+#[tokio::test]
+async fn default_workspace_memory_backend_methods_fail_closed() {
     let backend = DenyWriteBackend;
-    assert!(backend.remember_workspace_fact(String::from("key"), String::from("value")).is_err());
-    assert!(backend.replace_workspace_fact(String::from("key"), String::from("value")).is_err());
-    assert!(backend.recall_workspace_facts(String::from("query")).is_err());
-    assert!(backend.read_workspace_fact(String::from("key")).is_err());
-    assert!(backend.forget_workspace_fact(String::from("key")).is_err());
-    assert!(backend.list_workspace_facts(1).is_err());
-    assert!(backend.retract_workspace_fact(String::from("key")).is_err());
-    assert!(backend.export_workspace_memory(false).is_err());
-    assert!(backend.import_workspace_memory(String::from("{}")).is_err());
-    assert!(backend.clear_workspace_memory().is_err());
+    assert!(
+        backend.remember_workspace_fact(String::from("key"), String::from("value")).await.is_err()
+    );
+    assert!(
+        backend.replace_workspace_fact(String::from("key"), String::from("value")).await.is_err()
+    );
+    assert!(backend.recall_workspace_facts(String::from("query")).await.is_err());
+    assert!(backend.read_workspace_fact(String::from("key")).await.is_err());
+    assert!(backend.forget_workspace_fact(String::from("key")).await.is_err());
+    assert!(backend.list_workspace_facts(1).await.is_err());
+    assert!(backend.retract_workspace_fact(String::from("key")).await.is_err());
+    assert!(backend.export_workspace_memory(false).await.is_err());
+    assert!(backend.import_workspace_memory(String::from("{}")).await.is_err());
+    assert!(backend.clear_workspace_memory().await.is_err());
 }
 
-#[test]
-fn filesystem_tools_validate_absolute_paths_and_dispatch_structured_results() {
+#[tokio::test]
+async fn filesystem_tools_validate_absolute_paths_and_dispatch_structured_results() {
     let backend = Arc::new(ScriptedBackend::default());
     let proxy = EeMcpProxy::new(backend.clone());
     for (name, args, expected_call) in [
@@ -648,7 +659,7 @@ fn filesystem_tools_validate_absolute_paths_and_dispatch_structured_results() {
         ),
     ] {
         let request = CallToolRequestParams::new(name).with_arguments(arguments(args));
-        proxy.dispatch_tool(&request).expect("filesystem dispatch");
+        proxy.dispatch_tool(&request).await.expect("filesystem dispatch");
         assert_eq!(backend.calls().last().map(String::as_str), Some(expected_call));
     }
 
@@ -663,13 +674,13 @@ fn filesystem_tools_validate_absolute_paths_and_dispatch_structured_results() {
     ] {
         let before = backend.calls().len();
         let request = CallToolRequestParams::new(name).with_arguments(arguments(args));
-        assert!(proxy.dispatch_tool(&request).is_err(), "{name}");
+        assert!(proxy.dispatch_tool(&request).await.is_err(), "{name}");
         assert_eq!(backend.calls().len(), before, "{name} must fail before dispatch");
     }
 }
 
-#[test]
-fn note_update_and_delete_reject_unexpected_arguments_before_dispatch() {
+#[tokio::test]
+async fn note_update_and_delete_reject_unexpected_arguments_before_dispatch() {
     let backend = Arc::new(ScriptedBackend::default());
     let proxy = EeMcpProxy::new(backend.clone());
 
@@ -678,33 +689,35 @@ fn note_update_and_delete_reject_unexpected_arguments_before_dispatch() {
         "content": "ship it",
         "path": "/etc/passwd",
     })));
-    assert!(proxy.dispatch_tool(&update).is_err());
+    assert!(proxy.dispatch_tool(&update).await.is_err());
 
     let delete = CallToolRequestParams::new("ee_delete_note")
         .with_arguments(arguments(json!({ "key": "plan", "content": "ship it" })));
-    assert!(proxy.dispatch_tool(&delete).is_err());
+    assert!(proxy.dispatch_tool(&delete).await.is_err());
     assert!(backend.calls().is_empty(), "invalid note arguments never dispatch");
 }
 
-#[test]
-fn unavailable_symbol_index_uses_typed_error_code() {
+#[tokio::test]
+async fn unavailable_symbol_index_uses_typed_error_code() {
     let error = ScriptedBackend::default()
         .symbol_dependency_map(String::from("/abs/work/a.rs"), 1, 0)
+        .await
         .expect_err("default backend has no symbol index");
     assert!(error.message.starts_with("dependency_index_unavailable: "));
 }
 
-#[test]
-fn manifest_rejects_arguments_and_disabled_tools_fail_at_tool_level() {
+#[tokio::test]
+async fn manifest_rejects_arguments_and_disabled_tools_fail_at_tool_level() {
     let proxy = EeMcpProxy::with_supported_tools(
         Arc::new(ScriptedBackend::default()),
         vec![String::from("ee_workspace_roots")],
     );
     let manifest_with_arguments = CallToolRequestParams::new("ee_tools_manifest")
         .with_arguments(arguments(json!({ "unexpected": true })));
-    assert!(proxy.dispatch_tool(&manifest_with_arguments).is_err());
+    assert!(proxy.dispatch_tool(&manifest_with_arguments).await.is_err());
 
     let _disabled = proxy
         .dispatch_tool(&CallToolRequestParams::new("ee_read_text_file"))
+        .await
         .expect("known disabled tool returns a tool-level result, not a protocol error");
 }

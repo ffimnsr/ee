@@ -650,6 +650,7 @@ impl App {
         if self.backend.current_idx() != previous_idx {
             self.backend.switch_to_idx(previous_idx);
         }
+        self.ephemeral_file_cache_mut().invalidate(path);
         result?;
         let Some(buf) = self.backend.all_bufs().iter().find(|buf| buf.id == buf_id) else {
             return Err(AgentError::HandlerError(String::from("buffer disappeared after save")));

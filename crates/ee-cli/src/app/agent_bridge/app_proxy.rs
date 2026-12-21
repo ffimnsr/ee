@@ -12,7 +12,6 @@ use crate::policy::{McpInvocation, TrustCategory};
 use super::app_search::{PROXY_DIAGNOSTICS_LIMIT, paths_equivalent};
 use super::approval::{PreparedWrite, ProxyWriteSpec, WriteExpectation, WriteReplyKind};
 use super::prompt::ApprovalPrompt;
-use super::read::read_disk_text_window;
 use super::write::buffer_revision_id;
 
 impl App {
@@ -225,7 +224,9 @@ impl App {
             ))));
             return;
         }
-        match crate::app::agent_filesystem::execute(&operation, &self.allowed_fs_roots()) {
+        let outcome = crate::app::agent_filesystem::execute(&operation, &self.allowed_fs_roots());
+        self.ephemeral_file_cache_mut().clear();
+        match outcome {
             Ok(result) => match serde_json::to_value(result) {
                 Ok(value) => {
                     let _ = reply.send(Ok(ClientRequestResponse::ProxyValue(value)));
@@ -365,7 +366,7 @@ impl App {
                     path.display()
                 )));
             }
-            read_disk_text_window(path, line, limit)?
+            self.read_disk_text_window_cached(path, line, limit)?
         };
         Ok(serde_json::Value::String(text))
     }

@@ -35,8 +35,8 @@ fn inner_mcp_request_deserializes_into_rmcp_types() {
     }
 }
 
-#[test]
-fn proxy_terminal_output_uses_structured_proxy_response() {
+#[tokio::test]
+async fn proxy_terminal_output_uses_structured_proxy_response() {
     let (jobs, mut received) = mpsc::unbounded_channel();
     let backend = HostProxyBackend {
         jobs,
@@ -71,7 +71,7 @@ fn proxy_terminal_output_uses_structured_proxy_response() {
     });
 
     assert_eq!(
-        backend.terminal_output(String::from("term-1")).expect("structured result"),
+        backend.terminal_output(String::from("term-1")).await.expect("structured result"),
         TerminalOutputResult {
             output: String::from("stdout"),
             chunks: Vec::new(),
@@ -85,8 +85,8 @@ fn proxy_terminal_output_uses_structured_proxy_response() {
     worker.join().expect("proxy terminal output worker");
 }
 
-#[test]
-fn proxy_terminal_output_since_filters_chunks_and_reconstructs_output() {
+#[tokio::test]
+async fn proxy_terminal_output_since_filters_chunks_and_reconstructs_output() {
     let (jobs, mut received) = mpsc::unbounded_channel();
     let backend = HostProxyBackend {
         jobs,
@@ -121,7 +121,8 @@ fn proxy_terminal_output_since_filters_chunks_and_reconstructs_output() {
             .expect("proxy terminal output response");
     });
 
-    let output = backend.terminal_output_since(String::from("term-1"), 1).expect("filtered result");
+    let output =
+        backend.terminal_output_since(String::from("term-1"), 1).await.expect("filtered result");
     assert_eq!(output.output, "secondthird");
     assert_eq!(output.chunks.iter().map(|chunk| chunk.sequence).collect::<Vec<_>>(), vec![2, 3]);
     worker.join().expect("proxy terminal output worker");

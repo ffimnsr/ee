@@ -577,8 +577,8 @@ impl App {
             // A pristine partial cache delegates to the authoritative on-disk
             // bytes. Never fall back to a partial cache revision when that
             // disk read fails, and never read outside the allowed workspace.
-            let content = self.read_authoritative_disk_text(path)?;
-            return Ok(Some(text_revision_id(&content)));
+            let (_, revision) = self.read_authoritative_disk_text(path)?;
+            return Ok(Some(revision));
         }
         if !path.exists() {
             return Ok(None);
@@ -588,6 +588,9 @@ impl App {
                 "path outside allowed workspace: {}",
                 path.display()
             )));
+        }
+        if let Some(cached) = self.ephemeral_file_cache_mut().get_or_load(path) {
+            return Ok(Some(cached.revision_id.clone()));
         }
         let content = std::fs::read_to_string(path)
             .map_err(|error| AgentError::Io(format!("cannot read {}: {error}", path.display())))?;
@@ -645,34 +648,47 @@ impl App {
             }
             OpenBufferWholeText::Missing => {}
         }
-        let content = if had_open_buffer {
-            self.read_authoritative_disk_text(path)?
-        } else {
-            if !self.path_in_effective_workspace(path) {
-                return Err(AgentError::invalid_params(format!(
-                    "path outside allowed workspace: {}",
-                    path.display()
-                )));
-            }
-            std::fs::read_to_string(path).map_err(|error| {
-                AgentError::Io(format!("cannot read {}: {error}", path.display()))
-            })?
-        };
-        let revision = text_revision_id(&content);
-        Ok((content, revision))
-    }
-
-    /// Reads authoritative on-disk text only for a path inside the allowed
-    /// workspace; used when an open-buffer cache cannot supply whole text.
-    fn read_authoritative_disk_text(&self, path: &Path) -> Result<String, AgentError> {
+        if had_open_buffer {
+            return self.read_authoritative_disk_text(path);
+        }
         if !self.path_in_effective_workspace(path) {
             return Err(AgentError::invalid_params(format!(
                 "path outside allowed workspace: {}",
                 path.display()
             )));
         }
-        std::fs::read_to_string(path)
-            .map_err(|error| AgentError::Io(format!("cannot read {}: {error}", path.display())))
+        self.read_disk_text_with_revision(path)
+    }
+
+    /// Reads authoritative on-disk text and its revision only for a path
+    /// inside the allowed workspace; used when an open-buffer cache cannot
+    /// supply whole text.
+    fn read_authoritative_disk_text(
+        &mut self,
+        path: &Path,
+    ) -> Result<(String, String), AgentError> {
+        if !self.path_in_effective_workspace(path) {
+            return Err(AgentError::invalid_params(format!(
+                "path outside allowed workspace: {}",
+                path.display()
+            )));
+        }
+        self.read_disk_text_with_revision(path)
+    }
+
+    /// Reads whole disk text through the stat-validated cache when possible,
+    /// reusing its cached FNV-1a revision id instead of rehashing.
+    fn read_disk_text_with_revision(
+        &mut self,
+        path: &Path,
+    ) -> Result<(String, String), AgentError> {
+        if let Some(cached) = self.ephemeral_file_cache_mut().get_or_load(path) {
+            return Ok((cached.content.clone(), cached.revision_id.clone()));
+        }
+        let content = std::fs::read_to_string(path)
+            .map_err(|error| AgentError::Io(format!("cannot read {}: {error}", path.display())))?;
+        let revision = text_revision_id(&content);
+        Ok((content, revision))
     }
 
     pub(super) fn prepare_replace_text(

@@ -50,8 +50,8 @@ async fn proxy_disconnect_cancels_pending_network_approval() {
     serving.await.expect("proxy connection task completes");
 }
 
-#[test]
-fn socket_proxy_multiplexes_concurrent_requests_out_of_order() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn socket_proxy_multiplexes_concurrent_requests_out_of_order() {
     use std::io::{BufRead, BufReader, Write};
 
     let (client, server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
@@ -88,11 +88,16 @@ fn socket_proxy_multiplexes_concurrent_requests_out_of_order() {
 
     let backend = Arc::new(SocketProxyBackend::from_stream(client, "token").expect("connect"));
     let first_backend = Arc::clone(&backend);
-    let first_call = std::thread::spawn(move || first_backend.workspace_roots());
+    let first_call = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("first call runtime")
+            .block_on(first_backend.workspace_roots())
+    });
     first_seen_rx
         .recv_timeout(Duration::from_secs(1))
         .expect("first request reaches the editor socket");
-    let second_call = backend.workspace_roots();
+    let second_call = backend.workspace_roots().await;
     assert!(second_call.is_ok(), "second call must not wait for the first reply");
     assert!(first_call.join().expect("first thread").is_ok());
     server_task.join().expect("server thread");

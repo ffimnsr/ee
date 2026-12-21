@@ -601,18 +601,21 @@ impl McpSessionManager {
         let timeout = self.call_timeout(&original_name, &arguments);
         let params = CallToolRequestParams::new(original_name).with_arguments(arguments);
         let cancel = self.cancel.read().expect("mcp cancel poisoned").clone();
-        // The per-connection mutex is held across the call so shutdown cannot
-        // race a running tool call; read-only parallelism across servers is
-        // unaffected (one mutex per connection).
-        let mut guard = self.connections[target.connection].running.lock().await;
-        let Some(running) = guard.as_mut() else {
-            return ToolResult::failure(
-                ToolErrorKind::Backend,
-                format!("MCP connection for {display_name:?} is not ready"),
-            );
+        // Clone the peer handle and release the connection mutex before awaiting
+        // so independent read-only calls on the same connection overlap. Shutdown
+        // still closes the service; in-flight calls then fail cleanly.
+        let peer = {
+            let guard = self.connections[target.connection].running.lock().await;
+            let Some(running) = guard.as_ref() else {
+                return ToolResult::failure(
+                    ToolErrorKind::Backend,
+                    format!("MCP connection for {display_name:?} is not ready"),
+                );
+            };
+            running.peer().clone()
         };
         let outcome = tokio::select! {
-            result = running.call_tool(params) => result,
+            result = peer.call_tool_once(params) => result,
             () = cancelled_watch(&cancel) => {
                 return ToolResult::failure(ToolErrorKind::Cancelled, "turn cancelled during MCP call");
             }
@@ -623,9 +626,14 @@ impl McpSessionManager {
                 );
             }
         };
-        drop(guard);
         match outcome {
-            Ok(result) => normalize_call_tool_result(&target.original_name, result),
+            Ok(rmcp::model::CallToolResponse::Complete(result)) => {
+                normalize_call_tool_result(&target.original_name, result)
+            }
+            Ok(_) => ToolResult::failure(
+                ToolErrorKind::Backend,
+                format!("MCP call {display_name:?} returned an unsupported response"),
+            ),
             Err(error) => ToolResult::failure(
                 ToolErrorKind::Backend,
                 format!("MCP call {display_name:?} failed: {error}"),
@@ -733,3 +741,7 @@ mod fake_server_tests;
 #[cfg(all(feature = "test-utils", test))]
 #[path = "fake_trust_tests.rs"]
 mod fake_trust_tests;
+
+#[cfg(all(feature = "test-utils", test))]
+#[path = "concurrency_tests.rs"]
+mod concurrency_tests;

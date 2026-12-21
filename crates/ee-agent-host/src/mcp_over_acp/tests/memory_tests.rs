@@ -29,8 +29,8 @@ fn memory_backend() -> (HostProxyBackend, mpsc::UnboundedReceiver<ProxyJob>, tem
     )
 }
 
-#[test]
-fn workspace_memory_mutations_require_typed_approval_without_value_disclosure() {
+#[tokio::test]
+async fn workspace_memory_mutations_require_typed_approval_without_value_disclosure() {
     let (backend, mut jobs, _temp) = memory_backend();
     let worker = std::thread::spawn(move || {
         for expected in
@@ -55,6 +55,7 @@ fn workspace_memory_mutations_require_typed_approval_without_value_disclosure() 
             "architecture.parser".to_string(),
             "Tree-sitter remains backend-owned".to_string(),
         )
+        .await
         .expect("approved remember");
     let fact = remembered.fact.expect("remembered fact");
     assert_eq!(fact.authority, "user_asserted");
@@ -66,16 +67,26 @@ fn workspace_memory_mutations_require_typed_approval_without_value_disclosure() 
 
     // Reads bypass handler approval after opt-in.
     assert_eq!(
-        backend.read_workspace_fact("architecture.parser".to_string()).expect("direct read").value,
+        backend
+            .read_workspace_fact("architecture.parser".to_string())
+            .await
+            .expect("direct read")
+            .value,
         "Tree-sitter remains backend-owned"
     );
     assert_eq!(
-        backend.recall_workspace_facts("parser".to_string()).expect("direct recall").facts.len(),
+        backend
+            .recall_workspace_facts("parser".to_string())
+            .await
+            .expect("direct recall")
+            .facts
+            .len(),
         1
     );
     assert_eq!(
         backend
             .forget_workspace_fact("architecture.parser".to_string())
+            .await
             .expect("approved forget")
             .affected,
         1
@@ -83,8 +94,8 @@ fn workspace_memory_mutations_require_typed_approval_without_value_disclosure() 
     worker.join().expect("approval worker");
 }
 
-#[test]
-fn workspace_memory_replace_requires_approval_and_supersedes_previous_value() {
+#[tokio::test]
+async fn workspace_memory_replace_requires_approval_and_supersedes_previous_value() {
     let (backend, mut jobs, _temp) = memory_backend();
     let worker = std::thread::spawn(move || {
         for (expected, key) in [
@@ -113,12 +124,14 @@ fn workspace_memory_replace_requires_approval_and_supersedes_previous_value() {
             "architecture.parser".to_string(),
             "Tree-sitter remains backend-owned".to_string(),
         )
+        .await
         .expect("approved remember");
     let replaced = backend
         .replace_workspace_fact(
             "architecture.parser".to_string(),
             "Tree-sitter owns parsing; frontend never forks a second parser".to_string(),
         )
+        .await
         .expect("approved replace");
     let fact = replaced.fact.expect("replaced fact");
     assert_eq!(fact.authority, "user_asserted");
@@ -127,19 +140,24 @@ fn workspace_memory_replace_requires_approval_and_supersedes_previous_value() {
 
     // Old value is superseded: reads return the replacement.
     assert_eq!(
-        backend.read_workspace_fact("architecture.parser".to_string()).expect("direct read").value,
+        backend
+            .read_workspace_fact("architecture.parser".to_string())
+            .await
+            .expect("direct read")
+            .value,
         "Tree-sitter owns parsing; frontend never forks a second parser"
     );
     // Replacing a missing key fails closed with a typed error.
     let missing = backend
         .replace_workspace_fact("missing.key".to_string(), "value".to_string())
+        .await
         .expect_err("replace of missing key must fail");
     assert!(missing.message.starts_with("workspace_fact_not_found:"));
     worker.join().expect("approval worker");
 }
 
-#[test]
-fn workspace_memory_management_tools_use_bounded_metadata_without_values() {
+#[tokio::test]
+async fn workspace_memory_management_tools_use_bounded_metadata_without_values() {
     let (backend, mut jobs, _temp) = memory_backend();
     let secret_value = "Tree-sitter remains backend-owned";
     let worker = std::thread::spawn(move || {
@@ -167,21 +185,22 @@ fn workspace_memory_management_tools_use_bounded_metadata_without_values() {
 
     backend
         .remember_workspace_fact("architecture.parser".to_string(), secret_value.to_string())
+        .await
         .expect("remember");
-    let listed = backend.list_workspace_facts(1).expect("list");
+    let listed = backend.list_workspace_facts(1).await.expect("list");
     assert_eq!(listed.facts.len(), 1);
     assert_eq!(listed.facts[0].value, secret_value);
 
-    let export = backend.export_workspace_memory(true).expect("export");
+    let export = backend.export_workspace_memory(true).await.expect("export");
     assert_eq!(export["redacted"], serde_json::json!(false));
     let export_json = serde_json::to_string(&export).expect("serialize export");
-    backend.retract_workspace_fact("architecture.parser".to_string()).expect("retract");
-    assert!(backend.read_workspace_fact("architecture.parser".to_string()).is_err());
+    backend.retract_workspace_fact("architecture.parser".to_string()).await.expect("retract");
+    assert!(backend.read_workspace_fact("architecture.parser".to_string()).await.is_err());
     assert_eq!(
-        backend.import_workspace_memory(export_json).expect("import")["affected"],
+        backend.import_workspace_memory(export_json).await.expect("import")["affected"],
         serde_json::json!(1)
     );
-    assert_eq!(backend.clear_workspace_memory().expect("clear")["affected"], json!(2));
+    assert_eq!(backend.clear_workspace_memory().await.expect("clear")["affected"], json!(2));
     worker.join().expect("approval worker");
 }
 
@@ -251,8 +270,8 @@ fn install_verified_turn(backend: &HostProxyBackend) -> String {
     key
 }
 
-#[test]
-fn verify_workspace_fact_promotes_only_exact_connection_owned_evidence() {
+#[tokio::test]
+async fn verify_workspace_fact_promotes_only_exact_connection_owned_evidence() {
     let (backend, mut jobs, _temp) = memory_backend();
     let key = install_verified_turn(&backend);
     let approval_key = key.clone();
@@ -272,6 +291,7 @@ fn verify_workspace_fact_promotes_only_exact_connection_owned_evidence() {
 
     let result = backend
         .verify_workspace_fact("verified-session".to_string(), 1, key.clone())
+        .await
         .expect("verified fact promotion");
     let fact = result.fact.expect("promoted fact");
     assert_eq!(fact.key, key);
@@ -282,8 +302,8 @@ fn verify_workspace_fact_promotes_only_exact_connection_owned_evidence() {
     worker.join().expect("approval worker");
 }
 
-#[test]
-fn verify_workspace_fact_rejects_wrong_or_foreign_evidence_before_approval() {
+#[tokio::test]
+async fn verify_workspace_fact_rejects_wrong_or_foreign_evidence_before_approval() {
     let (backend, mut jobs, _temp) = memory_backend();
     install_verified_turn(&backend);
 
@@ -292,14 +312,15 @@ fn verify_workspace_fact_rejects_wrong_or_foreign_evidence_before_approval() {
     {
         let error = backend
             .verify_workspace_fact(session.to_string(), 1, key.to_string())
+            .await
             .expect_err("unowned or underived fact must fail closed");
         assert!(error.message.starts_with("evidence_unavailable:"));
     }
     assert!(matches!(jobs.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
 }
 
-#[test]
-fn workspace_memory_denial_prevents_mutation() {
+#[tokio::test]
+async fn workspace_memory_denial_prevents_mutation() {
     let (backend, mut jobs, _temp) = memory_backend();
     let worker = std::thread::spawn(move || {
         let job = jobs.blocking_recv().expect("approval request");
@@ -309,14 +330,15 @@ fn workspace_memory_denial_prevents_mutation() {
     });
     let error = backend
         .remember_workspace_fact("denied.key".to_string(), "safe value".to_string())
+        .await
         .expect_err("denial must fail");
     assert!(error.is_permission_denied);
-    assert!(backend.read_workspace_fact("denied.key".to_string()).is_err());
+    assert!(backend.read_workspace_fact("denied.key".to_string()).await.is_err());
     worker.join().expect("denial worker");
 }
 
-#[test]
-fn workspace_memory_approval_timeout_and_connection_cancel_abort_wait() {
+#[tokio::test]
+async fn workspace_memory_approval_timeout_and_connection_cancel_abort_wait() {
     let (backend, mut jobs, _temp) = memory_backend();
     let timeout_worker = std::thread::spawn(move || {
         let job = jobs.blocking_recv().expect("timed request");
@@ -333,6 +355,7 @@ fn workspace_memory_approval_timeout_and_connection_cancel_abort_wait() {
                 },
                 Duration::from_millis(20),
             )
+            .await
             .expect("timeout is typed")
             .is_none()
     );
@@ -352,6 +375,7 @@ fn workspace_memory_approval_timeout_and_connection_cancel_abort_wait() {
             },
             Duration::from_secs(1),
         )
+        .await
         .expect_err("shutdown cancels approval");
     assert!(error.message.starts_with("workspace_memory_approval_cancelled:"));
     cancel_thread.join().expect("cancel thread");

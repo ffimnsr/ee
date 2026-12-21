@@ -70,6 +70,7 @@ mod prompt_timeout;
 pub(crate) mod proxy_deferred;
 mod pump;
 mod read;
+mod read_cache;
 mod terminal;
 mod terminal_spawn;
 mod write;
@@ -99,6 +100,7 @@ pub(crate) use approval::{
 };
 pub(crate) use bridge_ui::{BridgeUiHandler, BridgeUiMessage};
 pub(crate) use prompt::ApprovalPrompt;
+pub(crate) use read_cache::EphemeralFileCache;
 pub(crate) use terminal::{
     AgentTerminals, MAX_PTY_INPUT_BYTES, OwnedTerminalAttach, OwnedTerminalStop,
     OwnedTerminalSummary, TerminalOwner, TerminalScreenResult,

@@ -1,42 +1,55 @@
 //! [`EeProxyBackend`]: the editor-host contract behind the ee MCP proxy.
+use async_trait::async_trait;
+
 use super::errors::unavailable_proxy_tool;
 use super::*;
 
 /// Backend implementing the editor operations the ee MCP proxy exposes.
 ///
-/// All methods are synchronous and cheap to call; the host decides its own
-/// capability policy (which paths, which commands) and applies it inside each
-/// method.
+/// Tool methods are async so asynchronous hosts (MCP-over-ACP, UI-thread
+/// round trips) never pin blocking worker threads while waiting. The host
+/// decides its own capability policy (which paths, which commands) and
+/// applies it inside each method.
+#[async_trait]
 pub trait EeProxyBackend: Send + Sync + 'static {
     /// Configured workspace roots and active editor context.
-    fn workspace_roots(&self) -> Result<WorkspaceRootsResult, ProxyToolError>;
+    async fn workspace_roots(&self) -> Result<WorkspaceRootsResult, ProxyToolError>;
 
     /// Lists one directory level for `path` (absolute).
-    fn list_directory(&self, path: String) -> Result<ListDirectoryResult, ProxyToolError>;
+    async fn list_directory(&self, path: String) -> Result<ListDirectoryResult, ProxyToolError>;
 
     /// Lists one directory level including hidden and ignored entries.
-    fn list_directory_all(&self, path: String) -> Result<ListDirectoryAllResult, ProxyToolError>;
+    async fn list_directory_all(
+        &self,
+        path: String,
+    ) -> Result<ListDirectoryAllResult, ProxyToolError>;
 
     /// Searches files by path/glob pattern across allowed roots.
-    fn search_files(&self, pattern: String) -> Result<SearchFilesResult, ProxyToolError>;
+    async fn search_files(&self, pattern: String) -> Result<SearchFilesResult, ProxyToolError>;
 
     /// Searches files including hidden and ignored paths.
-    fn search_files_all(&self, pattern: String) -> Result<SearchFilesAllResult, ProxyToolError>;
+    async fn search_files_all(
+        &self,
+        pattern: String,
+    ) -> Result<SearchFilesAllResult, ProxyToolError>;
 
     /// Searches file text literally and case-sensitively across allowed roots.
-    fn search_text(&self, query: String) -> Result<SearchTextResult, ProxyToolError>;
+    async fn search_text(&self, query: String) -> Result<SearchTextResult, ProxyToolError>;
 
     /// Searches file text with a regex across allowed roots. `file_glob`
     /// optionally restricts matching to files whose path matches the glob
     /// (`None` searches all files).
-    fn search_text_regex(
+    async fn search_text_regex(
         &self,
         pattern: String,
         file_glob: Option<String>,
     ) -> Result<SearchTextResult, ProxyToolError>;
 
     /// Searches a configured public index. Default implementation fails closed.
-    fn web_search(&self, request: WebSearchRequest) -> Result<WebSearchResult, ProxyToolError> {
+    async fn web_search(
+        &self,
+        request: WebSearchRequest,
+    ) -> Result<WebSearchResult, ProxyToolError> {
         let _ = request;
         Err(WebToolError::new(
             WebToolErrorCode::WebSearchUnavailable,
@@ -46,7 +59,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Fetches configured public text content. Default implementation fails closed.
-    fn fetch_url(&self, request: FetchUrlRequest) -> Result<FetchUrlResult, ProxyToolError> {
+    async fn fetch_url(&self, request: FetchUrlRequest) -> Result<FetchUrlResult, ProxyToolError> {
         let _ = request;
         Err(WebToolError::new(
             WebToolErrorCode::WebDisabled,
@@ -56,7 +69,10 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Runs one configured browser read operation. Default implementation fails closed.
-    fn browser_run(&self, request: BrowserRunRequest) -> Result<BrowserRunResult, ProxyToolError> {
+    async fn browser_run(
+        &self,
+        request: BrowserRunRequest,
+    ) -> Result<BrowserRunResult, ProxyToolError> {
         let _ = request;
         Err(WebToolError::new(
             WebToolErrorCode::WebDisabled,
@@ -66,14 +82,14 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Searches file text literally and case-sensitively inside glob-matched files.
-    fn search_text_in_files(
+    async fn search_text_in_files(
         &self,
         query: String,
         file_glob: String,
     ) -> Result<SearchTextResult, ProxyToolError>;
 
     /// Replaces exactly one literal match in `path` through buffer/save semantics.
-    fn replace_text(
+    async fn replace_text(
         &self,
         path: String,
         old_text: String,
@@ -81,40 +97,40 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     ) -> Result<EditTextResult, ProxyToolError>;
 
     /// Applies multiple literal text edits to `path` through buffer/save semantics.
-    fn apply_patch(
+    async fn apply_patch(
         &self,
         path: String,
         edits: Vec<TextEdit>,
     ) -> Result<EditTextResult, ProxyToolError>;
 
     /// Creates a new text file and fails when it already exists.
-    fn create_text_file(
+    async fn create_text_file(
         &self,
         path: String,
         content: String,
     ) -> Result<EditTextResult, ProxyToolError>;
 
     /// Overwrites an existing text file through buffer/save semantics.
-    fn overwrite_text_file(
+    async fn overwrite_text_file(
         &self,
         path: String,
         content: String,
     ) -> Result<EditTextResult, ProxyToolError>;
 
     /// Creates a directory, including missing parents. Default fails closed.
-    fn create_directory(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
+    async fn create_directory(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
         let _ = path;
         unavailable_proxy_tool("filesystem writes")
     }
 
     /// Deletes a file or directory recursively. Default fails closed.
-    fn delete_path(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
+    async fn delete_path(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
         let _ = path;
         unavailable_proxy_tool("filesystem writes")
     }
 
     /// Copies a file or directory recursively. Default fails closed.
-    fn copy_path(
+    async fn copy_path(
         &self,
         source_path: String,
         destination_path: String,
@@ -124,7 +140,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Moves or renames a file or directory. Default fails closed.
-    fn move_path(
+    async fn move_path(
         &self,
         source_path: String,
         destination_path: String,
@@ -134,10 +150,10 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Reads current buffer content, including unsaved changes when open.
-    fn read_buffer(&self, path: String) -> Result<String, ProxyToolError>;
+    async fn read_buffer(&self, path: String) -> Result<String, ProxyToolError>;
 
     /// Reads a bounded line window from the current buffer content.
-    fn read_buffer_lines(
+    async fn read_buffer_lines(
         &self,
         path: String,
         line: u32,
@@ -145,19 +161,21 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     ) -> Result<String, ProxyToolError>;
 
     /// Summaries of currently open editor buffers.
-    fn open_buffers(&self) -> Result<OpenBuffersResult, ProxyToolError>;
+    async fn open_buffers(&self) -> Result<OpenBuffersResult, ProxyToolError>;
 
     /// Returns bounded workspace diagnostics from editor/LSP state.
-    fn get_diagnostics(&self) -> Result<DiagnosticsResult, ProxyToolError>;
+    async fn get_diagnostics(&self) -> Result<DiagnosticsResult, ProxyToolError>;
 
     /// Returns bounded diagnostics for one file from editor/LSP state.
-    fn get_file_diagnostics(&self, path: String) -> Result<DiagnosticsResult, ProxyToolError>;
+    async fn get_file_diagnostics(&self, path: String)
+    -> Result<DiagnosticsResult, ProxyToolError>;
 
     /// Returns bounded document symbols for one file.
-    fn document_symbols(&self, path: String) -> Result<DocumentSymbolsResult, ProxyToolError>;
+    async fn document_symbols(&self, path: String)
+    -> Result<DocumentSymbolsResult, ProxyToolError>;
 
     /// Returns bounded references for the symbol at `path:line:character`.
-    fn references(
+    async fn references(
         &self,
         path: String,
         line: u32,
@@ -165,7 +183,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     ) -> Result<ReferencesResult, ProxyToolError>;
 
     /// Lists available code actions at `path:line:character` without applying them.
-    fn list_code_actions(
+    async fn list_code_actions(
         &self,
         path: String,
         line: u32,
@@ -173,17 +191,17 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     ) -> Result<CodeActionsResult, ProxyToolError>;
 
     /// Applies one previously listed code action through buffer/save semantics.
-    fn apply_code_action(
+    async fn apply_code_action(
         &self,
         path: String,
         action_id: String,
     ) -> Result<EditTextResult, ProxyToolError>;
 
     /// Formats one file through LSP/editor formatting and buffer/save semantics.
-    fn format_file(&self, path: String) -> Result<EditTextResult, ProxyToolError>;
+    async fn format_file(&self, path: String) -> Result<EditTextResult, ProxyToolError>;
 
     /// Previews planned rename edits without applying them.
-    fn preview_rename_symbol(
+    async fn preview_rename_symbol(
         &self,
         path: String,
         line: u32,
@@ -192,7 +210,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     ) -> Result<RenamePreviewResult, ProxyToolError>;
 
     /// Applies a rename through buffer/save semantics after validation.
-    fn rename_symbol(
+    async fn rename_symbol(
         &self,
         path: String,
         line: u32,
@@ -204,7 +222,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     ///
     /// `line` (1-based) and `limit` are optional line-window hints; the host
     /// decides how strictly to honor them.
-    fn read_text_file(
+    async fn read_text_file(
         &self,
         path: String,
         line: Option<u32>,
@@ -212,12 +230,12 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     ) -> Result<String, ProxyToolError>;
 
     /// Writes `content` to `path` (absolute).
-    fn write_text_file(&self, path: String, content: String) -> Result<(), ProxyToolError>;
+    async fn write_text_file(&self, path: String, content: String) -> Result<(), ProxyToolError>;
 
     /// Starts a terminal running `command` with `args` in `cwd` and `env`.
     ///
     /// Returns the terminal id.
-    fn terminal_create(
+    async fn terminal_create(
         &self,
         command: String,
         args: Vec<String>,
@@ -226,10 +244,13 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     ) -> Result<String, ProxyToolError>;
 
     /// Returns the bounded retained output for a terminal owned by this proxy session.
-    fn terminal_output(&self, terminal_id: String) -> Result<TerminalOutputResult, ProxyToolError>;
+    async fn terminal_output(
+        &self,
+        terminal_id: String,
+    ) -> Result<TerminalOutputResult, ProxyToolError>;
 
     /// Returns retained chunks after `since_seq` for a terminal owned by this proxy session.
-    fn terminal_output_since(
+    async fn terminal_output_since(
         &self,
         terminal_id: String,
         since_seq: u64,
@@ -242,10 +263,13 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Waits using the host default timeout for a terminal owned by this proxy session.
-    fn terminal_wait(&self, terminal_id: String) -> Result<TerminalWaitResult, ProxyToolError>;
+    async fn terminal_wait(
+        &self,
+        terminal_id: String,
+    ) -> Result<TerminalWaitResult, ProxyToolError>;
 
     /// Waits for at most `timeout_ms` for a terminal owned by this proxy session.
-    fn terminal_wait_long(
+    async fn terminal_wait_long(
         &self,
         terminal_id: String,
         timeout_ms: u64,
@@ -258,13 +282,13 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Kills a terminal owned by this proxy session.
-    fn terminal_kill(&self, terminal_id: String) -> Result<(), ProxyToolError>;
+    async fn terminal_kill(&self, terminal_id: String) -> Result<(), ProxyToolError>;
 
     /// Releases a terminal owned by this proxy session.
-    fn terminal_release(&self, terminal_id: String) -> Result<(), ProxyToolError>;
+    async fn terminal_release(&self, terminal_id: String) -> Result<(), ProxyToolError>;
 
     /// Opens one interactive PTY session owned by this proxy connection.
-    fn terminal_open(&self, request: TerminalOpenParams) -> Result<String, ProxyToolError> {
+    async fn terminal_open(&self, request: TerminalOpenParams) -> Result<String, ProxyToolError> {
         let _ = request;
         Err(ProxyToolError {
             message: String::from("interactive terminals are unavailable in this proxy mode"),
@@ -273,7 +297,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Lists bounded command and PTY terminals owned by this proxy connection.
-    fn terminal_list(&self) -> Result<TerminalListResult, ProxyToolError> {
+    async fn terminal_list(&self) -> Result<TerminalListResult, ProxyToolError> {
         Err(ProxyToolError {
             message: String::from("terminal listing is unavailable in this proxy mode"),
             is_permission_denied: false,
@@ -281,7 +305,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Writes bounded raw UTF-8 input to one owned PTY terminal.
-    fn terminal_input(
+    async fn terminal_input(
         &self,
         terminal_id: String,
         input: String,
@@ -294,7 +318,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Resizes one owned PTY terminal with clamped geometry.
-    fn terminal_resize(
+    async fn terminal_resize(
         &self,
         terminal_id: String,
         cols: u16,
@@ -308,7 +332,10 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Returns one bounded rendered screen snapshot for an owned PTY terminal.
-    fn terminal_screen(&self, terminal_id: String) -> Result<TerminalScreenResult, ProxyToolError> {
+    async fn terminal_screen(
+        &self,
+        terminal_id: String,
+    ) -> Result<TerminalScreenResult, ProxyToolError> {
         let _ = terminal_id;
         Err(ProxyToolError {
             message: String::from("terminal screen snapshots are unavailable in this proxy mode"),
@@ -317,7 +344,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Waits for bounded PTY output, screen, exit, or timeout activity.
-    fn terminal_wait_activity(
+    async fn terminal_wait_activity(
         &self,
         terminal_id: String,
         timeout_ms: u64,
@@ -332,7 +359,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Returns bounded repository status for active workspace context.
-    fn git_status(&self) -> Result<GitStatusResult, ProxyToolError> {
+    async fn git_status(&self) -> Result<GitStatusResult, ProxyToolError> {
         Err(ProxyToolError {
             message: String::from("Git status is unavailable in this proxy mode"),
             is_permission_denied: false,
@@ -340,7 +367,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Returns bounded recent commit history for active workspace context.
-    fn git_log(&self, limit: Option<u32>) -> Result<GitLogResult, ProxyToolError> {
+    async fn git_log(&self, limit: Option<u32>) -> Result<GitLogResult, ProxyToolError> {
         let _ = limit;
         Err(ProxyToolError {
             message: String::from("Git log is unavailable in this proxy mode"),
@@ -349,7 +376,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Returns bounded unstaged unified diff for active workspace context.
-    fn git_diff(&self) -> Result<GitDiffResult, ProxyToolError> {
+    async fn git_diff(&self) -> Result<GitDiffResult, ProxyToolError> {
         Err(ProxyToolError {
             message: String::from("Git diff is unavailable in this proxy mode"),
             is_permission_denied: false,
@@ -357,7 +384,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Returns bounded staged unified diff for active workspace context.
-    fn git_diff_staged(&self) -> Result<GitDiffResult, ProxyToolError> {
+    async fn git_diff_staged(&self) -> Result<GitDiffResult, ProxyToolError> {
         Err(ProxyToolError {
             message: String::from("Git staged diff is unavailable in this proxy mode"),
             is_permission_denied: false,
@@ -365,7 +392,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Returns bounded unstaged unified diff for one absolute workspace file.
-    fn git_diff_file(&self, path: String) -> Result<GitDiffResult, ProxyToolError> {
+    async fn git_diff_file(&self, path: String) -> Result<GitDiffResult, ProxyToolError> {
         let _ = path;
         Err(ProxyToolError {
             message: String::from("Git file diff is unavailable in this proxy mode"),
@@ -374,7 +401,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Returns SCM state merged with editor dirty/saved state.
-    fn changed_files(&self) -> Result<ChangedFilesResult, ProxyToolError> {
+    async fn changed_files(&self) -> Result<ChangedFilesResult, ProxyToolError> {
         Err(ProxyToolError {
             message: String::from("Changed-file context is unavailable in this proxy mode"),
             is_permission_denied: false,
@@ -382,7 +409,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Returns bounded review context without running commands or tests.
-    fn review_context(&self) -> Result<ReviewContextResult, ProxyToolError> {
+    async fn review_context(&self) -> Result<ReviewContextResult, ProxyToolError> {
         Err(ProxyToolError {
             message: String::from("Review context is unavailable in this proxy mode"),
             is_permission_denied: false,
@@ -395,7 +422,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     /// `TurnEvidenceSummary` fields. Implementations must reject unknown,
     /// stale, foreign, or ambiguous session/turn targets rather than
     /// fabricating a summary.
-    fn turn_evidence_summary(
+    async fn turn_evidence_summary(
         &self,
         session_id: Option<String>,
         turn_id: Option<u64>,
@@ -418,29 +445,33 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Returns bounded workspace-local instructions and safe config summaries.
-    fn project_instructions(&self) -> Result<ProjectInstructionsResult, ProxyToolError> {
+    async fn project_instructions(&self) -> Result<ProjectInstructionsResult, ProxyToolError> {
         unavailable_proxy_tool("Project instructions")
     }
 
     /// Stores one validated, non-secret note for this proxy connection scope.
-    fn save_note(&self, key: String, content: String) -> Result<SessionNoteResult, ProxyToolError> {
+    async fn save_note(
+        &self,
+        key: String,
+        content: String,
+    ) -> Result<SessionNoteResult, ProxyToolError> {
         let _ = (key, content);
         unavailable_proxy_tool("Session notes")
     }
 
     /// Returns bounded notes for this proxy connection scope.
-    fn read_notes(&self) -> Result<SessionNotesResult, ProxyToolError> {
+    async fn read_notes(&self) -> Result<SessionNotesResult, ProxyToolError> {
         unavailable_proxy_tool("Session notes")
     }
 
     /// Returns one bounded note for this proxy connection scope.
-    fn read_note(&self, key: String) -> Result<SessionNoteResult, ProxyToolError> {
+    async fn read_note(&self, key: String) -> Result<SessionNoteResult, ProxyToolError> {
         let _ = key;
         unavailable_proxy_tool("Session notes")
     }
 
     /// Replaces the content of an existing note; missing keys fail closed.
-    fn update_note(
+    async fn update_note(
         &self,
         key: String,
         content: String,
@@ -450,13 +481,13 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Deletes one existing note; missing keys fail closed.
-    fn delete_note(&self, key: String) -> Result<SessionNoteDeletion, ProxyToolError> {
+    async fn delete_note(&self, key: String) -> Result<SessionNoteDeletion, ProxyToolError> {
         let _ = key;
         unavailable_proxy_tool("Session notes")
     }
 
     /// Persists one approved workspace fact. Default implementation fails closed.
-    fn remember_workspace_fact(
+    async fn remember_workspace_fact(
         &self,
         key: String,
         value: String,
@@ -466,7 +497,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Replaces one approved workspace fact under the same key. Default implementation fails closed.
-    fn replace_workspace_fact(
+    async fn replace_workspace_fact(
         &self,
         key: String,
         value: String,
@@ -476,7 +507,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Promotes one exact host-evidence-derived fact after required approval.
-    fn verify_workspace_fact(
+    async fn verify_workspace_fact(
         &self,
         session_id: String,
         turn_id: u64,
@@ -487,7 +518,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Recalls bounded workspace facts as untrusted data. Default implementation fails closed.
-    fn recall_workspace_facts(
+    async fn recall_workspace_facts(
         &self,
         query: String,
     ) -> Result<WorkspaceFactsResult, ProxyToolError> {
@@ -496,13 +527,13 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Reads one workspace fact by exact key. Default implementation fails closed.
-    fn read_workspace_fact(&self, key: String) -> Result<WorkspaceFact, ProxyToolError> {
+    async fn read_workspace_fact(&self, key: String) -> Result<WorkspaceFact, ProxyToolError> {
         let _ = key;
         unavailable_proxy_tool("Workspace memory")
     }
 
     /// Forgets one approved workspace fact by exact key. Default implementation fails closed.
-    fn forget_workspace_fact(
+    async fn forget_workspace_fact(
         &self,
         key: String,
     ) -> Result<WorkspaceFactMutationResult, ProxyToolError> {
@@ -511,13 +542,16 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Lists bounded active workspace facts. Default implementation fails closed.
-    fn list_workspace_facts(&self, limit: u32) -> Result<WorkspaceFactsResult, ProxyToolError> {
+    async fn list_workspace_facts(
+        &self,
+        limit: u32,
+    ) -> Result<WorkspaceFactsResult, ProxyToolError> {
         let _ = limit;
         unavailable_proxy_tool("Workspace memory")
     }
 
     /// Retracts one approved active workspace fact. Default implementation fails closed.
-    fn retract_workspace_fact(
+    async fn retract_workspace_fact(
         &self,
         key: String,
     ) -> Result<WorkspaceFactMutationResult, ProxyToolError> {
@@ -526,7 +560,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Exports bounded workspace memory. Default implementation fails closed.
-    fn export_workspace_memory(
+    async fn export_workspace_memory(
         &self,
         include_values: bool,
     ) -> Result<serde_json::Value, ProxyToolError> {
@@ -535,7 +569,7 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Imports one bounded versioned workspace-memory export. Default fails closed.
-    fn import_workspace_memory(
+    async fn import_workspace_memory(
         &self,
         export_json: String,
     ) -> Result<serde_json::Value, ProxyToolError> {
@@ -544,18 +578,21 @@ pub trait EeProxyBackend: Send + Sync + 'static {
     }
 
     /// Clears approved workspace memory. Default implementation fails closed.
-    fn clear_workspace_memory(&self) -> Result<serde_json::Value, ProxyToolError> {
+    async fn clear_workspace_memory(&self) -> Result<serde_json::Value, ProxyToolError> {
         unavailable_proxy_tool("Workspace memory")
     }
 
     /// Returns known file edges from an optional dependency index.
-    fn file_dependency_map(&self, path: String) -> Result<FileDependencyMapResult, ProxyToolError> {
+    async fn file_dependency_map(
+        &self,
+        path: String,
+    ) -> Result<FileDependencyMapResult, ProxyToolError> {
         let _ = path;
         unavailable_proxy_tool("File dependency map")
     }
 
     /// Returns bounded Tree-sitter dependency facts for one symbol position.
-    fn symbol_dependency_map(
+    async fn symbol_dependency_map(
         &self,
         path: String,
         line: u32,
@@ -568,6 +605,13 @@ pub trait EeProxyBackend: Send + Sync + 'static {
             ),
             is_permission_denied: false,
         })
+    }
+
+    /// Whether tool dispatch must run on a blocking worker because this
+    /// backend blocks inside its async methods (for example synchronous socket
+    /// I/O). Async hosts such as the MCP-over-ACP proxy return `false`.
+    fn requires_blocking_dispatch(&self) -> bool {
+        true
     }
 
     /// Optional exact supported-tool profile. `None` means every stable tool is supported.

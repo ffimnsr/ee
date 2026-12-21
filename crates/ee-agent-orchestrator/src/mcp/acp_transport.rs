@@ -11,10 +11,12 @@
 //!
 //! Correlation: the host generates the inner JSON-RPC id itself, so replies
 //! cannot be matched by id; each `mcp/message` ACP request answers exactly
-//! one inner request, so replies are delivered in order, each tagged with
-//! the client request id that produced it.
+//! one inner request. Each request runs in its own task so concurrent read
+//! waves overlap, and every reply is tagged with the inner client request id
+//! that produced it (arrival order may differ from send order).
 
 use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ee_agent_acp_server::{ClientBridge, ProviderError};
@@ -22,11 +24,12 @@ use ee_agent_protocol::{
     ConnectMcpRequest, DisconnectMcpRequest, McpConnectionId, McpServerAcpId,
     MessageMcpNotification, MessageMcpRequest,
 };
-use rmcp::model::{JsonRpcMessage, ServerResult};
+use rmcp::model::{ErrorData, JsonRpcMessage, ServerResult};
 use rmcp::service::{RoleClient, RxJsonRpcMessage, TxJsonRpcMessage};
 use rmcp::transport::Transport;
 use serde_json::Value;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 /// Transport-level failure of the ACP MCP bridge.
 #[derive(Debug)]
@@ -69,6 +72,7 @@ pub(crate) struct AcpBridgeTransport {
     connection_id: McpConnectionId,
     replies: mpsc::UnboundedSender<RxClientMessage>,
     replies_rx: mpsc::UnboundedReceiver<RxClientMessage>,
+    tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl AcpBridgeTransport {
@@ -96,6 +100,7 @@ impl AcpBridgeTransport {
             connection_id: response.connection_id,
             replies,
             replies_rx,
+            tasks: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -104,6 +109,27 @@ impl AcpBridgeTransport {
     #[must_use]
     pub(crate) fn connection_id(&self) -> McpConnectionId {
         self.connection_id.clone()
+    }
+}
+
+impl Drop for AcpBridgeTransport {
+    fn drop(&mut self) {
+        abort_tasks(&self.tasks);
+    }
+}
+
+fn abort_tasks(tasks: &Mutex<Vec<JoinHandle<()>>>) {
+    let mut tasks = tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for task in tasks.drain(..) {
+        task.abort();
+    }
+}
+
+fn bridge_error_message(error: &McpBridgeError) -> String {
+    match error {
+        McpBridgeError::Bridge(error) => error.to_string(),
+        McpBridgeError::InvalidResponse(reason) => reason.clone(),
+        McpBridgeError::ConnectTimeout => String::from("mcp/connect timed out"),
     }
 }
 
@@ -131,6 +157,7 @@ impl Transport<RoleClient> for AcpBridgeTransport {
         let bridge = self.bridge.clone();
         let connection_id = self.connection_id.clone();
         let replies = self.replies.clone();
+        let tasks = Arc::clone(&self.tasks);
         async move {
             match item {
                 JsonRpcMessage::Request(request) => {
@@ -141,14 +168,45 @@ impl Transport<RoleClient> for AcpBridgeTransport {
                         ))
                     })?;
                     let (method, params) = extract_method_params(&envelope)?;
-                    let reply = bridge
-                        .mcp_message(MessageMcpRequest::new(connection_id, method).params(params))
-                        .await?;
-                    let result =
-                        serde_json::from_str::<ServerResult>(reply.0.get()).map_err(|error| {
-                            McpBridgeError::InvalidResponse(format!("inner MCP result: {error}"))
-                        })?;
-                    let _ = replies.send(JsonRpcMessage::response(result, id));
+                    let task = tokio::spawn(async move {
+                        let message = match bridge
+                            .mcp_message(
+                                MessageMcpRequest::new(connection_id, method).params(params),
+                            )
+                            .await
+                        {
+                            Ok(reply) => {
+                                match serde_json::from_str::<ServerResult>(reply.0.get()) {
+                                    Ok(result) => JsonRpcMessage::response(result, id.clone()),
+                                    Err(error) => JsonRpcMessage::error(
+                                        ErrorData::internal_error(
+                                            "invalid inner MCP response",
+                                            Some(serde_json::json!({
+                                                "reason": format!("inner MCP result: {error}")
+                                            })),
+                                        ),
+                                        Some(id.clone()),
+                                    ),
+                                }
+                            }
+                            Err(error) => {
+                                let error = McpBridgeError::Bridge(error);
+                                JsonRpcMessage::error(
+                                    ErrorData::internal_error(
+                                        "ACP mcp bridge request failed",
+                                        Some(serde_json::json!({
+                                            "reason": bridge_error_message(&error)
+                                        })),
+                                    ),
+                                    Some(id.clone()),
+                                )
+                            }
+                        };
+                        let _ = replies.send(message);
+                    });
+                    let mut tasks = tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    tasks.retain(|task| !task.is_finished());
+                    tasks.push(task);
                     Ok(())
                 }
                 JsonRpcMessage::Notification(notification) => {
@@ -182,7 +240,9 @@ impl Transport<RoleClient> for AcpBridgeTransport {
     fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
         let bridge = self.bridge.clone();
         let connection_id = self.connection_id.clone();
+        let tasks = Arc::clone(&self.tasks);
         async move {
+            abort_tasks(&tasks);
             // Best-effort: the host treats unknown connection ids as an
             // error, so a failed disconnect (host already closed) is fine.
             let _ = bridge.mcp_disconnect(DisconnectMcpRequest::new(connection_id)).await;
@@ -398,5 +458,207 @@ mod tests {
 
         let log = log.lock().expect("log poisoned").clone();
         assert!(log.iter().any(|line| line.starts_with("mcp/disconnect:")), "{log:?}");
+    }
+
+    async fn connect_with_outbound()
+    -> (ClientBridge, mpsc::UnboundedReceiver<OutboundEvent>, AcpBridgeTransport) {
+        let (bridge, mut rx) = test_bridge();
+        let server_id = McpServerAcpId::new("ee-mcp-proxy:test");
+        let connect_bridge = bridge.clone();
+        let connect_task = tokio::spawn(async move {
+            AcpBridgeTransport::connect(&connect_bridge, &server_id, Duration::from_secs(5)).await
+        });
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("connect frame arrives")
+            .expect("outbound channel open");
+        let OutboundEvent::ClientRequest { frame } = frame else {
+            panic!("expected a client request frame");
+        };
+        let RawJsonRpcMessage::Request(request) = frame else {
+            panic!("expected an mcp/connect request");
+        };
+        assert_eq!(request.method.to_string(), "mcp/connect");
+        bridge.handle_response(Response::Result {
+            id: request.id,
+            result: json!({ "connectionId": "conn-1" }),
+        });
+        let transport = connect_task.await.expect("connect joins").expect("connects");
+        (bridge, rx, transport)
+    }
+
+    fn tools_list_payload(cursor: &str) -> ClientRequest {
+        serde_json::from_value(json!({
+            "method": "tools/list",
+            "params": { "cursor": cursor },
+        }))
+        .expect("tools/list request deserializes")
+    }
+
+    fn list_tools_reply(tool_name: &str) -> Value {
+        json!({
+            "resultType": "complete",
+            "tools": [{
+                "name": tool_name,
+                "description": format!("{tool_name} tool"),
+                "inputSchema": { "type": "object" },
+            }],
+            "ttlMs": 0,
+            "cacheScope": "private",
+        })
+    }
+
+    async fn next_outbound_request(
+        rx: &mut mpsc::UnboundedReceiver<OutboundEvent>,
+    ) -> (ee_agent_protocol::RequestId, Value) {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("outbound frame arrives")
+            .expect("outbound channel open");
+        let OutboundEvent::ClientRequest { frame } = frame else {
+            panic!("expected a client request frame");
+        };
+        let RawJsonRpcMessage::Request(request) = frame else {
+            panic!("expected an mcp/message request");
+        };
+        assert_eq!(request.method.to_string(), "mcp/message");
+        let params = match request.params {
+            None => Value::Null,
+            Some(RawJsonRpcParams::Object(map)) => Value::Object(map),
+            Some(RawJsonRpcParams::Array(array)) => Value::Array(array),
+        };
+        (request.id, params)
+    }
+
+    async fn next_tools_list_name(transport: &mut AcpBridgeTransport) -> (RequestId, String) {
+        let message = tokio::time::timeout(Duration::from_secs(5), transport.receive())
+            .await
+            .expect("reply arrives")
+            .expect("some message");
+        let JsonRpcMessage::Response(response) = message else {
+            panic!("expected a response, got {message:?}");
+        };
+        let ServerResult::ListToolsResult(list) = response.result else {
+            panic!("expected tools/list result");
+        };
+        let name = list.tools.first().expect("one tool").name.to_string();
+        (response.id, name)
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_overlap_and_correlate_out_of_order() {
+        let (bridge, mut rx, mut transport) = connect_with_outbound().await;
+
+        transport
+            .send(JsonRpcMessage::request(tools_list_payload("a"), RequestId::Number(1)))
+            .await
+            .expect("send a");
+        transport
+            .send(JsonRpcMessage::request(tools_list_payload("b"), RequestId::Number(2)))
+            .await
+            .expect("send b");
+
+        // Both mcp/message calls must be in flight before either is answered.
+        let (first_id, first_params) = next_outbound_request(&mut rx).await;
+        let (second_id, second_params) = next_outbound_request(&mut rx).await;
+        let mut pending = std::collections::HashMap::new();
+        for (id, params) in [(first_id, first_params), (second_id, second_params)] {
+            let cursor = params
+                .pointer("/params/cursor")
+                .and_then(Value::as_str)
+                .expect("inner tools/list cursor")
+                .to_string();
+            pending.insert(cursor, id);
+        }
+
+        // Answer in reverse order; replies stay tagged with the inner request id.
+        let b_id = pending.remove("b").expect("cursor b in flight");
+        bridge.handle_response(Response::Result { id: b_id, result: list_tools_reply("tool-b") });
+        let (reply_id, tool) = next_tools_list_name(&mut transport).await;
+        assert_eq!(reply_id, RequestId::Number(2));
+        assert_eq!(tool, "tool-b");
+
+        let a_id = pending.remove("a").expect("cursor a in flight");
+        bridge.handle_response(Response::Result { id: a_id, result: list_tools_reply("tool-a") });
+        let (reply_id, tool) = next_tools_list_name(&mut transport).await;
+        assert_eq!(reply_id, RequestId::Number(1));
+        assert_eq!(tool, "tool-a");
+    }
+
+    #[tokio::test]
+    async fn transport_failure_returns_tagged_json_rpc_error() {
+        let (bridge, rx) = test_bridge();
+        let mut host = FakeAcpHost::new(bridge.clone(), rx);
+        host.answer("mcp/connect", json!({ "connectionId": "conn-1" }));
+        let server_id = McpServerAcpId::new("ee-mcp-proxy:test");
+        let connect_bridge = bridge.clone();
+        let connect_task = tokio::spawn(async move {
+            AcpBridgeTransport::connect(&connect_bridge, &server_id, Duration::from_secs(5)).await
+        });
+        host.serve_next().await;
+        let mut transport = connect_task.await.expect("joins").expect("connects");
+
+        // FakeAcpHost has no "mcp/message" answer: the host returns a JSON-RPC
+        // error, which must surface as a tagged inner error response.
+        let host_task = tokio::spawn(async move { host.serve_next().await });
+        transport
+            .send(JsonRpcMessage::request(tools_list_payload("a"), RequestId::Number(9)))
+            .await
+            .expect("send succeeds");
+        host_task.await.expect("host joins");
+
+        let message = tokio::time::timeout(Duration::from_secs(5), transport.receive())
+            .await
+            .expect("error reply arrives")
+            .expect("some message");
+        let JsonRpcMessage::Error(error) = message else {
+            panic!("expected an error response, got {message:?}");
+        };
+        assert_eq!(error.id, Some(RequestId::Number(9)));
+        assert_eq!(error.error.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+    }
+
+    #[tokio::test]
+    async fn close_and_drop_abort_in_flight_request_tasks() {
+        let (bridge, mut rx, mut transport) = connect_with_outbound().await;
+        transport
+            .send(JsonRpcMessage::request(tools_list_payload("hang"), RequestId::Number(5)))
+            .await
+            .expect("send succeeds");
+        let _pending = next_outbound_request(&mut rx).await;
+        let tasks = Arc::clone(&transport.tasks);
+        assert_eq!(tasks.lock().expect("tasks").len(), 1);
+
+        let mut close = Box::pin(transport.close());
+        let disconnect = tokio::select! {
+            frame = rx.recv() => frame.expect("outbound channel open"),
+            result = &mut close => panic!("close finished before mcp/disconnect: {result:?}"),
+        };
+        let OutboundEvent::ClientRequest { frame } = disconnect else {
+            panic!("expected disconnect request");
+        };
+        let RawJsonRpcMessage::Request(request) = frame else {
+            panic!("expected disconnect request");
+        };
+        assert_eq!(request.method.to_string(), "mcp/disconnect");
+        bridge.handle_response(Response::Result { id: request.id, result: json!({}) });
+        close.await.expect("close succeeds");
+        assert!(tasks.lock().expect("tasks").is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), transport.receive()).await.is_err(),
+            "aborted request must not deliver a reply"
+        );
+        drop(bridge);
+
+        let (_, mut rx, mut dropped) = connect_with_outbound().await;
+        dropped
+            .send(JsonRpcMessage::request(tools_list_payload("hang"), RequestId::Number(6)))
+            .await
+            .expect("send succeeds");
+        let _pending = next_outbound_request(&mut rx).await;
+        let dropped_tasks = Arc::clone(&dropped.tasks);
+        assert_eq!(dropped_tasks.lock().expect("tasks").len(), 1);
+        drop(dropped);
+        assert!(dropped_tasks.lock().expect("tasks").is_empty());
     }
 }

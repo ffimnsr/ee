@@ -97,6 +97,7 @@ agent-client-protocol = { version = "2.2.0", features = ["unstable_protocol_v2",
 # data-control protocols and is preferred over X11 when available; compositors
 # without them still fall back to X11 through XWayland.
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+async-trait = "0.1.92"
 bytecount = "0.6.9"
 bzip2 = "0.6"
 flate2 = "1"

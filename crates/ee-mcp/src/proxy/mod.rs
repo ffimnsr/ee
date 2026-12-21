@@ -186,8 +186,9 @@ impl rmcp::ServerHandler for EeMcpProxy {
         std::future::ready(Ok(ListToolsResult::with_all_items(self.tools())))
     }
 
-    /// Dispatches a tool call off the async runtime so one slow or pending
-    /// backend call cannot stall concurrent MCP traffic.
+    /// Dispatches a tool call without blocking the MCP serve runtime. Async
+    /// backends run inline and await their own I/O; backends that still block
+    /// internally are isolated on a blocking worker.
     fn call_tool(
         &self,
         request: CallToolRequestParams,
@@ -196,16 +197,21 @@ impl rmcp::ServerHandler for EeMcpProxy {
         let backend = Arc::clone(&self.backend);
         let supported_tools = self.supported_tools.clone();
         async move {
-            match tokio::task::spawn_blocking(move || {
-                EeMcpProxy { backend, supported_tools }.dispatch_tool(&request)
-            })
-            .await
-            {
-                Ok(result) => result,
-                Err(error) => Err(ErrorData::internal_error(
-                    "tool dispatch failed",
-                    Some(json!({ "reason": error.to_string() })),
-                )),
+            let proxy = EeMcpProxy { backend, supported_tools };
+            if proxy.backend.requires_blocking_dispatch() {
+                match tokio::task::spawn_blocking(move || {
+                    tokio::runtime::Handle::current().block_on(proxy.dispatch_tool(&request))
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(ErrorData::internal_error(
+                        "tool dispatch failed",
+                        Some(json!({ "reason": error.to_string() })),
+                    )),
+                }
+            } else {
+                proxy.dispatch_tool(&request).await
             }
         }
     }

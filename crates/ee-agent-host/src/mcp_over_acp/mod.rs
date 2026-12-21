@@ -138,12 +138,13 @@ impl std::fmt::Display for EeProxyMode {
 }
 /// One job queued for the per-connection proxy executor: a proxy tool call
 /// forwarded to the shared [`ClientRequestHandler`] (approval path), with
-/// the result delivered back over a std channel (the serve thread blocks on
-/// it; the executor runs on the host runtime).
+/// the result delivered back over an async oneshot (the proxy backend awaits
+/// it without pinning a blocking thread; the executor runs on the host
+/// runtime).
 struct ProxyJob {
     request: ClientRequest,
     cancel: CancellationToken,
-    reply: std::sync::mpsc::Sender<ClientRequestResult>,
+    reply: oneshot::Sender<ClientRequestResult>,
 }
 
 type ClientRequestResult = Result<ClientRequestResponse, AgentError>;

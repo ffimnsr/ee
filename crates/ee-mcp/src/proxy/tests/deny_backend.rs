@@ -1,12 +1,15 @@
 //! Write-denying backend double for isError permission assertions.
+use async_trait::async_trait;
+
 use super::*;
 
 /// Always denies writes, for isError-result assertions.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DenyWriteBackend;
 
+#[async_trait]
 impl EeProxyBackend for DenyWriteBackend {
-    fn workspace_roots(&self) -> Result<WorkspaceRootsResult, ProxyToolError> {
+    async fn workspace_roots(&self) -> Result<WorkspaceRootsResult, ProxyToolError> {
         Ok(WorkspaceRootsResult {
             roots: vec![String::from("/abs/work")],
             active_root: Some(String::from("/abs/work")),
@@ -15,27 +18,33 @@ impl EeProxyBackend for DenyWriteBackend {
         })
     }
 
-    fn list_directory(&self, _path: String) -> Result<ListDirectoryResult, ProxyToolError> {
+    async fn list_directory(&self, _path: String) -> Result<ListDirectoryResult, ProxyToolError> {
         Ok(ListDirectoryResult { entries: Vec::new(), truncated: false })
     }
 
-    fn list_directory_all(&self, _path: String) -> Result<ListDirectoryAllResult, ProxyToolError> {
+    async fn list_directory_all(
+        &self,
+        _path: String,
+    ) -> Result<ListDirectoryAllResult, ProxyToolError> {
         Ok(ListDirectoryAllResult { entries: Vec::new(), truncated: false })
     }
 
-    fn search_files(&self, _pattern: String) -> Result<SearchFilesResult, ProxyToolError> {
+    async fn search_files(&self, _pattern: String) -> Result<SearchFilesResult, ProxyToolError> {
         Ok(SearchFilesResult { matches: Vec::new(), truncated: false })
     }
 
-    fn search_files_all(&self, _pattern: String) -> Result<SearchFilesAllResult, ProxyToolError> {
+    async fn search_files_all(
+        &self,
+        _pattern: String,
+    ) -> Result<SearchFilesAllResult, ProxyToolError> {
         Ok(SearchFilesAllResult { matches: Vec::new(), truncated: false })
     }
 
-    fn search_text(&self, _query: String) -> Result<SearchTextResult, ProxyToolError> {
+    async fn search_text(&self, _query: String) -> Result<SearchTextResult, ProxyToolError> {
         Ok(SearchTextResult { matches: Vec::new(), truncated: false })
     }
 
-    fn search_text_regex(
+    async fn search_text_regex(
         &self,
         _pattern: String,
         _file_glob: Option<String>,
@@ -43,7 +52,7 @@ impl EeProxyBackend for DenyWriteBackend {
         Ok(SearchTextResult { matches: Vec::new(), truncated: false })
     }
 
-    fn search_text_in_files(
+    async fn search_text_in_files(
         &self,
         _query: String,
         _file_glob: String,
@@ -51,7 +60,7 @@ impl EeProxyBackend for DenyWriteBackend {
         Ok(SearchTextResult { matches: Vec::new(), truncated: false })
     }
 
-    fn replace_text(
+    async fn replace_text(
         &self,
         _path: String,
         _old_text: String,
@@ -60,7 +69,7 @@ impl EeProxyBackend for DenyWriteBackend {
         Err(ProxyToolError { message: "no write access".to_owned(), is_permission_denied: true })
     }
 
-    fn apply_patch(
+    async fn apply_patch(
         &self,
         _path: String,
         _edits: Vec<TextEdit>,
@@ -68,7 +77,7 @@ impl EeProxyBackend for DenyWriteBackend {
         Err(ProxyToolError { message: "no write access".to_owned(), is_permission_denied: true })
     }
 
-    fn create_text_file(
+    async fn create_text_file(
         &self,
         _path: String,
         _content: String,
@@ -76,7 +85,7 @@ impl EeProxyBackend for DenyWriteBackend {
         Err(ProxyToolError { message: "no write access".to_owned(), is_permission_denied: true })
     }
 
-    fn overwrite_text_file(
+    async fn overwrite_text_file(
         &self,
         _path: String,
         _content: String,
@@ -84,11 +93,11 @@ impl EeProxyBackend for DenyWriteBackend {
         Err(ProxyToolError { message: "no write access".to_owned(), is_permission_denied: true })
     }
 
-    fn read_buffer(&self, _path: String) -> Result<String, ProxyToolError> {
+    async fn read_buffer(&self, _path: String) -> Result<String, ProxyToolError> {
         Ok(String::new())
     }
 
-    fn read_buffer_lines(
+    async fn read_buffer_lines(
         &self,
         _path: String,
         _line: u32,
@@ -97,23 +106,29 @@ impl EeProxyBackend for DenyWriteBackend {
         Ok(String::new())
     }
 
-    fn open_buffers(&self) -> Result<OpenBuffersResult, ProxyToolError> {
+    async fn open_buffers(&self) -> Result<OpenBuffersResult, ProxyToolError> {
         Ok(OpenBuffersResult { buffers: Vec::new() })
     }
 
-    fn get_diagnostics(&self) -> Result<DiagnosticsResult, ProxyToolError> {
+    async fn get_diagnostics(&self) -> Result<DiagnosticsResult, ProxyToolError> {
         Ok(DiagnosticsResult { diagnostics: Vec::new(), truncated: false, total: 0 })
     }
 
-    fn get_file_diagnostics(&self, _path: String) -> Result<DiagnosticsResult, ProxyToolError> {
+    async fn get_file_diagnostics(
+        &self,
+        _path: String,
+    ) -> Result<DiagnosticsResult, ProxyToolError> {
         Ok(DiagnosticsResult { diagnostics: Vec::new(), truncated: false, total: 0 })
     }
 
-    fn document_symbols(&self, _path: String) -> Result<DocumentSymbolsResult, ProxyToolError> {
+    async fn document_symbols(
+        &self,
+        _path: String,
+    ) -> Result<DocumentSymbolsResult, ProxyToolError> {
         Ok(DocumentSymbolsResult { symbols: Vec::new(), truncated: false, total: 0 })
     }
 
-    fn references(
+    async fn references(
         &self,
         _path: String,
         _line: u32,
@@ -122,7 +137,7 @@ impl EeProxyBackend for DenyWriteBackend {
         Ok(ReferencesResult { references: Vec::new(), truncated: false, total: 0 })
     }
 
-    fn list_code_actions(
+    async fn list_code_actions(
         &self,
         _path: String,
         _line: u32,
@@ -131,7 +146,7 @@ impl EeProxyBackend for DenyWriteBackend {
         Ok(CodeActionsResult { actions: Vec::new(), truncated: false, total: 0 })
     }
 
-    fn apply_code_action(
+    async fn apply_code_action(
         &self,
         _path: String,
         _action_id: String,
@@ -139,11 +154,11 @@ impl EeProxyBackend for DenyWriteBackend {
         Err(ProxyToolError { message: "no write access".to_owned(), is_permission_denied: true })
     }
 
-    fn format_file(&self, _path: String) -> Result<EditTextResult, ProxyToolError> {
+    async fn format_file(&self, _path: String) -> Result<EditTextResult, ProxyToolError> {
         Err(ProxyToolError { message: "no write access".to_owned(), is_permission_denied: true })
     }
 
-    fn preview_rename_symbol(
+    async fn preview_rename_symbol(
         &self,
         _path: String,
         _line: u32,
@@ -158,7 +173,7 @@ impl EeProxyBackend for DenyWriteBackend {
         })
     }
 
-    fn rename_symbol(
+    async fn rename_symbol(
         &self,
         _path: String,
         _line: u32,
@@ -168,7 +183,7 @@ impl EeProxyBackend for DenyWriteBackend {
         Err(ProxyToolError { message: "no write access".to_owned(), is_permission_denied: true })
     }
 
-    fn read_text_file(
+    async fn read_text_file(
         &self,
         _path: String,
         _line: Option<u32>,
@@ -177,11 +192,11 @@ impl EeProxyBackend for DenyWriteBackend {
         Ok("unused".to_owned())
     }
 
-    fn write_text_file(&self, _path: String, _content: String) -> Result<(), ProxyToolError> {
+    async fn write_text_file(&self, _path: String, _content: String) -> Result<(), ProxyToolError> {
         Err(ProxyToolError { message: "no write access".to_owned(), is_permission_denied: true })
     }
 
-    fn terminal_create(
+    async fn terminal_create(
         &self,
         _command: String,
         _args: Vec<String>,
@@ -191,7 +206,7 @@ impl EeProxyBackend for DenyWriteBackend {
         Ok("unused".to_owned())
     }
 
-    fn terminal_output(
+    async fn terminal_output(
         &self,
         _terminal_id: String,
     ) -> Result<TerminalOutputResult, ProxyToolError> {
@@ -201,21 +216,24 @@ impl EeProxyBackend for DenyWriteBackend {
         })
     }
 
-    fn terminal_wait(&self, _terminal_id: String) -> Result<TerminalWaitResult, ProxyToolError> {
+    async fn terminal_wait(
+        &self,
+        _terminal_id: String,
+    ) -> Result<TerminalWaitResult, ProxyToolError> {
         Err(ProxyToolError {
             message: String::from("no terminal access"),
             is_permission_denied: true,
         })
     }
 
-    fn terminal_kill(&self, _terminal_id: String) -> Result<(), ProxyToolError> {
+    async fn terminal_kill(&self, _terminal_id: String) -> Result<(), ProxyToolError> {
         Err(ProxyToolError {
             message: String::from("no terminal access"),
             is_permission_denied: true,
         })
     }
 
-    fn terminal_release(&self, _terminal_id: String) -> Result<(), ProxyToolError> {
+    async fn terminal_release(&self, _terminal_id: String) -> Result<(), ProxyToolError> {
         Err(ProxyToolError {
             message: String::from("no terminal access"),
             is_permission_denied: true,

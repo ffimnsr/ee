@@ -1,8 +1,8 @@
 //! MCP-over-ACP tests: turn evidence summaries.
 use super::*;
 
-#[test]
-fn turn_evidence_summary_returns_only_owned_redacted_host_summary() {
+#[tokio::test]
+async fn turn_evidence_summary_returns_only_owned_redacted_host_summary() {
     let session = SessionId::new("session-1");
     let (events, _) = mpsc::unbounded_channel();
     let mut evidence = TurnEvidenceStore::default();
@@ -45,7 +45,7 @@ fn turn_evidence_summary_returns_only_owned_redacted_host_summary() {
     };
 
     assert!(backend.exposes_turn_evidence_summary());
-    let current = backend.turn_evidence_summary(None, None).expect("current summary");
+    let current = backend.turn_evidence_summary(None, None).await.expect("current summary");
     assert!(current["key"]["agent_id"].as_str().is_some_and(|value| value.starts_with("sha256:")));
     assert!(
         current["key"]["session_id"].as_str().is_some_and(|value| value.starts_with("sha256:"))
@@ -58,10 +58,11 @@ fn turn_evidence_summary_returns_only_owned_redacted_host_summary() {
     assert!(!serialized.contains("terminal output"));
     assert!(!serialized.contains("prompt"));
 
-    assert!(backend.turn_evidence_summary(Some(String::from("session-1")), Some(1)).is_ok());
+    assert!(backend.turn_evidence_summary(Some(String::from("session-1")), Some(1)).await.is_ok());
     for (session_id, turn_id) in [("foreign", 1), ("session-1", 2)] {
         let error = backend
             .turn_evidence_summary(Some(String::from(session_id)), Some(turn_id))
+            .await
             .expect_err("foreign or stale evidence must fail closed");
         assert!(error.message.starts_with("evidence_unavailable:"));
     }

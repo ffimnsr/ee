@@ -1,7 +1,14 @@
 //! EeProxyBackend for the host proxy backend: the full trait surface.
+use async_trait::async_trait;
+
 use super::*;
 
+#[async_trait]
 impl EeProxyBackend for HostProxyBackend {
+    fn requires_blocking_dispatch(&self) -> bool {
+        false
+    }
+
     fn supported_tools(&self) -> Option<Vec<String>> {
         self.supported_tools.clone()
     }
@@ -14,35 +21,41 @@ impl EeProxyBackend for HostProxyBackend {
             .any(|thread| thread.agent_id == self.agent_id && thread.has_turn_evidence())
     }
 
-    fn web_search(&self, request: WebSearchRequest) -> Result<WebSearchResult, ProxyToolError> {
+    async fn web_search(
+        &self,
+        request: WebSearchRequest,
+    ) -> Result<WebSearchResult, ProxyToolError> {
         proxy_value(
             self.call(ClientRequest::ProxyWebSearch {
                 query: request.query,
                 scope: self.scope.clone(),
-            })?,
+            })
+            .await?,
             "web_search",
         )
     }
 
-    fn fetch_url(&self, request: FetchUrlRequest) -> Result<FetchUrlResult, ProxyToolError> {
+    async fn fetch_url(&self, request: FetchUrlRequest) -> Result<FetchUrlResult, ProxyToolError> {
         proxy_value(
-            self.call(ClientRequest::ProxyFetchUrl {
-                url: request.url,
-                scope: self.scope.clone(),
-            })?,
+            self.call(ClientRequest::ProxyFetchUrl { url: request.url, scope: self.scope.clone() })
+                .await?,
             "fetch_url",
         )
     }
 
-    fn browser_run(&self, request: BrowserRunRequest) -> Result<BrowserRunResult, ProxyToolError> {
+    async fn browser_run(
+        &self,
+        request: BrowserRunRequest,
+    ) -> Result<BrowserRunResult, ProxyToolError> {
         proxy_value(
-            self.call(ClientRequest::ProxyBrowserRun { request, scope: self.scope.clone() })?,
+            self.call(ClientRequest::ProxyBrowserRun { request, scope: self.scope.clone() })
+                .await?,
             "browser_run",
         )
     }
 
-    fn workspace_roots(&self) -> Result<WorkspaceRootsResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyWorkspaceRoots)? {
+    async fn workspace_roots(&self) -> Result<WorkspaceRootsResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxyWorkspaceRoots).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy workspace_roots returned invalid payload: {error}"),
@@ -56,8 +69,8 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn list_directory(&self, path: String) -> Result<ListDirectoryResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyListDirectory { path })? {
+    async fn list_directory(&self, path: String) -> Result<ListDirectoryResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxyListDirectory { path }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy list_directory returned invalid payload: {error}"),
@@ -71,8 +84,11 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn list_directory_all(&self, path: String) -> Result<ListDirectoryAllResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyListDirectoryAll { path })? {
+    async fn list_directory_all(
+        &self,
+        path: String,
+    ) -> Result<ListDirectoryAllResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxyListDirectoryAll { path }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy list_directory returned invalid payload: {error}"),
@@ -86,8 +102,8 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn search_files(&self, pattern: String) -> Result<SearchFilesResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxySearchFiles { pattern })? {
+    async fn search_files(&self, pattern: String) -> Result<SearchFilesResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxySearchFiles { pattern }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy search_files returned invalid payload: {error}"),
@@ -101,8 +117,11 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn search_files_all(&self, pattern: String) -> Result<SearchFilesAllResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxySearchFilesAll { pattern })? {
+    async fn search_files_all(
+        &self,
+        pattern: String,
+    ) -> Result<SearchFilesAllResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxySearchFilesAll { pattern }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy search_files returned invalid payload: {error}"),
@@ -116,8 +135,8 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn search_text(&self, query: String) -> Result<SearchTextResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxySearchText { query })? {
+    async fn search_text(&self, query: String) -> Result<SearchTextResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxySearchText { query }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy search_text returned invalid payload: {error}"),
@@ -131,12 +150,12 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn search_text_regex(
+    async fn search_text_regex(
         &self,
         pattern: String,
         file_glob: Option<String>,
     ) -> Result<SearchTextResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxySearchTextRegex { pattern, file_glob })? {
+        match self.call(ClientRequest::ProxySearchTextRegex { pattern, file_glob }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy search_text returned invalid payload: {error}"),
@@ -150,12 +169,12 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn search_text_in_files(
+    async fn search_text_in_files(
         &self,
         query: String,
         file_glob: String,
     ) -> Result<SearchTextResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxySearchTextInFiles { query, file_glob })? {
+        match self.call(ClientRequest::ProxySearchTextInFiles { query, file_glob }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!(
@@ -171,13 +190,13 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn replace_text(
+    async fn replace_text(
         &self,
         path: String,
         old_text: String,
         new_text: String,
     ) -> Result<EditTextResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyReplaceText { path, old_text, new_text })? {
+        match self.call(ClientRequest::ProxyReplaceText { path, old_text, new_text }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy replace_text returned invalid payload: {error}"),
@@ -191,7 +210,7 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn apply_patch(
+    async fn apply_patch(
         &self,
         path: String,
         edits: Vec<TextEdit>,
@@ -200,7 +219,7 @@ impl EeProxyBackend for HostProxyBackend {
             .into_iter()
             .map(|edit| ProxyTextEdit { old_text: edit.old_text, new_text: edit.new_text })
             .collect();
-        match self.call(ClientRequest::ProxyApplyPatch { path, edits })? {
+        match self.call(ClientRequest::ProxyApplyPatch { path, edits }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy apply_patch returned invalid payload: {error}"),
@@ -214,12 +233,12 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn create_text_file(
+    async fn create_text_file(
         &self,
         path: String,
         content: String,
     ) -> Result<EditTextResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyCreateTextFile { path, content })? {
+        match self.call(ClientRequest::ProxyCreateTextFile { path, content }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy create_text_file returned invalid payload: {error}"),
@@ -233,12 +252,12 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn overwrite_text_file(
+    async fn overwrite_text_file(
         &self,
         path: String,
         content: String,
     ) -> Result<EditTextResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyOverwriteTextFile { path, content })? {
+        match self.call(ClientRequest::ProxyOverwriteTextFile { path, content }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy overwrite_text_file returned invalid payload: {error}"),
@@ -252,38 +271,41 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn create_directory(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyCreateDirectory { path })?, "create_directory")
+    async fn create_directory(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
+        proxy_value(
+            self.call(ClientRequest::ProxyCreateDirectory { path }).await?,
+            "create_directory",
+        )
     }
 
-    fn delete_path(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyDeletePath { path })?, "delete_path")
+    async fn delete_path(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
+        proxy_value(self.call(ClientRequest::ProxyDeletePath { path }).await?, "delete_path")
     }
 
-    fn copy_path(
+    async fn copy_path(
         &self,
         source_path: String,
         destination_path: String,
     ) -> Result<FilesystemResult, ProxyToolError> {
         proxy_value(
-            self.call(ClientRequest::ProxyCopyPath { source_path, destination_path })?,
+            self.call(ClientRequest::ProxyCopyPath { source_path, destination_path }).await?,
             "copy_path",
         )
     }
 
-    fn move_path(
+    async fn move_path(
         &self,
         source_path: String,
         destination_path: String,
     ) -> Result<FilesystemResult, ProxyToolError> {
         proxy_value(
-            self.call(ClientRequest::ProxyMovePath { source_path, destination_path })?,
+            self.call(ClientRequest::ProxyMovePath { source_path, destination_path }).await?,
             "move_path",
         )
     }
 
-    fn read_buffer(&self, path: String) -> Result<String, ProxyToolError> {
-        match self.call(ClientRequest::ProxyReadBuffer { path })? {
+    async fn read_buffer(&self, path: String) -> Result<String, ProxyToolError> {
+        match self.call(ClientRequest::ProxyReadBuffer { path }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 value.as_str().map(ToOwned::to_owned).ok_or_else(|| ProxyToolError {
                     message: String::from("proxy read_buffer returned invalid payload"),
@@ -297,13 +319,13 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn read_buffer_lines(
+    async fn read_buffer_lines(
         &self,
         path: String,
         line: u32,
         limit: u32,
     ) -> Result<String, ProxyToolError> {
-        match self.call(ClientRequest::ProxyReadBufferLines { path, line, limit })? {
+        match self.call(ClientRequest::ProxyReadBufferLines { path, line, limit }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 value.as_str().map(ToOwned::to_owned).ok_or_else(|| ProxyToolError {
                     message: String::from("proxy read_buffer_lines returned invalid payload"),
@@ -317,8 +339,8 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn open_buffers(&self) -> Result<OpenBuffersResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyOpenBuffers)? {
+    async fn open_buffers(&self) -> Result<OpenBuffersResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxyOpenBuffers).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy open_buffers returned invalid payload: {error}"),
@@ -332,8 +354,8 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn get_diagnostics(&self) -> Result<DiagnosticsResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyGetDiagnostics)? {
+    async fn get_diagnostics(&self) -> Result<DiagnosticsResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxyGetDiagnostics).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy get_diagnostics returned invalid payload: {error}"),
@@ -347,8 +369,11 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn get_file_diagnostics(&self, path: String) -> Result<DiagnosticsResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyGetFileDiagnostics { path })? {
+    async fn get_file_diagnostics(
+        &self,
+        path: String,
+    ) -> Result<DiagnosticsResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxyGetFileDiagnostics { path }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!(
@@ -364,8 +389,11 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn document_symbols(&self, path: String) -> Result<DocumentSymbolsResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyDocumentSymbols { path })? {
+    async fn document_symbols(
+        &self,
+        path: String,
+    ) -> Result<DocumentSymbolsResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxyDocumentSymbols { path }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy document_symbols returned invalid payload: {error}"),
@@ -379,13 +407,13 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn references(
+    async fn references(
         &self,
         path: String,
         line: u32,
         character: u32,
     ) -> Result<ReferencesResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyReferences { path, line, character })? {
+        match self.call(ClientRequest::ProxyReferences { path, line, character }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy references returned invalid payload: {error}"),
@@ -399,13 +427,13 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn list_code_actions(
+    async fn list_code_actions(
         &self,
         path: String,
         line: u32,
         character: u32,
     ) -> Result<CodeActionsResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyListCodeActions { path, line, character })? {
+        match self.call(ClientRequest::ProxyListCodeActions { path, line, character }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy list_code_actions returned invalid payload: {error}"),
@@ -419,12 +447,12 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn apply_code_action(
+    async fn apply_code_action(
         &self,
         path: String,
         action_id: String,
     ) -> Result<EditTextResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyApplyCodeAction { path, action_id })? {
+        match self.call(ClientRequest::ProxyApplyCodeAction { path, action_id }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy apply_code_action returned invalid payload: {error}"),
@@ -438,8 +466,8 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn format_file(&self, path: String) -> Result<EditTextResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyFormatFile { path })? {
+    async fn format_file(&self, path: String) -> Result<EditTextResult, ProxyToolError> {
+        match self.call(ClientRequest::ProxyFormatFile { path }).await? {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy format_file returned invalid payload: {error}"),
@@ -453,19 +481,17 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn preview_rename_symbol(
+    async fn preview_rename_symbol(
         &self,
         path: String,
         line: u32,
         character: u32,
         new_name: String,
     ) -> Result<RenamePreviewResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyPreviewRenameSymbol {
-            path,
-            line,
-            character,
-            new_name,
-        })? {
+        match self
+            .call(ClientRequest::ProxyPreviewRenameSymbol { path, line, character, new_name })
+            .await?
+        {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!(
@@ -483,14 +509,17 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn rename_symbol(
+    async fn rename_symbol(
         &self,
         path: String,
         line: u32,
         character: u32,
         new_name: String,
     ) -> Result<WorkspaceEditResult, ProxyToolError> {
-        match self.call(ClientRequest::ProxyRenameSymbol { path, line, character, new_name })? {
+        match self
+            .call(ClientRequest::ProxyRenameSymbol { path, line, character, new_name })
+            .await?
+        {
             ClientRequestResponse::ProxyValue(value) => {
                 serde_json::from_value(value).map_err(|error| ProxyToolError {
                     message: format!("proxy rename_symbol returned invalid payload: {error}"),
@@ -504,35 +533,35 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn git_status(&self) -> Result<GitStatusResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyGitStatus)?, "git_status")
+    async fn git_status(&self) -> Result<GitStatusResult, ProxyToolError> {
+        proxy_value(self.call(ClientRequest::ProxyGitStatus).await?, "git_status")
     }
 
-    fn git_log(&self, limit: Option<u32>) -> Result<GitLogResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyGitLog { limit })?, "git_log")
+    async fn git_log(&self, limit: Option<u32>) -> Result<GitLogResult, ProxyToolError> {
+        proxy_value(self.call(ClientRequest::ProxyGitLog { limit }).await?, "git_log")
     }
 
-    fn git_diff(&self) -> Result<GitDiffResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyGitDiff)?, "git_diff")
+    async fn git_diff(&self) -> Result<GitDiffResult, ProxyToolError> {
+        proxy_value(self.call(ClientRequest::ProxyGitDiff).await?, "git_diff")
     }
 
-    fn git_diff_staged(&self) -> Result<GitDiffResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyGitDiffStaged)?, "git_diff_staged")
+    async fn git_diff_staged(&self) -> Result<GitDiffResult, ProxyToolError> {
+        proxy_value(self.call(ClientRequest::ProxyGitDiffStaged).await?, "git_diff_staged")
     }
 
-    fn git_diff_file(&self, path: String) -> Result<GitDiffResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyGitDiffFile { path })?, "git_diff_file")
+    async fn git_diff_file(&self, path: String) -> Result<GitDiffResult, ProxyToolError> {
+        proxy_value(self.call(ClientRequest::ProxyGitDiffFile { path }).await?, "git_diff_file")
     }
 
-    fn changed_files(&self) -> Result<ChangedFilesResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyChangedFiles)?, "changed_files")
+    async fn changed_files(&self) -> Result<ChangedFilesResult, ProxyToolError> {
+        proxy_value(self.call(ClientRequest::ProxyChangedFiles).await?, "changed_files")
     }
 
-    fn review_context(&self) -> Result<ReviewContextResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyReviewContext)?, "review_context")
+    async fn review_context(&self) -> Result<ReviewContextResult, ProxyToolError> {
+        proxy_value(self.call(ClientRequest::ProxyReviewContext).await?, "review_context")
     }
 
-    fn turn_evidence_summary(
+    async fn turn_evidence_summary(
         &self,
         session_id: Option<String>,
         turn_id: Option<u64>,
@@ -552,50 +581,59 @@ impl EeProxyBackend for HostProxyBackend {
         })
     }
 
-    fn project_instructions(&self) -> Result<ProjectInstructionsResult, ProxyToolError> {
-        proxy_value(self.call(ClientRequest::ProxyProjectInstructions)?, "project_instructions")
-    }
-
-    fn save_note(&self, key: String, content: String) -> Result<SessionNoteResult, ProxyToolError> {
+    async fn project_instructions(&self) -> Result<ProjectInstructionsResult, ProxyToolError> {
         proxy_value(
-            self.call(ClientRequest::ProxySaveNote { scope: self.scope.clone(), key, content })?,
-            "save_note",
+            self.call(ClientRequest::ProxyProjectInstructions).await?,
+            "project_instructions",
         )
     }
 
-    fn read_notes(&self) -> Result<SessionNotesResult, ProxyToolError> {
-        proxy_value(
-            self.call(ClientRequest::ProxyReadNotes { scope: self.scope.clone() })?,
-            "read_notes",
-        )
-    }
-
-    fn read_note(&self, key: String) -> Result<SessionNoteResult, ProxyToolError> {
-        proxy_value(
-            self.call(ClientRequest::ProxyReadNote { scope: self.scope.clone(), key })?,
-            "read_note",
-        )
-    }
-
-    fn update_note(
+    async fn save_note(
         &self,
         key: String,
         content: String,
     ) -> Result<SessionNoteResult, ProxyToolError> {
         proxy_value(
-            self.call(ClientRequest::ProxyUpdateNote { scope: self.scope.clone(), key, content })?,
+            self.call(ClientRequest::ProxySaveNote { scope: self.scope.clone(), key, content })
+                .await?,
+            "save_note",
+        )
+    }
+
+    async fn read_notes(&self) -> Result<SessionNotesResult, ProxyToolError> {
+        proxy_value(
+            self.call(ClientRequest::ProxyReadNotes { scope: self.scope.clone() }).await?,
+            "read_notes",
+        )
+    }
+
+    async fn read_note(&self, key: String) -> Result<SessionNoteResult, ProxyToolError> {
+        proxy_value(
+            self.call(ClientRequest::ProxyReadNote { scope: self.scope.clone(), key }).await?,
+            "read_note",
+        )
+    }
+
+    async fn update_note(
+        &self,
+        key: String,
+        content: String,
+    ) -> Result<SessionNoteResult, ProxyToolError> {
+        proxy_value(
+            self.call(ClientRequest::ProxyUpdateNote { scope: self.scope.clone(), key, content })
+                .await?,
             "update_note",
         )
     }
 
-    fn delete_note(&self, key: String) -> Result<SessionNoteDeletion, ProxyToolError> {
+    async fn delete_note(&self, key: String) -> Result<SessionNoteDeletion, ProxyToolError> {
         proxy_value(
-            self.call(ClientRequest::ProxyDeleteNote { scope: self.scope.clone(), key })?,
+            self.call(ClientRequest::ProxyDeleteNote { scope: self.scope.clone(), key }).await?,
             "delete_note",
         )
     }
 
-    fn remember_workspace_fact(
+    async fn remember_workspace_fact(
         &self,
         key: String,
         value: String,
@@ -603,11 +641,12 @@ impl EeProxyBackend for HostProxyBackend {
         self.approve_workspace_memory_mutation(
             WorkspaceMemoryMutationOperation::Remember,
             key.clone(),
-        )?;
+        )
+        .await?;
         self.workspace_memory.remember(key, value, self.memory_source_id())
     }
 
-    fn replace_workspace_fact(
+    async fn replace_workspace_fact(
         &self,
         key: String,
         value: String,
@@ -615,11 +654,12 @@ impl EeProxyBackend for HostProxyBackend {
         self.approve_workspace_memory_mutation(
             WorkspaceMemoryMutationOperation::Replace,
             key.clone(),
-        )?;
+        )
+        .await?;
         self.workspace_memory.replace(key, value, self.memory_source_id())
     }
 
-    fn verify_workspace_fact(
+    async fn verify_workspace_fact(
         &self,
         session_id: String,
         turn_id: u64,
@@ -638,59 +678,66 @@ impl EeProxyBackend for HostProxyBackend {
             .into_iter()
             .find(|candidate| candidate.key == key)
             .ok_or_else(|| Self::evidence_unavailable("fact key is not derived from this turn"))?;
-        self.approve_workspace_memory_mutation(WorkspaceMemoryMutationOperation::Verify, key)?;
+        self.approve_workspace_memory_mutation(WorkspaceMemoryMutationOperation::Verify, key)
+            .await?;
         self.workspace_memory.promote_verified(candidate, &evidence)
     }
 
-    fn recall_workspace_facts(
+    async fn recall_workspace_facts(
         &self,
         query: String,
     ) -> Result<WorkspaceFactsResult, ProxyToolError> {
         self.workspace_memory.recall(query)
     }
 
-    fn read_workspace_fact(&self, key: String) -> Result<WorkspaceFact, ProxyToolError> {
+    async fn read_workspace_fact(&self, key: String) -> Result<WorkspaceFact, ProxyToolError> {
         self.workspace_memory.read(key)
     }
 
-    fn forget_workspace_fact(
+    async fn forget_workspace_fact(
         &self,
         key: String,
     ) -> Result<WorkspaceFactMutationResult, ProxyToolError> {
         self.approve_workspace_memory_mutation(
             WorkspaceMemoryMutationOperation::Forget,
             key.clone(),
-        )?;
+        )
+        .await?;
         self.workspace_memory.forget(key)
     }
 
-    fn list_workspace_facts(&self, limit: u32) -> Result<WorkspaceFactsResult, ProxyToolError> {
+    async fn list_workspace_facts(
+        &self,
+        limit: u32,
+    ) -> Result<WorkspaceFactsResult, ProxyToolError> {
         self.workspace_memory.list(limit as usize)
     }
 
-    fn retract_workspace_fact(
+    async fn retract_workspace_fact(
         &self,
         key: String,
     ) -> Result<WorkspaceFactMutationResult, ProxyToolError> {
         self.approve_workspace_memory_mutation(
             WorkspaceMemoryMutationOperation::Forget,
             format!("retract:{key}"),
-        )?;
+        )
+        .await?;
         self.workspace_memory.retract(key)
     }
 
-    fn export_workspace_memory(
+    async fn export_workspace_memory(
         &self,
         include_values: bool,
     ) -> Result<serde_json::Value, ProxyToolError> {
         self.approve_workspace_memory_mutation(
             WorkspaceMemoryMutationOperation::Remember,
             format!("export:include_values={include_values}"),
-        )?;
+        )
+        .await?;
         self.workspace_memory.export(include_values)
     }
 
-    fn import_workspace_memory(
+    async fn import_workspace_memory(
         &self,
         export_json: String,
     ) -> Result<serde_json::Value, ProxyToolError> {
@@ -704,38 +751,43 @@ impl EeProxyBackend for HostProxyBackend {
         self.approve_workspace_memory_mutation(
             WorkspaceMemoryMutationOperation::Remember,
             metadata,
-        )?;
+        )
+        .await?;
         self.workspace_memory.import(export)
     }
 
-    fn clear_workspace_memory(&self) -> Result<serde_json::Value, ProxyToolError> {
+    async fn clear_workspace_memory(&self) -> Result<serde_json::Value, ProxyToolError> {
         self.approve_workspace_memory_mutation(
             WorkspaceMemoryMutationOperation::Forget,
             "clear:workspace".to_string(),
-        )?;
+        )
+        .await?;
         self.workspace_memory.clear()
     }
 
-    fn file_dependency_map(&self, path: String) -> Result<FileDependencyMapResult, ProxyToolError> {
+    async fn file_dependency_map(
+        &self,
+        path: String,
+    ) -> Result<FileDependencyMapResult, ProxyToolError> {
         proxy_value(
-            self.call(ClientRequest::ProxyFileDependencyMap { path })?,
+            self.call(ClientRequest::ProxyFileDependencyMap { path }).await?,
             "file_dependency_map",
         )
     }
 
-    fn symbol_dependency_map(
+    async fn symbol_dependency_map(
         &self,
         path: String,
         line: u32,
         character: u32,
     ) -> Result<SymbolDependencyMapResult, ProxyToolError> {
         proxy_value(
-            self.call(ClientRequest::ProxySymbolDependencyMap { path, line, character })?,
+            self.call(ClientRequest::ProxySymbolDependencyMap { path, line, character }).await?,
             "symbol_dependency_map",
         )
     }
 
-    fn read_text_file(
+    async fn read_text_file(
         &self,
         path: String,
         line: Option<u32>,
@@ -745,7 +797,7 @@ impl EeProxyBackend for HostProxyBackend {
             ee_agent_protocol::ReadTextFileRequest::new(SessionId::new(self.scope.clone()), path);
         request.line = line;
         request.limit = limit;
-        match self.call(ClientRequest::ReadTextFile(request))? {
+        match self.call(ClientRequest::ReadTextFile(request)).await? {
             ClientRequestResponse::ReadTextFile(response) => Ok(response.content),
             _ => Err(ProxyToolError {
                 message: String::from("proxy read returned an unexpected response"),
@@ -754,13 +806,13 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn write_text_file(&self, path: String, content: String) -> Result<(), ProxyToolError> {
+    async fn write_text_file(&self, path: String, content: String) -> Result<(), ProxyToolError> {
         let request = ee_agent_protocol::WriteTextFileRequest::new(
             SessionId::new(self.scope.clone()),
             path,
             content,
         );
-        match self.call(ClientRequest::WriteTextFile(request))? {
+        match self.call(ClientRequest::WriteTextFile(request)).await? {
             ClientRequestResponse::WriteTextFile(_) => Ok(()),
             _ => Err(ProxyToolError {
                 message: String::from("proxy write returned an unexpected response"),
@@ -769,187 +821,94 @@ impl EeProxyBackend for HostProxyBackend {
         }
     }
 
-    fn terminal_create(
+    async fn terminal_create(
         &self,
         command: String,
         args: Vec<String>,
         cwd: Option<String>,
         env: Vec<(String, String)>,
     ) -> Result<String, ProxyToolError> {
-        let mut request = ee_agent_protocol::CreateTerminalRequest::new(
-            SessionId::new(self.scope.clone()),
-            command,
-        );
-        request.args = args;
-        if let Some(cwd) = cwd {
-            request.cwd = Some(std::path::PathBuf::from(cwd));
-        }
-        request.env = env
-            .into_iter()
-            .map(|(name, value)| ee_agent_protocol::EnvVariable::new(name, value))
-            .collect();
-        match self.call(ClientRequest::ProxyTerminalCreate(request))? {
-            ClientRequestResponse::CreateTerminal(response) => {
-                Ok(response.terminal_id.0.to_string())
-            }
-            _ => Err(ProxyToolError {
-                message: String::from("proxy terminal create returned an unexpected response"),
-                is_permission_denied: false,
-            }),
-        }
+        self.proxy_terminal_create(command, args, cwd, env).await
     }
 
-    fn terminal_output(&self, terminal_id: String) -> Result<TerminalOutputResult, ProxyToolError> {
-        let request = TerminalOutputRequest::new(
-            SessionId::new(self.scope.clone()),
-            TerminalId::new(terminal_id),
-        );
-        match self.call(ClientRequest::ProxyTerminalOutput(request))? {
-            ClientRequestResponse::ProxyValue(value) => {
-                serde_json::from_value(value).map_err(|error| ProxyToolError {
-                    message: format!("proxy terminal output returned invalid payload: {error}"),
-                    is_permission_denied: false,
-                })
-            }
-            _ => Err(ProxyToolError {
-                message: String::from("proxy terminal output returned an unexpected response"),
-                is_permission_denied: false,
-            }),
-        }
+    async fn terminal_output(
+        &self,
+        terminal_id: String,
+    ) -> Result<TerminalOutputResult, ProxyToolError> {
+        self.proxy_terminal_output(terminal_id).await
     }
 
-    fn terminal_output_since(
+    async fn terminal_output_since(
         &self,
         terminal_id: String,
         since_seq: u64,
     ) -> Result<TerminalOutputResult, ProxyToolError> {
-        let mut output = self.terminal_output(terminal_id)?;
-        output.chunks.retain(|chunk| chunk.sequence > since_seq);
-        output.output = output.chunks.iter().map(|chunk| chunk.text.as_str()).collect();
-        Ok(output)
+        self.proxy_terminal_output_since(terminal_id, since_seq).await
     }
 
-    fn terminal_wait(&self, terminal_id: String) -> Result<TerminalWaitResult, ProxyToolError> {
-        let request = WaitForTerminalExitRequest::new(
-            SessionId::new(self.scope.clone()),
-            TerminalId::new(terminal_id),
-        );
-        match self.call_with_timeout(
-            ClientRequest::ProxyTerminalWait(request),
-            MCP_OVER_ACP_APPROVAL_TIMEOUT,
-        )? {
-            Some(ClientRequestResponse::WaitForTerminalExit(response)) => {
-                let exit_status =
-                    serde_json::to_value(response.exit_status).map_err(|error| ProxyToolError {
-                        message: format!(
-                            "proxy terminal wait returned an invalid exit status: {error}"
-                        ),
-                        is_permission_denied: false,
-                    })?;
-                Ok(TerminalWaitResult { completed: true, exit_status: Some(exit_status) })
-            }
-            Some(_) => Err(ProxyToolError {
-                message: String::from("proxy terminal wait returned an unexpected response"),
-                is_permission_denied: false,
-            }),
-            None => Ok(TerminalWaitResult { completed: false, exit_status: None }),
-        }
+    async fn terminal_wait(
+        &self,
+        terminal_id: String,
+    ) -> Result<TerminalWaitResult, ProxyToolError> {
+        self.proxy_terminal_wait(terminal_id).await
     }
 
-    fn terminal_wait_long(
+    async fn terminal_wait_long(
         &self,
         terminal_id: String,
         timeout_ms: u64,
     ) -> Result<TerminalWaitResult, ProxyToolError> {
-        let timeout = Duration::from_millis(timeout_ms.min(5 * 60 * 1_000));
-        let request = WaitForTerminalExitRequest::new(
-            SessionId::new(self.scope.clone()),
-            TerminalId::new(terminal_id),
-        );
-        match self.call_with_timeout(ClientRequest::ProxyTerminalWait(request), timeout)? {
-            Some(ClientRequestResponse::WaitForTerminalExit(response)) => {
-                let exit_status =
-                    serde_json::to_value(response.exit_status).map_err(|error| ProxyToolError {
-                        message: format!(
-                            "proxy terminal wait returned an invalid exit status: {error}"
-                        ),
-                        is_permission_denied: false,
-                    })?;
-                Ok(TerminalWaitResult { completed: true, exit_status: Some(exit_status) })
-            }
-            Some(_) => Err(ProxyToolError {
-                message: String::from("proxy terminal wait returned an unexpected response"),
-                is_permission_denied: false,
-            }),
-            None => Ok(TerminalWaitResult { completed: false, exit_status: None }),
-        }
+        self.proxy_terminal_wait_long(terminal_id, timeout_ms).await
     }
 
-    fn terminal_kill(&self, terminal_id: String) -> Result<(), ProxyToolError> {
-        let request = KillTerminalRequest::new(
-            SessionId::new(self.scope.clone()),
-            TerminalId::new(terminal_id),
-        );
-        match self.call(ClientRequest::ProxyTerminalKill(request))? {
-            ClientRequestResponse::KillTerminal(_) => Ok(()),
-            _ => Err(ProxyToolError {
-                message: String::from("proxy terminal kill returned an unexpected response"),
-                is_permission_denied: false,
-            }),
-        }
+    async fn terminal_kill(&self, terminal_id: String) -> Result<(), ProxyToolError> {
+        self.proxy_terminal_kill(terminal_id).await
     }
 
-    fn terminal_release(&self, terminal_id: String) -> Result<(), ProxyToolError> {
-        let request = ReleaseTerminalRequest::new(
-            SessionId::new(self.scope.clone()),
-            TerminalId::new(terminal_id),
-        );
-        match self.call(ClientRequest::ProxyTerminalRelease(request))? {
-            ClientRequestResponse::ReleaseTerminal(_) => Ok(()),
-            _ => Err(ProxyToolError {
-                message: String::from("proxy terminal release returned an unexpected response"),
-                is_permission_denied: false,
-            }),
-        }
+    async fn terminal_release(&self, terminal_id: String) -> Result<(), ProxyToolError> {
+        self.proxy_terminal_release(terminal_id).await
     }
 
-    fn terminal_open(&self, request: TerminalOpenParams) -> Result<String, ProxyToolError> {
-        self.proxy_terminal_open(request)
+    async fn terminal_open(&self, request: TerminalOpenParams) -> Result<String, ProxyToolError> {
+        self.proxy_terminal_open(request).await
     }
 
-    fn terminal_list(&self) -> Result<TerminalListResult, ProxyToolError> {
-        self.proxy_terminal_list()
+    async fn terminal_list(&self) -> Result<TerminalListResult, ProxyToolError> {
+        self.proxy_terminal_list().await
     }
 
-    fn terminal_input(
+    async fn terminal_input(
         &self,
         terminal_id: String,
         input: String,
     ) -> Result<TerminalInputResult, ProxyToolError> {
-        self.proxy_terminal_input(terminal_id, input)
+        self.proxy_terminal_input(terminal_id, input).await
     }
 
-    fn terminal_resize(
+    async fn terminal_resize(
         &self,
         terminal_id: String,
         cols: u16,
         rows: u16,
     ) -> Result<TerminalResizeResult, ProxyToolError> {
-        self.proxy_terminal_resize(terminal_id, cols, rows)
+        self.proxy_terminal_resize(terminal_id, cols, rows).await
     }
 
-    fn terminal_screen(&self, terminal_id: String) -> Result<TerminalScreenResult, ProxyToolError> {
-        self.proxy_terminal_screen(terminal_id)
+    async fn terminal_screen(
+        &self,
+        terminal_id: String,
+    ) -> Result<TerminalScreenResult, ProxyToolError> {
+        self.proxy_terminal_screen(terminal_id).await
     }
 
-    fn terminal_wait_activity(
+    async fn terminal_wait_activity(
         &self,
         terminal_id: String,
         timeout_ms: u64,
         after_seq: Option<u64>,
         after_revision: Option<u64>,
     ) -> Result<TerminalWaitActivityResult, ProxyToolError> {
-        self.proxy_terminal_wait_activity(terminal_id, timeout_ms, after_seq, after_revision)
+        self.proxy_terminal_wait_activity(terminal_id, timeout_ms, after_seq, after_revision).await
     }
 
     fn diagnostics(&self) -> Vec<String> {

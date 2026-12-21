@@ -1,6 +1,8 @@
 //! Scripted backend test double recording every invocation.
 use std::sync::Mutex;
 
+use async_trait::async_trait;
+
 use super::*;
 
 /// Records every backend invocation for assertions.
@@ -30,8 +32,10 @@ impl ScriptedBackend {
         self
     }
 }
+
+#[async_trait]
 impl EeProxyBackend for ScriptedBackend {
-    fn workspace_roots(&self) -> Result<WorkspaceRootsResult, ProxyToolError> {
+    async fn workspace_roots(&self) -> Result<WorkspaceRootsResult, ProxyToolError> {
         self.record(String::from("workspace_roots"));
         Ok(WorkspaceRootsResult {
             roots: vec![String::from("/abs/work"), String::from("/abs/extra")],
@@ -41,7 +45,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn list_directory(&self, path: String) -> Result<ListDirectoryResult, ProxyToolError> {
+    async fn list_directory(&self, path: String) -> Result<ListDirectoryResult, ProxyToolError> {
         self.record(format!("list_directory:{path}"));
         Ok(ListDirectoryResult {
             entries: vec![DirectoryEntry {
@@ -53,7 +57,10 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn list_directory_all(&self, path: String) -> Result<ListDirectoryAllResult, ProxyToolError> {
+    async fn list_directory_all(
+        &self,
+        path: String,
+    ) -> Result<ListDirectoryAllResult, ProxyToolError> {
         self.record(format!("list_directory_all:{path}"));
         Ok(ListDirectoryAllResult {
             entries: vec![DirectoryEntryAll {
@@ -67,12 +74,15 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn search_files(&self, pattern: String) -> Result<SearchFilesResult, ProxyToolError> {
+    async fn search_files(&self, pattern: String) -> Result<SearchFilesResult, ProxyToolError> {
         self.record(format!("search_files:{pattern}"));
         Ok(SearchFilesResult { matches: vec![format!("/abs/work/{pattern}")], truncated: false })
     }
 
-    fn search_files_all(&self, pattern: String) -> Result<SearchFilesAllResult, ProxyToolError> {
+    async fn search_files_all(
+        &self,
+        pattern: String,
+    ) -> Result<SearchFilesAllResult, ProxyToolError> {
         self.record(format!("search_files_all:{pattern}"));
         Ok(SearchFilesAllResult {
             matches: vec![FileMatch {
@@ -84,7 +94,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn search_text(&self, query: String) -> Result<SearchTextResult, ProxyToolError> {
+    async fn search_text(&self, query: String) -> Result<SearchTextResult, ProxyToolError> {
         self.record(format!("search_text:{query}"));
         Ok(SearchTextResult {
             matches: vec![TextMatch {
@@ -96,7 +106,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn search_text_regex(
+    async fn search_text_regex(
         &self,
         pattern: String,
         file_glob: Option<String>,
@@ -112,7 +122,10 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn web_search(&self, request: WebSearchRequest) -> Result<WebSearchResult, ProxyToolError> {
+    async fn web_search(
+        &self,
+        request: WebSearchRequest,
+    ) -> Result<WebSearchResult, ProxyToolError> {
         self.record(format!("web_search:{}", request.query));
         if let Some(gate) = &self.web_search_gate {
             gate();
@@ -133,7 +146,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn fetch_url(&self, request: FetchUrlRequest) -> Result<FetchUrlResult, ProxyToolError> {
+    async fn fetch_url(&self, request: FetchUrlRequest) -> Result<FetchUrlResult, ProxyToolError> {
         self.record(format!("fetch_url:{}", request.url));
         Ok(FetchUrlResult {
             requested_url: request.url,
@@ -151,7 +164,10 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn browser_run(&self, request: BrowserRunRequest) -> Result<BrowserRunResult, ProxyToolError> {
+    async fn browser_run(
+        &self,
+        request: BrowserRunRequest,
+    ) -> Result<BrowserRunResult, ProxyToolError> {
         let action = request.action;
         self.record(format!(
             "browser_run:{}:{}:{}:{}",
@@ -174,7 +190,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn search_text_in_files(
+    async fn search_text_in_files(
         &self,
         query: String,
         file_glob: String,
@@ -190,7 +206,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn replace_text(
+    async fn replace_text(
         &self,
         path: String,
         old_text: String,
@@ -207,7 +223,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn apply_patch(
+    async fn apply_patch(
         &self,
         path: String,
         edits: Vec<TextEdit>,
@@ -223,7 +239,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn create_text_file(
+    async fn create_text_file(
         &self,
         path: String,
         content: String,
@@ -239,7 +255,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn overwrite_text_file(
+    async fn overwrite_text_file(
         &self,
         path: String,
         content: String,
@@ -255,17 +271,17 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn create_directory(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
+    async fn create_directory(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
         self.record(format!("create_directory:{path}"));
         Ok(FilesystemResult { path, destination_path: None })
     }
 
-    fn delete_path(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
+    async fn delete_path(&self, path: String) -> Result<FilesystemResult, ProxyToolError> {
         self.record(format!("delete_path:{path}"));
         Ok(FilesystemResult { path, destination_path: None })
     }
 
-    fn copy_path(
+    async fn copy_path(
         &self,
         source_path: String,
         destination_path: String,
@@ -274,7 +290,7 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(FilesystemResult { path: source_path, destination_path: Some(destination_path) })
     }
 
-    fn move_path(
+    async fn move_path(
         &self,
         source_path: String,
         destination_path: String,
@@ -283,12 +299,12 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(FilesystemResult { path: source_path, destination_path: Some(destination_path) })
     }
 
-    fn read_buffer(&self, path: String) -> Result<String, ProxyToolError> {
+    async fn read_buffer(&self, path: String) -> Result<String, ProxyToolError> {
         self.record(format!("read_buffer:{path}"));
         Ok(format!("buffer of {path}"))
     }
 
-    fn read_buffer_lines(
+    async fn read_buffer_lines(
         &self,
         path: String,
         line: u32,
@@ -298,7 +314,7 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(format!("buffer lines of {path}"))
     }
 
-    fn open_buffers(&self) -> Result<OpenBuffersResult, ProxyToolError> {
+    async fn open_buffers(&self) -> Result<OpenBuffersResult, ProxyToolError> {
         self.record(String::from("open_buffers"));
         Ok(OpenBuffersResult {
             buffers: vec![OpenBufferEntry {
@@ -313,7 +329,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn get_diagnostics(&self) -> Result<DiagnosticsResult, ProxyToolError> {
+    async fn get_diagnostics(&self) -> Result<DiagnosticsResult, ProxyToolError> {
         self.record(String::from("get_diagnostics"));
         Ok(DiagnosticsResult {
             diagnostics: vec![DiagnosticEntry {
@@ -334,7 +350,10 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn get_file_diagnostics(&self, path: String) -> Result<DiagnosticsResult, ProxyToolError> {
+    async fn get_file_diagnostics(
+        &self,
+        path: String,
+    ) -> Result<DiagnosticsResult, ProxyToolError> {
         self.record(format!("get_file_diagnostics:{path}"));
         Ok(DiagnosticsResult {
             diagnostics: vec![DiagnosticEntry {
@@ -355,7 +374,10 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn document_symbols(&self, path: String) -> Result<DocumentSymbolsResult, ProxyToolError> {
+    async fn document_symbols(
+        &self,
+        path: String,
+    ) -> Result<DocumentSymbolsResult, ProxyToolError> {
         self.record(format!("document_symbols:{path}"));
         Ok(DocumentSymbolsResult {
             symbols: vec![DocumentSymbolEntry {
@@ -380,7 +402,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn references(
+    async fn references(
         &self,
         path: String,
         line: u32,
@@ -402,7 +424,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn list_code_actions(
+    async fn list_code_actions(
         &self,
         path: String,
         line: u32,
@@ -420,7 +442,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn apply_code_action(
+    async fn apply_code_action(
         &self,
         path: String,
         action_id: String,
@@ -436,7 +458,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn format_file(&self, path: String) -> Result<EditTextResult, ProxyToolError> {
+    async fn format_file(&self, path: String) -> Result<EditTextResult, ProxyToolError> {
         self.record(format!("format_file:{path}"));
         Ok(EditTextResult {
             changed_file: path,
@@ -448,7 +470,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn preview_rename_symbol(
+    async fn preview_rename_symbol(
         &self,
         path: String,
         line: u32,
@@ -475,7 +497,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn rename_symbol(
+    async fn rename_symbol(
         &self,
         path: String,
         _line: u32,
@@ -497,7 +519,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn git_log(&self, limit: Option<u32>) -> Result<GitLogResult, ProxyToolError> {
+    async fn git_log(&self, limit: Option<u32>) -> Result<GitLogResult, ProxyToolError> {
         self.record(format!("git_log:{}", limit.unwrap_or(0)));
         Ok(GitLogResult {
             entries: vec![GitLogEntry {
@@ -511,7 +533,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn git_status(&self) -> Result<GitStatusResult, ProxyToolError> {
+    async fn git_status(&self) -> Result<GitStatusResult, ProxyToolError> {
         self.record(String::from("git_status"));
         Ok(GitStatusResult {
             repo_root: String::from("/abs/work"),
@@ -529,7 +551,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn git_diff(&self) -> Result<GitDiffResult, ProxyToolError> {
+    async fn git_diff(&self) -> Result<GitDiffResult, ProxyToolError> {
         self.record(String::from("git_diff"));
         Ok(GitDiffResult {
             diff: String::from("diff --git a/src/main.rs b/src/main.rs\n"),
@@ -539,7 +561,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn git_diff_staged(&self) -> Result<GitDiffResult, ProxyToolError> {
+    async fn git_diff_staged(&self) -> Result<GitDiffResult, ProxyToolError> {
         self.record(String::from("git_diff_staged"));
         Ok(GitDiffResult {
             diff: String::from("diff --git a/staged.rs b/staged.rs\n"),
@@ -549,7 +571,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn git_diff_file(&self, path: String) -> Result<GitDiffResult, ProxyToolError> {
+    async fn git_diff_file(&self, path: String) -> Result<GitDiffResult, ProxyToolError> {
         self.record(format!("git_diff_file:{path}"));
         Ok(GitDiffResult {
             diff: format!("diff --git a/{path} b/{path}\n"),
@@ -559,7 +581,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn changed_files(&self) -> Result<ChangedFilesResult, ProxyToolError> {
+    async fn changed_files(&self) -> Result<ChangedFilesResult, ProxyToolError> {
         self.record(String::from("changed_files"));
         Ok(ChangedFilesResult {
             files: vec![ChangedFileEntry {
@@ -578,10 +600,10 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn review_context(&self) -> Result<ReviewContextResult, ProxyToolError> {
+    async fn review_context(&self) -> Result<ReviewContextResult, ProxyToolError> {
         self.record(String::from("review_context"));
         Ok(ReviewContextResult {
-            changed_files: self.changed_files()?,
+            changed_files: self.changed_files().await?,
             diagnostics: DiagnosticsResult { diagnostics: Vec::new(), truncated: false, total: 0 },
             nearby_symbols: Vec::new(),
             symbols_truncated: false,
@@ -589,7 +611,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn turn_evidence_summary(
+    async fn turn_evidence_summary(
         &self,
         session_id: Option<String>,
         turn_id: Option<u64>,
@@ -610,7 +632,7 @@ impl EeProxyBackend for ScriptedBackend {
         }))
     }
 
-    fn remember_workspace_fact(
+    async fn remember_workspace_fact(
         &self,
         key: String,
         value: String,
@@ -624,7 +646,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn replace_workspace_fact(
+    async fn replace_workspace_fact(
         &self,
         key: String,
         value: String,
@@ -638,7 +660,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn recall_workspace_facts(
+    async fn recall_workspace_facts(
         &self,
         query: String,
     ) -> Result<WorkspaceFactsResult, ProxyToolError> {
@@ -651,12 +673,12 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn read_workspace_fact(&self, key: String) -> Result<WorkspaceFact, ProxyToolError> {
+    async fn read_workspace_fact(&self, key: String) -> Result<WorkspaceFact, ProxyToolError> {
         self.record(format!("read_workspace_fact:{key}"));
         Ok(workspace_fact(&key, Some("exact_key")))
     }
 
-    fn forget_workspace_fact(
+    async fn forget_workspace_fact(
         &self,
         key: String,
     ) -> Result<WorkspaceFactMutationResult, ProxyToolError> {
@@ -669,7 +691,10 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn list_workspace_facts(&self, limit: u32) -> Result<WorkspaceFactsResult, ProxyToolError> {
+    async fn list_workspace_facts(
+        &self,
+        limit: u32,
+    ) -> Result<WorkspaceFactsResult, ProxyToolError> {
         self.record(format!("list_workspace_facts:{limit}"));
         Ok(WorkspaceFactsResult {
             facts: vec![workspace_fact("architecture.parser", Some("key_prefix"))],
@@ -679,7 +704,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn retract_workspace_fact(
+    async fn retract_workspace_fact(
         &self,
         key: String,
     ) -> Result<WorkspaceFactMutationResult, ProxyToolError> {
@@ -692,7 +717,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn export_workspace_memory(
+    async fn export_workspace_memory(
         &self,
         include_values: bool,
     ) -> Result<serde_json::Value, ProxyToolError> {
@@ -700,7 +725,7 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(json!({ "schema_version": 1, "redacted": !include_values, "facts": [] }))
     }
 
-    fn import_workspace_memory(
+    async fn import_workspace_memory(
         &self,
         export_json: String,
     ) -> Result<serde_json::Value, ProxyToolError> {
@@ -708,12 +733,12 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(json!({ "operation": "imported", "affected": 1 }))
     }
 
-    fn clear_workspace_memory(&self) -> Result<serde_json::Value, ProxyToolError> {
+    async fn clear_workspace_memory(&self) -> Result<serde_json::Value, ProxyToolError> {
         self.record(String::from("clear_workspace_memory"));
         Ok(json!({ "operation": "cleared", "affected": 1 }))
     }
 
-    fn read_text_file(
+    async fn read_text_file(
         &self,
         path: String,
         line: Option<u32>,
@@ -723,12 +748,12 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(format!("content of {path}"))
     }
 
-    fn write_text_file(&self, path: String, content: String) -> Result<(), ProxyToolError> {
+    async fn write_text_file(&self, path: String, content: String) -> Result<(), ProxyToolError> {
         self.record(format!("write:{path}:{content}"));
         Ok(())
     }
 
-    fn terminal_create(
+    async fn terminal_create(
         &self,
         command: String,
         args: Vec<String>,
@@ -739,7 +764,10 @@ impl EeProxyBackend for ScriptedBackend {
         Ok("term-1".to_owned())
     }
 
-    fn terminal_output(&self, terminal_id: String) -> Result<TerminalOutputResult, ProxyToolError> {
+    async fn terminal_output(
+        &self,
+        terminal_id: String,
+    ) -> Result<TerminalOutputResult, ProxyToolError> {
         self.record(format!("terminal_output:{terminal_id}"));
         Ok(TerminalOutputResult {
             output: String::from("output"),
@@ -756,22 +784,25 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn terminal_wait(&self, terminal_id: String) -> Result<TerminalWaitResult, ProxyToolError> {
+    async fn terminal_wait(
+        &self,
+        terminal_id: String,
+    ) -> Result<TerminalWaitResult, ProxyToolError> {
         self.record(format!("terminal_wait:{terminal_id}"));
         Ok(TerminalWaitResult { completed: true, exit_status: Some(json!({ "exitCode": 0 })) })
     }
 
-    fn terminal_kill(&self, terminal_id: String) -> Result<(), ProxyToolError> {
+    async fn terminal_kill(&self, terminal_id: String) -> Result<(), ProxyToolError> {
         self.record(format!("terminal_kill:{terminal_id}"));
         Ok(())
     }
 
-    fn terminal_release(&self, terminal_id: String) -> Result<(), ProxyToolError> {
+    async fn terminal_release(&self, terminal_id: String) -> Result<(), ProxyToolError> {
         self.record(format!("terminal_release:{terminal_id}"));
         Ok(())
     }
 
-    fn terminal_open(&self, request: TerminalOpenParams) -> Result<String, ProxyToolError> {
+    async fn terminal_open(&self, request: TerminalOpenParams) -> Result<String, ProxyToolError> {
         self.record(format!(
             "terminal_open:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}",
             request.command,
@@ -785,7 +816,7 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(String::from("term-pty-1"))
     }
 
-    fn terminal_list(&self) -> Result<TerminalListResult, ProxyToolError> {
+    async fn terminal_list(&self) -> Result<TerminalListResult, ProxyToolError> {
         self.record(String::from("terminal_list"));
         Ok(TerminalListResult {
             terminals: vec![TerminalSummary {
@@ -810,7 +841,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn terminal_input(
+    async fn terminal_input(
         &self,
         terminal_id: String,
         input: String,
@@ -819,7 +850,7 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(TerminalInputResult { terminal_id, bytes_written: input.len() as u64 })
     }
 
-    fn terminal_resize(
+    async fn terminal_resize(
         &self,
         terminal_id: String,
         cols: u16,
@@ -829,7 +860,10 @@ impl EeProxyBackend for ScriptedBackend {
         Ok(TerminalResizeResult { terminal_id, cols, rows, revision: 2 })
     }
 
-    fn terminal_screen(&self, terminal_id: String) -> Result<TerminalScreenResult, ProxyToolError> {
+    async fn terminal_screen(
+        &self,
+        terminal_id: String,
+    ) -> Result<TerminalScreenResult, ProxyToolError> {
         self.record(format!("terminal_screen:{terminal_id}"));
         Ok(TerminalScreenResult {
             text: String::from("$ "),
@@ -845,7 +879,7 @@ impl EeProxyBackend for ScriptedBackend {
         })
     }
 
-    fn terminal_wait_activity(
+    async fn terminal_wait_activity(
         &self,
         terminal_id: String,
         timeout_ms: u64,

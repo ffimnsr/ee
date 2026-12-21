@@ -649,6 +649,7 @@ impl App {
         self.agents.additional_workspace_roots.clear();
         self.agents.session_workspace_trust = None;
         self.agents.usage_ledger = crate::policy::UsageLedger::default();
+        self.ephemeral_file_cache.clear();
     }
 
     fn permissions_test(&mut self, raw: &str, preview_only: bool) {

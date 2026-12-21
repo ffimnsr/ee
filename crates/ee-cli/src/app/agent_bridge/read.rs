@@ -11,6 +11,7 @@ use crate::backend::LineSlot;
 use super::super::*;
 
 use super::app_search::paths_equivalent;
+use super::read_cache::EphemeralFileCache;
 use super::write::ActionLogEntry;
 
 /// Session key and fingerprint used for normalized read evaluations
@@ -36,6 +37,30 @@ pub(super) enum OpenBufferWholeText {
 }
 
 impl App {
+    /// Returns the ephemeral disk cache, clearing it when the workspace scope
+    /// changed since the previous access (for example after `:cd`).
+    pub(super) fn ephemeral_file_cache_mut(&mut self) -> &mut EphemeralFileCache {
+        let scope_changed = match self.ephemeral_file_cache_scope.as_ref() {
+            Some((working_dir, roots)) => {
+                working_dir != &self.working_dir
+                    || roots.len() != self.agents.additional_workspace_roots.len()
+                    || roots
+                        .iter()
+                        .zip(self.agents.additional_workspace_roots.iter())
+                        .any(|(saved, current)| saved != current)
+            }
+            None => true,
+        };
+        if scope_changed {
+            self.ephemeral_file_cache.clear();
+            self.ephemeral_file_cache_scope = Some((
+                self.working_dir.clone(),
+                self.agents.additional_workspace_roots.iter().cloned().collect(),
+            ));
+        }
+        &mut self.ephemeral_file_cache
+    }
+
     /// Resolves the authoritative whole text for an open buffer matching `path`.
     ///
     /// A pristine partial buffer returns `Missing` so callers fall back to disk
@@ -133,9 +158,10 @@ impl App {
             }
         }
 
-        // Disk fallback after containment check above: stream only the
-        // requested window instead of loading the whole file.
-        match read_disk_text_window(&request.path, request.line, request.limit) {
+        // Disk fallback after containment check above: serve the requested
+        // window from the stat-validated cache, or stream from disk when the
+        // file is too large, non-UTF-8, or unavailable.
+        match self.read_disk_text_window_cached(&request.path, request.line, request.limit) {
             Ok(content) => {
                 let bytes = content.len();
                 self.agents.action_log.push(ActionLogEntry::Read {
@@ -151,6 +177,21 @@ impl App {
                 let _ = reply.send(Err(error));
             }
         }
+    }
+
+    /// Serves a disk line window through the stat-validated ephemeral cache
+    /// with streaming fallback for uncacheable files.
+    pub(super) fn read_disk_text_window_cached(
+        &mut self,
+        path: &std::path::Path,
+        line: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<String, AgentError> {
+        validate_read_window(line, limit, None)?;
+        if let Some(cached) = self.ephemeral_file_cache_mut().get_or_load(path) {
+            return cached.window(line, limit);
+        }
+        read_disk_text_window(path, line, limit)
     }
 
     /// Reads an open buffer window when cached text is authoritative.
@@ -383,7 +424,7 @@ pub(super) fn read_disk_text_window(
     Ok(text)
 }
 
-fn truncate_to_char_boundary(text: &mut String, max_bytes: usize) {
+pub(super) fn truncate_to_char_boundary(text: &mut String, max_bytes: usize) {
     if text.len() <= max_bytes {
         return;
     }

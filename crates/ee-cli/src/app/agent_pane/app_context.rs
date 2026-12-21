@@ -285,6 +285,7 @@ impl App {
         };
         let path = confirmation.path.clone();
         self.agents.additional_workspace_roots.insert(path.clone());
+        self.ephemeral_file_cache.clear();
         let Some(active) = self.agents.active_thread_index() else {
             self.backend.status_message = Some(format!(
                 "additional root trusted for this Agents TUI session: {}; /new uses it when supported",

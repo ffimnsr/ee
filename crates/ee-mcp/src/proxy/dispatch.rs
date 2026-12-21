@@ -4,7 +4,7 @@ use serde_json::json;
 
 impl EeMcpProxy {
     /// Validates and dispatches one `tools/call` request.
-    pub(crate) fn dispatch_tool(
+    pub(crate) async fn dispatch_tool(
         &self,
         request: &CallToolRequestParams,
     ) -> Result<CallToolResponse, ErrorData> {
@@ -15,7 +15,7 @@ impl EeMcpProxy {
             ))])));
         }
         enforce_argument_cap(request)?;
-        if let Some(result) = self.dispatch_terminal_tool(request) {
+        if let Some(result) = self.dispatch_terminal_tool(request).await {
             return result;
         }
         match request.name.as_ref() {
@@ -26,6 +26,7 @@ impl EeMcpProxy {
             "ee_workspace_roots" => Ok(self
                 .backend
                 .workspace_roots()
+                .await
                 .map(|roots| complete(CallToolResult::structured(json!(roots))))
                 .unwrap_or_else(backend_error_result)),
             "ee_list_directory" => {
@@ -35,6 +36,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .list_directory(path.to_owned())
+                    .await
                     .map(|listing| complete(CallToolResult::structured(json!(listing))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -45,6 +47,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .list_directory_all(path.to_owned())
+                    .await
                     .map(|listing| complete(CallToolResult::structured(json!(listing))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -54,6 +57,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .search_files(pattern.to_owned())
+                    .await
                     .map(|matches| complete(CallToolResult::structured(json!(matches))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -63,6 +67,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .search_files_all(pattern.to_owned())
+                    .await
                     .map(|matches| complete(CallToolResult::structured(json!(matches))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -72,6 +77,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .search_text(query.to_owned())
+                    .await
                     .map(|matches| complete(CallToolResult::structured(json!(matches))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -82,6 +88,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .search_text_regex(pattern.to_owned(), file_glob)
+                    .await
                     .map(|matches| complete(CallToolResult::structured(json!(matches))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -92,6 +99,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .search_text_in_files(query.to_owned(), file_glob.to_owned())
+                    .await
                     .map(|matches| complete(CallToolResult::structured(json!(matches))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -102,6 +110,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .web_search(WebSearchRequest { query: query.to_owned() })
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -112,6 +121,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .fetch_url(FetchUrlRequest { url: url.to_owned() })
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -127,6 +137,7 @@ impl EeMcpProxy {
                         selector: None,
                         prompt: None,
                     })
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -142,6 +153,7 @@ impl EeMcpProxy {
                         selector: None,
                         prompt: None,
                     })
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -157,6 +169,7 @@ impl EeMcpProxy {
                         selector: None,
                         prompt: None,
                     })
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -173,6 +186,7 @@ impl EeMcpProxy {
                         selector: Some(selector.to_owned()),
                         prompt: None,
                     })
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -189,6 +203,7 @@ impl EeMcpProxy {
                         selector: None,
                         prompt: Some(prompt.to_owned()),
                     })
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -204,6 +219,7 @@ impl EeMcpProxy {
                         selector: None,
                         prompt: None,
                     })
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -216,6 +232,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .replace_text(path.to_owned(), old_text.to_owned(), new_text.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -227,6 +244,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .apply_patch(path.to_owned(), edits)
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -238,6 +256,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .create_text_file(path.to_owned(), content.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -249,6 +268,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .overwrite_text_file(path.to_owned(), content.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -258,9 +278,9 @@ impl EeMcpProxy {
                 let path = require_string(arguments, "path")?;
                 require_absolute(path)?;
                 let result = if request.name == "ee_create_directory" {
-                    self.backend.create_directory(path.to_owned())
+                    self.backend.create_directory(path.to_owned()).await
                 } else {
-                    self.backend.delete_path(path.to_owned())
+                    self.backend.delete_path(path.to_owned()).await
                 };
                 Ok(result
                     .map(|result| complete(CallToolResult::structured(json!(result))))
@@ -274,9 +294,13 @@ impl EeMcpProxy {
                 require_absolute(source_path)?;
                 require_absolute(destination_path)?;
                 let result = if request.name == "ee_copy_path" {
-                    self.backend.copy_path(source_path.to_owned(), destination_path.to_owned())
+                    self.backend
+                        .copy_path(source_path.to_owned(), destination_path.to_owned())
+                        .await
                 } else {
-                    self.backend.move_path(source_path.to_owned(), destination_path.to_owned())
+                    self.backend
+                        .move_path(source_path.to_owned(), destination_path.to_owned())
+                        .await
                 };
                 Ok(result
                     .map(|result| complete(CallToolResult::structured(json!(result))))
@@ -289,6 +313,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .read_buffer(path.to_owned())
+                    .await
                     .map(|text| complete(CallToolResult::success(vec![ContentBlock::text(text)])))
                     .unwrap_or_else(backend_error_result))
             }
@@ -301,17 +326,20 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .read_buffer_lines(path.to_owned(), line, limit)
+                    .await
                     .map(|text| complete(CallToolResult::success(vec![ContentBlock::text(text)])))
                     .unwrap_or_else(backend_error_result))
             }
             "ee_open_buffers" => Ok(self
                 .backend
                 .open_buffers()
+                .await
                 .map(|buffers| complete(CallToolResult::structured(json!(buffers))))
                 .unwrap_or_else(backend_error_result)),
             "ee_get_diagnostics" => Ok(self
                 .backend
                 .get_diagnostics()
+                .await
                 .map(|diagnostics| complete(CallToolResult::structured(json!(diagnostics))))
                 .unwrap_or_else(backend_error_result)),
             "ee_get_file_diagnostics" => {
@@ -321,6 +349,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .get_file_diagnostics(path.to_owned())
+                    .await
                     .map(|diagnostics| complete(CallToolResult::structured(json!(diagnostics))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -331,6 +360,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .document_symbols(path.to_owned())
+                    .await
                     .map(|symbols| complete(CallToolResult::structured(json!(symbols))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -343,6 +373,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .references(path.to_owned(), line, character)
+                    .await
                     .map(|references| complete(CallToolResult::structured(json!(references))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -355,6 +386,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .list_code_actions(path.to_owned(), line, character)
+                    .await
                     .map(|actions| complete(CallToolResult::structured(json!(actions))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -366,6 +398,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .apply_code_action(path.to_owned(), action_id.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -376,6 +409,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .format_file(path.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -389,6 +423,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .preview_rename_symbol(path.to_owned(), line, character, new_name.to_owned())
+                    .await
                     .map(|preview| complete(CallToolResult::structured(json!(preview))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -402,6 +437,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .rename_symbol(path.to_owned(), line, character, new_name.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -414,6 +450,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .read_text_file(path.to_owned(), line, limit)
+                    .await
                     .map(|text| complete(CallToolResult::success(vec![ContentBlock::text(text)])))
                     .unwrap_or_else(backend_error_result))
             }
@@ -425,6 +462,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .write_text_file(path.to_owned(), content.to_owned())
+                    .await
                     .map(|()| {
                         complete(CallToolResult::success(vec![ContentBlock::text(format!(
                             "wrote {} bytes to {path}",
@@ -436,6 +474,7 @@ impl EeMcpProxy {
             "ee_git_status" => Ok(self
                 .backend
                 .git_status()
+                .await
                 .map(|result| complete(CallToolResult::structured(json!(result))))
                 .unwrap_or_else(backend_error_result)),
             "ee_git_log" => {
@@ -465,17 +504,20 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .git_log(limit)
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
             "ee_git_diff" => Ok(self
                 .backend
                 .git_diff()
+                .await
                 .map(|result| complete(CallToolResult::structured(json!(result))))
                 .unwrap_or_else(backend_error_result)),
             "ee_git_diff_staged" => Ok(self
                 .backend
                 .git_diff_staged()
+                .await
                 .map(|result| complete(CallToolResult::structured(json!(result))))
                 .unwrap_or_else(backend_error_result)),
             "ee_git_diff_file" => {
@@ -485,17 +527,20 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .git_diff_file(path.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
             "ee_changed_files" => Ok(self
                 .backend
                 .changed_files()
+                .await
                 .map(|result| complete(CallToolResult::structured(json!(result))))
                 .unwrap_or_else(backend_error_result)),
             "ee_review_context" => Ok(self
                 .backend
                 .review_context()
+                .await
                 .map(|result| complete(CallToolResult::structured(json!(result))))
                 .unwrap_or_else(backend_error_result)),
             "ee_turn_evidence_summary" => {
@@ -520,12 +565,14 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .turn_evidence_summary(session_id, turn_id)
+                    .await
                     .map(|summary| complete(CallToolResult::structured(summary)))
                     .unwrap_or_else(backend_error_result))
             }
             "ee_project_instructions" => Ok(self
                 .backend
                 .project_instructions()
+                .await
                 .map(|result| complete(CallToolResult::structured(json!(result))))
                 .unwrap_or_else(backend_error_result)),
             "ee_save_note" => {
@@ -535,12 +582,14 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .save_note(key.to_owned(), content.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
             "ee_read_notes" => Ok(self
                 .backend
                 .read_notes()
+                .await
                 .map(|result| complete(CallToolResult::structured(json!(result))))
                 .unwrap_or_else(backend_error_result)),
             "ee_read_note" => {
@@ -549,6 +598,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .read_note(key.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -560,6 +610,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .update_note(key.to_owned(), content.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -570,6 +621,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .delete_note(key.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -587,9 +639,9 @@ impl EeMcpProxy {
                     MAX_WORKSPACE_FACT_VALUE_BYTES,
                 )?;
                 let result = if request.name.as_ref() == "ee_replace_workspace_fact" {
-                    self.backend.replace_workspace_fact(key.to_owned(), value.to_owned())
+                    self.backend.replace_workspace_fact(key.to_owned(), value.to_owned()).await
                 } else {
-                    self.backend.remember_workspace_fact(key.to_owned(), value.to_owned())
+                    self.backend.remember_workspace_fact(key.to_owned(), value.to_owned()).await
                 };
                 Ok(result
                     .map(|result| complete(CallToolResult::structured(json!(result))))
@@ -609,6 +661,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .verify_workspace_fact(session_id.to_owned(), turn_id, key.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -623,6 +676,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .recall_workspace_facts(query.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -635,16 +689,20 @@ impl EeMcpProxy {
                     MAX_WORKSPACE_FACT_KEY_BYTES,
                 )?;
                 let result = match request.name.as_ref() {
-                    "ee_read_workspace_fact" => {
-                        self.backend.read_workspace_fact(key.to_owned()).map(|fact| json!(fact))
-                    }
+                    "ee_read_workspace_fact" => self
+                        .backend
+                        .read_workspace_fact(key.to_owned())
+                        .await
+                        .map(|fact| json!(fact)),
                     "ee_forget_workspace_fact" => self
                         .backend
                         .forget_workspace_fact(key.to_owned())
+                        .await
                         .map(|result| json!(result)),
                     _ => self
                         .backend
                         .retract_workspace_fact(key.to_owned())
+                        .await
                         .map(|result| json!(result)),
                 };
                 Ok(result
@@ -666,6 +724,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .list_workspace_facts(limit)
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -676,6 +735,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .export_workspace_memory(include_values)
+                    .await
                     .map(|result| complete(CallToolResult::structured(result)))
                     .unwrap_or_else(backend_error_result))
             }
@@ -696,6 +756,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .import_workspace_memory(export_json.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(result)))
                     .unwrap_or_else(backend_error_result))
             }
@@ -704,6 +765,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .clear_workspace_memory()
+                    .await
                     .map(|result| complete(CallToolResult::structured(result)))
                     .unwrap_or_else(backend_error_result))
             }
@@ -714,6 +776,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .file_dependency_map(path.to_owned())
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
@@ -729,6 +792,7 @@ impl EeMcpProxy {
                 Ok(self
                     .backend
                     .symbol_dependency_map(path.to_owned(), line, character)
+                    .await
                     .map(|result| complete(CallToolResult::structured(json!(result))))
                     .unwrap_or_else(backend_error_result))
             }
