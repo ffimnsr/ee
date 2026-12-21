@@ -257,3 +257,97 @@ Source: `/home/pastel/Projects/tgx` live session `session-7` transcript. Found 5
 - [x] Evidence: every `bash -lc` terminal output included stty and gpg-connect-agent errors (exit code still 0).
 - [x] Root cause: sandbox home is read-only and command-mode terminal has no tty while `bash -lc` runs host shell startup snippets.
 - [x] Add test covering clean stdout/stderr or documented filtering behavior.
+
+---
+
+# Agent mode harness improvements & ephemeral read cache
+
+Status: planned
+Scope: read-only file caching, MCP-over-ACP concurrency, off-UI bridge read/search execution, and orchestrator `ToolResultCache` hardening across `ee-cli`, `ee-agent-host`, `ee-mcp`, and `ee-agent-orchestrator`.
+
+## Audit findings
+
+1. **Dead & hazardous `ToolResultCache` in `ee-agent-orchestrator`**:
+   - `crates/ee-agent-orchestrator/src/tool_cache.rs` implements `ToolResultCache` and `crates/ee-agent-orchestrator/src/tools/executor.rs:83-86` exposes `ToolExecutor::with_cache`, but it is never wired in production (`crates/ee-agent-orchestrator/src/loop_engine/mod.rs:298-312` leaves `cache: None`; only unit tests in `tool_cache.rs:492` call `with_cache`).
+   - Wiring `ToolResultCache` as-is has five concrete defects:
+     1. **Volatile tools classified as `SideEffectClass::Read`**: `crates/ee-mcp/src/classify.rs:64-86` marks `ee_terminal_output`, `ee_terminal_screen`, `ee_terminal_list`, `ee_terminal_wait`, `ee_terminal_wait_activity`, `ee_get_diagnostics`, `ee_diagnostics`, `ee_git_status`, `ee_recall_workspace_facts`, `ee_read_workspace_fact`, and `ee_list_workspace_facts` as `Read`. Blanket caching of `Read` tools would serve stale terminal, git, diagnostic, or memory output.
+     2. **`SideEffectClass::Execute` never invalidates cache**: `crates/ee-agent-orchestrator/src/tools/executor.rs:335-340` only invalidates on `SideEffectClass::Write`. Shell commands (`cargo fmt`, `git checkout`, `rm`, `sed -i`, build scripts) would leave cached reads stale.
+     3. **Inverted eviction queue bug**: `crates/ee-agent-orchestrator/src/tool_cache.rs:176` runs `self.order.retain(|key| !self.entries.contains_key(key) || matches(key))`, which retains removed keys and drops surviving keys from the FIFO eviction queue.
+     4. **Exact-argument keys miss windowed reads**: sequential slices (`line=1, limit=200` then `line=201, limit=200`) miss exact-arg caching and re-scan disk from line 1 via `read_disk_text_window` (`crates/ee-cli/src/app/agent_bridge/read.rs:335-384`).
+     5. **Unbounded memory & narrow coverage**: `DEFAULT_CACHE_MAX_ENTRIES = 256` × `BRIDGE_READ_MAX_BYTES` (1 MiB) allows up to 256 MiB per turn with no byte cap, and covers only built-in orchestrator agents (not external ACP agents or stdio MCP callers).
+   - Note: `prune_redundant_readonly_tool_outputs` (`crates/ee-agent-orchestrator/src/compaction/pipeline.rs:183-189`) already elides duplicate read outputs from the LLM prompt projection, so orchestrator-level tool caching reduces IPC/execution latency rather than prompt tokens.
+2. **MCP-over-ACP read serialization bottleneck**:
+   - `AcpBridgeTransport::send` (`crates/ee-agent-orchestrator/src/mcp/acp_transport.rs:127-153`) awaits `bridge.mcp_message(...).await?` directly inside `Transport::send(&mut self)`.
+   - Because `rmcp` serializes `send()` calls on the transport sink, parallel read waves from `ParallelToolRunner` (`crates/ee-agent-orchestrator/src/parallel_tools.rs:152-168`) serialize one-by-one even though the host `proxy_executor` (`crates/ee-agent-host/src/mcp_over_acp/mod.rs:174-206`) already runs proxy jobs concurrently in a `JoinSet`.
+3. **Synchronous UI-thread disk reads, searches, and canonicalization**:
+   - `pump_bridge_requests` (`crates/ee-cli/src/app/agent_bridge/pump.rs:26-66`, 64 msgs/tick cap, currently 904 LOC) executes `bridge_read_file`, `proxy_read_buffer`, `proxy_search_files*`, `proxy_search_text*`, `proxy_list_directory*`, and `proxy_git_*` synchronously on the editor UI thread.
+   - Each read/check repeats `std::fs::canonicalize` across workspace roots and open buffers, `read_disk_text_window` re-opens and scans from line 1 on every windowed read, `current_text_revision` (`crates/ee-cli/src/app/agent_bridge/app_validation.rs:556`) re-reads and re-hashes unchanged files, and `collect_text_matches` (`crates/ee-cli/src/app/agent_bridge/app_search.rs:426-541`) walks and reads the workspace synchronously on the UI thread.
+4. **Blocking `std::sync::mpsc::recv_timeout` in `HostProxyBackend`**:
+   - `HostProxyBackend::call_with_timeout` (`crates/ee-agent-host/src/mcp_over_acp/backend.rs:29-78`) blocks a `spawn_blocking` thread per proxy call for up to 120s (`MCP_OVER_ACP_APPROVAL_TIMEOUT`) instead of awaiting an async `oneshot`.
+5. **No in-flight read coalescing (singleflight)**:
+   - Concurrent read waves or fan-out subagents (`researcher`/`code_reader`) requesting the same file trigger redundant parallel disk reads and line scans.
+6. **Bug in `proxy_search_files` (`include_hidden_ignored = false`)**:
+   - `crates/ee-cli/src/app/agent_bridge/app_search.rs:194-256` initializes `visible_by_root = Vec::new()` when `include_hidden_ignored == false`, then loops `for (root, visible) in &visible_by_root`. As a result, default `ee_search_files` skips the disk walk completely (lines 217–225 are unreachable) and only returns open buffers.
+
+## Architecture and invariants
+
+- **Two-layer ephemeral cache**:
+  - **Layer A — Host/bridge stat-validated ephemeral file cache** (`crates/ee-cli/src/app/agent_bridge/read_cache.rs`): byte-bounded LRU (16–32 MiB cap, 30–60s idle TTL, skip files > `BRIDGE_READ_MAX_BYTES` / binary / VLF), keyed by canonical path. Stores `Arc<CachedFile { content, line_offsets, revision_id, dev, ino, len, mtime, inserted_at }>`.
+    - Open buffers always win first (`read_open_buffer_window`); cache only serves unopened or pristine partial files.
+    - Every lookup validates one `stat()` tuple `(dev, ino, len, mtime)` so external edits, shell commands, git operations, and subagent writes never return stale bytes.
+    - Windowed reads (`line`/`limit`) become O(1) slices via `line_offsets`; `current_text_revision` and `evidence_revision_for_paths` reuse cached FNV-1a `revision_id`.
+    - Serves all callers: built-in orchestrator, subagents, external ACP agents, and stdio MCP clients.
+  - **Layer B — Orchestrator turn-scoped read cache** (`crates/ee-agent-orchestrator/src/tool_cache.rs`): skips redundant ACP JSON-RPC hops inside a single turn (including parent + read-only subagents).
+    - Strict explicit **cacheability allowlist** (only pure file/tree read tools: `read_file`, `ee_read_text_file`, `ee_read_buffer`, `ee_list_directory`, `ee_list_directory_all`, `ee_search_files`, `ee_search_files_all`, `ee_search_text`, `ee_search_text_regex`, `ee_search_text_in_files`). Volatile `SideEffectClass::Read` tools (`ee_terminal_*`, `ee_get_diagnostics`, `ee_diagnostics`, `ee_git_*`, `ee_recall_*`, `ee_read_workspace_fact`, `ee_list_workspace_facts`, `ee_web_*`, `ee_fetch_url`, `ee_browser_*`) are never cached.
+    - Any successful `SideEffectClass::Execute` (or mutating external tool) clears the entire turn cache; `SideEffectClass::Write` invalidates overlapping canonical paths.
+    - Bounded by both entry cap and total byte budget (e.g., 8–16 MiB), and dropped at turn end.
+- **File-size discipline**: `crates/ee-cli/src/app/agent_bridge/pump.rs` is 904 LOC. Isolate new cache state and background read/search worker dispatch in sibling modules (`read_cache.rs`, `pump/read_worker.rs`) so no modified file exceeds 1,000 LOC.
+- **Backend/frontend boundary**: preserve `RULE.md` boundaries; open editor buffers remain authoritative over disk/cache; permission/scope/external-read checks still run before serving any cached bytes.
+
+## Work plan
+
+### Phase 0 — Correctness bug fixes and cache safety prerequisites
+
+- [ ] P0.1 Fix `proxy_search_files` in `crates/ee-cli/src/app/agent_bridge/app_search.rs:194-256` so `include_hidden_ignored == false` walks `roots` instead of iterating empty `visible_by_root`; add regression test proving unopened disk files match under default `ee_search_files`.
+- [ ] P0.2 Fix `ToolResultCache::invalidate_path` inverted queue retention in `crates/ee-agent-orchestrator/src/tool_cache.rs:176` (`self.order.retain(|key| self.entries.contains_key(key))`); add regression test verifying FIFO eviction remains accurate after path invalidation.
+- [ ] P0.3 Introduce explicit tool cacheability classification (`CacheableRead` vs non-cacheable/volatile) in `ee-agent-orchestrator` tool definitions and MCP tool policy so volatile `SideEffectClass::Read` tools (`ee_terminal_*`, `ee_git_*`, `ee_*diagnostics*`, `ee_recall_*`, `ee_read_workspace_fact`, `ee_list_workspace_facts`, `ee_web_*`, `ee_fetch_url`, `ee_browser_*`) can never enter the tool cache; add classification tests.
+
+### Phase 1 — Parallel MCP-over-ACP and non-blocking host proxy
+
+- [ ] P1.1 Refactor `AcpBridgeTransport::send` (`crates/ee-agent-orchestrator/src/mcp/acp_transport.rs:127-153`) to spawn concurrent `bridge.mcp_message(...)` tasks and deliver tagged `JsonRpcMessage::response(result, id)` (or JSON-RPC error on transport failure) to `replies` without blocking subsequent `send()` calls; track spawned tasks and abort cleanly on transport drop/close.
+- [ ] P1.2 Replace blocking `std::sync::mpsc::recv_timeout` in `HostProxyBackend::call_with_timeout` (`crates/ee-agent-host/src/mcp_over_acp/backend.rs:29-78`) with async `tokio::sync::oneshot` + `tokio::time::timeout` (and async dispatch path where needed) so pending approvals or slow calls stop pinning `spawn_blocking` threads up to 120s.
+- [ ] P1.3 Add end-to-end concurrency tests verifying a `ParallelToolRunner` read wave over `AcpBridgeTransport` overlaps in-flight `mcp/message` calls, preserves call/id correlation out-of-order, and cleans up cleanly on cancellation/disconnect.
+
+### Phase 2 — Layer A: Host/bridge stat-validated ephemeral file cache
+
+- [ ] P2.1 Create `crates/ee-cli/src/app/agent_bridge/read_cache.rs` with byte-bounded LRU `EphemeralFileCache` (default 16–32 MiB cap, 30–60s idle TTL, skip files > `BRIDGE_READ_MAX_BYTES` / non-UTF-8 / VLF) storing `Arc<CachedFile { content, line_offsets, revision_id, dev, ino, len, mtime, inserted_at }>` keyed by canonical path.
+- [ ] P2.2 Wire `EphemeralFileCache` into `bridge_read_file` (`crates/ee-cli/src/app/agent_bridge/read.rs`), `proxy_read_buffer` (`crates/ee-cli/src/app/agent_bridge/app_proxy.rs`), and `current_text_revision` (`crates/ee-cli/src/app/agent_bridge/app_validation.rs`): keep open buffers authoritative first (`read_open_buffer_window`), validate `(dev, ino, len, mtime)` via `stat()` on cache lookup, serve O(1) line-window slices from `line_offsets`, and reuse cached FNV-1a `revision_id`.
+- [ ] P2.3 Invalidate or clear `EphemeralFileCache` on bridge writes/filesystem mutations, workspace root changes, and idle TTL expiration; add unit tests covering cache hit, stat invalidation on external edit/replace, open-buffer precedence over cache, windowed slice parity with `read_disk_text_window`, beyond-EOF clamping, and byte-budget LRU eviction.
+
+### Phase 3 — Off-UI read/search worker and singleflight coalescing
+
+- [ ] P3.1 Extract read/search/git proxy dispatch from `crates/ee-cli/src/app/agent_bridge/pump.rs` into sibling worker module(s) (e.g., `pump/read_worker.rs`): keep scope/external-read checks and dirty/fully-cached open-buffer snapshots on the UI thread, and execute unopened disk reads (`bridge_read_file`, `proxy_read_buffer`), directory listings (`proxy_list_directory*`), file/text searches (`proxy_search_files*`, `proxy_search_text*`), and git read proxies (`proxy_git_*`) on a bounded background worker pool sharing `EphemeralFileCache`.
+- [ ] P3.2 Cache canonical workspace roots and open-buffer canonical path sets per snapshot/generation to eliminate repeated `std::fs::canonicalize` syscalls during bridge reads and workspace walks.
+- [ ] P3.3 Add singleflight in-flight read coalescing keyed by canonical path inside the read worker / `EphemeralFileCache` so simultaneous requests for the same unopened file perform one disk read + line-offset index build instead of N.
+- [ ] P3.4 Add regression tests proving slow workspace searches and disk reads do not block UI ticks, dirty open buffers still override disk/cache in searches and reads, and concurrent identical reads coalesce to a single disk read.
+
+### Phase 4 — Layer B: Orchestrator turn-scoped read cache
+
+- [ ] P4.1 Harden `ToolResultCache` (`crates/ee-agent-orchestrator/src/tool_cache.rs`): add total byte cap (default 8–16 MiB) alongside `max_entries`, normalize path scopes canonically before insert/invalidation, and preserve FIFO/LRU ordering cleanly.
+- [ ] P4.2 Update `ToolExecutor::execute` (`crates/ee-agent-orchestrator/src/tools/executor.rs:263-341`): consult and populate `ToolResultCache` only for tools explicitly marked cacheable (Phase 0 allowlist); clear entire cache on any successful `SideEffectClass::Execute` (or mutating external tool); keep canonical path invalidation on `SideEffectClass::Write`.
+- [ ] P4.3 Wire one turn-scoped `Arc<Mutex<ToolResultCache>>` in `LoopEngine::new` (`crates/ee-agent-orchestrator/src/loop_engine/mod.rs`) and share it with read-only child subagents (`researcher` / `code_reader`) spawned via `SubagentManager` (`crates/ee-agent-orchestrator/src/subagents/manager.rs`), dropping it at turn end; verify no conflict with `prune_redundant_readonly_tool_outputs` (`compaction/pipeline.rs`).
+- [ ] P4.4 Add orchestrator unit and integration tests covering: cacheable read hit skipping `ClientBridge`/MCP IPC, volatile reads (`ee_terminal_output`, `ee_git_status`, `ee_diagnostics`) bypassing cache, `Write` invalidating overlapping canonical paths, `Execute` clearing the entire cache, byte-cap eviction, and parent/subagent shared hits cleared on the next turn.
+
+### Phase 5 — Benchmarks, verification, and documentation
+
+- [ ] P5.1 Add targeted timing/regression tests or benchmarks verifying windowed read scaling (O(1) slice on cached file), parallel MCP-over-ACP read concurrency speedup, and singleflight read deduplication.
+- [ ] P5.2 Update relevant architecture/tool documentation (`README.md` / `docs/MCP_TOOLS.md`) if cache behavior, concurrency, or read semantics are documented there.
+
+## Validation and acceptance
+
+- [ ] `ee_search_files` (default `include_hidden_ignored = false`) returns matching unopened disk files in addition to open buffers.
+- [ ] Parallel `ParallelToolRunner` read waves over MCP-over-ACP execute concurrently without `AcpBridgeTransport::send` head-of-line blocking, and `HostProxyBackend` does not pin blocking threads across slow approvals.
+- [ ] Unopened read-only files served through `EphemeralFileCache` match disk bytes identically, automatically miss and reload when `(dev, ino, len, mtime)` changes externally, never override dirty open editor buffers, respect all read-scope/external-directory approval gates, and stay within configured byte and TTL caps.
+- [ ] Bridge disk reads, workspace searches, and git reads execute off the editor UI thread without stalling UI ticks, and concurrent identical reads coalesce via singleflight.
+- [ ] Orchestrator `ToolResultCache` caches only allowlisted pure read tools, clears on `SideEffectClass::Execute`, invalidates overlapping canonical paths on `SideEffectClass::Write`, respects byte + entry caps, and drops at turn end.
+- [ ] No modified file exceeds 1,000 LOC; `cargo fmt --all -- --check`, clippy with `-D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, and targeted quiet mem-guarded tests pass.
