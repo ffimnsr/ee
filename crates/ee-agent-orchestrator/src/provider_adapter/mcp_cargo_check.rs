@@ -308,6 +308,7 @@ mod tests {
             model_id: None,
             terminal_wait: crate::tools::TerminalWaitLimits::default(),
             auto_approved: false,
+            tool_cache: None,
         };
         McpCargoCheckTool::new(caller).execute(arguments, client, cancel, context).await
     }

@@ -40,6 +40,29 @@ pub fn side_effect_class(tool: &str) -> SideEffectClass {
         .map_or(SideEffectClass::Unknown, |entry| entry.side_effect)
 }
 
+/// Whether an ee tool is a pure, deterministic read that may be cached for
+/// the duration of one turn.
+///
+/// This is an explicit allowlist: volatile read tools (terminal output, git,
+/// diagnostics, workspace memory, web/browser, and unknown tools) are never
+/// cacheable even though their side-effect class is `Read`.
+#[must_use]
+pub fn cacheable_read(tool: &str) -> bool {
+    matches!(
+        tool,
+        "read_file"
+            | "ee_read_text_file"
+            | "ee_read_buffer"
+            | "ee_list_directory"
+            | "ee_list_directory_all"
+            | "ee_search_files"
+            | "ee_search_files_all"
+            | "ee_search_text"
+            | "ee_search_text_regex"
+            | "ee_search_text_in_files"
+    )
+}
+
 /// Whether an ee tool may be granted exact-invocation trust (Phase 3):
 ///
 /// - side-effect class is `write` or `execute` (read rules arrive with the
@@ -147,6 +170,49 @@ mod tests {
     #[test]
     fn manifest_schema_version_is_eight() {
         assert_eq!(EE_TOOL_SCHEMA_VERSION, 9);
+    }
+
+    #[test]
+    fn cacheable_read_allowlist_is_explicit() {
+        for tool in [
+            "read_file",
+            "ee_read_text_file",
+            "ee_read_buffer",
+            "ee_list_directory",
+            "ee_list_directory_all",
+            "ee_search_files",
+            "ee_search_files_all",
+            "ee_search_text",
+            "ee_search_text_regex",
+            "ee_search_text_in_files",
+        ] {
+            assert!(cacheable_read(tool), "{tool} must be cacheable");
+        }
+        for tool in [
+            "ee_terminal_output",
+            "ee_terminal_screen",
+            "ee_terminal_list",
+            "ee_terminal_wait",
+            "ee_terminal_wait_activity",
+            "ee_get_diagnostics",
+            "ee_diagnostics",
+            "ee_git_status",
+            "ee_git_log",
+            "ee_git_diff",
+            "ee_recall_workspace_facts",
+            "ee_read_workspace_fact",
+            "ee_list_workspace_facts",
+            "ee_web_search",
+            "ee_fetch_url",
+            "ee_browser_run_content",
+            "ee_read_buffer_lines",
+            "ee_workspace_roots",
+            "ee_document_symbols",
+            "some_external_tool",
+            "",
+        ] {
+            assert!(!cacheable_read(tool), "{tool} must not be cacheable");
+        }
     }
 
     #[test]

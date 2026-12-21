@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 
 use super::super::*;
 
+use super::app_proxy::git_repository_at;
 use super::app_search::{
     PROXY_DIAGNOSTICS_LIMIT, PROXY_REVIEW_SYMBOL_FILE_LIMIT, paths_equivalent,
 };
@@ -16,200 +17,217 @@ use super::prompt::ApprovalPrompt;
 use super::read::OpenBufferWholeText;
 use super::write::{apply_planned_text_edits_to_content, buffer_saved_state, text_revision_id};
 
+pub(super) fn git_status_value_at(root: &Path) -> Result<serde_json::Value, AgentError> {
+    let report = git_repository_at(root)?
+        .status(crate::git::GitReadLimits::default())
+        .map_err(|error| AgentError::HandlerError(format!("Git status failed: {error}")))?;
+    let result = ee_mcp::GitStatusResult {
+        repo_root: report.repo_root.display().to_string(),
+        branch: report.branch,
+        detached: report.detached,
+        staged: report.staged.into_iter().map(|path| path.to_string_lossy().into_owned()).collect(),
+        unstaged: report
+            .unstaged
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        untracked: report
+            .untracked
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        conflicts: report
+            .conflicts
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        file_limit: u32::try_from(report.file_limit).unwrap_or(u32::MAX),
+        returned_file_count: u32::try_from(report.returned_file_count).unwrap_or(u32::MAX),
+        total_file_count: u32::try_from(report.total_file_count).unwrap_or(u32::MAX),
+        omitted_file_count: u32::try_from(report.omitted_file_count).unwrap_or(u32::MAX),
+        truncated: report.truncated,
+    };
+    serde_json::to_value(result).map_err(|error| AgentError::HandlerError(error.to_string()))
+}
+
+pub(super) fn git_log_value_at(
+    root: &Path,
+    limit: Option<u32>,
+) -> Result<serde_json::Value, AgentError> {
+    let limit = limit.map_or(crate::git::DEFAULT_GIT_LOG_LIMIT, |limit| limit as usize);
+    let report = git_repository_at(root)?
+        .log(limit)
+        .map_err(|error| AgentError::HandlerError(format!("Git log failed: {error}")))?;
+    let result = ee_mcp::GitLogResult {
+        entries: report
+            .entries
+            .into_iter()
+            .map(|entry| ee_mcp::GitLogEntry {
+                commit: entry.commit,
+                author: entry.author,
+                date: entry.date,
+                subject: entry.subject,
+            })
+            .collect(),
+        limit: u32::try_from(report.limit).unwrap_or(u32::MAX),
+        truncated: report.truncated,
+    };
+    serde_json::to_value(result).map_err(|error| AgentError::HandlerError(error.to_string()))
+}
+
+pub(super) fn git_diff_value_at(root: &Path) -> Result<serde_json::Value, AgentError> {
+    let diff = git_repository_at(root)?
+        .unstaged_diff(crate::git::GitReadLimits::default())
+        .map_err(|error| AgentError::HandlerError(format!("Git diff failed: {error}")))?;
+    git_diff_value(diff)
+}
+
+pub(super) fn git_diff_staged_value_at(root: &Path) -> Result<serde_json::Value, AgentError> {
+    let diff = git_repository_at(root)?
+        .staged_diff(crate::git::GitReadLimits::default())
+        .map_err(|error| AgentError::HandlerError(format!("Git staged diff failed: {error}")))?;
+    git_diff_value(diff)
+}
+
+pub(super) fn git_diff_file_value_at(
+    root: &Path,
+    path: &Path,
+) -> Result<serde_json::Value, AgentError> {
+    let diff = git_repository_at(root)?
+        .unstaged_diff_for_path(path, crate::git::GitReadLimits::default())
+        .map_err(|error| AgentError::HandlerError(format!("Git file diff failed: {error}")))?;
+    git_diff_value(diff)
+}
+
+fn git_diff_value(diff: crate::git::GitDiff) -> Result<serde_json::Value, AgentError> {
+    serde_json::to_value(ee_mcp::GitDiffResult {
+        diff: diff.text,
+        bytes_returned: u64::try_from(diff.bytes_returned).unwrap_or(u64::MAX),
+        byte_limit: u64::try_from(diff.byte_limit).unwrap_or(u64::MAX),
+        truncated: diff.truncated,
+    })
+    .map_err(|error| AgentError::HandlerError(error.to_string()))
+}
+
+pub(super) struct GitOpenBufferState {
+    pub(super) path: PathBuf,
+    pub(super) canonical: Option<PathBuf>,
+    pub(super) dirty: bool,
+    pub(super) saved: bool,
+}
+
+pub(super) fn git_changed_files_result_at(
+    root: &Path,
+    open_buffers: &[GitOpenBufferState],
+) -> Result<ee_mcp::ChangedFilesResult, AgentError> {
+    let repository = git_repository_at(root)?;
+    let report = repository
+        .status(crate::git::GitReadLimits::default())
+        .map_err(|error| AgentError::HandlerError(format!("Git status failed: {error}")))?;
+    let mut files = BTreeMap::<PathBuf, ee_mcp::ChangedFileEntry>::new();
+    let mut insert_status =
+        |path: &Path, staged: bool, unstaged: bool, untracked: bool, conflicted: bool| {
+            let path = report.repo_root.join(path);
+            let entry = files.entry(path.clone()).or_insert_with(|| ee_mcp::ChangedFileEntry {
+                path: path.display().to_string(),
+                staged: false,
+                unstaged: false,
+                untracked: false,
+                conflicted: false,
+                dirty: false,
+                saved: true,
+            });
+            entry.staged |= staged;
+            entry.unstaged |= unstaged;
+            entry.untracked |= untracked;
+            entry.conflicted |= conflicted;
+        };
+    for path in &report.staged {
+        insert_status(path, true, false, false, false);
+    }
+    for path in &report.unstaged {
+        insert_status(path, false, true, false, false);
+    }
+    for path in &report.untracked {
+        insert_status(path, false, false, true, false);
+    }
+    for path in &report.conflicts {
+        insert_status(path, false, false, false, true);
+    }
+    for buffer in open_buffers {
+        let canonical = if buffer.path.starts_with(repository.root()) {
+            buffer.path.clone()
+        } else {
+            buffer.canonical.clone().unwrap_or_else(|| buffer.path.clone())
+        };
+        if !canonical.starts_with(repository.root()) {
+            continue;
+        }
+        let entry = files.entry(canonical.clone()).or_insert_with(|| ee_mcp::ChangedFileEntry {
+            path: canonical.display().to_string(),
+            staged: false,
+            unstaged: false,
+            untracked: false,
+            conflicted: false,
+            dirty: false,
+            saved: true,
+        });
+        entry.dirty = buffer.dirty;
+        entry.saved = buffer.saved;
+    }
+    let file_limit = report.file_limit;
+    let mut files = files.into_values().collect::<Vec<_>>();
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    files.retain(|entry| {
+        entry.staged || entry.unstaged || entry.untracked || entry.conflicted || entry.dirty
+    });
+    let total_file_count = report.total_file_count.max(files.len());
+    files.truncate(file_limit);
+    let omitted_file_count = total_file_count.saturating_sub(files.len());
+    Ok(ee_mcp::ChangedFilesResult {
+        files,
+        file_limit: u32::try_from(file_limit).unwrap_or(u32::MAX),
+        total_file_count: u32::try_from(total_file_count).unwrap_or(u32::MAX),
+        omitted_file_count: u32::try_from(omitted_file_count).unwrap_or(u32::MAX),
+        truncated: report.truncated || omitted_file_count > 0,
+    })
+}
+
 impl App {
-    pub(super) fn proxy_git_status(&self) -> Result<serde_json::Value, AgentError> {
-        let report = self
-            .proxy_git_repository()?
-            .status(crate::git::GitReadLimits::default())
-            .map_err(|error| AgentError::HandlerError(format!("Git status failed: {error}")))?;
-        let result = ee_mcp::GitStatusResult {
-            repo_root: report.repo_root.display().to_string(),
-            branch: report.branch,
-            detached: report.detached,
-            staged: report
-                .staged
-                .into_iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-            unstaged: report
-                .unstaged
-                .into_iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-            untracked: report
-                .untracked
-                .into_iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-            conflicts: report
-                .conflicts
-                .into_iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-            file_limit: u32::try_from(report.file_limit).unwrap_or(u32::MAX),
-            returned_file_count: u32::try_from(report.returned_file_count).unwrap_or(u32::MAX),
-            total_file_count: u32::try_from(report.total_file_count).unwrap_or(u32::MAX),
-            omitted_file_count: u32::try_from(report.omitted_file_count).unwrap_or(u32::MAX),
-            truncated: report.truncated,
-        };
-        serde_json::to_value(result).map_err(|error| AgentError::HandlerError(error.to_string()))
-    }
-
-    pub(super) fn proxy_git_log(
-        &self,
-        limit: Option<u32>,
-    ) -> Result<serde_json::Value, AgentError> {
-        let limit = limit.map_or(crate::git::DEFAULT_GIT_LOG_LIMIT, |limit| limit as usize);
-        let report = self
-            .proxy_git_repository()?
-            .log(limit)
-            .map_err(|error| AgentError::HandlerError(format!("Git log failed: {error}")))?;
-        let result = ee_mcp::GitLogResult {
-            entries: report
-                .entries
-                .into_iter()
-                .map(|entry| ee_mcp::GitLogEntry {
-                    commit: entry.commit,
-                    author: entry.author,
-                    date: entry.date,
-                    subject: entry.subject,
-                })
-                .collect(),
-            limit: u32::try_from(report.limit).unwrap_or(u32::MAX),
-            truncated: report.truncated,
-        };
-        serde_json::to_value(result).map_err(|error| AgentError::HandlerError(error.to_string()))
-    }
-
     pub(crate) fn proxy_git_diff(&self) -> Result<serde_json::Value, AgentError> {
-        let diff = self
-            .proxy_git_repository()?
-            .unstaged_diff(crate::git::GitReadLimits::default())
-            .map_err(|error| AgentError::HandlerError(format!("Git diff failed: {error}")))?;
-        self.proxy_git_diff_value(diff)
+        git_diff_value_at(&self.proxy_git_root()?)
     }
 
     pub(crate) fn proxy_git_diff_staged(&self) -> Result<serde_json::Value, AgentError> {
-        let diff = self
-            .proxy_git_repository()?
-            .staged_diff(crate::git::GitReadLimits::default())
-            .map_err(|error| {
-            AgentError::HandlerError(format!("Git staged diff failed: {error}"))
-        })?;
-        self.proxy_git_diff_value(diff)
+        git_diff_staged_value_at(&self.proxy_git_root()?)
     }
 
-    pub(super) fn proxy_git_diff_file(&self, path: &Path) -> Result<serde_json::Value, AgentError> {
-        if !path.is_absolute() {
-            return Err(AgentError::invalid_params("path must be absolute"));
-        }
-        if !self.path_in_effective_read_scope(path) {
-            return Err(AgentError::invalid_params(format!(
-                "path outside allowed workspace: {}",
-                path.display()
-            )));
-        }
-        let diff = self
-            .proxy_git_repository()?
-            .unstaged_diff_for_path(path, crate::git::GitReadLimits::default())
-            .map_err(|error| AgentError::HandlerError(format!("Git file diff failed: {error}")))?;
-        self.proxy_git_diff_value(diff)
-    }
-
-    fn proxy_git_diff_value(
-        &self,
-        diff: crate::git::GitDiff,
-    ) -> Result<serde_json::Value, AgentError> {
-        serde_json::to_value(ee_mcp::GitDiffResult {
-            diff: diff.text,
-            bytes_returned: u64::try_from(diff.bytes_returned).unwrap_or(u64::MAX),
-            byte_limit: u64::try_from(diff.byte_limit).unwrap_or(u64::MAX),
-            truncated: diff.truncated,
-        })
-        .map_err(|error| AgentError::HandlerError(error.to_string()))
+    pub(super) fn git_open_buffer_states(&self) -> Vec<GitOpenBufferState> {
+        let snapshot = self.bridge_path_snapshot();
+        self.backend
+            .all_bufs()
+            .iter()
+            .filter_map(|buffer| {
+                let path = buffer.path.clone()?;
+                let canonical = snapshot
+                    .open_buffers
+                    .iter()
+                    .find(|entry| entry.buffer_id == buffer.id)
+                    .and_then(|entry| entry.canonical_path.clone());
+                Some(GitOpenBufferState {
+                    path,
+                    canonical,
+                    dirty: !buffer.pristine,
+                    saved: buffer_saved_state(buffer),
+                })
+            })
+            .collect()
     }
 
     pub(super) fn proxy_changed_files_result(
         &self,
     ) -> Result<ee_mcp::ChangedFilesResult, AgentError> {
-        let repository = self.proxy_git_repository()?;
-        let report = repository
-            .status(crate::git::GitReadLimits::default())
-            .map_err(|error| AgentError::HandlerError(format!("Git status failed: {error}")))?;
-        let mut files = BTreeMap::<PathBuf, ee_mcp::ChangedFileEntry>::new();
-        let mut insert_status =
-            |path: &Path, staged: bool, unstaged: bool, untracked: bool, conflicted: bool| {
-                let path = report.repo_root.join(path);
-                let entry = files.entry(path.clone()).or_insert_with(|| ee_mcp::ChangedFileEntry {
-                    path: path.display().to_string(),
-                    staged: false,
-                    unstaged: false,
-                    untracked: false,
-                    conflicted: false,
-                    dirty: false,
-                    saved: true,
-                });
-                entry.staged |= staged;
-                entry.unstaged |= unstaged;
-                entry.untracked |= untracked;
-                entry.conflicted |= conflicted;
-            };
-        for path in &report.staged {
-            insert_status(path, true, false, false, false);
-        }
-        for path in &report.unstaged {
-            insert_status(path, false, true, false, false);
-        }
-        for path in &report.untracked {
-            insert_status(path, false, false, true, false);
-        }
-        for path in &report.conflicts {
-            insert_status(path, false, false, false, true);
-        }
-        for buffer in self.backend.all_bufs() {
-            let Some(path) = &buffer.path else { continue };
-            let canonical = if path.starts_with(repository.root()) {
-                path.clone()
-            } else {
-                std::fs::canonicalize(path).unwrap_or_else(|_| path.clone())
-            };
-            if !canonical.starts_with(repository.root()) {
-                continue;
-            }
-            let entry =
-                files.entry(canonical.clone()).or_insert_with(|| ee_mcp::ChangedFileEntry {
-                    path: canonical.display().to_string(),
-                    staged: false,
-                    unstaged: false,
-                    untracked: false,
-                    conflicted: false,
-                    dirty: false,
-                    saved: true,
-                });
-            entry.dirty = !buffer.pristine;
-            entry.saved = buffer_saved_state(buffer);
-        }
-        let file_limit = report.file_limit;
-        let mut files = files.into_values().collect::<Vec<_>>();
-        files.sort_by(|left, right| left.path.cmp(&right.path));
-        files.retain(|entry| {
-            entry.staged || entry.unstaged || entry.untracked || entry.conflicted || entry.dirty
-        });
-        let total_file_count = report.total_file_count.max(files.len());
-        files.truncate(file_limit);
-        let omitted_file_count = total_file_count.saturating_sub(files.len());
-        Ok(ee_mcp::ChangedFilesResult {
-            files,
-            file_limit: u32::try_from(file_limit).unwrap_or(u32::MAX),
-            total_file_count: u32::try_from(total_file_count).unwrap_or(u32::MAX),
-            omitted_file_count: u32::try_from(omitted_file_count).unwrap_or(u32::MAX),
-            truncated: report.truncated || omitted_file_count > 0,
-        })
-    }
-
-    pub(super) fn proxy_changed_files(&self) -> Result<serde_json::Value, AgentError> {
-        serde_json::to_value(self.proxy_changed_files_result()?)
-            .map_err(|error| AgentError::HandlerError(error.to_string()))
+        git_changed_files_result_at(&self.proxy_git_root()?, &self.git_open_buffer_states())
     }
 
     /// Builds review changed-file and diagnostic evidence synchronously.  This

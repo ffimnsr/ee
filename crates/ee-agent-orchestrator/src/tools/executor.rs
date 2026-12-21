@@ -260,7 +260,9 @@ impl ToolExecutor {
                 return Ok(result);
             }
         }
-        if let Some(cache) = &self.cache {
+        if definition.is_cacheable_read()
+            && let Some(cache) = &self.cache
+        {
             let key = cache_key(
                 &definition.name,
                 &intent.arguments,
@@ -299,6 +301,7 @@ impl ToolExecutor {
             model_id: self.model_id.clone(),
             terminal_wait,
             auto_approved,
+            tool_cache: self.cache.clone(),
         };
         let requested_ms = intent.arguments.get("timeout_ms").and_then(serde_json::Value::as_u64);
         let tool_timeout = self.config.tool_timeouts.effective_timeout(
@@ -323,19 +326,33 @@ impl ToolExecutor {
         }
         self.track_background_job(&definition, intent, &result);
         if let Some(cache) = &self.cache {
-            if result.success && definition.side_effect_class == SideEffectClass::Read {
-                let key = cache_key(
-                    &definition.name,
-                    &intent.arguments,
-                    &session_id,
-                    path_argument(&intent.arguments),
-                );
-                cache.lock().expect("tool cache poisoned").insert(key, result.clone());
-            }
-            if result.success && definition.side_effect_class == SideEffectClass::Write {
-                let mut cache = cache.lock().expect("tool cache poisoned");
-                for path in affected_paths(&definition, &intent.arguments) {
-                    cache.invalidate_path(&session_id, &path);
+            let mut cache = cache.lock().expect("tool cache poisoned");
+            if result.success {
+                match definition.side_effect_class {
+                    SideEffectClass::Read if definition.is_cacheable_read() => {
+                        let key = cache_key(
+                            &definition.name,
+                            &intent.arguments,
+                            &session_id,
+                            path_argument(&intent.arguments),
+                        );
+                        cache.insert(key, result.clone());
+                    }
+                    SideEffectClass::Write => {
+                        let paths = affected_paths(&definition, &intent.arguments);
+                        if paths.is_empty() {
+                            // Mutating tools with no declared path scope (for
+                            // example external MCP writes) may touch any cached
+                            // read, so fail closed by clearing the turn cache.
+                            cache.clear();
+                        } else {
+                            for path in paths {
+                                cache.invalidate_path(&session_id, &path);
+                            }
+                        }
+                    }
+                    SideEffectClass::Execute => cache.clear(),
+                    _ => {}
                 }
             }
         }

@@ -44,6 +44,7 @@ fn researcher_request(
         fork_context,
         parent_session_id: String::new(),
         parent_policy: None,
+        tool_cache: None,
     }
 }
 

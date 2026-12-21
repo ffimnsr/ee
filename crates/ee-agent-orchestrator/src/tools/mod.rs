@@ -23,8 +23,8 @@ mod worktree_tools;
 mod tests;
 
 pub use definition::{
-    SideEffectClass, TerminalWaitLimits, ToolCallContext, ToolDefinition, ToolErrorKind,
-    ToolExecutionLogEntry, ToolFormat, ToolFuture, ToolIntent, ToolResult,
+    SideEffectClass, TerminalWaitLimits, ToolCacheClass, ToolCallContext, ToolDefinition,
+    ToolErrorKind, ToolExecutionLogEntry, ToolFormat, ToolFuture, ToolIntent, ToolResult,
 };
 pub use executor::ToolExecutor;
 pub(crate) use executor::emit_tool_outcome;

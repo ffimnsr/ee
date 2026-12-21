@@ -1,6 +1,5 @@
 //! `impl App`: write verification, terminal validation, workspace path checks.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ee_agent_host::{
@@ -467,25 +466,16 @@ impl App {
 
     pub(super) fn path_in_workspace(&self, path: &Path) -> bool {
         let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        self.canonical_workspace_roots().iter().any(|root| canonical.starts_with(root))
+        self.bridge_path_snapshot().canonical_roots.iter().any(|root| canonical.starts_with(root))
     }
 
     pub(super) fn path_in_effective_workspace(&self, path: &Path) -> bool {
         let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        self.allowed_fs_roots().iter().any(|root| canonical.starts_with(root))
+        self.bridge_path_snapshot().allowed_fs_roots.iter().any(|root| canonical.starts_with(root))
     }
 
     pub(crate) fn canonical_workspace_roots(&self) -> Vec<PathBuf> {
-        let mut roots = BTreeSet::new();
-        for root in self.agents_workspace_roots() {
-            if !root.is_absolute() {
-                continue;
-            }
-            if let Ok(canonical) = std::fs::canonicalize(&root) {
-                roots.insert(canonical);
-            }
-        }
-        roots.into_iter().collect()
+        self.bridge_path_snapshot().canonical_roots.clone()
     }
 
     pub(super) fn active_file_path(&self) -> Option<PathBuf> {
@@ -493,16 +483,11 @@ impl App {
     }
 
     pub(super) fn active_root_path(&self) -> Option<PathBuf> {
-        let roots = self.canonical_workspace_roots();
-        let active_file = self
-            .active_file_path()
-            .and_then(|path| std::fs::canonicalize(path).ok())
-            .or_else(|| Some(self.current_workspace_root()));
-        active_file.and_then(|path| roots.into_iter().find(|root| path.starts_with(root)))
+        self.bridge_path_snapshot().active_root.clone()
     }
 
     pub(super) fn allowed_fs_roots(&self) -> Vec<PathBuf> {
-        self.active_root_path().map_or_else(|| self.canonical_workspace_roots(), |root| vec![root])
+        self.bridge_path_snapshot().allowed_fs_roots.clone()
     }
 
     /// Canonical form of one requested path: existing paths resolve fully;

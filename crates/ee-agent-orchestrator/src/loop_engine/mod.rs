@@ -103,6 +103,10 @@ pub(crate) struct LoopOptions {
     pub read_first: bool,
     /// Optional per-turn execution log for final-response assembly.
     pub execution_log: Option<Arc<Mutex<Vec<ToolExecutionLogEntry>>>>,
+    /// Optional shared turn-scoped read cache. `None` creates a fresh cache
+    /// owned by this engine (one per turn); delegated children inherit the
+    /// parent's cache through this field.
+    pub tool_cache: Option<Arc<Mutex<crate::tool_cache::ToolResultCache>>>,
     /// Optional owning task store feeding the stuck detector's no-progress
     /// tracking.
     pub graph: Option<Arc<Mutex<TaskGraph>>>,
@@ -197,6 +201,7 @@ impl Default for LoopOptions {
             mode: LoopMode::Standard,
             read_first: false,
             execution_log: None,
+            tool_cache: None,
             graph: None,
             plan: None,
             session_title: None,
@@ -295,6 +300,12 @@ impl LoopEngine {
         events: EventRecorder,
         options: LoopOptions,
     ) -> Self {
+        let tool_cache = options
+            .tool_cache
+            .clone()
+            .unwrap_or_else(|| Arc::new(Mutex::new(crate::tool_cache::ToolResultCache::new())));
+        let mut options = options;
+        options.tool_cache = Some(tool_cache.clone());
         let executor = ToolExecutor::new(
             config.clone(),
             tools.clone(),
@@ -303,7 +314,8 @@ impl LoopEngine {
             options.depth,
             events.clone(),
         )
-        .with_model_id(options.model_id.clone());
+        .with_model_id(options.model_id.clone())
+        .with_cache(tool_cache);
         let executor = executor.with_background_jobs(options.background_jobs.clone());
         let executor = executor.with_workspace_remap(options.workspace_remap.clone());
         let executor = executor

@@ -20,6 +20,7 @@ async fn failed_child_output_is_quarantined_not_merged() {
         fork_context: false,
         parent_session_id: String::new(),
         parent_policy: None,
+        tool_cache: None,
     };
     let (tx, _rx) = mpsc::unbounded_channel();
     let client = ClientBridge::new_for_test(Duration::from_secs(5), tx);
@@ -58,6 +59,7 @@ async fn malformed_generic_handoff_is_failed_and_quarantined() {
         fork_context: false,
         parent_session_id: String::new(),
         parent_policy: None,
+        tool_cache: None,
     };
     let result = harness
         .manager
@@ -99,6 +101,7 @@ async fn subagent_depth_limit_is_enforced_before_spawn() {
                 fork_context: false,
                 parent_session_id: String::new(),
                 parent_policy: None,
+                tool_cache: None,
             },
             bridge(),
             watch::channel(false).1,
@@ -143,6 +146,7 @@ async fn subagent_parallel_limit_bounds_concurrency() {
                         fork_context: false,
                         parent_session_id: String::new(),
                         parent_policy: None,
+                        tool_cache: None,
                     },
                     bridge(),
                     watch::channel(false).1,

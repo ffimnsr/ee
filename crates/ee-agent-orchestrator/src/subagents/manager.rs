@@ -13,6 +13,8 @@ pub(super) struct ChildRunOptions {
     pub(super) worktree: Option<crate::workspace_isolation::WorktreeWorkspace>,
     /// Prior child transcript to continue, when the request resumes one.
     pub(super) seed_transcript: Vec<ModelMessage>,
+    /// Parent turn's read cache shared with this child.
+    pub(super) tool_cache: Option<Arc<Mutex<crate::tool_cache::ToolResultCache>>>,
 }
 
 impl SubagentManager {
@@ -282,6 +284,7 @@ impl SubagentManager {
             request.context_snapshot
         };
         let seed_transcript = retained.map(|stored| stored.messages).unwrap_or_default();
+        let tool_cache = request.tool_cache.clone();
         let request = SubagentRequest {
             parent_task_id: request.parent_task_id,
             child_task_id: child.id.clone(),
@@ -355,6 +358,7 @@ impl SubagentManager {
                 remaining_timeout,
                 worktree: worktree.clone(),
                 seed_transcript,
+                tool_cache,
             },
         );
         tokio::pin!(child_run);
@@ -561,7 +565,8 @@ impl SubagentManager {
         cancel: watch::Receiver<bool>,
         options: ChildRunOptions,
     ) -> SubagentResult {
-        let ChildRunOptions { events, remaining_timeout, worktree, seed_transcript } = options;
+        let ChildRunOptions { events, remaining_timeout, worktree, seed_transcript, tool_cache } =
+            options;
         let child = self
             .tasks
             .lock()
@@ -630,6 +635,7 @@ impl SubagentManager {
                 available_models: self.models.advertised(),
                 model_id: model.id,
                 workspace_remap: worktree.as_ref().map(|worktree| Arc::new(worktree.remap())),
+                tool_cache,
                 ..LoopOptions::default()
             },
         );

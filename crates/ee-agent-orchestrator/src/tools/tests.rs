@@ -260,6 +260,7 @@ async fn todo_tool_replaces_plan_and_reports_statuses() {
         model_id: None,
         terminal_wait: TerminalWaitLimits::default(),
         auto_approved: false,
+        tool_cache: None,
     };
 
     let result = tool
@@ -319,6 +320,7 @@ async fn load_skill_reads_a_scoped_manifest_and_rejects_traversal() {
         model_id: None,
         terminal_wait: TerminalWaitLimits::default(),
         auto_approved: false,
+        tool_cache: None,
     };
 
     let loaded = tool
@@ -368,6 +370,7 @@ async fn load_memory_loads_by_name_and_searches_by_tag() {
         model_id: None,
         terminal_wait: TerminalWaitLimits::default(),
         auto_approved: false,
+        tool_cache: None,
     };
 
     let loaded = tool
@@ -429,6 +432,7 @@ async fn load_experience_loads_by_domain_and_sequence() {
         model_id: None,
         terminal_wait: TerminalWaitLimits::default(),
         auto_approved: false,
+        tool_cache: None,
     };
 
     let loaded = tool
@@ -472,6 +476,7 @@ async fn save_memory_requires_confirmation_and_writes_the_entry() {
         model_id: None,
         terminal_wait: TerminalWaitLimits::default(),
         auto_approved: false,
+        tool_cache: None,
     };
     let task_bridge = bridge.clone();
     let task = tokio::spawn(async move {
@@ -537,6 +542,7 @@ async fn delete_memory_requires_confirmation_and_removes_the_entry() {
         model_id: None,
         terminal_wait: TerminalWaitLimits::default(),
         auto_approved: false,
+        tool_cache: None,
     };
     let task_bridge = bridge.clone();
     let task = tokio::spawn(async move {
@@ -588,6 +594,7 @@ async fn delete_memory_declined_keeps_the_entry() {
         model_id: None,
         terminal_wait: TerminalWaitLimits::default(),
         auto_approved: false,
+        tool_cache: None,
     };
     let task_bridge = bridge.clone();
     let task = tokio::spawn(async move {

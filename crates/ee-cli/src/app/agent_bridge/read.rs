@@ -10,8 +10,7 @@ use crate::backend::LineSlot;
 
 use super::super::*;
 
-use super::app_search::paths_equivalent;
-use super::read_cache::EphemeralFileCache;
+use super::read_cache::SharedEphemeralFileCache;
 use super::write::ActionLogEntry;
 
 /// Session key and fingerprint used for normalized read evaluations
@@ -39,7 +38,7 @@ pub(super) enum OpenBufferWholeText {
 impl App {
     /// Returns the ephemeral disk cache, clearing it when the workspace scope
     /// changed since the previous access (for example after `:cd`).
-    pub(super) fn ephemeral_file_cache_mut(&mut self) -> &mut EphemeralFileCache {
+    pub(super) fn ephemeral_file_cache_mut(&mut self) -> std::sync::Arc<SharedEphemeralFileCache> {
         let scope_changed = match self.ephemeral_file_cache_scope.as_ref() {
             Some((working_dir, roots)) => {
                 working_dir != &self.working_dir
@@ -58,7 +57,7 @@ impl App {
                 self.agents.additional_workspace_roots.iter().cloned().collect(),
             ));
         }
-        &mut self.ephemeral_file_cache
+        std::sync::Arc::clone(&self.ephemeral_file_cache)
     }
 
     /// Resolves the authoritative whole text for an open buffer matching `path`.
@@ -71,11 +70,14 @@ impl App {
         &mut self,
         path: &std::path::Path,
     ) -> Result<OpenBufferWholeText, AgentError> {
+        let Some(buf_id) = self.bridge_path_snapshot().open_buffer_id_for_path(path) else {
+            return Ok(OpenBufferWholeText::Missing);
+        };
         let Some((buf_id, is_vlf, pristine, fully_cached)) = self
             .backend
             .all_bufs()
             .iter()
-            .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
+            .find(|buf| buf.id == buf_id)
             .map(|buf| (buf.id, buf.is_vlf, buf.pristine, buf.is_fully_cached()))
         else {
             return Ok(OpenBufferWholeText::Missing);
@@ -158,40 +160,15 @@ impl App {
             }
         }
 
-        // Disk fallback after containment check above: serve the requested
-        // window from the stat-validated cache, or stream from disk when the
-        // file is too large, non-UTF-8, or unavailable.
-        match self.read_disk_text_window_cached(&request.path, request.line, request.limit) {
-            Ok(content) => {
-                let bytes = content.len();
-                self.agents.action_log.push(ActionLogEntry::Read {
-                    path: request.path.clone(),
-                    bytes,
-                    session_id: request.session_id.0.to_string(),
-                });
-                let _ = reply.send(Ok(ClientRequestResponse::ReadTextFile(
-                    ReadTextFileResponse::new(content),
-                )));
-            }
-            Err(error) => {
-                let _ = reply.send(Err(error));
-            }
-        }
-    }
-
-    /// Serves a disk line window through the stat-validated ephemeral cache
-    /// with streaming fallback for uncacheable files.
-    pub(super) fn read_disk_text_window_cached(
-        &mut self,
-        path: &std::path::Path,
-        line: Option<u32>,
-        limit: Option<u32>,
-    ) -> Result<String, AgentError> {
-        validate_read_window(line, limit, None)?;
-        if let Some(cached) = self.ephemeral_file_cache_mut().get_or_load(path) {
-            return cached.window(line, limit);
-        }
-        read_disk_text_window(path, line, limit)
+        // Disk fallback after containment check above: offload the stat-
+        // validated cache/disk read to the background worker pool.
+        self.enqueue_bridge_read_window(
+            request.path.clone(),
+            request.line,
+            request.limit,
+            request.session_id.0.to_string(),
+            reply,
+        );
     }
 
     /// Reads an open buffer window when cached text is authoritative.
@@ -206,16 +183,13 @@ impl App {
         line: Option<u32>,
         limit: Option<u32>,
     ) -> Result<Option<(String, usize)>, AgentError> {
-        let Some(index) = self
-            .backend
-            .all_bufs()
-            .iter()
-            .position(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
-        else {
+        let Some(buf_id) = self.bridge_path_snapshot().open_buffer_id_for_path(path) else {
             return Ok(None);
         };
         let (is_vlf, pristine, fully_cached) = {
-            let buf = &self.backend.all_bufs()[index];
+            let Some(buf) = self.backend.all_bufs().iter().find(|buf| buf.id == buf_id) else {
+                return Ok(None);
+            };
             (buf.is_vlf, buf.pristine, buf.is_fully_cached())
         };
         if !is_vlf && !fully_cached {
@@ -226,12 +200,7 @@ impl App {
                 AgentError::Io(format!("cannot load open buffer {}: {error}", path.display()))
             })?;
         }
-        let Some(buf) = self
-            .backend
-            .all_bufs()
-            .iter()
-            .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
-        else {
+        let Some(buf) = self.backend.all_bufs().iter().find(|buf| buf.id == buf_id) else {
             return Ok(None);
         };
         let mut request = ReadTextFileRequest::new(SessionId::new("proxy"), path.to_path_buf());
@@ -370,6 +339,21 @@ pub(super) fn read_text_window(
         }
     }
     Ok(text)
+}
+
+/// Serves a disk line window through the stat-validated ephemeral cache
+/// with streaming fallback for uncacheable files.
+pub(super) fn read_disk_text_window_with_cache(
+    cache: &SharedEphemeralFileCache,
+    path: &std::path::Path,
+    line: Option<u32>,
+    limit: Option<u32>,
+) -> Result<String, AgentError> {
+    validate_read_window(line, limit, None)?;
+    if let Some(cached) = cache.get_or_load(path) {
+        return cached.window(line, limit);
+    }
+    read_disk_text_window(path, line, limit)
 }
 
 /// Streams a line window from disk without materializing the whole file.

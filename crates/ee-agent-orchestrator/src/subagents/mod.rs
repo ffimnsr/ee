@@ -241,6 +241,9 @@ pub(crate) struct DelegationRequest {
     /// Parent tool policy to intersect with the child policy. `None` keeps
     /// the role policy unchanged (tests and legacy callers).
     pub parent_policy: Option<crate::policy::ToolPolicy>,
+    /// Parent turn's read cache shared with the child so read hits cross the
+    /// parent/child boundary and mutations invalidate the same cache.
+    pub tool_cache: Option<Arc<Mutex<crate::tool_cache::ToolResultCache>>>,
 }
 
 /// Full delegation request, built by the manager after the child task node
@@ -794,6 +797,7 @@ impl ServerTool for DelegateTool {
             ),
             input_schema,
             side_effect_class: SideEffectClass::Delegate,
+            cache_class: crate::tools::ToolCacheClass::Uncacheable,
             side_effect_subclass: None,
             host_approval: false,
             trusted_external: false,
@@ -843,6 +847,7 @@ impl ServerTool for DelegateTool {
                 parent_policy: Some(
                     parent_policy.read().expect("policy poisoned").policy().clone(),
                 ),
+                tool_cache: context.tool_cache.clone(),
             };
             if background {
                 let jobs = manager.background_jobs.clone();

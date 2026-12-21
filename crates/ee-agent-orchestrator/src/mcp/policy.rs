@@ -89,6 +89,17 @@ pub(crate) fn is_ee_proxy_tool(tool_name: &str) -> bool {
     !matches!(ee_mcp::side_effect_class(tool_name), EeProxySideEffectClass::Unknown)
 }
 
+/// Whether one resolved MCP tool is safe for the turn-scoped read cache.
+///
+/// Only allowlisted pure read tools from the pinned ee manifest qualify.
+/// External servers, volatile reads, and unknown tools never do.
+#[must_use]
+pub(crate) fn is_cacheable_read_tool(server_name: &str, tool_name: &str) -> bool {
+    server_name == EE_SERVER_NAME
+        && is_ee_proxy_tool(tool_name)
+        && ee_mcp::cacheable_read(tool_name)
+}
+
 fn ee_proxy_classification(tool_name: &str) -> Option<McpToolClassSpec> {
     if matches!(
         tool_name,
@@ -162,6 +173,40 @@ mod tests {
             assert_eq!(spec.class, SideEffectClass::Read, "{name}");
             assert_eq!(spec.subclass, Some(SideEffectSubclass::ExternalNetwork), "{name}");
         }
+    }
+
+    #[test]
+    fn only_allowlisted_ee_reads_are_cacheable() {
+        for name in [
+            "ee_read_text_file",
+            "ee_read_buffer",
+            "ee_list_directory",
+            "ee_list_directory_all",
+            "ee_search_files",
+            "ee_search_files_all",
+            "ee_search_text",
+            "ee_search_text_regex",
+            "ee_search_text_in_files",
+        ] {
+            assert!(is_cacheable_read_tool("ee", name), "{name}");
+        }
+        for name in [
+            "ee_terminal_output",
+            "ee_get_diagnostics",
+            "ee_diagnostics",
+            "ee_git_status",
+            "ee_recall_workspace_facts",
+            "ee_read_workspace_fact",
+            "ee_list_workspace_facts",
+            "ee_web_search",
+            "ee_fetch_url",
+            "ee_browser_run_content",
+        ] {
+            assert!(!is_cacheable_read_tool("ee", name), "{name}");
+        }
+        assert!(!is_cacheable_read_tool("external", "ee_read_text_file"));
+        assert!(!is_cacheable_read_tool("external", "read.file"));
+        assert!(!is_cacheable_read_tool("ee", "ee_unknown"));
     }
 
     #[test]

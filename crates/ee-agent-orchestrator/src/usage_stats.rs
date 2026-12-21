@@ -643,6 +643,7 @@ mod tests {
                     model_id: None,
                     terminal_wait: crate::tools::TerminalWaitLimits::default(),
                     auto_approved: false,
+                    tool_cache: None,
                 },
             )
             .await;
@@ -676,6 +677,7 @@ mod tests {
                     model_id: None,
                     terminal_wait: crate::tools::TerminalWaitLimits::default(),
                     auto_approved: false,
+                    tool_cache: None,
                 },
             )
             .await;

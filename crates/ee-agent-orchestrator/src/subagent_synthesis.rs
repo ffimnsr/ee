@@ -253,6 +253,7 @@ impl ServerTool for ResolveSubagentConflictTool {
                 "required": ["key", "selected_claim", "reason"]
             }),
             side_effect_class: SideEffectClass::Delegate,
+            cache_class: crate::tools::ToolCacheClass::Uncacheable,
             side_effect_subclass: None,
             host_approval: false,
             trusted_external: false,

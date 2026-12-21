@@ -394,7 +394,7 @@ pub(crate) struct App {
     /// Stat-validated ephemeral cache for unopened disk reads performed by
     /// the bridge and proxy read paths.
     #[cfg(feature = "agents")]
-    pub(crate) ephemeral_file_cache: super::agent_bridge::EphemeralFileCache,
+    pub(crate) ephemeral_file_cache: std::sync::Arc<super::agent_bridge::SharedEphemeralFileCache>,
     /// Workspace scope `(working_dir, additional_roots)` last observed by the
     /// ephemeral file cache; changes clear cached entries lazily.
     #[cfg(feature = "agents")]
@@ -543,7 +543,9 @@ impl App {
             #[cfg(feature = "agents")]
             project_knowledge: super::agent_knowledge::ProjectKnowledge::new(notes_persist_path),
             #[cfg(feature = "agents")]
-            ephemeral_file_cache: super::agent_bridge::EphemeralFileCache::new(),
+            ephemeral_file_cache: std::sync::Arc::new(
+                super::agent_bridge::SharedEphemeralFileCache::new(),
+            ),
             #[cfg(feature = "agents")]
             ephemeral_file_cache_scope,
             #[cfg(feature = "agents")]

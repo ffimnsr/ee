@@ -68,6 +68,7 @@ struct ConcurrentAcpHost {
     max_in_flight: usize,
     response_order: Vec<String>,
     hang_calls: bool,
+    call_delay: Option<Duration>,
     disconnect_seen: bool,
     call_started: Arc<Notify>,
     log: Arc<StdMutex<Vec<String>>>,
@@ -86,10 +87,16 @@ impl ConcurrentAcpHost {
             max_in_flight: 0,
             response_order: Vec::new(),
             hang_calls,
+            call_delay: None,
             disconnect_seen: false,
             call_started: Arc::new(Notify::new()),
             log: Arc::new(StdMutex::new(Vec::new())),
         }
+    }
+
+    fn with_call_delay(mut self, delay: Duration) -> Self {
+        self.call_delay = Some(delay);
+        self
     }
 
     fn respond(&self, id: RpcRequestId, result: Value) {
@@ -139,6 +146,17 @@ impl ConcurrentAcpHost {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
+                if let Some(delay) = self.call_delay {
+                    let bridge = self.bridge.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        bridge.handle_response(Response::Result {
+                            id: outer_id,
+                            result: tool_call_reply(&path),
+                        });
+                    });
+                    return;
+                }
                 self.pending_calls.insert(path, outer_id);
                 self.max_in_flight = self.max_in_flight.max(self.pending_calls.len());
                 self.call_started.notify_one();
@@ -269,6 +287,48 @@ async fn parallel_read_wave_over_acp_transport_overlaps_and_correlates_out_of_or
         "the host must answer the second call first",
     );
     assert!(host.disconnect_seen, "shutdown must send mcp/disconnect");
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_read_wave_overlaps_host_latency() {
+    let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
+    let bridge = ClientBridge::new_for_test(Duration::from_secs(60), outbound_tx);
+    let host = ConcurrentAcpHost::new(bridge.clone(), outbound_rx, false)
+        .with_call_delay(Duration::from_millis(100));
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let host_task = tokio::spawn(async move {
+        let mut host = host;
+        host.run(stop_rx).await;
+        host
+    });
+    let (_cancel_tx, cancel) = watch::channel(false);
+    let policy = McpToolPolicy { request_timeout_ms: 2_000, ..McpToolPolicy::default() };
+    let manager =
+        Arc::new(McpSessionManager::new(vec![descriptor()], bridge, cancel.clone(), policy));
+    let diagnostics = manager.discover_all().await;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let (runner, intents, sink, client, task, _sink_rx) = parallel_harness(manager.clone());
+    let started = tokio::time::Instant::now();
+    let results = tokio::time::timeout(
+        Duration::from_secs(1),
+        runner.run_batch(&intents, &sink, &client, cancel.clone(), &task, &[]),
+    )
+    .await
+    .expect("parallel read wave completes");
+    let elapsed = started.elapsed();
+    for (index, result) in results.iter().enumerate() {
+        let result = result.as_ref().expect("tool result");
+        assert!(result.success, "slot {index}: {result:?}");
+    }
+    assert!(
+        elapsed >= Duration::from_millis(100) && elapsed < Duration::from_millis(150),
+        "two parallel reads must pay one 100ms host latency, not 200ms: {elapsed:?}"
+    );
+
+    manager.shutdown().await;
+    let _ = stop_tx.send(());
+    let _ = host_task.await.expect("host joins");
 }
 
 #[tokio::test]

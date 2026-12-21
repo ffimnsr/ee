@@ -17,8 +17,8 @@ use crate::todo_plan::{TodoItem, TodoPlan, TodoStatus};
 use crate::tool_dependencies::{ToolDataClass, ToolDependency};
 
 use super::definition::{
-    SideEffectClass, TerminalWaitLimits, ToolCallContext, ToolDefinition, ToolErrorKind,
-    ToolFuture, ToolResult,
+    SideEffectClass, TerminalWaitLimits, ToolCacheClass, ToolCallContext, ToolDefinition,
+    ToolErrorKind, ToolFuture, ToolResult,
 };
 
 /// Removes duplicate bridge file tools once the ee proxy advertises the
@@ -717,6 +717,11 @@ pub(crate) fn builtin_tools(session_id: &SessionId) -> Vec<Arc<dyn ServerTool>> 
                 description: description.into(),
                 input_schema,
                 side_effect_class: class,
+                cache_class: if matches!(call, BridgeCall::ReadTextFile) {
+                    ToolCacheClass::CacheableRead
+                } else {
+                    ToolCacheClass::Uncacheable
+                },
                 side_effect_subclass: subclass,
                 host_approval: false,
                 trusted_external: false,

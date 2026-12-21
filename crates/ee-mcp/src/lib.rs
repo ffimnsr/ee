@@ -64,7 +64,7 @@ pub mod tool_names;
 pub mod transport;
 pub mod trust;
 
-pub use classify::{SideEffectClass, exact_trust_eligible, side_effect_class};
+pub use classify::{SideEffectClass, cacheable_read, exact_trust_eligible, side_effect_class};
 pub use config::{
     McpServerConfig, McpServerKind, RawMcpServerSettings, RawStdioSettings,
     RawStreamableHttpSettings, StdioMcpConfig, StreamableHttpConfig,

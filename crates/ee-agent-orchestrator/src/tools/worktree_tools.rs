@@ -274,6 +274,7 @@ mod tests {
             model_id: None,
             terminal_wait: TerminalWaitLimits::default(),
             auto_approved: false,
+            tool_cache: None,
         }
     }
 

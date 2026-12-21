@@ -422,6 +422,7 @@ async fn background_delegate_returns_immediately_and_reports_completion() {
         model_id: None,
         terminal_wait: Default::default(),
         auto_approved: false,
+        tool_cache: None,
     };
 
     let result = tool
@@ -463,4 +464,75 @@ async fn background_delegate_returns_immediately_and_reports_completion() {
         }) || !harness.manager.background_jobs.snapshot_text().is_some(),
         "runtime snapshot projects the delegate"
     );
+}
+
+#[tokio::test]
+async fn shared_read_cache_hits_across_parent_and_child_and_drops_next_turn() {
+    let read = Arc::new(FakeTool::new(
+        ToolDefinition::new("read_file", "reads a file")
+            .side_effect_class(SideEffectClass::Read)
+            .cacheable_read(),
+        ToolResult::success("shared content"),
+    ));
+    let handoff = json!({
+        "schema_version": 1,
+        "summary": "read shared file",
+        "findings": [],
+        "citations": { "files": ["/work/shared.txt"], "tools": ["read_file"] },
+        "unresolved": [],
+        "recommended_actions": []
+    })
+    .to_string();
+    let read_intent = |id: &str| {
+        ModelResponse::new().tool_intents(vec![ToolIntent::new(
+            id,
+            "read_file",
+            json!({ "path": "/work/shared.txt" }),
+        )])
+    };
+    let model = FakeModel::new(vec![
+        ModelResponse::new().tool_intents(vec![delegate_intent(json!({
+            "prompt": "inspect",
+            "role_name": "researcher",
+        }))]),
+        read_intent("tc-child-read"),
+        ModelResponse::new().text(handoff).completed(),
+        read_intent("tc-parent-read"),
+        ModelResponse::new().text("parent done").completed(),
+        read_intent("tc-turn2-read"),
+        ModelResponse::new().text("second turn done").completed(),
+    ]);
+    let runtime = delegating_runtime(OrchestratorConfig::default(), Arc::new(model));
+    runtime.register_tool(read.clone()).expect("registers read_file");
+
+    // The bridge test session id is `test-session`; use it for both sides so
+    // parent and child cache keys agree on the session scope.
+    let session = SessionId::new("test-session");
+    let make_prompt = || {
+        PromptContext::new(
+            session.clone(),
+            vec![ContentBlock::Text(TextContent::new("hello world"))],
+        )
+    };
+    let make_plumbing = || {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (
+            UpdateSink::new_for_test(session.clone(), tx.clone()),
+            ClientBridge::new_for_test(Duration::from_secs(5), tx),
+            rx,
+        )
+    };
+    let (sink, client, _rx) = make_plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    runtime.run_turn(make_prompt(), sink, client, cancel_rx).await.expect("first turn succeeds");
+    assert_eq!(
+        read.call_count(),
+        1,
+        "child read executes once; parent read hits the shared turn cache"
+    );
+
+    let (sink, client, _rx) = make_plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    runtime.run_turn(make_prompt(), sink, client, cancel_rx).await.expect("second turn succeeds");
+    assert_eq!(read.call_count(), 2, "the next turn starts with a fresh cache");
 }

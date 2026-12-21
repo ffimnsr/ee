@@ -774,11 +774,7 @@ impl App {
     }
 
     pub(super) fn buffer_id_for_path(&self, path: &Path) -> Option<crate::buffer::BufferId> {
-        self.backend
-            .all_bufs()
-            .iter()
-            .find(|buf| buf.path.as_deref().is_some_and(|p| paths_equivalent(p, path)))
-            .map(|buf| buf.id)
+        self.bridge_path_snapshot().open_buffer_id_for_path(path)
     }
 
     /// Captures one explicitly selected, primary-workspace context file.

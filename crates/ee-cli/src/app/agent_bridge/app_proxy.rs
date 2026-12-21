@@ -348,29 +348,6 @@ impl App {
         }
     }
 
-    pub(super) fn proxy_read_buffer(
-        &mut self,
-        path: &Path,
-        line: Option<u32>,
-        limit: Option<u32>,
-    ) -> Result<serde_json::Value, AgentError> {
-        let text = if let Some((text, _)) = self.read_open_buffer_window(path, line, limit)? {
-            text
-        } else {
-            if !path.is_absolute() {
-                return Err(AgentError::invalid_params("path must be absolute"));
-            }
-            if !self.path_in_read_scope(path) {
-                return Err(AgentError::invalid_params(format!(
-                    "path outside allowed workspace: {}",
-                    path.display()
-                )));
-            }
-            self.read_disk_text_window_cached(path, line, limit)?
-        };
-        Ok(serde_json::Value::String(text))
-    }
-
     pub(super) fn buffer_language_id(&self, buf: &crate::buffer::BufState) -> Option<String> {
         self.syntax_overrides
             .get(&buf.id)
@@ -562,19 +539,26 @@ impl App {
             .map_err(|error| AgentError::HandlerError(error.to_string()))
     }
 
-    pub(super) fn proxy_git_repository(&self) -> Result<crate::git::GitRepository, AgentError> {
-        let root =
-            self.active_root_path().or_else(|| Some(self.current_workspace_root())).ok_or_else(
-                || AgentError::HandlerError(String::from("active workspace root is unavailable")),
-            )?;
-        crate::git::GitRepository::discover(&root)
-            .map_err(|error| {
-                AgentError::HandlerError(format!("Git repository discovery failed: {error}"))
-            })?
-            .ok_or_else(|| {
-                AgentError::HandlerError(String::from("active workspace is not a Git repository"))
-            })
+    pub(super) fn proxy_git_root(&self) -> Result<PathBuf, AgentError> {
+        let snapshot = self.bridge_path_snapshot();
+        snapshot.active_root.clone().or_else(|| Some(snapshot.workspace_root.clone())).ok_or_else(
+            || AgentError::HandlerError(String::from("active workspace root is unavailable")),
+        )
     }
+
+    pub(super) fn proxy_git_repository(&self) -> Result<crate::git::GitRepository, AgentError> {
+        git_repository_at(&self.proxy_git_root()?)
+    }
+}
+
+pub(super) fn git_repository_at(root: &Path) -> Result<crate::git::GitRepository, AgentError> {
+    crate::git::GitRepository::discover(root)
+        .map_err(|error| {
+            AgentError::HandlerError(format!("Git repository discovery failed: {error}"))
+        })?
+        .ok_or_else(|| {
+            AgentError::HandlerError(String::from("active workspace is not a Git repository"))
+        })
 }
 
 /// Byte offset where each editor line starts (newline excluded).

@@ -8,7 +8,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use ee_agent_host::AgentError;
@@ -182,46 +184,42 @@ impl EphemeralFileCache {
         }
     }
 
-    /// Returns the cached file for `path`, loading it from disk on a miss.
-    ///
-    /// Returns `None` when the file cannot be stat'd, is not a regular file,
-    /// exceeds `BRIDGE_READ_MAX_BYTES`, is not UTF-8, or would exceed the
-    /// cache byte budget. Callers then fall back to the streaming disk read.
-    pub(crate) fn get_or_load(&mut self, path: &Path) -> Option<Arc<CachedFile>> {
-        self.get_or_load_at(path, Instant::now())
-    }
-
-    fn get_or_load_at(&mut self, path: &Path, now: Instant) -> Option<Arc<CachedFile>> {
+    fn lookup_hit(
+        &mut self,
+        canonical: &Path,
+        stat: FileStat,
+        now: Instant,
+    ) -> Option<Arc<CachedFile>> {
         self.purge_expired_at(now);
-        let canonical = std::fs::canonicalize(path).ok()?;
-        let metadata = std::fs::metadata(&canonical).ok()?;
-        if !metadata.is_file() {
-            return None;
-        }
-        let stat = file_stat(&metadata);
-        if let Some(entry) = self.entries.get_mut(&canonical)
+        if let Some(entry) = self.entries.get_mut(canonical)
             && entry.file.matches(stat)
         {
             entry.last_used = now;
             let file = Arc::clone(&entry.file);
-            self.touch(&canonical);
+            self.touch(canonical);
             return Some(file);
         }
-        self.remove_key(&canonical);
+        None
+    }
 
-        let max_from_cap = u64::try_from(self.max_bytes).unwrap_or(u64::MAX);
+    fn load_cached_file(
+        canonical: &Path,
+        stat: FileStat,
+        max_bytes: usize,
+        now: Instant,
+    ) -> Option<Arc<CachedFile>> {
+        let max_from_cap = u64::try_from(max_bytes).unwrap_or(u64::MAX);
         let max_file_bytes = u64::try_from(BRIDGE_READ_MAX_BYTES).unwrap_or(u64::MAX);
         if stat.len > max_file_bytes || stat.len > max_from_cap {
             return None;
         }
-        let bytes = std::fs::read(&canonical).ok()?;
-        let after = std::fs::metadata(&canonical).ok()?;
+        let bytes = std::fs::read(canonical).ok()?;
+        let after = std::fs::metadata(canonical).ok()?;
         let after_stat = file_stat(&after);
         if after_stat != stat || bytes.len() as u64 != stat.len {
             return None;
         }
         let content = String::from_utf8(bytes).ok()?;
-        let inserted_at = now;
         let file = Arc::new(CachedFile {
             line_offsets: line_offsets(&content),
             revision_id: text_revision_id(&content),
@@ -230,12 +228,17 @@ impl EphemeralFileCache {
             ino: stat.ino,
             len: stat.len,
             mtime: stat.mtime,
-            inserted_at,
+            inserted_at: now,
         });
+        (file.byte_len() <= max_bytes).then_some(file)
+    }
+
+    fn insert_entry(&mut self, canonical: PathBuf, file: Arc<CachedFile>, now: Instant) -> bool {
         let byte_len = file.byte_len();
         if byte_len > self.max_bytes {
-            return None;
+            return false;
         }
+        self.remove_key(&canonical);
         while self.total_bytes.saturating_add(byte_len) > self.max_bytes {
             let Some(evicted) = self.order.pop_front() else {
                 break;
@@ -245,9 +248,35 @@ impl EphemeralFileCache {
             }
         }
         self.total_bytes = self.total_bytes.saturating_add(byte_len);
-        self.entries
-            .insert(canonical.clone(), CacheEntry { file: Arc::clone(&file), last_used: now });
+        self.entries.insert(canonical.clone(), CacheEntry { file, last_used: now });
         self.order.push_back(canonical);
+        true
+    }
+
+    /// Returns the cached file for `path`, loading it from disk on a miss.
+    ///
+    /// Returns `None` when the file cannot be stat'd, is not a regular file,
+    /// exceeds `BRIDGE_READ_MAX_BYTES`, is not UTF-8, or would exceed the
+    /// cache byte budget. Callers then fall back to the streaming disk read.
+    #[cfg(test)]
+    pub(crate) fn get_or_load(&mut self, path: &Path) -> Option<Arc<CachedFile>> {
+        self.get_or_load_at(path, Instant::now())
+    }
+
+    #[cfg(test)]
+    fn get_or_load_at(&mut self, path: &Path, now: Instant) -> Option<Arc<CachedFile>> {
+        let canonical = std::fs::canonicalize(path).ok()?;
+        let metadata = std::fs::metadata(&canonical).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let stat = file_stat(&metadata);
+        if let Some(hit) = self.lookup_hit(&canonical, stat, now) {
+            return Some(hit);
+        }
+        self.remove_key(&canonical);
+        let file = Self::load_cached_file(&canonical, stat, self.max_bytes, now)?;
+        self.insert_entry(canonical, Arc::clone(&file), now);
         Some(file)
     }
 
@@ -301,6 +330,135 @@ fn file_stat(metadata: &std::fs::Metadata) -> FileStat {
             .unwrap_or_default();
         FileStat { dev: 0, ino: 0, len: metadata.len(), mtime }
     }
+}
+
+#[derive(Default)]
+struct InflightLoadState {
+    done: bool,
+    result: Option<Option<Arc<CachedFile>>>,
+}
+
+#[derive(Default)]
+struct InflightLoad {
+    state: Mutex<InflightLoadState>,
+    ready: Condvar,
+}
+
+/// Thread-safe cache wrapper used by the UI read paths and background worker
+/// pool. Disk I/O runs outside the cache lock and identical concurrent loads
+/// coalesce through an in-flight table keyed by canonical path.
+pub(crate) struct SharedEphemeralFileCache {
+    inner: Mutex<EphemeralFileCache>,
+    inflight: Mutex<HashMap<PathBuf, Arc<InflightLoad>>>,
+    #[cfg(test)]
+    disk_loads: AtomicUsize,
+    #[cfg(test)]
+    load_delay: Mutex<Option<Duration>>,
+}
+
+impl std::fmt::Debug for SharedEphemeralFileCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedEphemeralFileCache").finish_non_exhaustive()
+    }
+}
+
+impl SharedEphemeralFileCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: Mutex::new(EphemeralFileCache::new()),
+            inflight: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            disk_loads: AtomicUsize::new(0),
+            #[cfg(test)]
+            load_delay: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        lock(&self.inner).clear();
+    }
+
+    pub(crate) fn invalidate(&self, path: &Path) {
+        lock(&self.inner).invalidate(path);
+    }
+
+    pub(crate) fn get_or_load(&self, path: &Path) -> Option<Arc<CachedFile>> {
+        let now = Instant::now();
+        let canonical = std::fs::canonicalize(path).ok()?;
+        let metadata = std::fs::metadata(&canonical).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let stat = file_stat(&metadata);
+        {
+            let mut cache = lock(&self.inner);
+            if let Some(hit) = cache.lookup_hit(&canonical, stat, now) {
+                return Some(hit);
+            }
+        }
+        let (inflight, leader) = {
+            let mut table = lock(&self.inflight);
+            if let Some(existing) = table.get(&canonical) {
+                (Arc::clone(existing), false)
+            } else {
+                let new = Arc::new(InflightLoad::default());
+                table.insert(canonical.clone(), Arc::clone(&new));
+                (new, true)
+            }
+        };
+        if !leader {
+            let mut state = lock(&inflight.state);
+            while !state.done {
+                state = inflight.ready.wait(state).unwrap_or_else(|error| error.into_inner());
+            }
+            return state.result.clone().flatten();
+        }
+
+        // Re-check after claiming leadership so a caller that raced with a
+        // completing leader hits the cache instead of loading twice.
+        let hit = lock(&self.inner).lookup_hit(&canonical, stat, now);
+        let loaded = if hit.is_some() {
+            hit
+        } else {
+            let max_bytes = lock(&self.inner).max_bytes;
+            #[cfg(test)]
+            {
+                let delay = *lock(&self.load_delay);
+                if let Some(delay) = delay {
+                    std::thread::sleep(delay);
+                }
+            }
+            let loaded = EphemeralFileCache::load_cached_file(&canonical, stat, max_bytes, now);
+            #[cfg(test)]
+            self.disk_loads.fetch_add(1, Ordering::SeqCst);
+            if let Some(file) = &loaded {
+                lock(&self.inner).insert_entry(canonical.clone(), Arc::clone(file), now);
+            }
+            loaded
+        };
+        {
+            let mut state = lock(&inflight.state);
+            state.result = Some(loaded.clone());
+            state.done = true;
+            inflight.ready.notify_all();
+        }
+        lock(&self.inflight).remove(&canonical);
+        loaded
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disk_load_count(&self) -> usize {
+        self.disk_loads.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_load_delay(&self, delay: Duration) {
+        *lock(&self.load_delay) = Some(delay);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -408,6 +566,106 @@ mod tests {
         assert!(Arc::ptr_eq(&first_a, &cache.get_or_load(&a).expect("a still cached")));
         let reloaded_b = cache.get_or_load(&b).expect("b reloads");
         assert!(!Arc::ptr_eq(&first_b, &reloaded_b), "least recently used entry was evicted");
+    }
+
+    #[test]
+    fn windowed_read_scales_as_o1_slice_on_cached_large_file() {
+        let line_count = 200_000usize;
+        let content = "line\n".repeat(line_count);
+        let file = CachedFile {
+            line_offsets: line_offsets(&content),
+            revision_id: text_revision_id(&content),
+            content,
+            dev: 0,
+            ino: 0,
+            len: 0,
+            mtime: 0,
+            inserted_at: Instant::now(),
+        };
+        assert_eq!(file.line_count(), line_count);
+        assert_eq!(file.window(Some(line_count as u32), Some(1)).expect("tail"), "line");
+
+        let started = Instant::now();
+        for index in 0..10_000usize {
+            let line = ((index * 7919) % line_count) as u32 + 1;
+            let text = file.window(Some(line), Some(1)).expect("window");
+            std::hint::black_box(&text);
+            assert_eq!(text, "line");
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "10k cached window slices must be O(1), took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn shared_cache_coalesces_concurrent_identical_loads() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("shared.txt");
+        write_file(&path, "shared content\n");
+        let cache = Arc::new(SharedEphemeralFileCache::new());
+        cache.set_load_delay(Duration::from_millis(50));
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let handles = (0..8)
+            .map(|_| {
+                let cache = Arc::clone(&cache);
+                let barrier = Arc::clone(&barrier);
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    cache.get_or_load(&path).expect("shared load")
+                })
+            })
+            .collect::<Vec<_>>();
+        let files = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("loader thread"))
+            .collect::<Vec<_>>();
+        assert_eq!(cache.disk_load_count(), 1, "identical reads coalesce to one disk load");
+        assert!(files.iter().all(|file| Arc::ptr_eq(&files[0], file)));
+        assert!(Arc::ptr_eq(&files[0], &cache.get_or_load(&path).expect("cached hit")));
+        assert_eq!(cache.disk_load_count(), 1);
+    }
+
+    #[test]
+    fn singleflight_coalesces_canonical_symlink_aliases() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("real.txt");
+        write_file(&path, "alias content\n");
+        #[cfg(unix)]
+        let alias = {
+            let alias = temp.path().join("alias.txt");
+            std::os::unix::fs::symlink(&path, &alias).expect("symlink");
+            alias
+        };
+        #[cfg(not(unix))]
+        let alias = path.clone();
+
+        let cache = Arc::new(SharedEphemeralFileCache::new());
+        cache.set_load_delay(Duration::from_millis(50));
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let handles = (0..4)
+            .map(|index| {
+                let cache = Arc::clone(&cache);
+                let barrier = Arc::clone(&barrier);
+                let target = if index % 2 == 0 { alias.clone() } else { path.clone() };
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    cache.get_or_load(&target).expect("shared load")
+                })
+            })
+            .collect::<Vec<_>>();
+        let files = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("loader thread"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cache.disk_load_count(),
+            1,
+            "symlink and target canonicalize to one singleflight key"
+        );
+        assert!(files.iter().all(|file| Arc::ptr_eq(&files[0], file)));
     }
 
     #[test]

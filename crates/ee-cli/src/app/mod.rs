@@ -99,6 +99,8 @@ pub(crate) use agent_bridge::{
 
 #[cfg(feature = "agents")]
 pub(crate) use agent_bridge::AgentPermissionPreview;
+#[cfg(all(feature = "agents", test))]
+pub(crate) use agent_bridge::WorkerTestGate;
 
 #[cfg(feature = "agents")]
 pub(crate) use agent_bridge::acp_policy::AcpPolicyInputs;

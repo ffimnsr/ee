@@ -551,7 +551,9 @@ pub use subagent_verifier::{
 };
 pub use subagents::{SubagentId, SubagentRequest, SubagentResult, SubagentRole};
 pub use tasks::{TaskGraph, TaskId, TaskNode, TaskStatus, TaskWorker};
-pub use tool_cache::{DEFAULT_CACHE_MAX_ENTRIES, ToolCacheKey, ToolResultCache, cache_key};
+pub use tool_cache::{
+    DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ToolCacheKey, ToolResultCache, cache_key,
+};
 pub use tool_dependencies::{PlannedTool, ToolDataClass, ToolDependency, ToolDependencyGraph};
 pub use tool_schemas::{compile_schemas, compile_tool_schema, validate_compiled_schema};
 pub use tools::{

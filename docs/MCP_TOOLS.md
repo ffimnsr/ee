@@ -42,6 +42,34 @@ filters tools that lack governance or backend support. `ee_tools_manifest` is
 always available and is the normative per-session contract. Call it once per MCP
 session and cache the response.
 
+### Read caching and concurrency
+
+Open editor buffers always shadow disk content. Unopened disk reads are served
+through a bounded, stat-validated ephemeral file cache keyed by canonical path
+(default 24 MiB budget, 30-second idle TTL, 1 MiB per-file cap; non-UTF-8 and
+oversized files bypass it). Every hit revalidates `(dev, ino, len, mtime)`, so
+external edits, shell commands, git operations, and subagent writes miss and
+reload. Line/limit windows slice cached line offsets directly, and identical
+concurrent disk reads coalesce through one in-flight load. In v1,
+`ee_search_files` with default arguments walks workspace roots and returns
+unopened disk files as well as open buffers.
+
+The built-in orchestrator adds one turn-scoped read cache for allowlisted pure
+read tools only: `read_file`, `ee_read_text_file`, `ee_read_buffer`,
+`ee_list_directory`, `ee_list_directory_all`, `ee_search_files`,
+`ee_search_files_all`, `ee_search_text`, `ee_search_text_regex`, and
+`ee_search_text_in_files`. The cache is bounded (256 entries and 8 MiB), shared
+with delegated subagents (including read-only `researcher`/`code_reader`
+children so their writes invalidate the same cache), dropped at turn end,
+cleared by successful execute tools, and invalidated on overlapping canonical
+write paths. Volatile reads (`ee_terminal_*`, `ee_git_*`, diagnostics,
+workspace-memory, and web/browser tools) are never cached.
+
+ACP-native MCP-over-ACP dispatches `mcp/message` calls concurrently, so a
+parallel read wave can keep multiple tool calls in flight and correlate replies
+by request id. The host proxy waits asynchronously for pending approvals rather
+than pinning blocking threads.
+
 ## Approval policy
 
 The editor proxy never treats an MCP tool name alone as authority. Approval is

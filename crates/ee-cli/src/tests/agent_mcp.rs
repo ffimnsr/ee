@@ -347,5 +347,6 @@ mod acp_and_policy;
 mod mcp_basics;
 mod proxy_core;
 mod proxy_editor_tools;
+mod proxy_worker;
 mod terminal_ownership;
 mod trust_refresh;

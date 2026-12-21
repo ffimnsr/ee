@@ -308,9 +308,9 @@ Scope: read-only file caching, MCP-over-ACP concurrency, off-UI bridge read/sear
 
 ### Phase 0 — Correctness bug fixes and cache safety prerequisites
 
-- [ ] P0.1 Fix `proxy_search_files` in `crates/ee-cli/src/app/agent_bridge/app_search.rs:194-256` so `include_hidden_ignored == false` walks `roots` instead of iterating empty `visible_by_root`; add regression test proving unopened disk files match under default `ee_search_files`.
-- [ ] P0.2 Fix `ToolResultCache::invalidate_path` inverted queue retention in `crates/ee-agent-orchestrator/src/tool_cache.rs:176` (`self.order.retain(|key| self.entries.contains_key(key))`); add regression test verifying FIFO eviction remains accurate after path invalidation.
-- [ ] P0.3 Introduce explicit tool cacheability classification (`CacheableRead` vs non-cacheable/volatile) in `ee-agent-orchestrator` tool definitions and MCP tool policy so volatile `SideEffectClass::Read` tools (`ee_terminal_*`, `ee_git_*`, `ee_*diagnostics*`, `ee_recall_*`, `ee_read_workspace_fact`, `ee_list_workspace_facts`, `ee_web_*`, `ee_fetch_url`, `ee_browser_*`) can never enter the tool cache; add classification tests.
+- [x] P0.1 Fix `proxy_search_files` in `crates/ee-cli/src/app/agent_bridge/app_search.rs:194-256` so `include_hidden_ignored == false` walks `roots` instead of iterating empty `visible_by_root`; add regression test proving unopened disk files match under default `ee_search_files`.
+- [x] P0.2 Fix `ToolResultCache::invalidate_path` inverted queue retention in `crates/ee-agent-orchestrator/src/tool_cache.rs:176` (`self.order.retain(|key| self.entries.contains_key(key))`); add regression test verifying FIFO eviction remains accurate after path invalidation.
+- [x] P0.3 Introduce explicit tool cacheability classification (`CacheableRead` vs non-cacheable/volatile) in `ee-agent-orchestrator` tool definitions and MCP tool policy so volatile `SideEffectClass::Read` tools (`ee_terminal_*`, `ee_git_*`, `ee_*diagnostics*`, `ee_recall_*`, `ee_read_workspace_fact`, `ee_list_workspace_facts`, `ee_web_*`, `ee_fetch_url`, `ee_browser_*`) can never enter the tool cache; add classification tests.
 
 ### Phase 1 — Parallel MCP-over-ACP and non-blocking host proxy
 
@@ -326,28 +326,28 @@ Scope: read-only file caching, MCP-over-ACP concurrency, off-UI bridge read/sear
 
 ### Phase 3 — Off-UI read/search worker and singleflight coalescing
 
-- [ ] P3.1 Extract read/search/git proxy dispatch from `crates/ee-cli/src/app/agent_bridge/pump.rs` into sibling worker module(s) (e.g., `pump/read_worker.rs`): keep scope/external-read checks and dirty/fully-cached open-buffer snapshots on the UI thread, and execute unopened disk reads (`bridge_read_file`, `proxy_read_buffer`), directory listings (`proxy_list_directory*`), file/text searches (`proxy_search_files*`, `proxy_search_text*`), and git read proxies (`proxy_git_*`) on a bounded background worker pool sharing `EphemeralFileCache`.
-- [ ] P3.2 Cache canonical workspace roots and open-buffer canonical path sets per snapshot/generation to eliminate repeated `std::fs::canonicalize` syscalls during bridge reads and workspace walks.
-- [ ] P3.3 Add singleflight in-flight read coalescing keyed by canonical path inside the read worker / `EphemeralFileCache` so simultaneous requests for the same unopened file perform one disk read + line-offset index build instead of N.
-- [ ] P3.4 Add regression tests proving slow workspace searches and disk reads do not block UI ticks, dirty open buffers still override disk/cache in searches and reads, and concurrent identical reads coalesce to a single disk read.
+- [x] P3.1 Extract read/search/git proxy dispatch from `crates/ee-cli/src/app/agent_bridge/pump.rs` into sibling worker module(s) (e.g., `pump/read_worker.rs`): keep scope/external-read checks and dirty/fully-cached open-buffer snapshots on the UI thread, and execute unopened disk reads (`bridge_read_file`, `proxy_read_buffer`), directory listings (`proxy_list_directory*`), file/text searches (`proxy_search_files*`, `proxy_search_text*`), and git read proxies (`proxy_git_*`) on a bounded background worker pool sharing `EphemeralFileCache`.
+- [x] P3.2 Cache canonical workspace roots and open-buffer canonical path sets per snapshot/generation to eliminate repeated `std::fs::canonicalize` syscalls during bridge reads and workspace walks.
+- [x] P3.3 Add singleflight in-flight read coalescing keyed by canonical path inside the read worker / `EphemeralFileCache` so simultaneous requests for the same unopened file perform one disk read + line-offset index build instead of N.
+- [x] P3.4 Add regression tests proving slow workspace searches and disk reads do not block UI ticks, dirty open buffers still override disk/cache in searches and reads, and concurrent identical reads coalesce to a single disk read.
 
 ### Phase 4 — Layer B: Orchestrator turn-scoped read cache
 
-- [ ] P4.1 Harden `ToolResultCache` (`crates/ee-agent-orchestrator/src/tool_cache.rs`): add total byte cap (default 8–16 MiB) alongside `max_entries`, normalize path scopes canonically before insert/invalidation, and preserve FIFO/LRU ordering cleanly.
-- [ ] P4.2 Update `ToolExecutor::execute` (`crates/ee-agent-orchestrator/src/tools/executor.rs:263-341`): consult and populate `ToolResultCache` only for tools explicitly marked cacheable (Phase 0 allowlist); clear entire cache on any successful `SideEffectClass::Execute` (or mutating external tool); keep canonical path invalidation on `SideEffectClass::Write`.
-- [ ] P4.3 Wire one turn-scoped `Arc<Mutex<ToolResultCache>>` in `LoopEngine::new` (`crates/ee-agent-orchestrator/src/loop_engine/mod.rs`) and share it with read-only child subagents (`researcher` / `code_reader`) spawned via `SubagentManager` (`crates/ee-agent-orchestrator/src/subagents/manager.rs`), dropping it at turn end; verify no conflict with `prune_redundant_readonly_tool_outputs` (`compaction/pipeline.rs`).
-- [ ] P4.4 Add orchestrator unit and integration tests covering: cacheable read hit skipping `ClientBridge`/MCP IPC, volatile reads (`ee_terminal_output`, `ee_git_status`, `ee_diagnostics`) bypassing cache, `Write` invalidating overlapping canonical paths, `Execute` clearing the entire cache, byte-cap eviction, and parent/subagent shared hits cleared on the next turn.
+- [x] P4.1 Harden `ToolResultCache` (`crates/ee-agent-orchestrator/src/tool_cache.rs`): add total byte cap (default 8–16 MiB) alongside `max_entries`, normalize path scopes canonically before insert/invalidation, and preserve FIFO/LRU ordering cleanly.
+- [x] P4.2 Update `ToolExecutor::execute` (`crates/ee-agent-orchestrator/src/tools/executor.rs:263-341`): consult and populate `ToolResultCache` only for tools explicitly marked cacheable (Phase 0 allowlist); clear entire cache on any successful `SideEffectClass::Execute` (or mutating external tool); keep canonical path invalidation on `SideEffectClass::Write`.
+- [x] P4.3 Wire one turn-scoped `Arc<Mutex<ToolResultCache>>` in `LoopEngine::new` (`crates/ee-agent-orchestrator/src/loop_engine/mod.rs`) and share it with read-only child subagents (`researcher` / `code_reader`) spawned via `SubagentManager` (`crates/ee-agent-orchestrator/src/subagents/manager.rs`), dropping it at turn end; verify no conflict with `prune_redundant_readonly_tool_outputs` (`compaction/pipeline.rs`).
+- [x] P4.4 Add orchestrator unit and integration tests covering: cacheable read hit skipping `ClientBridge`/MCP IPC, volatile reads (`ee_terminal_output`, `ee_git_status`, `ee_diagnostics`) bypassing cache, `Write` invalidating overlapping canonical paths, `Execute` clearing the entire cache, byte-cap eviction, and parent/subagent shared hits cleared on the next turn.
 
 ### Phase 5 — Benchmarks, verification, and documentation
 
-- [ ] P5.1 Add targeted timing/regression tests or benchmarks verifying windowed read scaling (O(1) slice on cached file), parallel MCP-over-ACP read concurrency speedup, and singleflight read deduplication.
-- [ ] P5.2 Update relevant architecture/tool documentation (`README.md` / `docs/MCP_TOOLS.md`) if cache behavior, concurrency, or read semantics are documented there.
+- [x] P5.1 Add targeted timing/regression tests or benchmarks verifying windowed read scaling (O(1) slice on cached file), parallel MCP-over-ACP read concurrency speedup, and singleflight read deduplication.
+- [x] P5.2 Update relevant architecture/tool documentation (`README.md` / `docs/MCP_TOOLS.md`) if cache behavior, concurrency, or read semantics are documented there.
 
 ## Validation and acceptance
 
-- [ ] `ee_search_files` (default `include_hidden_ignored = false`) returns matching unopened disk files in addition to open buffers.
-- [ ] Parallel `ParallelToolRunner` read waves over MCP-over-ACP execute concurrently without `AcpBridgeTransport::send` head-of-line blocking, and `HostProxyBackend` does not pin blocking threads across slow approvals.
-- [ ] Unopened read-only files served through `EphemeralFileCache` match disk bytes identically, automatically miss and reload when `(dev, ino, len, mtime)` changes externally, never override dirty open editor buffers, respect all read-scope/external-directory approval gates, and stay within configured byte and TTL caps.
-- [ ] Bridge disk reads, workspace searches, and git reads execute off the editor UI thread without stalling UI ticks, and concurrent identical reads coalesce via singleflight.
-- [ ] Orchestrator `ToolResultCache` caches only allowlisted pure read tools, clears on `SideEffectClass::Execute`, invalidates overlapping canonical paths on `SideEffectClass::Write`, respects byte + entry caps, and drops at turn end.
-- [ ] No modified file exceeds 1,000 LOC; `cargo fmt --all -- --check`, clippy with `-D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, and targeted quiet mem-guarded tests pass.
+- [x] `ee_search_files` (default `include_hidden_ignored = false`) returns matching unopened disk files in addition to open buffers.
+- [x] Parallel `ParallelToolRunner` read waves over MCP-over-ACP execute concurrently without `AcpBridgeTransport::send` head-of-line blocking, and `HostProxyBackend` does not pin blocking threads across slow approvals.
+- [x] Unopened read-only files served through `EphemeralFileCache` match disk bytes identically, automatically miss and reload when `(dev, ino, len, mtime)` changes externally, never override dirty open editor buffers, respect all read-scope/external-directory approval gates, and stay within configured byte and TTL caps.
+- [x] Bridge disk reads, workspace searches, and git reads execute off the editor UI thread without stalling UI ticks, and concurrent identical reads coalesce via singleflight.
+- [x] Orchestrator `ToolResultCache` caches only allowlisted pure read tools, clears on `SideEffectClass::Execute`, invalidates overlapping canonical paths on `SideEffectClass::Write`, respects byte + entry caps, and drops at turn end.
+- [x] No modified file exceeds 1,000 LOC; `cargo fmt --all -- --check`, clippy with `-D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, and targeted quiet mem-guarded tests pass.

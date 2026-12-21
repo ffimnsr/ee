@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use crate::destructive_policy::SideEffectSubclass;
 use crate::events::EventRecorder;
 use crate::model::ModelMessage;
 use crate::tasks::TaskNode;
+use crate::tool_cache::ToolResultCache;
 use crate::tool_dependencies::ToolDependency;
 use crate::workspace_scope::WorkspaceScope;
 
@@ -44,6 +46,9 @@ pub struct ToolCallContext {
     /// owns the approving agent binary can skip its interactive prompt; the
     /// frontend still applies its own safeguards and mandatory-confirm rules.
     pub auto_approved: bool,
+    /// Turn-scoped read cache shared with delegated children so a child can
+    /// reuse parent read hits and its own mutations invalidate the same cache.
+    pub tool_cache: Option<Arc<Mutex<ToolResultCache>>>,
 }
 
 /// Default and maximum terminal wait for the built-in terminal lifecycle.
@@ -90,6 +95,31 @@ impl SideEffectClass {
     }
 }
 
+/// Explicit cacheability classification for the turn-scoped read cache.
+///
+/// Only tools marked [`ToolCacheClass::CacheableRead`] may enter
+/// [`ToolResultCache`]. Volatile read tools (terminal, git, diagnostics,
+/// workspace memory, web/browser) and every write/execute/delegate tool stay
+/// [`ToolCacheClass::Uncacheable`], even when their side-effect class is
+/// `Read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCacheClass {
+    /// Pure deterministic read safe to cache for one turn.
+    CacheableRead,
+    /// Anything else, including volatile reads and mutating tools.
+    #[default]
+    Uncacheable,
+}
+
+impl ToolCacheClass {
+    /// Whether this class forbids caching.
+    #[must_use]
+    pub const fn is_uncacheable(&self) -> bool {
+        matches!(self, Self::Uncacheable)
+    }
+}
+
 /// Static description of one tool, advertised to the model adapter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -102,6 +132,9 @@ pub struct ToolDefinition {
     pub input_schema: serde_json::Value,
     /// Side-effect class driving policy decisions.
     pub side_effect_class: SideEffectClass,
+    /// Explicit cacheability classification for the turn-scoped read cache.
+    #[serde(default, skip_serializing_if = "ToolCacheClass::is_uncacheable")]
+    pub cache_class: ToolCacheClass,
     /// Destructive side-effect subclass, when the tool deletes, overwrites,
     /// kills, or touches the network; denied by default policy.
     pub side_effect_subclass: Option<SideEffectSubclass>,
@@ -178,6 +211,7 @@ impl ToolDefinition {
             description: description.into(),
             input_schema: serde_json::json!({ "type": "object" }),
             side_effect_class: SideEffectClass::Read,
+            cache_class: ToolCacheClass::Uncacheable,
             side_effect_subclass: None,
             host_approval: false,
             trusted_external: false,
@@ -244,6 +278,27 @@ impl ToolDefinition {
     pub fn side_effect_class(mut self, class: SideEffectClass) -> Self {
         self.side_effect_class = class;
         self
+    }
+
+    /// Sets the explicit cacheability classification.
+    #[must_use]
+    pub fn cache_class(mut self, class: ToolCacheClass) -> Self {
+        self.cache_class = class;
+        self
+    }
+
+    /// Marks this tool as a pure read that may enter the turn-scoped cache.
+    #[must_use]
+    pub fn cacheable_read(mut self) -> Self {
+        self.cache_class = ToolCacheClass::CacheableRead;
+        self
+    }
+
+    /// Whether this definition may be consulted/populated in the read cache.
+    #[must_use]
+    pub fn is_cacheable_read(&self) -> bool {
+        self.side_effect_class == SideEffectClass::Read
+            && self.cache_class == ToolCacheClass::CacheableRead
     }
 
     /// Sets the destructive side-effect subclass.

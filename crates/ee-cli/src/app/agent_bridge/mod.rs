@@ -63,6 +63,7 @@ mod approval;
 mod approval_always;
 mod bridge_ui;
 mod external_reads;
+mod path_snapshot;
 #[cfg(unix)]
 mod persistent_shell;
 mod prompt;
@@ -99,8 +100,12 @@ pub(crate) use approval::{
     WriteExpectation, WriteReplyKind,
 };
 pub(crate) use bridge_ui::{BridgeUiHandler, BridgeUiMessage};
+pub(crate) use path_snapshot::BridgePathSnapshotCache;
 pub(crate) use prompt::ApprovalPrompt;
-pub(crate) use read_cache::EphemeralFileCache;
+pub(crate) use pump::read_worker::ReadWorkerPool;
+#[cfg(test)]
+pub(crate) use pump::read_worker::WorkerTestGate;
+pub(crate) use read_cache::SharedEphemeralFileCache;
 pub(crate) use terminal::{
     AgentTerminals, MAX_PTY_INPUT_BYTES, OwnedTerminalAttach, OwnedTerminalStop,
     OwnedTerminalSummary, TerminalOwner, TerminalScreenResult,

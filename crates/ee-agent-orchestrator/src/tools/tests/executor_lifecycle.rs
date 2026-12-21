@@ -439,6 +439,7 @@ async fn native_cargo_check_nonzero_exit_is_command_failed() {
                     model_id: None,
                     terminal_wait: TerminalWaitLimits::default(),
                     auto_approved: false,
+                    tool_cache: None,
                 },
             )
             .await

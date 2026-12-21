@@ -41,6 +41,7 @@ fn delegate_context(parent: &crate::tasks::TaskNode) -> ToolCallContext {
         model_id: None,
         terminal_wait: Default::default(),
         auto_approved: false,
+        tool_cache: None,
     }
 }
 

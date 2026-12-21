@@ -8,8 +8,6 @@ use tokio::sync::oneshot;
 
 use super::super::*;
 
-use crate::policy::TrustOutcome;
-
 use super::approval::{
     DeferredExternalRead, WebApprovalCall, WorkspaceMemoryApprovalOperation,
     WorkspaceMemoryApprovalTarget, WriteExpectation,
@@ -18,6 +16,7 @@ use super::bridge_ui::BridgeUiMessage;
 use super::prompt::ApprovalPrompt;
 use super::read::validate_read_window;
 
+pub(crate) mod read_worker;
 mod terminal;
 
 impl App {
@@ -25,6 +24,7 @@ impl App {
     /// budget so request bursts cannot monopolize the UI thread.
     pub(crate) fn pump_bridge_requests(&mut self) {
         const MAX_BRIDGE_MESSAGES_PER_TICK: usize = 64;
+        self.pump_bridge_worker_results();
         self.prune_cancelled_bridge_approvals();
         let mut drained = 0usize;
         while drained < MAX_BRIDGE_MESSAGES_PER_TICK {
@@ -152,6 +152,7 @@ impl App {
                 }
             }
         }
+        self.pump_bridge_worker_results();
     }
 
     fn workspace_memory_value<T: serde::Serialize>(
@@ -357,6 +358,10 @@ impl App {
             self.request_external_read(session_id.0.as_ref(), read, canonical, directory, reply);
             return;
         }
+        let (call, reply) = match self.dispatch_bridge_worker_proxy(call, route, reply) {
+            super::pump::read_worker::ProxyDispatch::Handled => return,
+            super::pump::read_worker::ProxyDispatch::Unhandled { call, reply } => (*call, reply),
+        };
         match call {
             crate::app::agents_mcp::ProxyToolCall::RememberWorkspaceFact { key, value } => {
                 let mcp = self.mcp_invocation_for_tool(
@@ -506,38 +511,7 @@ impl App {
                 let _ =
                     reply.send(self.proxy_workspace_roots().map(ClientRequestResponse::ProxyValue));
             }
-            crate::app::agents_mcp::ProxyToolCall::ListDirectory { path } => {
-                let _ = reply.send(
-                    self.proxy_list_directory(Path::new(&path), false)
-                        .map(ClientRequestResponse::ProxyValue),
-                );
-            }
-            crate::app::agents_mcp::ProxyToolCall::ListDirectoryAll { path } => {
-                let _ = reply.send(
-                    self.proxy_list_directory(Path::new(&path), true)
-                        .map(ClientRequestResponse::ProxyValue),
-                );
-            }
-            crate::app::agents_mcp::ProxyToolCall::SearchFiles { pattern } => {
-                let _ = reply.send(
-                    self.proxy_search_files(&pattern, false).map(ClientRequestResponse::ProxyValue),
-                );
-            }
-            crate::app::agents_mcp::ProxyToolCall::SearchFilesAll { pattern } => {
-                let _ = reply.send(
-                    self.proxy_search_files(&pattern, true).map(ClientRequestResponse::ProxyValue),
-                );
-            }
-            crate::app::agents_mcp::ProxyToolCall::SearchText { query } => {
-                let _ = reply
-                    .send(self.proxy_search_text(&query).map(ClientRequestResponse::ProxyValue));
-            }
-            crate::app::agents_mcp::ProxyToolCall::SearchTextRegex { pattern, file_glob } => {
-                let _ = reply.send(
-                    self.proxy_search_text_regex(&pattern, file_glob.as_deref())
-                        .map(ClientRequestResponse::ProxyValue),
-                );
-            }
+
             crate::app::agents_mcp::ProxyToolCall::WebSearch {
                 query,
                 approval_scope,
@@ -577,12 +551,7 @@ impl App {
                     reply,
                 );
             }
-            crate::app::agents_mcp::ProxyToolCall::SearchTextInFiles { query, file_glob } => {
-                let _ = reply.send(
-                    self.proxy_search_text_in_files(&query, &file_glob)
-                        .map(ClientRequestResponse::ProxyValue),
-                );
-            }
+
             crate::app::agents_mcp::ProxyToolCall::ReplaceText { path, old_text, new_text } => {
                 self.queue_proxy_replace_text(&path, &old_text, &new_text, route, reply);
             }
@@ -626,18 +595,7 @@ impl App {
                 let mcp = self.mcp_filesystem_invocation(&operation, route);
                 self.queue_proxy_filesystem(operation, mcp, reply);
             }
-            crate::app::agents_mcp::ProxyToolCall::ReadBuffer { path } => {
-                let _ = reply.send(
-                    self.proxy_read_buffer(Path::new(&path), None, None)
-                        .map(ClientRequestResponse::ProxyValue),
-                );
-            }
-            crate::app::agents_mcp::ProxyToolCall::ReadBufferLines { path, line, limit } => {
-                let _ = reply.send(
-                    self.proxy_read_buffer(Path::new(&path), Some(line), Some(limit))
-                        .map(ClientRequestResponse::ProxyValue),
-                );
-            }
+
             crate::app::agents_mcp::ProxyToolCall::OpenBuffers => {
                 let _ =
                     reply.send(self.proxy_open_buffers().map(ClientRequestResponse::ProxyValue));
@@ -683,30 +641,7 @@ impl App {
             } => {
                 self.enqueue_proxy_rename_symbol(&path, line, character, new_name, route, reply);
             }
-            crate::app::agents_mcp::ProxyToolCall::GitStatus => {
-                let _ = reply.send(self.proxy_git_status().map(ClientRequestResponse::ProxyValue));
-            }
-            crate::app::agents_mcp::ProxyToolCall::GitLog { limit } => {
-                let _ =
-                    reply.send(self.proxy_git_log(limit).map(ClientRequestResponse::ProxyValue));
-            }
-            crate::app::agents_mcp::ProxyToolCall::GitDiff => {
-                let _ = reply.send(self.proxy_git_diff().map(ClientRequestResponse::ProxyValue));
-            }
-            crate::app::agents_mcp::ProxyToolCall::GitDiffStaged => {
-                let _ =
-                    reply.send(self.proxy_git_diff_staged().map(ClientRequestResponse::ProxyValue));
-            }
-            crate::app::agents_mcp::ProxyToolCall::GitDiffFile { path } => {
-                let _ = reply.send(
-                    self.proxy_git_diff_file(Path::new(&path))
-                        .map(ClientRequestResponse::ProxyValue),
-                );
-            }
-            crate::app::agents_mcp::ProxyToolCall::ChangedFiles => {
-                let _ =
-                    reply.send(self.proxy_changed_files().map(ClientRequestResponse::ProxyValue));
-            }
+
             crate::app::agents_mcp::ProxyToolCall::ReviewContext => {
                 self.enqueue_proxy_review_context(reply);
             }
@@ -770,20 +705,7 @@ impl App {
                 let result = self.proxy_symbol_dependency_map(Path::new(&path), line, character);
                 let _ = reply.send(result.map(ClientRequestResponse::ProxyValue));
             }
-            crate::app::agents_mcp::ProxyToolCall::Read(request) => {
-                // Existing read-only MCP behavior remains prompt-free until
-                // this workspace explicitly enables the broad safe-read
-                // profile. Once present, require its exact route/tool/schema
-                // authorization before serving bytes.
-                let decision = self.mcp_read_decision(&request, route);
-                if self.mcp_read_profile_enforced() && decision.outcome != TrustOutcome::Allow {
-                    let _ = reply.send(Err(AgentError::PermissionDenied {
-                        reason: "MCP safe-read profile does not authorize this request".to_string(),
-                    }));
-                    return;
-                }
-                self.bridge_read_file(&request, reply);
-            }
+
             crate::app::agents_mcp::ProxyToolCall::Write(request) => {
                 if let Err(error) = self.validate_workspace_write_path(&request.path) {
                     let _ = reply.send(Err(error));
@@ -898,6 +820,11 @@ impl App {
                 let _ = reply.send(Ok(ClientRequestResponse::TerminalOutput(
                     TerminalOutputResponse::new(text, false),
                 )));
+            }
+            _ => {
+                let _ = reply.send(Err(AgentError::HandlerError(String::from(
+                    "proxy call was not dispatched by the bridge worker",
+                ))));
             }
         }
     }

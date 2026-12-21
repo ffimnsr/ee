@@ -480,6 +480,7 @@ impl OrchestratorRuntime {
             fork_context: false,
             parent_session_id: session_id.0.to_string(),
             parent_policy: Some(parent_policy),
+            tool_cache: None,
         };
         let result = self.subagents.spawn(request, client, cancel, self.events.clone()).await;
         let status = if result.is_ok() { TaskStatus::Completed } else { TaskStatus::Failed };

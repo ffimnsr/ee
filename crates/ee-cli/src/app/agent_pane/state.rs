@@ -422,6 +422,14 @@ pub(crate) struct AgentPaneState {
     pub(crate) pending_replay: HashMap<String, Vec<SessionUpdate>>,
     pub(crate) bridge_tx: std_mpsc::Sender<crate::app::agent_bridge::BridgeUiMessage>,
     pub(crate) bridge_rx: std_mpsc::Receiver<crate::app::agent_bridge::BridgeUiMessage>,
+    /// Cached canonical workspace roots and open-buffer path snapshot.
+    pub(crate) bridge_path_snapshot_cache: crate::app::agent_bridge::BridgePathSnapshotCache,
+    /// Lazily started bounded background worker pool for bridge disk work.
+    pub(crate) bridge_read_worker: Option<crate::app::agent_bridge::ReadWorkerPool>,
+    /// Test-only gate that parks a bridge worker to prove UI ticks stay free.
+    #[cfg(test)]
+    pub(crate) bridge_worker_test_gate:
+        Option<std::sync::Arc<crate::app::agent_bridge::WorkerTestGate>>,
     /// Deferred agent proxy tools awaited across UI ticks (no UI-thread sleep).
     pub(crate) pending_proxy_ops:
         VecDeque<crate::app::agent_bridge::proxy_deferred::PendingProxyOp>,
@@ -576,6 +584,11 @@ impl Default for AgentPaneState {
             pending_replay: HashMap::new(),
             bridge_tx,
             bridge_rx,
+            bridge_path_snapshot_cache: crate::app::agent_bridge::BridgePathSnapshotCache::default(
+            ),
+            bridge_read_worker: None,
+            #[cfg(test)]
+            bridge_worker_test_gate: None,
             pending_proxy_ops: VecDeque::new(),
             terminals: crate::app::agent_bridge::AgentTerminals::default(),
             proxy_terminal_owners: BTreeMap::new(),

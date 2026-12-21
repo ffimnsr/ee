@@ -20,7 +20,9 @@ use crate::tools::{SideEffectClass, ToolDefinition, ToolErrorKind, ToolResult};
 
 use super::manager::McpSessionManager;
 use super::names::{EE_SERVER_NAME, has_disallowed_character, resolve_tool_name};
-use super::policy::{McpToolPolicy, classify_tool, conservative_default, is_ee_proxy_tool};
+use super::policy::{
+    McpToolPolicy, classify_tool, conservative_default, is_cacheable_read_tool, is_ee_proxy_tool,
+};
 use super::schema::convert_input_schema;
 use super::trust::{McpTrustCategory, McpTrustManifest};
 
@@ -76,6 +78,9 @@ impl McpToolInfo {
         }
         if self.trusted_external {
             definition = definition.trusted_external();
+        }
+        if is_cacheable_read_tool(&self.server_id, &self.original_name) {
+            definition = definition.cacheable_read();
         }
         definition
     }
@@ -320,6 +325,74 @@ mod tests {
             }),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_allowlisted_ee_reads_are_cacheable_definitions() {
+        let policy = McpToolPolicy::default();
+        for name in [
+            "ee_read_text_file",
+            "ee_read_buffer",
+            "ee_list_directory",
+            "ee_list_directory_all",
+            "ee_search_files",
+            "ee_search_files_all",
+            "ee_search_text",
+            "ee_search_text_regex",
+            "ee_search_text_in_files",
+        ] {
+            let definition =
+                resolve_mcp_tool("ee", &tool(name, schema(), Some(true)), &policy, None)
+                    .unwrap()
+                    .into_info()
+                    .to_definition();
+            assert_eq!(definition.side_effect_class, SideEffectClass::Read, "{name}");
+            assert!(definition.is_cacheable_read(), "{name} must be cacheable");
+        }
+        for name in [
+            "ee_terminal_output",
+            "ee_get_diagnostics",
+            "ee_diagnostics",
+            "ee_git_status",
+            "ee_recall_workspace_facts",
+            "ee_read_workspace_fact",
+            "ee_list_workspace_facts",
+            "ee_web_search",
+            "ee_fetch_url",
+            "ee_browser_run_content",
+            "ee_read_buffer_lines",
+            "ee_workspace_roots",
+        ] {
+            let definition =
+                resolve_mcp_tool("ee", &tool(name, schema(), Some(true)), &policy, None)
+                    .unwrap()
+                    .into_info()
+                    .to_definition();
+            assert!(!definition.is_cacheable_read(), "{name} must never be cacheable");
+        }
+
+        let external = resolve_mcp_tool(
+            "filesystem",
+            &tool("ee_read_text_file", schema(), Some(true)),
+            &policy,
+            None,
+        )
+        .unwrap()
+        .into_info()
+        .to_definition();
+        assert!(!external.is_cacheable_read(), "external servers never enter the ee allowlist");
+
+        let unrestricted = unrestricted_manifest();
+        let trusted = resolve_mcp_tool(
+            "atlas",
+            &tool("query_graph", schema(), Some(true)),
+            &policy,
+            Some(&unrestricted),
+        )
+        .unwrap()
+        .into_info()
+        .to_definition();
+        assert!(!trusted.is_cacheable_read(), "trusted external reads stay volatile");
     }
 
     #[test]
