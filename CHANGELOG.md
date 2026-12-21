@@ -113,6 +113,42 @@
 - add `scripts/language-catalog/sync.sh` + `generate.py` pipeline emitting `references/language-catalog.json` and checked-in Rust catalogs
 - add runtime catalog validation tests for git-pinned grammar sources and detection data
 
+## 0.11.27 - 2026-12-21
+
+### Features
+
+- bind Ctrl-P to file picker and move thread cycling to Ctrl-> / Ctrl-< (`33bd5798`)
+- send multiline prompt with Ctrl-Enter in prompt editor (`1617f12b`)
+- report MCP trust state in agent mcp list (`470c7c43`)
+
+
+### Fixes
+
+- resolve tgx live-session failures across web, terminal, sandbox, MCP (`49627651`)
+- restore agent mention completion for skills, memories, and refs (`fa5440a5`)
+- replace /queue toast with prompt-queue picker modal (`3edb4dcf`)
+- refresh live agent sessions when MCP trust changes (`bd3558f6`)
+- dedupe validation checks and label automatic validation (`c8f41e0d`)
+- wire plugin config and plugin lifecycle controls (`a250636c`)
+- report sync save failures and retain startup plugin events (`721c20bc`)
+- speed up live pane and wait-dominated tests (`81b785dc`)
+
+
+### Tests
+
+- speed up slow runtime loader and derive UI tests (`34cd36af`)
+
+
+### CI
+
+- update live agent-pane test filters after rename (`77bb8b4d`)
+
+
+### Maintenance
+
+- rename phase-numbered tests to descriptive names (`45144466`)
+
+
 ## 0.11.26 - 2026-12-20
 
 ### Features
