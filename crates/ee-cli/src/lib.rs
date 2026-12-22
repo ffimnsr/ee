@@ -93,6 +93,8 @@ pub(crate) mod plugin_ui;
 mod plugins_cmd;
 mod policy;
 mod quickfix;
+#[cfg(feature = "agents")]
+mod ralph_cmd;
 mod registers;
 mod render_metrics;
 mod runtime_cmd;
@@ -127,7 +129,7 @@ pub use entry::{run_cli as run, run_cli_checked as run_checked};
 
 #[cfg(test)]
 pub(crate) use args::{
-    AgentCliArgs, AgentCommands, AgentListArgs, AgentMcpCommands, AgentMcpListArgs,
+    AgentCliArgs, AgentCommands, AgentListArgs, AgentMcpCommands, AgentMcpListArgs, AgentRalphArgs,
     AgentSessionsCommands, AskArgs, Cli, Commands, ConfigCommands, DoctorArgs, FileCommands,
     HarnessCommands, HarnessModeArg, McpTrustTransport, PluginCommands, RuntimeCommands,
     SecretsCommands, WorkspaceTrustCommands,

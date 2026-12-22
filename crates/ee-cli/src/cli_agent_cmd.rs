@@ -105,6 +105,21 @@ pub(crate) fn run(command: AgentCommands) -> io::Result<Outcome> {
             }
             Ok(Outcome::Handled)
         }
+        AgentCommands::Ralph(args) => {
+            #[cfg(feature = "agents")]
+            {
+                crate::ralph_cmd::run(args)?;
+            }
+            #[cfg(not(feature = "agents"))]
+            {
+                let _ = args;
+                eprintln!(
+                    "error: agents feature is disabled in this build (rebuild ee with `--features agents`)"
+                );
+                std::process::exit(1);
+            }
+            Ok(Outcome::Handled)
+        }
         AgentCommands::Sessions { command } => {
             run_sessions(command)?;
             Ok(Outcome::Handled)

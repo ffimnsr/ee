@@ -41,7 +41,7 @@ const MAX_SELECTOR_ASSET_TOTAL_BYTES: usize = 256 * 1024;
 /// Selects a writable mode from the modes the agent advertised. Built-in
 /// `write` wins; any other non-read-only id is accepted so provider-specific
 /// writable modes work without a hardcoded literal.
-fn select_writable_mode(
+pub(crate) fn select_writable_mode(
     modes: &ee_agent_protocol::SessionModeState,
     read_only_modes: &BTreeSet<String>,
 ) -> Option<String> {
@@ -58,7 +58,7 @@ fn select_writable_mode(
 /// Selects a writable v2 mode config option. Matches the same contract as
 /// [`select_writable_mode`] but reads `SessionConfigOptionCategory::Mode`
 /// selects, which is how ACP v2 advertises modes.
-fn select_writable_config_mode(
+pub(crate) fn select_writable_config_mode(
     options: &[ee_agent_protocol::SessionConfigOption],
     read_only_modes: &BTreeSet<String>,
 ) -> Option<(String, String)> {
@@ -92,7 +92,7 @@ fn select_writable_config_mode(
 /// `{"value": {"value": "<id>"}}`. The v2 request type flattens the value
 /// into a bare `"value": "<id>"`, which the remote parser rejects, so the
 /// harness builds the remote params type directly.
-fn config_option_params(
+pub(crate) fn config_option_params(
     session_id: &str,
     config_id: &str,
     value: &str,

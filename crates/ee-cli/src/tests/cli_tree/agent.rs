@@ -556,3 +556,56 @@ fn agent_prompt_override_parses() {
             if prompt == ["test", "--flag"]
     ));
 }
+
+#[test]
+fn agent_ralph_subcommand_parses_flags_and_goal() {
+    let cli = crate::Cli::try_parse_from([
+        "ee",
+        "agent",
+        "ralph",
+        "--max-iterations",
+        "8",
+        "--stalled",
+        "3",
+        "--verify",
+        "cargo test --quiet",
+        "--promise",
+        "DONE",
+        "--workspace",
+        "/tmp/work",
+        "--agent",
+        "opencode",
+        "--permission-mode",
+        "rules",
+        "--dry-run",
+        "--json",
+        "fix",
+        "all",
+        "tests",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(crate::Commands::Agent(crate::AgentCliArgs {
+            command: Some(crate::AgentCommands::Ralph(crate::AgentRalphArgs {
+                max_iterations: 8,
+                stalled: 3,
+                verify: Some(verify),
+                promise: Some(promise),
+                workspace,
+                agent: Some(agent),
+                permission_mode: Some(permission_mode),
+                dry_run: true,
+                json: true,
+                goal,
+                ..
+            })),
+            ..
+        })) if verify == "cargo test --quiet"
+            && promise == "DONE"
+            && workspace == std::path::Path::new("/tmp/work")
+            && agent == "opencode"
+            && permission_mode == "rules"
+            && goal == ["fix", "all", "tests"]
+    ));
+}

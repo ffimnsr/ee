@@ -114,6 +114,8 @@ pub(crate) enum AgentCommands {
         #[command(subcommand)]
         command: HarnessCommands,
     },
+    /// Run a bounded fresh-context Ralph loop until deterministic verification passes
+    Ralph(AgentRalphArgs),
     /// Prune durable agent session history
     Sessions {
         #[command(subcommand)]
@@ -290,4 +292,54 @@ pub(crate) struct AgentSessionsPruneArgs {
     /// Report candidates without deleting anything
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub(crate) dry_run: bool,
+}
+
+/// `ee agent ralph` options.
+#[derive(Debug, Args)]
+pub(crate) struct AgentRalphArgs {
+    /// Goal prompt (alternative to positional GOAL or --prompt-file)
+    #[arg(short = 'p', long, value_name = "TEXT")]
+    pub(crate) prompt: Option<String>,
+    /// File containing the goal prompt (alternative to --prompt / positional GOAL)
+    #[arg(long = "prompt-file", value_name = "FILE")]
+    pub(crate) prompt_file: Option<PathBuf>,
+    /// Maximum fresh-context outer iterations (1..=50)
+    #[arg(short = 'n', long = "max-iterations", visible_alias = "max", default_value_t = 5)]
+    pub(crate) max_iterations: usize,
+    /// Consecutive stalled/identical non-passing iterations before aborting (1..=10)
+    #[arg(long, default_value_t = 2)]
+    pub(crate) stalled: usize,
+    /// Deterministic verification command that must exit 0 after an iteration
+    #[arg(long, value_name = "CMD")]
+    pub(crate) verify: Option<String>,
+    /// Optional completion promise token (`<promise>TOKEN</promise>`)
+    #[arg(long, value_name = "TOKEN")]
+    pub(crate) promise: Option<String>,
+    /// Workspace root directory to operate on (defaults to current directory)
+    #[arg(long, default_value = ".", value_name = "DIR")]
+    pub(crate) workspace: PathBuf,
+    /// Configured agent server id (defaults to configured default agent)
+    #[arg(long, value_name = "ID")]
+    pub(crate) agent: Option<String>,
+    /// Optional model id override for the Ralph session
+    #[arg(long, value_name = "ID")]
+    pub(crate) model: Option<String>,
+    /// Optional reasoning effort override for the Ralph session
+    #[arg(long, value_name = "LEVEL")]
+    pub(crate) effort: Option<String>,
+    /// Headless permission posture (`rules`, `deny`, or `ask`; defaults to `rules`)
+    #[arg(long = "permission-mode", value_name = "MODE")]
+    pub(crate) permission_mode: Option<String>,
+    /// Overall wall-clock timeout in seconds (defaults to 3600)
+    #[arg(long = "timeout", default_value_t = 3_600, value_name = "SECONDS")]
+    pub(crate) timeout_secs: u64,
+    /// Validate inputs and print the resolved `/ralph` plan without calling a model
+    #[arg(long = "dry-run", action = clap::ArgAction::SetTrue)]
+    pub(crate) dry_run: bool,
+    /// Print machine-readable JSON output
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub(crate) json: bool,
+    /// Goal prompt (positional alternative to --prompt / --prompt-file)
+    #[arg(value_name = "GOAL", trailing_var_arg = true)]
+    pub(crate) goal: Vec<String>,
 }
