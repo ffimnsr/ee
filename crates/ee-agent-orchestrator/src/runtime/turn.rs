@@ -53,7 +53,7 @@ impl OrchestratorRuntime {
         *self.last_repair_stop.lock().expect("last repair stop poisoned") = None;
         self.subagents.synthesis().reset();
         if !self.config.recovery.enabled {
-            let result = self.run_turn_guided_without_recovery(inputs, metadata).await?;
+            let result = self.run_turn_guided_without_recovery(inputs, provider, metadata).await?;
             return Ok(TurnOutcome::Completed(result));
         }
         let TurnInputs { ctx, sink, client, cancel, prompt } = inputs;
@@ -195,6 +195,7 @@ impl OrchestratorRuntime {
     pub(super) async fn run_turn_guided_without_recovery(
         &self,
         inputs: TurnInputs,
+        provider: &str,
         metadata: RecoveryTurnMetadata,
     ) -> Result<PromptResult, OrchestratorError> {
         let TurnInputs { ctx, sink, client, cancel, prompt } = inputs;
@@ -222,6 +223,7 @@ impl OrchestratorRuntime {
         sink.plan_replace(self.plan_entries_for_emission()).map_err(|error| {
             OrchestratorError::InvalidState(format!("plan emission failed: {error}"))
         })?;
+        let session_id = ctx.session_id.to_string();
         let definitions = self.advertised_definitions(client.is_v2());
         let strategy_context = StrategyContext {
             prompt_text,
@@ -242,34 +244,66 @@ impl OrchestratorRuntime {
         let budget = self.budget.lock().expect("budget tracker poisoned").snapshot();
         let guidance_text = turn_guidance_with_plan(&guidance.text, self.todo_plan_prompt());
         append_turn_guidance(&mut prompt, &guidance_text, Some(&budget));
-        self.run_loop_with_options(LoopTurnRequest {
-            ctx,
-            sink,
-            client,
-            cancel,
-            task,
+        let execution_log = Arc::new(Mutex::new(Vec::new()));
+        let validation_sink = sink.clone();
+        let validation_client = client.clone();
+        let validation_cancel = cancel.clone();
+        let validation_task = task.clone();
+        let result = self
+            .run_loop_with_options(LoopTurnRequest {
+                ctx: ctx.clone(),
+                sink,
+                client,
+                cancel,
+                task,
+                prompt: Some(prompt.clone()),
+                history: metadata.history,
+                history_ids: metadata.history_ids,
+                task_context: metadata.context_plan,
+                events: self.events.clone(),
+                options: LoopOptions {
+                    read_first: guidance.decision.strategy
+                        == crate::strategy::TurnStrategy::ResearchThenEdit,
+                    graph: Some(self.tasks.clone()),
+                    plan: Some(self.todo_plan.clone()),
+                    session_title: Some(self.pending_title.clone()),
+                    read_only_tools: self.read_only_tools(),
+                    available_models: self.models.advertised(),
+                    model_id: Some(DEFAULT_MODEL_ID.to_string()),
+                    reasoning_effort: self.selected_reasoning_effort(),
+                    memory: Some(self.memory.clone()),
+                    execution_log: Some(execution_log.clone()),
+                    until: self.until_hook(),
+                    session_context: Some(self.session_context_snapshot()),
+                    middleware: self.middleware_spec(),
+                    ..LoopOptions::default()
+                },
+            })
+            .await?;
+        let post_validation_log = execution_log.lock().expect("execution log poisoned").clone();
+        let validation = self
+            .run_post_write_validation(
+                post_validation_log,
+                &validation_task,
+                validation_sink.clone(),
+                validation_client.clone(),
+                validation_cancel.clone(),
+            )
+            .await?;
+        self.run_bounded_repair(RepairRunRequest {
+            ctx: &ctx,
+            task: &validation_task,
+            execution_log,
+            validation,
+            sink: validation_sink,
+            client: validation_client,
+            cancel: validation_cancel,
             prompt: Some(prompt),
-            history: metadata.history,
-            history_ids: metadata.history_ids,
-            task_context: metadata.context_plan,
-            events: self.events.clone(),
-            options: LoopOptions {
-                read_first: guidance.decision.strategy
-                    == crate::strategy::TurnStrategy::ResearchThenEdit,
-                graph: Some(self.tasks.clone()),
-                plan: Some(self.todo_plan.clone()),
-                session_title: Some(self.pending_title.clone()),
-                read_only_tools: self.read_only_tools(),
-                available_models: self.models.advertised(),
-                model_id: Some(DEFAULT_MODEL_ID.to_string()),
-                reasoning_effort: self.selected_reasoning_effort(),
-                until: self.until_hook(),
-                session_context: Some(self.session_context_snapshot()),
-                middleware: self.middleware_spec(),
-                ..LoopOptions::default()
-            },
+            session_id: &session_id,
+            provider,
         })
-        .await
+        .await?;
+        Ok(result)
     }
 }
 

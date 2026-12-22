@@ -93,6 +93,8 @@ impl LoopEngine {
         let mut repairs_used = 0usize;
         let mut reconciliation_reminders = 0usize;
         let mut output_continuations = 0usize;
+        let mut mid_turn_auto_compacts = 0usize;
+        let mut last_auto_compact_step: Option<usize> = None;
         let mut measured_prompt_tokens: Option<u64> = None;
         let mut detector = StuckDetector::new(self.config.stuck);
         let mut repeat_guard = RepeatGuard::new(RepeatGuardConfig::default());
@@ -221,6 +223,24 @@ impl LoopEngine {
             });
             if let Some(log) = transcript.session_log() {
                 log.set_iteration(budget_snapshot.iterations_used);
+            }
+
+            if let Some(hook) = &self.options.compact_tool {
+                maybe_auto_compact_mid_turn(MidTurnAutoCompact {
+                    hook,
+                    transcript,
+                    tools: &tools,
+                    sink,
+                    measured_prompt_tokens: &mut measured_prompt_tokens,
+                    continuation: &mut continuation,
+                    context_window_tokens: self.config.context_window_tokens,
+                    threshold_percent: self.config.compaction.auto_threshold_percent,
+                    retained_tail: self.config.compaction.auto_retained_messages,
+                    compacts_used: &mut mid_turn_auto_compacts,
+                    last_compact_step: &mut last_auto_compact_step,
+                    step_count: step_responses.len(),
+                })
+                .await;
             }
 
             // Keep the transcript inside the memory budget; oldest messages

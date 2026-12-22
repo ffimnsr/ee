@@ -29,6 +29,13 @@ impl OrchestratorRuntime {
     ) -> Result<TurnOutcome, OrchestratorError> {
         let RecoveryTurnRequest { inputs, provider, metadata } = request;
         let TurnInputs { ctx, sink, client, cancel, prompt } = inputs;
+        *self.last_turn_changed_files.lock().expect("last turn changed files poisoned") =
+            Vec::new();
+        *self.last_turn_validation.lock().expect("last turn validation poisoned") =
+            ValidationRecorder::new();
+        *self.last_turn_execution_log.lock().expect("last turn execution log poisoned") =
+            Vec::new();
+        *self.last_repair_stop.lock().expect("last repair stop poisoned") = None;
         let session_id = ctx.session_id.to_string();
         // Resume always starts from a full runtime snapshot: a checkpoint may
         // predate the retained delta base.
@@ -127,6 +134,7 @@ impl OrchestratorRuntime {
             }
         }
         let memory = self.memory.lock().expect("memory store poisoned").compact_context();
+        let repair_prompt = prompt.clone();
         let full_runtime = prompt.runtime.clone();
         TurnSystemContext {
             history,
@@ -147,6 +155,29 @@ impl OrchestratorRuntime {
         let model = self.model_for_turn()?;
         let policy = self.policy();
         let truncation_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Seed the execution log with completed calls recorded before the
+        // pause so StopGate and post-write validation still see prior writes.
+        let seeded_log: Vec<ToolExecutionLogEntry> = resumed
+            .completed_tools
+            .iter()
+            .map(|call| ToolExecutionLogEntry {
+                tool_call_id: call.tool_call_id.clone(),
+                tool_name: call.tool_name.clone(),
+                side_effect_class: Some(call.side_effect_class),
+                arguments: call.arguments.clone(),
+                success: call.success,
+                summary: call.summary.clone(),
+                structured_output: None,
+            })
+            .collect();
+        let execution_log = Arc::new(Mutex::new(seeded_log));
+        let compaction_checkpoint = self
+            .compaction_checkpoints
+            .lock()
+            .expect("compaction checkpoint map poisoned")
+            .get(&session_id)
+            .cloned();
+        let compact_tool = self.build_compact_tool_hook(&ctx.session_id, &sink, &cancel);
         let engine = LoopEngine::new(
             self.config_for_turn(),
             model,
@@ -173,7 +204,14 @@ impl OrchestratorRuntime {
                     .map(|_| self.plane_id_cache(&session_id)),
                 transcript_out: Some(self.last_turn_transcript.clone()),
                 transcript_ids_out: Some(self.last_turn_transcript_ids.clone()),
+                execution_log: Some(execution_log.clone()),
                 stop_gate: self.config.stop_gate.enabled.then(|| self.config.stop_gate.bounded()),
+                compact_tool,
+                background_jobs: Some(self.background_jobs.clone()),
+                decisions: Some(self.decisions.clone()),
+                approval_classifier: self.approval_classifier(),
+                until: self.until_hook(),
+                compaction_checkpoint,
                 subagent_synthesis: Some(self.subagents.synthesis()),
                 workspace_instructions: self.workspace_instruction_tracker(),
                 metrics: Some(self.metrics.clone()),
@@ -192,6 +230,10 @@ impl OrchestratorRuntime {
                 resume.active_task_id
             ))
         })?;
+        let validation_task = task.clone();
+        let validation_sink = sink.clone();
+        let validation_client = client.clone();
+        let validation_cancel = cancel.clone();
         let outcome = engine
             .run_transcript(
                 &mut transcript,
@@ -213,6 +255,30 @@ impl OrchestratorRuntime {
         }
         match outcome {
             Ok(result) => {
+                let post_validation_log =
+                    execution_log.lock().expect("execution log poisoned").clone();
+                let validation = self
+                    .run_post_write_validation(
+                        post_validation_log,
+                        &validation_task,
+                        validation_sink.clone(),
+                        validation_client.clone(),
+                        validation_cancel.clone(),
+                    )
+                    .await?;
+                self.run_bounded_repair(RepairRunRequest {
+                    ctx: &ctx,
+                    task: &validation_task,
+                    execution_log,
+                    validation,
+                    sink: validation_sink,
+                    client: validation_client,
+                    cancel: validation_cancel,
+                    prompt: Some(repair_prompt),
+                    session_id: &session_id,
+                    provider,
+                })
+                .await?;
                 self.checkpoints.delete_session(&session_id);
                 Ok(TurnOutcome::Completed(result))
             }
@@ -416,41 +482,8 @@ impl OrchestratorRuntime {
         if options.compact_tool.is_none()
             && options.depth == 0
             && options.visible_tool_names.is_none()
-            && let Some(runtime) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
         {
-            let compact_sink = sink.clone();
-            let compact_cancel = cancel.clone();
-            let compact_session = ctx.session_id.clone();
-            let compact_events = self.events.clone();
-            options.compact_tool = Some(CompactToolHook::new(move |history, instructions| {
-                let runtime = runtime.clone();
-                let sink = compact_sink.clone();
-                let cancel = compact_cancel.clone();
-                let session = compact_session.clone();
-                let events = compact_events.clone();
-                Box::pin(async move {
-                    let compact_ctx = PromptContext::new(session, Vec::new());
-                    runtime
-                        .run_compact_turn_recording(CompactTurnRequest {
-                            ctx: compact_ctx,
-                            sink,
-                            cancel,
-                            instructions,
-                            prompt: None,
-                            recent_messages: history,
-                            events,
-                            nested: true,
-                        })
-                        .await
-                        .map(|_| CompactToolOutcome {
-                            report: "Session compacted; continuation summary stored in session \
-                                     memory."
-                                .to_string(),
-                            memory_context: runtime.memory().compact_context(),
-                        })
-                        .map_err(|error| error.to_string())
-                })
-            }));
+            options.compact_tool = self.build_compact_tool_hook(&ctx.session_id, &sink, &cancel);
         }
         let engine = LoopEngine::new(
             self.config_for_turn(),
@@ -490,6 +523,49 @@ impl OrchestratorRuntime {
             self.commit_runtime_plane(&session_id, &runtime);
         }
         result
+    }
+
+    /// Builds the runtime-owned hook powering mid-turn `compact` tool calls
+    /// and proactive mid-turn auto-compaction when the runtime is shared.
+    pub(super) fn build_compact_tool_hook(
+        &self,
+        session_id: &ee_agent_protocol::SessionId,
+        sink: &UpdateSink,
+        cancel: &watch::Receiver<bool>,
+    ) -> Option<CompactToolHook> {
+        let runtime = self.self_ref.get().and_then(std::sync::Weak::upgrade)?;
+        let compact_sink = sink.clone();
+        let compact_cancel = cancel.clone();
+        let compact_session = session_id.clone();
+        let compact_events = self.events.clone();
+        Some(CompactToolHook::new(move |history, instructions| {
+            let runtime = runtime.clone();
+            let sink = compact_sink.clone();
+            let cancel = compact_cancel.clone();
+            let session = compact_session.clone();
+            let events = compact_events.clone();
+            Box::pin(async move {
+                let compact_ctx = PromptContext::new(session, Vec::new());
+                runtime
+                    .run_compact_turn_recording(CompactTurnRequest {
+                        ctx: compact_ctx,
+                        sink,
+                        cancel,
+                        instructions,
+                        prompt: None,
+                        recent_messages: history,
+                        events,
+                        nested: true,
+                    })
+                    .await
+                    .map(|_| CompactToolOutcome {
+                        report: "Session compacted; continuation summary stored in session memory."
+                            .to_string(),
+                        memory_context: runtime.memory().compact_context(),
+                    })
+                    .map_err(|error| error.to_string())
+            })
+        }))
     }
 
     /// Builds a per-turn tracker for nested workspace instruction discovery

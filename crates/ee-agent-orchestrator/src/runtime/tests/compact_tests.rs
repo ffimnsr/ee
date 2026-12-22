@@ -175,6 +175,77 @@ async fn compact_tool_trims_active_transcript_and_refreshes_memory_mid_turn() {
 }
 
 #[tokio::test]
+async fn mid_turn_auto_compact_summarizes_before_overflow_and_keeps_recent_pair() {
+    let model = Arc::new(FakeModel::new(vec![
+        ModelResponse::new().tool_intents(vec![crate::tools::ToolIntent::new(
+            "tc-1",
+            "echo_big",
+            serde_json::json!({ "seq": 1 }),
+        )]),
+        ModelResponse::new().tool_intents(vec![crate::tools::ToolIntent::new(
+            "tc-2",
+            "echo_big",
+            serde_json::json!({ "seq": 2 }),
+        )]),
+        // Proactive mid-turn auto-compaction fires before step 3.
+        ModelResponse::new().text("MID_TURN_AUTO_COMPACT_SUMMARY").completed(),
+        ModelResponse::new().text("final answer after auto compact").completed(),
+    ]));
+    let config = OrchestratorConfig {
+        // Threshold at 50% of 10_000 minus 2_500 reserve = 2_500 tokens:
+        // initial tools + step 1 (~2_250 tokens) stays below threshold, while
+        // step 2 (~3_150 tokens) crosses it and triggers proactive compaction
+        // before step 3.
+        context_window_tokens: 10_000,
+        compaction: crate::compaction::CompactionConfig {
+            auto_threshold_percent: 50,
+            auto_retained_messages: 2,
+            ..crate::compaction::CompactionConfig::default()
+        },
+        ..OrchestratorConfig::default()
+    };
+    let runtime = compact_runtime(config, model.clone()).into_shared();
+    runtime
+        .register_tool(Arc::new(crate::test_support::FakeTool::new(
+            crate::tools::ToolDefinition::new("echo_big", "returns large read output")
+                .side_effect_class(crate::tools::SideEffectClass::Read),
+            crate::tools::ToolResult::success(format!("BIG_READ_PAYLOAD_{}", "x".repeat(3_500))),
+        )))
+        .expect("registers read tool");
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    let result = runtime
+        .run_turn(prompt("run multi-step read"), sink, client, cancel_rx)
+        .await
+        .expect("turn succeeds");
+    assert_eq!(result.stop_reason, StopReason::EndTurn);
+
+    let calls = model.requests();
+    assert_eq!(calls.len(), 4, "step1, step2, proactive auto-compact call, step3");
+    assert!(calls[2].tools.is_empty(), "call 3 must be the tool-free compaction call");
+
+    let step3 = &calls[3].transcript;
+    let step3_json = serde_json::to_string(step3).expect("serializes");
+    assert!(
+        step3_json.contains("MID_TURN_AUTO_COMPACT_SUMMARY"),
+        "step 3 must see refreshed summary in Memory facts: {step3_json}"
+    );
+    assert!(
+        !step3_json.contains("tc-1"),
+        "pre-tail tool call tc-1 must be folded out of step 3: {step3_json}"
+    );
+    assert!(
+        step3_json.contains("tc-2"),
+        "most recent tool call/result pair tc-2 must stay intact in retained tail: {step3_json}"
+    );
+    assert_eq!(
+        runtime.memory().query("summary:session").expect("summary stored").value,
+        "MID_TURN_AUTO_COMPACT_SUMMARY"
+    );
+}
+
+#[tokio::test]
 async fn compact_tool_is_not_advertised_without_a_shared_runtime() {
     let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("answer").completed()]));
     let runtime = compact_runtime(OrchestratorConfig::default(), model.clone());

@@ -619,3 +619,99 @@ async fn resume_with_same_prompt_does_not_duplicate_user_message_or_planes() {
         .count();
     assert_eq!(skills_count, 1, "skills catalog must not be duplicated on resume");
 }
+
+#[tokio::test(start_paused = true)]
+async fn resumed_turn_enforces_stop_gate_on_prior_writes_and_advertises_compact_tool() {
+    let write = ToolIntent::new("tc-write", "write_file", json!({ "path": "/tmp/a.rs" }));
+    let model = Arc::new(DelayedModel::new(
+        vec![Duration::ZERO, Duration::from_millis(5_000)],
+        Duration::ZERO,
+        FakeModel::new(vec![
+            ModelResponse::new().tool_intents(vec![write]),
+            // Slice 1 times out here after persisting the completed write.
+            // On resume, model tries to stop without validating; StopGate must
+            // trigger a repair step instead of silently allowing EndTurn.
+            ModelResponse::new().text("done without check").completed(),
+            ModelResponse::new().text("still unverified").completed(),
+        ]),
+    ));
+    let mut config = recovery_config(Duration::from_millis(40));
+    config.stop_gate = crate::stop_gate::StopGateConfig { enabled: true, max_repairs: 1 };
+    let policy = crate::policy::PolicyEngine::new(crate::policy::ToolPolicy {
+        allow_write: true,
+        ..crate::policy::ToolPolicy::default()
+    });
+    let runtime = OrchestratorRuntime::with_policy(config, model.clone(), policy).into_shared();
+    runtime
+        .register_tool(Arc::new(FakeTool::new(
+            ToolDefinition::new("write_file", "writes a file")
+                .side_effect_class(SideEffectClass::Write),
+            ToolResult::success("written"),
+        )))
+        .expect("registers write_file");
+
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let outcome = tokio::join!(
+        runtime.run_turn_recoverable(
+            prompt("edit a.rs"),
+            sink,
+            client,
+            cancel_rx,
+            PromptBundle::default(),
+            "test-provider",
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::advance(Duration::from_millis(500)).await;
+        },
+    )
+    .0;
+    assert!(
+        matches!(outcome, Ok(TurnOutcome::Interrupted(_))),
+        "expected interruption: {outcome:?}"
+    );
+
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let outcome = tokio::join!(
+        runtime.resume_turn(
+            prompt("edit a.rs"),
+            sink,
+            client,
+            cancel_rx,
+            PromptBundle::default(),
+            "test-provider",
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            tokio::time::advance(Duration::from_millis(10)).await;
+        },
+    )
+    .0
+    .expect("resume completes");
+
+    match outcome {
+        TurnOutcome::Completed(result) => {
+            assert_eq!(
+                result.stop_reason,
+                StopReason::Refusal,
+                "StopGate must block unverified completion after prior write on resumed turn"
+            );
+        }
+        other => panic!("expected completed refusal, got {other:?}"),
+    }
+    let requests = model.inner.requests();
+    assert_eq!(requests.len(), 3, "write step + unverified stop + stop-gate repair step");
+    assert!(
+        requests[1].tools.iter().any(|tool| tool.name == "compact"),
+        "resumed shared runtime must advertise mid-turn compact tool"
+    );
+    assert!(
+        runtime.event_snapshot().iter().any(|event| matches!(
+            event,
+            OrchestratorEvent::StopGateEvaluated { changed_file_count, .. } if *changed_file_count == 1
+        )),
+        "StopGate must see the prior write seeded from completed_tools"
+    );
+}

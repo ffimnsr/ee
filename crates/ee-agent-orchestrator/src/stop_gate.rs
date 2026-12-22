@@ -216,7 +216,7 @@ impl StopGate {
         veto: Option<&StopVeto>,
         capabilities: EvidenceCapabilities,
     ) -> StopGateDecision {
-        let changed_files = changed_files_from_log(log, task_id);
+        let changed_files = gate_changed_files_from_log(log, task_id);
         if changed_files.is_empty() {
             return StopGateDecision {
                 outcome: StopGateOutcome::Allow,
@@ -422,6 +422,32 @@ pub fn is_diagnostics_tool_name(name: &str) -> bool {
 #[must_use]
 pub fn is_diff_review_tool_name(name: &str) -> bool {
     crate::evidence_classification::is_diff_review_tool_name(name)
+}
+
+/// Derives the write inventory used by [`StopGate`]. Concrete file paths come
+/// from [`changed_files_from_log`]; successful write-class executions whose
+/// arguments carry no `"path"` string (for example patch tools or checkpoint-
+/// restored calls whose arguments were redacted for durable persistence) still
+/// register an opaque entry so unverified writes cannot silently bypass the gate.
+fn gate_changed_files_from_log(
+    log: &[ToolExecutionLogEntry],
+    task_id: &TaskId,
+) -> Vec<ChangedFile> {
+    let mut files = changed_files_from_log(log, task_id);
+    for entry in log {
+        if !entry.success || entry.side_effect_class != Some(crate::tools::SideEffectClass::Write) {
+            continue;
+        }
+        if entry.arguments.get("path").and_then(serde_json::Value::as_str).is_some() {
+            continue;
+        }
+        let placeholder = format!("<write:{}:{}>", entry.tool_name, entry.tool_call_id);
+        if files.iter().any(|existing| existing.path == placeholder) {
+            continue;
+        }
+        files.push(ChangedFile { path: placeholder, source_task: Some(task_id.clone()) });
+    }
+    files
 }
 
 fn bypassed_report() -> CompletionReport {
@@ -717,5 +743,34 @@ mod tests {
             EvidenceCapabilities { diagnostics: true, diff_review: true },
         );
         assert_eq!(decision.outcome, StopGateOutcome::Repair);
+    }
+
+    #[test]
+    fn redacted_or_pathless_write_still_triggers_stop_gate() {
+        let mut redacted = entry("write_file", SideEffectClass::Write, true);
+        redacted.arguments = serde_json::Value::Null;
+        let log = vec![redacted.clone()];
+        let decision = StopGate.evaluate_with_capabilities(
+            StopGateConfig::default(),
+            &task(),
+            &log,
+            0,
+            None,
+            EvidenceCapabilities { diagnostics: false, diff_review: false },
+        );
+        assert_eq!(decision.outcome, StopGateOutcome::Repair);
+        assert_eq!(decision.changed_file_count, 1);
+
+        let verified = vec![redacted, entry("cargo_check", SideEffectClass::Execute, true)];
+        let allowed = StopGate.evaluate_with_capabilities(
+            StopGateConfig::default(),
+            &task(),
+            &verified,
+            0,
+            None,
+            EvidenceCapabilities { diagnostics: false, diff_review: false },
+        );
+        assert_eq!(allowed.outcome, StopGateOutcome::Allow);
+        assert!(allowed.report.is_verified());
     }
 }

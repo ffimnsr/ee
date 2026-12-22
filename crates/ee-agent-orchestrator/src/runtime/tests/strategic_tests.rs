@@ -270,3 +270,63 @@ async fn strategic_turn_respects_cancellation() {
     // The decision was still recorded before execution was blocked.
     assert!(matches!(events.events()[0], OrchestratorEvent::StrategySelected { .. }));
 }
+
+#[tokio::test]
+async fn non_recovery_strategic_turn_enforces_stop_gate_and_tracks_changed_files() {
+    let model = Arc::new(FakeModel::new(vec![
+        ModelResponse::new().tool_intents(vec![crate::tools::ToolIntent::new(
+            "tc-write",
+            "write_file",
+            serde_json::json!({ "path": "/tmp/out.rs" }),
+        )]),
+        ModelResponse::new().text("done without check").completed(),
+        ModelResponse::new().text("still unverified").completed(),
+    ]));
+    let mut config = OrchestratorConfig::default();
+    assert!(!config.recovery.enabled, "exercises run_turn_guided_without_recovery");
+    config.stop_gate = crate::stop_gate::StopGateConfig { enabled: true, max_repairs: 1 };
+    let policy = crate::policy::PolicyEngine::new(crate::policy::ToolPolicy {
+        allow_write: true,
+        ..crate::policy::ToolPolicy::default()
+    });
+    let runtime = OrchestratorRuntime::with_policy(config, model.clone(), policy);
+    runtime
+        .register_tool(Arc::new(crate::test_support::FakeTool::new(
+            crate::tools::ToolDefinition::new("write_file", "writes a file")
+                .side_effect_class(crate::tools::SideEffectClass::Write),
+            crate::tools::ToolResult::success("written"),
+        )))
+        .expect("registers write_file");
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    let outcome = runtime
+        .run_turn_strategic_recoverable(
+            prompt("edit /tmp/out.rs"),
+            sink,
+            client,
+            cancel_rx,
+            StrategicRecoveryContext::new(
+                StrategicInput::default(),
+                PromptBundle::default(),
+                "test-provider",
+            ),
+        )
+        .await
+        .expect("turn succeeds");
+
+    let StrategicTurnOutcome::Completed(turn) = outcome else {
+        panic!("expected completed outcome");
+    };
+    assert_eq!(turn.prompt_result.stop_reason, StopReason::Refusal);
+    assert_eq!(turn.final_response.changed_file_count(), 1);
+    assert_eq!(turn.final_response.changed_files[0].path, "/tmp/out.rs");
+    assert_eq!(model.requests().len(), 3, "write + stop-gate repair + blocked stop");
+    assert!(
+        runtime.event_snapshot().iter().any(|event| matches!(
+            event,
+            OrchestratorEvent::StopGateEvaluated { changed_file_count, .. } if *changed_file_count == 1
+        )),
+        "StopGate must evaluate writes on non-recovery strategic turns"
+    );
+}
