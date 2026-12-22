@@ -373,12 +373,10 @@ fn cursor_hidden_by_agents(app: &App) -> bool {
     }
 }
 
-/// Formats a wall-clock timestamp as `HH:MM` (UTC; display only).
+/// Formats a wall-clock timestamp as local-time `HH:MM` (display only).
 #[cfg(feature = "agents")]
 fn fmt_hhmm(at: std::time::SystemTime) -> String {
-    let secs = at.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let day_secs = secs % 86_400;
-    format!("{:02}:{:02}", day_secs / 3600, (day_secs / 60) % 60)
+    chrono::DateTime::<chrono::Local>::from(at).format("%H:%M").to_string()
 }
 
 #[cfg(feature = "agents")]

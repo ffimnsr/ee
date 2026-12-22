@@ -5,6 +5,14 @@ use ratatui::backend::TestBackend;
 
 #[cfg(feature = "agents")]
 #[test]
+fn transcript_timestamps_use_local_wall_clock() {
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let expected = chrono::DateTime::<chrono::Local>::from(at).format("%H:%M").to_string();
+    assert_eq!(fmt_hhmm(at), expected);
+}
+
+#[cfg(feature = "agents")]
+#[test]
 fn agents_system_notices_wrap_inside_transcript_width() {
     let item = crate::app::TranscriptItem::System {
         text: String::from(
