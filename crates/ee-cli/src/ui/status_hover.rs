@@ -1,15 +1,16 @@
-//! Hover-activated floating panel for LSP status contributions.
+//! Hover-activated floating panel for LSP, formatter, and language-server
+//! progress status contributions.
 //!
-//! The LSP plugin reports status items keyed `lsp:...` once per view. Rendering
-//! them inline crowds the status bar with duplicates (one per open view of the
-//! same language), so they collapse into a compact right-edge badge. Hovering
-//! the badge reveals the deduplicated status rows in a floating panel above the
-//! status bar.
+//! The LSP plugin reports status items keyed `lsp:...` once per view and
+//! formatter diagnostics keyed `format:...`. Rendering them inline crowds the
+//! status bar with duplicates (one per open view of the same language), so they
+//! collapse into a compact right-edge badge. Hovering the badge reveals the
+//! deduplicated status rows in a floating panel above the status bar.
 
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::plugin_ui::{PluginUiState, is_lsp_status_key};
+use crate::plugin_ui::{PluginUiState, is_hover_status_key};
 
 const LSP_BADGE_TEXT: &str = " lsp ";
 const LSP_HOVER_TITLE: &str = " lsp ";
@@ -73,10 +74,10 @@ fn lsp_entries(state: &PluginUiState) -> Vec<String> {
     let mut entries = Vec::new();
     let mut seen = BTreeSet::new();
     for (key, text, _, _) in state.status_items() {
-        if !is_lsp_status_key(&key) {
+        if !is_hover_status_key(&key) {
             continue;
         }
-        let display = lsp_display_text(&key, &text);
+        let display = status_display_text(&key, &text);
         if display.is_empty() || !seen.insert(display.clone()) {
             continue;
         }
@@ -86,15 +87,30 @@ fn lsp_entries(state: &PluginUiState) -> Vec<String> {
     entries
 }
 
-fn lsp_display_text(key: &str, text: &str) -> String {
+fn status_display_text(key: &str, text: &str) -> String {
     let trimmed = text.trim();
     if let Some(rest) = trimmed.strip_prefix("lsp:") {
         return rest.trim().to_owned();
+    }
+    if let Some(rest) = trimmed.strip_prefix("format:") {
+        return format!("format {}", rest.trim_start());
+    }
+    if let Some(language) = format_key_language(key) {
+        return format!("format {language}: {trimmed}");
     }
     if let Some(language) = lsp_key_language(key) {
         return format!("{language}: {trimmed}");
     }
     trimmed.to_owned()
+}
+
+fn format_key_language(key: &str) -> Option<&str> {
+    let mut parts = key.split(':');
+    if parts.next()? != "format" {
+        return None;
+    }
+    let language = parts.next()?;
+    (!language.is_empty()).then_some(language)
 }
 
 fn lsp_key_language(key: &str) -> Option<&str> {
@@ -196,6 +212,8 @@ mod tests {
             json!({"kind": "status", "key": "lsp:2:routes", "text": "lsp:rust: rust-analyzer"}),
             json!({"kind": "status", "key": "lsp:markdown:disabled", "text": "lsp:markdown:disabled"}),
             json!({"kind": "status", "key": "lsp:rust:status", "text": "failed to initialize"}),
+            json!({"kind": "status", "key": "lsp:rust:progress:Indexing", "text": "Indexing 50 %"}),
+            json!({"kind": "status", "key": "format:rust:status", "text": "format:rust: disabled by config"}),
             json!({"kind": "status", "key": "outline.status", "text": "outline: on"}),
         ]);
         let lines =
@@ -203,7 +221,9 @@ mod tests {
         assert_eq!(
             lines,
             vec![
+                String::from("format rust: disabled by config"),
                 String::from("markdown: disabled"),
+                String::from("rust: Indexing 50 %"),
                 String::from("rust: failed to initialize"),
                 String::from("rust: rust-analyzer"),
             ]

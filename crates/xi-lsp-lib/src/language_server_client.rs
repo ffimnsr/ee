@@ -36,6 +36,12 @@ use lsp_types::*;
 const STATUS_ALIGNMENT: &str = "left";
 const LONG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Progress keys stay under the `lsp:` hover-panel namespace instead of showing
+/// raw server progress ids inline on the status bar.
+fn progress_status_key(language_id: &str, id: &str) -> String {
+    format!("lsp:{language_id}:progress:{id}")
+}
+
 #[derive(Clone, Debug)]
 pub struct OpenDocumentState {
     pub uri: Uri,
@@ -956,8 +962,9 @@ impl LanguageServerClient {
                                 warn!("window/progress notification had invalid id");
                                 return;
                             };
+                            let status_key = progress_status_key(&self.language_id, &id);
                             if *done {
-                                self.remove_status_item(&id);
+                                self.remove_status_item(&status_key);
                             } else {
                                 let mut value = String::new();
                                 if let Some(Value::String(s)) = &m.get("title") {
@@ -974,10 +981,10 @@ impl LanguageServerClient {
                                     value.push_str(s);
                                 }
                                 // Add or update item
-                                if self.status_items.contains(&id) {
-                                    self.update_status_item(&id, &value);
+                                if self.status_items.contains(&status_key) {
+                                    self.update_status_item(&status_key, &value);
                                 } else {
-                                    self.add_status_item(&id, &value, "left");
+                                    self.add_status_item(&status_key, &value, "left");
                                 }
                             }
                         }
@@ -1021,6 +1028,40 @@ mod tests {
 
     fn test_core_proxy() -> HostUi {
         HostUi::new(Arc::new(CaptureCaller))
+    }
+
+    #[test]
+    fn progress_status_keys_are_namespaced_and_cleared() {
+        let process = Arc::new(Mutex::new(
+            process::Command::new("sh")
+                .arg("-c")
+                .arg("cat >/dev/null")
+                .stdin(process::Stdio::piped())
+                .stdout(process::Stdio::null())
+                .spawn()
+                .expect("test child should spawn"),
+        ));
+        let mut client = LanguageServerClient::new(
+            Box::new(io::sink()),
+            process,
+            test_core_proxy(),
+            ResultQueue::new(),
+            String::from("rust"),
+            vec![String::from("rs")],
+            None,
+        );
+
+        client.handle_rust_misc_notification(
+            "window/progress",
+            Params::from(json!({"id": "Indexing", "title": "Indexing", "percentage": 0.5})),
+        );
+        assert!(client.status_items.contains("lsp:rust:progress:Indexing"));
+
+        client.handle_rust_misc_notification(
+            "window/progress",
+            Params::from(json!({"id": "Indexing", "done": true})),
+        );
+        assert!(!client.status_items.contains("lsp:rust:progress:Indexing"));
     }
 
     #[test]

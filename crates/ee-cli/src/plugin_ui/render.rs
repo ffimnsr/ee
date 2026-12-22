@@ -20,7 +20,7 @@ pub(crate) fn status_spans(state: &PluginUiState) -> (Vec<Span<'static>>, Vec<Sp
     let mut left = Vec::new();
     let mut right = Vec::new();
     for (key, text, alignment, _) in state.status_items() {
-        if crate::plugin_ui::is_lsp_status_key(&key) {
+        if crate::plugin_ui::is_hover_status_key(&key) {
             continue;
         }
         let span = Span::styled(

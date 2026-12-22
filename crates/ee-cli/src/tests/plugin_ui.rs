@@ -600,6 +600,8 @@ fn lsp_status_items_collapse_into_right_edge_hover_panel() {
         json!({"kind": "status", "key": "lsp:1:routes", "text": "lsp:rust: rust-analyzer"}),
         json!({"kind": "status", "key": "lsp:2:routes", "text": "lsp:rust: rust-analyzer"}),
         json!({"kind": "status", "key": "lsp:markdown:disabled", "text": "lsp:markdown:disabled"}),
+        json!({"kind": "status", "key": "lsp:rust:progress:Indexing", "text": "Indexing 50 %"}),
+        json!({"kind": "status", "key": "format:rust:status", "text": "format:rust: disabled by config"}),
     ] {
         app.backend.plugin_ui.apply_ui_update(&PluginUiUpdate::parse(&update).unwrap()).unwrap();
     }
@@ -620,8 +622,15 @@ fn lsp_status_items_collapse_into_right_edge_hover_panel() {
     let status_row = (height - 2) as usize;
     assert!(!rows[status_row].contains("lsp:rust"), "status row was {:?}", rows[status_row]);
     assert!(!rows[status_row].contains("lsp:markdown"), "status row was {:?}", rows[status_row]);
+    assert!(!rows[status_row].contains("Indexing"), "status row was {:?}", rows[status_row]);
+    assert!(!rows[status_row].contains("format:rust"), "status row was {:?}", rows[status_row]);
     assert!(rows[status_row].ends_with(" lsp "), "status row was {:?}", rows[status_row]);
     assert!(!rows.iter().any(|row| row.contains("rust-analyzer")), "hover panel hidden initially");
+    assert!(!rows.iter().any(|row| row.contains("Indexing 50 %")), "hover panel hidden initially");
+    assert!(
+        !rows.iter().any(|row| row.contains("disabled by config")),
+        "hover panel hidden initially"
+    );
 
     let area = Rect { x: 0, y: 0, width, height };
     app.handle_mouse_event_in_area(
@@ -638,6 +647,8 @@ fn lsp_status_items_collapse_into_right_edge_hover_panel() {
     let joined = hovered.join("\n");
     assert_eq!(joined.matches("rust: rust-analyzer").count(), 1, "{joined}");
     assert_eq!(joined.matches("markdown: disabled").count(), 1, "{joined}");
+    assert_eq!(joined.matches("rust: Indexing 50 %").count(), 1, "{joined}");
+    assert_eq!(joined.matches("format rust: disabled by config").count(), 1, "{joined}");
     let hover_row = hovered
         .iter()
         .position(|row| row.contains("rust: rust-analyzer"))
@@ -656,4 +667,6 @@ fn lsp_status_items_collapse_into_right_edge_hover_panel() {
     assert!(!app.lsp_status_hovered);
     let unhovered = render_rows(&app);
     assert!(!unhovered.iter().any(|row| row.contains("rust: rust-analyzer")));
+    assert!(!unhovered.iter().any(|row| row.contains("rust: Indexing 50 %")));
+    assert!(!unhovered.iter().any(|row| row.contains("format rust:")));
 }
