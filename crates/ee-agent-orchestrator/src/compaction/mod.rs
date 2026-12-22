@@ -403,7 +403,14 @@ pub fn build_compaction_context(
     let budget_section = format!("Budget:\n{budget}");
 
     let mut memory_lines = Vec::new();
+    let mut validation_lines = Vec::new();
     for item in memory.items() {
+        // Protected `validation:*` items render in the dedicated Validation
+        // facts section below rather than being duplicated in Memory facts.
+        if item.key.starts_with("validation:") && is_protected_key(&item.key) {
+            validation_lines.push(format!("- {}: {}", item.key, item.value));
+            continue;
+        }
         let source = item
             .source_task
             .as_ref()
@@ -418,13 +425,6 @@ pub fn build_compaction_context(
     }
     if memory_lines.is_empty() {
         memory_lines.push(String::from("- (no memory facts)"));
-    }
-
-    let mut validation_lines = Vec::new();
-    for item in memory.items() {
-        if item.key.starts_with("validation:") && is_protected_key(&item.key) {
-            validation_lines.push(format!("- {}: {}", item.key, item.value));
-        }
     }
     if validation_lines.is_empty() {
         validation_lines.push(String::from("- (none)"));
@@ -614,6 +614,11 @@ mod tests {
         assert!(context.contains("decision:api"), "{context}");
         assert!(context.contains("Validation facts:"), "{context}");
         assert!(context.contains("validation:tests: all pass"), "{context}");
+        assert_eq!(
+            context.matches("validation:tests").count(),
+            1,
+            "validation facts must not duplicate across Memory facts and Validation facts: {context}"
+        );
         assert!(context.contains("Budget:"), "{context}");
         assert!(context.contains("iterations 3/16"), "{context}");
     }

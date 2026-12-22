@@ -139,10 +139,26 @@ pub fn request_body(
 #[must_use]
 pub fn responses_body(input: &ResponsesBody<'_>) -> Value {
     let mut items = Vec::new();
+    // When continuing from a stored response that already saw untrusted
+    // content, `POLICY_REMINDER` was already stored on an earlier step; skip
+    // re-appending duplicate copies on every continuation delta.
+    let continuation_already_reminded = input.previous_response_id.is_some()
+        && input.input_from > 0
+        && input
+            .transcript
+            .iter()
+            .take(input.input_from)
+            .any(|message| message.trust.is_untrusted());
     for (index, message) in input.transcript.iter().enumerate() {
         // A continuation only sends the delta: everything before `input_from` was
         // already delivered by the response named in `previous_response_id`.
         if index < input.input_from {
+            continue;
+        }
+        if continuation_already_reminded
+            && message.role == ModelRole::System
+            && crate::wire::content_text(&message.content) == ee_agent_orchestrator::POLICY_REMINDER
+        {
             continue;
         }
         // A provider compaction checkpoint replaces the conversation prefix, so

@@ -212,7 +212,7 @@ pub(super) fn runtime_prompt_bundle(
         user_agent: user_agent.as_ref(),
         harness_source: runtime.config().harness_source.clone(),
     })?;
-    bundle.workspace.extend(inputs.prepared_instructions.iter().cloned());
+    bundle.prompt_instructions = inputs.prepared_instructions.to_vec();
     if !inputs.mcp_instructions.is_empty() {
         bundle.mcp = crate::prompt::mcp::instruction_messages(inputs.mcp_instructions);
     }

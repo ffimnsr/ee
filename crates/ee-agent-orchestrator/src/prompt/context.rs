@@ -206,9 +206,12 @@ pub(crate) struct TurnSystemContext {
     pub retained_runtime: Option<String>,
     /// Runtime context snapshot delivered after retained history.
     pub runtime: Option<RuntimeSnapshot>,
-    /// Workspace instruction messages delivered after retained history.
+    /// Workspace instruction messages delivered before retained history.
     pub workspace: Vec<WorkspaceMessage>,
-    /// MCP server instruction messages delivered after the runtime snapshot.
+    /// Per-turn mention/attachment instructions delivered after history and
+    /// runtime delta, immediately before `prompt_messages`.
+    pub prompt_instructions: Vec<WorkspaceMessage>,
+    /// MCP server instruction messages delivered before retained history.
     pub mcp: Vec<McpInstructionMessage>,
 }
 
@@ -286,6 +289,10 @@ impl TurnSystemContext {
             .filter(|snapshot| !snapshot.text.trim().is_empty() && !snapshot.is_noop_delta())
         {
             messages.push(runtime_message(&runtime));
+            ids.push(None);
+        }
+        for instruction in self.prompt_instructions {
+            messages.push(instruction.message);
             ids.push(None);
         }
         for message in prompt_messages {
@@ -696,6 +703,46 @@ mod tests {
                 (ModelRole::User, "second".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn prompt_instructions_follow_history_without_moving_static_breakpoint() {
+        let mut transcript = Transcript::new();
+        TurnSystemContext {
+            stable: Some("stable".into()),
+            workspace: vec![WorkspaceMessage {
+                path: "AGENTS.md".into(),
+                message: ModelMessage::text(ModelRole::User, "static workspace"),
+            }],
+            history: vec![ModelMessage::text(ModelRole::User, "earlier turn")],
+            prompt_instructions: vec![WorkspaceMessage {
+                path: "@src/lib.rs".into(),
+                message: ModelMessage::text(ModelRole::User, "one-turn mention")
+                    .with_metadata([("ee_prompt".into(), "mention".into())]),
+            }],
+            ..TurnSystemContext::default()
+        }
+        .apply_to_transcript(&mut transcript, vec![ModelMessage::text(ModelRole::User, "current")]);
+
+        let texts: Vec<_> = transcript.messages.iter().map(text).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "stable".to_string(),
+                "static workspace".to_string(),
+                "earlier turn".to_string(),
+                "one-turn mention".to_string(),
+                "current".to_string(),
+            ]
+        );
+        let marks: Vec<usize> = transcript
+            .messages()
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| message.is_cache_breakpoint())
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(marks, vec![0, 1], "cache breakpoint stays on static workspace, not mention");
     }
 
     #[test]

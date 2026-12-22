@@ -444,3 +444,63 @@ fn synthetic_loop_control_and_host_context_planes_excluded_from_history() {
         );
     }
 }
+
+#[test]
+fn multimodal_offload_ignores_synthetic_ee_prompt_user_planes() {
+    let image_turn = ModelMessage::new(ModelRole::User).with_content(vec![
+        crate::model::ModelContent::Text("look at screenshot".into()),
+        crate::model::ModelContent::Image {
+            data: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=".into(),
+            mime_type: "image/png".into(),
+            uri: None,
+        },
+    ]);
+    let messages = vec![
+        image_turn,
+        ModelMessage::text(ModelRole::Assistant, "checked"),
+        ModelMessage::text(ModelRole::User, "runtime delta")
+            .with_metadata([("ee_prompt".into(), "runtime_context".into())]),
+        ModelMessage::text(ModelRole::User, "HOST CONTEXT")
+            .with_metadata([("ee_prompt".into(), "host_context".into())]),
+        ModelMessage::text(ModelRole::User, "repeat reminder")
+            .with_metadata([("ee_prompt".into(), "repeat_reminder".into())]),
+        ModelMessage::text(ModelRole::User, "continue")
+            .with_metadata([("ee_prompt".into(), "output_limit_continue".into())]),
+        ModelMessage::text(ModelRole::User, "second real user turn"),
+    ];
+    let (rewritten, offloaded) = crate::compaction::offload_stale_multimodal(messages, 2);
+    assert_eq!(offloaded, 0, "synthetic ee_prompt planes must not consume user-turn retention");
+    assert!(
+        rewritten[0].content.iter().any(|b| matches!(b, crate::model::ModelContent::Image { .. })),
+        "image within last 2 real user turns stays intact"
+    );
+}
+
+#[test]
+fn auto_compact_counts_binary_embedded_resource_blob_and_prompt_instructions() {
+    let runtime = OrchestratorRuntime::new(
+        OrchestratorConfig::default(),
+        Arc::new(FakeModel::new(Vec::new())),
+    );
+    let bundle = PromptBundle {
+        prompt_instructions: vec![WorkspaceMessage {
+            path: "@notes.txt".into(),
+            message: ModelMessage::text(ModelRole::User, "m".repeat(400)),
+        }],
+        ..PromptBundle::default()
+    };
+    let current = vec![ModelMessage::new(ModelRole::User).with_content(vec![
+        crate::model::ModelContent::EmbeddedResource {
+            uri: "file:///doc.pdf".into(),
+            mime_type: Some("application/pdf".into()),
+            text: None,
+            blob: Some("A".repeat(4_000)),
+        },
+    ])];
+    let tokens =
+        super::auto_compact::estimated_turn_request_tokens(&runtime, &bundle, &[], &[], &current);
+    assert!(
+        tokens >= 800,
+        "estimate must include prompt_instructions and decoded binary blob size: {tokens}"
+    );
+}

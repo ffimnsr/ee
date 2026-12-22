@@ -89,6 +89,7 @@ pub fn messages_body(input: &MessagesBody<'_>) -> Value {
     let markers = input.cache.places_markers();
     let marker = cache_control(input.cache);
     let mut system_parts = Vec::new();
+    let mut volatile_system_parts = Vec::new();
     if !input.system_prompt.is_empty() {
         system_parts.push(input.system_prompt.to_string());
     }
@@ -102,9 +103,16 @@ pub fn messages_body(input: &MessagesBody<'_>) -> Value {
             ModelRole::System => {
                 let text = content_text(&message.content);
                 if !text.is_empty() {
-                    system_parts.push(text);
-                    if markers && message.is_cache_breakpoint() {
-                        manual_system.push(system_parts.len() - 1);
+                    let volatile_notice = text == ee_agent_orchestrator::POLICY_REMINDER
+                        || message.metadata.get("ee_prompt").map(String::as_str)
+                            == Some("stop_gate_repair");
+                    if volatile_notice {
+                        volatile_system_parts.push(text);
+                    } else {
+                        system_parts.push(text);
+                        if markers && message.is_cache_breakpoint() {
+                            manual_system.push(system_parts.len() - 1);
+                        }
                     }
                 }
             }
@@ -186,9 +194,11 @@ pub fn messages_body(input: &MessagesBody<'_>) -> Value {
         open_tool_results = false;
     }
 
+    let cacheable_system_parts = system_parts.len();
+    system_parts.extend(volatile_system_parts);
     let inputs = CacheCandidates {
         tools: input.tools.len(),
-        system_parts: system_parts.len(),
+        system_parts: cacheable_system_parts,
         messages: &candidates,
         manual: &manual,
         manual_system: &manual_system,
@@ -424,4 +434,52 @@ fn document_block(data: &str) -> Value {
         "type": "document",
         "source": { "type": "base64", "media_type": "application/pdf", "data": data },
     })
+}
+
+#[cfg(test)]
+mod policy_cache_tests {
+    use ee_agent_orchestrator::{ModelMessage, ModelRole, POLICY_REMINDER, ToolCallControl};
+    use ee_chat_completions::CacheDirective;
+
+    use super::*;
+
+    #[test]
+    fn volatile_system_notices_do_not_consume_anthropic_system_cache_breakpoints() {
+        let transcript = vec![
+            ModelMessage::text(ModelRole::System, "stable system").with_cache_breakpoint(),
+            ModelMessage::text(ModelRole::User, "hello"),
+            ModelMessage::text(ModelRole::System, POLICY_REMINDER),
+            ModelMessage::text(ModelRole::System, "repair notice")
+                .with_metadata([("ee_prompt".into(), "stop_gate_repair".into())]),
+        ];
+        let control = ToolCallControl::auto();
+        let cache = CacheDirective::anthropic();
+        let body = messages_body(&MessagesBody {
+            model: "claude-sonnet",
+            provider: None,
+            system_prompt: "",
+            transcript: &transcript,
+            tools: &[],
+            stream: false,
+            max_output_tokens: 1024,
+            extensions: None,
+            tool_control: &control,
+            cache: &cache,
+            prompt_tokens: Some(4_096),
+            generation: None,
+        });
+        let system = body["system"].as_array().expect("system array");
+        assert_eq!(system.len(), 3);
+        assert!(system[0].get("cache_control").is_some(), "stable system prompt keeps breakpoint");
+        assert!(
+            system[1].get("cache_control").is_none(),
+            "POLICY_REMINDER must not take a cache breakpoint: {}",
+            system[1]
+        );
+        assert!(
+            system[2].get("cache_control").is_none(),
+            "stop_gate_repair must not take a cache breakpoint: {}",
+            system[2]
+        );
+    }
 }

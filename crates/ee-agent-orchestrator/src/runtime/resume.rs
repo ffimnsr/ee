@@ -137,6 +137,7 @@ impl OrchestratorRuntime {
             retained_runtime: None,
             runtime: prompt.runtime,
             workspace: prompt.workspace,
+            prompt_instructions: prompt.prompt_instructions,
             mcp: prompt.mcp,
             task_context: None,
         }
@@ -472,6 +473,7 @@ impl OrchestratorRuntime {
             context.stable = (!prompt.stable.trim().is_empty()).then_some(prompt.stable);
             context.global = prompt.global;
             context.workspace = prompt.workspace;
+            context.prompt_instructions = prompt.prompt_instructions;
             context.mcp = prompt.mcp;
             if let Some(runtime) = prompt.runtime {
                 let (plane, retained) = self.runtime_plane(&session_id, &runtime);

@@ -247,9 +247,11 @@ fn multimodal_retention_start(messages: &[ModelMessage], keep: usize) -> usize {
 }
 
 /// A user turn opens with a user/subagent message that carries text (the
-/// prompt). Standalone media blocks do not open a new turn on their own.
+/// prompt). Synthetic host-assembled `ee_prompt` planes and standalone media
+/// blocks do not count as user turns for multimodal retention.
 fn is_user_turn(message: &ModelMessage) -> bool {
     matches!(message.role, ModelRole::User | ModelRole::Subagent)
+        && !message.metadata.contains_key("ee_prompt")
         && message.content.iter().any(|block| matches!(block, ModelContent::Text(_)))
 }
 

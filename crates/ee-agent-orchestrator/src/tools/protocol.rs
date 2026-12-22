@@ -131,4 +131,37 @@ mod tests {
             vec!["ee_read_text_file"]
         );
     }
+
+    #[test]
+    fn v1_suppresses_duplicate_terminal_bridge_tools_when_ee_proxy_advertises_them() {
+        let tools = [
+            "create_terminal",
+            "terminal_output",
+            "wait_for_terminal_exit",
+            "kill_terminal",
+            "release_terminal",
+            "ee_terminal_create",
+            "ee_terminal_output",
+            "ee_terminal_wait",
+            "ee_terminal_kill",
+            "ee_terminal_release",
+            "ask_user",
+        ];
+        let kept = names(canonical_tool_definitions_for_protocol(
+            tools.iter().map(|name| definition(name)).collect(),
+            None,
+            false,
+        ));
+        assert_eq!(
+            kept,
+            vec![
+                "ee_terminal_create",
+                "ee_terminal_output",
+                "ee_terminal_wait",
+                "ee_terminal_kill",
+                "ee_terminal_release",
+                "ask_user",
+            ]
+        );
+    }
 }

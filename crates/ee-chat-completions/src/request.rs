@@ -287,10 +287,15 @@ pub fn chat_request_parts(parts: &ChatRequestParts<'_>) -> (Vec<Value>, Vec<Valu
         }
         match message.role {
             ModelRole::System => {
-                system_entries.push(index);
-                system_parts += 1;
-                if markers && message.is_cache_breakpoint() {
-                    manual_system.push(system_parts - 1);
+                let volatile_notice = content == ee_agent_orchestrator::POLICY_REMINDER
+                    || message.metadata.get("ee_prompt").map(String::as_str)
+                        == Some("stop_gate_repair");
+                if !volatile_notice {
+                    system_entries.push(index);
+                    system_parts += 1;
+                    if markers && message.is_cache_breakpoint() {
+                        manual_system.push(system_parts - 1);
+                    }
                 }
             }
             ModelRole::Tool => {
@@ -420,5 +425,99 @@ fn tool_format_value(format: &ToolFormat) -> Value {
         // The enum is non-exhaustive; a future format degrades to raw text
         // rather than sending an unknown provider shape.
         _ => json!({ "type": "text" }),
+    }
+}
+
+#[cfg(test)]
+mod policy_cache_tests {
+    use ee_agent_orchestrator::{ModelMessage, ModelRole, POLICY_REMINDER, ToolCallControl};
+
+    use super::*;
+    use crate::responses::{ResponsesBody, responses_body};
+
+    #[test]
+    fn chat_cache_breakpoints_skip_volatile_policy_reminder() {
+        let transcript = vec![
+            ModelMessage::text(ModelRole::System, "stable prompt").with_cache_breakpoint(),
+            ModelMessage::text(ModelRole::User, "hello"),
+            ModelMessage::text(ModelRole::System, POLICY_REMINDER),
+        ];
+        let cache = CacheDirective::anthropic();
+        let (messages, _) = chat_request_parts(&ChatRequestParts {
+            system_prompt: "",
+            transcript: &transcript,
+            definitions: &[],
+            cache: &cache,
+            model: "claude-sonnet",
+            provider: None,
+            reasoning_field: None,
+            tools_strict: false,
+            freeform: &[],
+            prompt_tokens: Some(4_096),
+        });
+        assert_eq!(messages.len(), 3);
+        assert!(messages[0]["content"].is_array(), "stable prompt receives cache breakpoint");
+        assert!(
+            messages[2]["content"].is_string(),
+            "trailing POLICY_REMINDER must not consume a cache breakpoint: {}",
+            messages[2]
+        );
+    }
+
+    #[test]
+    fn responses_continuation_omits_duplicate_policy_reminder_when_prefix_had_untrusted() {
+        let transcript = vec![
+            ModelMessage::text(ModelRole::System, "stable"),
+            ModelMessage::text(ModelRole::User, "workspace rules")
+                .with_trust(ee_agent_orchestrator::TrustLevel::WorkspaceInstructionUntrusted),
+            ModelMessage::text(ModelRole::User, "first"),
+            ModelMessage::text(ModelRole::Assistant, "calling tool"),
+            ModelMessage::tool_result("tc-1", ee_agent_orchestrator::ToolResult::success("ok")),
+            ModelMessage::text(ModelRole::System, POLICY_REMINDER),
+        ];
+        let control = ToolCallControl::auto();
+        let cache = CacheDirective::disabled();
+        let delta = responses_body(&ResponsesBody {
+            model: "gpt-5.5",
+            provider: None,
+            system_prompt: "",
+            transcript: &transcript,
+            tools: &[],
+            stream: false,
+            max_output_tokens: None,
+            extensions: None,
+            generation: None,
+            tool_control: &control,
+            cache: &cache,
+            session: None,
+            previous_response_id: Some("resp-1"),
+            input_from: 4,
+        });
+        let items = delta["input"].as_array().expect("input items");
+        assert_eq!(items.len(), 1, "delta must not re-send duplicate POLICY_REMINDER: {items:?}");
+        assert_eq!(items[0]["type"], "function_call_output");
+
+        // Fresh/fallback request without previous_response_id still includes POLICY_REMINDER.
+        let full = responses_body(&ResponsesBody {
+            model: "gpt-5.5",
+            provider: None,
+            system_prompt: "",
+            transcript: &transcript,
+            tools: &[],
+            stream: false,
+            max_output_tokens: None,
+            extensions: None,
+            generation: None,
+            tool_control: &control,
+            cache: &cache,
+            session: None,
+            previous_response_id: None,
+            input_from: 0,
+        });
+        let full_items = full["input"].as_array().expect("full input items");
+        assert!(
+            full_items.iter().any(|item| item.to_string().contains("Orchestrator policy reminder")),
+            "full request must retain POLICY_REMINDER"
+        );
     }
 }

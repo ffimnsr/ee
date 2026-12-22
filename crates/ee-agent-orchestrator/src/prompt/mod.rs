@@ -180,6 +180,10 @@ pub struct PromptBundle {
     pub runtime: Option<RuntimeSnapshot>,
     /// Workspace instruction messages, when discovery produced any.
     pub workspace: Vec<WorkspaceMessage>,
+    /// Per-turn mention/attachment instruction messages (`@file`, `@skill:`,
+    /// `@memory:`, `@ref:`), emitted after history right before the current
+    /// prompt so one-turn mentions never invalidate static KV prefixes.
+    pub prompt_instructions: Vec<WorkspaceMessage>,
     /// MCP server instruction messages, when a server supplied any.
     pub mcp: Vec<McpInstructionMessage>,
 }
@@ -238,7 +242,14 @@ pub(crate) fn build(inputs: &PromptInputs<'_>) -> Result<PromptBundle, PromptErr
     })?;
     let runtime = (!runtime.text.trim().is_empty()).then_some(runtime);
 
-    Ok(PromptBundle { stable, runtime, global: Vec::new(), workspace: Vec::new(), mcp: Vec::new() })
+    Ok(PromptBundle {
+        stable,
+        runtime,
+        global: Vec::new(),
+        workspace: Vec::new(),
+        prompt_instructions: Vec::new(),
+        mcp: Vec::new(),
+    })
 }
 
 /// `ee` plan-mode contract: the existing deliverable format plus one payload.

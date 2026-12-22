@@ -47,6 +47,9 @@ pub(super) fn estimated_turn_request_tokens(
     for item in &bundle.workspace {
         bytes = bytes.saturating_add(estimated_message_bytes(&item.message));
     }
+    for item in &bundle.prompt_instructions {
+        bytes = bytes.saturating_add(estimated_message_bytes(&item.message));
+    }
     if let Some(snapshot) = &bundle.runtime {
         bytes = bytes.saturating_add(snapshot.text.len());
     }
@@ -84,8 +87,11 @@ fn estimated_message_bytes(message: &ModelMessage) -> usize {
                 mime_type.len() + uri.as_deref().map_or(0, str::len) + 64
             }
             ModelContent::Audio { mime_type, .. } => mime_type.len() + 64,
-            ModelContent::EmbeddedResource { uri, text, .. } => {
-                uri.len() + text.as_deref().map_or(0, str::len)
+            ModelContent::EmbeddedResource { uri, text, blob, .. } => {
+                // Count decoded binary payload bytes (e.g. PDFs) alongside text
+                // resources so large document attachments trigger compaction on time.
+                let blob_bytes = blob.as_deref().map_or(0, |encoded| (encoded.len() * 3) / 4);
+                uri.len() + text.as_deref().map_or(0, str::len) + blob_bytes
             }
             _ => 0,
         })

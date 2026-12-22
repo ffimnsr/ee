@@ -21,13 +21,13 @@ use super::definition::{
     ToolErrorKind, ToolFuture, ToolResult,
 };
 
-/// Removes duplicate bridge file tools once the ee proxy advertises the
-/// canonical text-file tools.
+/// Removes duplicate bridge file and terminal tools once the ee proxy
+/// advertises the canonical MCP equivalents.
 ///
-/// The bridge builtins and the ee proxy both reach the same editor
-/// `fs/read_text_file` / `fs/write_text_file` path, so advertising both names
-/// forces the model to choose arbitrarily. When `ee_read_text_file` or
-/// `ee_write_text_file` is registered, the matching bridge builtin is hidden.
+/// The bridge builtins and the ee proxy both reach the same editor file and
+/// terminal operations, so advertising both names duplicates tool schemas and
+/// prompt guidance. When `ee_read_text_file`, `ee_write_text_file`, or
+/// `ee_terminal_create` is registered, the matching bridge builtins are hidden.
 /// An explicit `visible` set still wins, so a critic that names `read_file`
 /// keeps it.
 pub(crate) fn canonical_tool_definitions(
@@ -36,6 +36,7 @@ pub(crate) fn canonical_tool_definitions(
 ) -> Vec<ToolDefinition> {
     let has_ee_read = definitions.iter().any(|tool| tool.name == "ee_read_text_file");
     let has_ee_write = definitions.iter().any(|tool| tool.name == "ee_write_text_file");
+    let has_ee_terminal = definitions.iter().any(|tool| tool.name == "ee_terminal_create");
     definitions
         .into_iter()
         .filter(|tool| {
@@ -45,6 +46,18 @@ pub(crate) fn canonical_tool_definitions(
                     return false;
                 }
                 if has_ee_write && tool.name == "write_file" {
+                    return false;
+                }
+                if has_ee_terminal
+                    && matches!(
+                        tool.name.as_str(),
+                        "create_terminal"
+                            | "terminal_output"
+                            | "wait_for_terminal_exit"
+                            | "kill_terminal"
+                            | "release_terminal"
+                    )
+                {
                     return false;
                 }
             }

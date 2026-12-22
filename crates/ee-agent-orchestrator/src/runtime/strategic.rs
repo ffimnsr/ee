@@ -528,6 +528,7 @@ impl OrchestratorRuntime {
                     retained_runtime: None,
                     runtime: prompt.runtime,
                     workspace: prompt.workspace,
+                    prompt_instructions: prompt.prompt_instructions,
                     mcp: prompt.mcp,
                     task_context: Some(context_plan),
                     ..TurnSystemContext::default()

@@ -21,6 +21,11 @@ use crate::tools::ToolResult;
 pub const DEFAULT_MAX_TOOL_OUTPUT_LINES: usize = 2_000;
 /// Default maximum bytes kept inline from one tool result (50 KiB).
 pub const DEFAULT_MAX_TOOL_OUTPUT_BYTES: usize = 50 * 1024;
+/// Maximum serialized bytes kept for a local tool result's `structured_output`
+/// in the transcript. Local tools reach the model through `text_output` and
+/// execution logs capture `structured_output` before transcript admission, so
+/// capping the transcript copy prevents 2x memory/log bloat on MCP results.
+pub const DEFAULT_MAX_STRUCTURED_OUTPUT_BYTES: usize = 4 * 1024;
 /// Structured-output key carrying the truncation flag.
 pub const TOOL_OUTPUT_TRUNCATED_KEY: &str = "truncated";
 /// Structured-output key carrying the retained overflow path.
@@ -132,10 +137,35 @@ pub fn apply_to_result(
     limits: ToolOutputLimits,
     log: Option<&SessionLog>,
 ) {
+    apply_with_structured_cap(
+        result,
+        limits,
+        limits.max_bytes.min(DEFAULT_MAX_STRUCTURED_OUTPUT_BYTES),
+        log,
+    );
+}
+
+/// Applies bounds to a provider-executed tool result, keeping the full
+/// `limits.max_bytes` structured payload ceiling because hosted items replay
+/// verbatim from `structured_output`.
+pub(crate) fn apply_to_provider_result(
+    result: &mut ToolResult,
+    limits: ToolOutputLimits,
+    log: Option<&SessionLog>,
+) {
+    apply_with_structured_cap(result, limits, limits.max_bytes, log);
+}
+
+fn apply_with_structured_cap(
+    result: &mut ToolResult,
+    limits: ToolOutputLimits,
+    structured_max_bytes: usize,
+    log: Option<&SessionLog>,
+) {
     let bounded = bound_tool_output(&result.text_output, limits);
     if !bounded.truncated {
         merge_metadata(result, false, None, false);
-        bound_structured_output(result, limits.max_bytes);
+        bound_structured_output(result, structured_max_bytes);
         return;
     }
     let redacted = SensitiveDataGuard::new().redact(&result.text_output);
@@ -152,7 +182,7 @@ pub fn apply_to_result(
     let marker = marker(&bounded, path.as_deref(), save_error);
     result.text_output = format!("{}\n\n{marker}", bounded.text);
     merge_metadata(result, true, path.as_deref(), save_error);
-    bound_structured_output(result, limits.max_bytes);
+    bound_structured_output(result, structured_max_bytes);
 }
 
 fn marker(bounded: &BoundedToolOutput, path: Option<&std::path::Path>, save_error: bool) -> String {
@@ -437,5 +467,32 @@ mod tests {
         assert_eq!(file.permissions().mode() & 0o777, 0o600, "owner-only file");
         let parent = std::fs::metadata(path.parent().expect("parent")).expect("parent exists");
         assert_eq!(parent.permissions().mode() & 0o777, 0o700, "owner-only directory");
+    }
+
+    #[test]
+    fn local_structured_output_is_capped_at_4kib_while_provider_result_keeps_limit() {
+        let payload = serde_json::json!({
+            "content": "z".repeat(16 * 1024),
+            "path": "/work/file.rs",
+            "lines": 400,
+        });
+        let mut local = ToolResult::success_structured("file text", payload.clone());
+        apply_to_result(&mut local, ToolOutputLimits::default(), None);
+        let local_structured = local.structured_output.expect("compacted metadata");
+        let local_bytes = serde_json::to_vec(&local_structured).expect("serializes").len();
+        assert!(
+            local_bytes <= DEFAULT_MAX_STRUCTURED_OUTPUT_BYTES,
+            "local transcript structured_output must stay <= 4 KiB, got {local_bytes}"
+        );
+        assert_eq!(local_structured["path"], serde_json::json!("/work/file.rs"));
+        assert_eq!(local_structured[TOOL_OUTPUT_TRUNCATED_KEY], serde_json::json!(true));
+
+        let mut hosted = ToolResult::success_structured("hosted", payload);
+        apply_to_provider_result(&mut hosted, ToolOutputLimits::default(), None);
+        let hosted_structured = hosted.structured_output.expect("hosted item kept");
+        assert!(
+            hosted_structured["content"].as_str().is_some_and(|s| s.len() == 16 * 1024),
+            "provider-executed structured item must survive within limits.max_bytes"
+        );
     }
 }

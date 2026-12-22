@@ -430,7 +430,11 @@ impl Transcript {
     /// producing route is known it is recorded as well: the hosted item is
     /// replayed verbatim, so it may only travel back to that provider.
     pub fn push_provider_tool_result(&mut self, intent: &ToolIntent, mut result: ToolResult) {
-        crate::tool_output::apply_to_result(&mut result, self.tool_output, self.log.as_deref());
+        crate::tool_output::apply_to_provider_result(
+            &mut result,
+            self.tool_output,
+            self.log.as_deref(),
+        );
         let mut entries = vec![(PROVIDER_EXECUTED_RESULT_KEY.to_string(), String::from("true"))];
         if let Some(provider) = intent.provider.as_deref().filter(|provider| !provider.is_empty()) {
             entries.push((PROVIDER_EXECUTED_RESULT_PROVIDER_KEY.to_string(), provider.to_string()));
