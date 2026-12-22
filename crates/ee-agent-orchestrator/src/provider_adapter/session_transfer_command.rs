@@ -53,6 +53,7 @@ pub(super) struct ImportCommand<'a> {
     pub(super) instructions: Option<&'a str>,
     pub(super) conversation: &'a Arc<Mutex<Vec<ConversationMessage>>>,
     pub(super) model_transcript: &'a Arc<Mutex<Vec<ModelMessage>>>,
+    pub(super) model_transcript_ids: &'a Arc<Mutex<Vec<Option<String>>>>,
     pub(super) telemetry: &'a Arc<Mutex<TelemetryRecorder>>,
     pub(super) telemetry_turn: &'a str,
     pub(super) telemetry_started_at: Instant,
@@ -128,7 +129,17 @@ pub(super) fn handle_import_command(ctx: ImportCommand<'_>) -> Result<PromptResu
     let outcome = import_session(&store, &document, Some(&session_id))
         .map_err(|error| ProviderError::InvalidRequest(error.to_string()))?;
     let messages = document_messages(&document);
-    record_model_transcript(ctx.model_transcript, messages.clone());
+    if let Ok(replayed) = ctx.runtime.replay_session_messages(&session_id)
+        && !replayed.is_empty()
+    {
+        super::conversation::record_model_transcript_with_ids(
+            ctx.model_transcript,
+            ctx.model_transcript_ids,
+            replayed.into_iter().map(|(id, message)| (Some(id), message)).collect(),
+        );
+    } else {
+        record_model_transcript(ctx.model_transcript, messages.clone());
+    }
     {
         let mut conversation = ctx.conversation.lock().expect("conversation poisoned");
         conversation.clear();
@@ -331,6 +342,7 @@ mod tests {
 
         let conversation = Arc::new(Mutex::new(Vec::new()));
         let transcript = Arc::new(Mutex::new(Vec::new()));
+        let transcript_ids = Arc::new(Mutex::new(Vec::new()));
         let (tx, mut rx) = mpsc::unbounded_channel();
         let sink = UpdateSink::new_for_test(SessionId::new("fresh"), tx);
         handle_import_command(ImportCommand {
@@ -340,6 +352,7 @@ mod tests {
             instructions: Some(&export_path.display().to_string()),
             conversation: &conversation,
             model_transcript: &transcript,
+            model_transcript_ids: &transcript_ids,
             telemetry: &telemetry,
             telemetry_turn: "turn-2",
             telemetry_started_at: Instant::now(),

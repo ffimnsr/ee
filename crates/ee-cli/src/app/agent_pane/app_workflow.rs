@@ -471,8 +471,11 @@ impl App {
             }
         }
         let blocks = {
-            let thread = &self.agents.threads[active];
-            prompt_blocks_with_context(&instruction, &thread.context_files, &[])
+            let thread = &mut self.agents.threads[active];
+            let unsent_context = thread.unsent_context_files();
+            let blocks = prompt_blocks_with_context(&instruction, &unsent_context, &[]);
+            thread.mark_context_files_sent(&unsent_context);
+            blocks
         };
         self.send_agent_prompt_blocks(active, display_text, blocks, None);
     }

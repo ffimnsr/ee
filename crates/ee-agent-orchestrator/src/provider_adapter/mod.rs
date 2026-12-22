@@ -39,6 +39,7 @@ mod session_fork;
 mod session_identity;
 mod session_mcp;
 mod session_transfer_command;
+mod transcript_plane;
 mod turn_diff_query;
 
 pub use reasoning_config::ReasoningEffortControl;
@@ -191,6 +192,10 @@ struct SessionRuntime {
     /// calls, and tool results) retained across prompts so compaction and the
     /// next turn see real provenance instead of a text-only tail.
     model_transcript: Arc<Mutex<Vec<ModelMessage>>>,
+    /// Durable session-log message ids aligned with `model_transcript`, passed
+    /// back into `TurnSystemContext::history_ids` so prior history is never
+    /// re-logged on subsequent turns.
+    model_transcript_ids: Arc<Mutex<Vec<Option<String>>>>,
     /// Configured remote instruction messages, fetched once per session on the
     /// first turn. `None` means "not fetched yet"; an empty vector is a
     /// completed fetch that produced nothing.
@@ -223,6 +228,7 @@ impl SessionRuntime {
             mcp_state: Arc::new(tokio::sync::Mutex::new(None)),
             conversation: Arc::new(Mutex::new(Vec::new())),
             model_transcript: Arc::new(Mutex::new(Vec::new())),
+            model_transcript_ids: Arc::new(Mutex::new(Vec::new())),
             remote_instructions: Arc::new(Mutex::new(None)),
         }
     }
@@ -272,6 +278,7 @@ enum ConversationRole {
 }
 
 const CONVERSATION_MAX_MESSAGES: usize = 256;
+const MODEL_TRANSCRIPT_MAX_BYTES: usize = 1024 * 1024;
 
 const ASK_MODE_ID: &str = "ask";
 const WRITE_MODE_ID: &str = "write";

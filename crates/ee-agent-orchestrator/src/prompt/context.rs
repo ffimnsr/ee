@@ -279,21 +279,51 @@ impl TurnSystemContext {
 
 /// Prompt-plane messages that the current turn rebuilds from live state.
 ///
-/// A resumed transcript can contain an earlier workspace, global, MCP, or
-/// runtime snapshot. Keeping it would duplicate stale facts after the fresh
-/// planes are appended, so those are dropped before the current snapshot is
-/// inserted. The retained runtime snapshot uses a distinct marker and is
-/// intentionally preserved as the delta base.
-fn is_refreshable_prompt(message: &ModelMessage) -> bool {
-    matches!(
+/// A resumed transcript or replayed session log can contain earlier system,
+/// memory, workspace, global, catalog, or runtime planes. Keeping them would
+/// duplicate stale facts after the fresh planes are inserted, so every
+/// rebuildable plane is stripped while preserving mid-turn notices
+/// (`repeat_reminder`, `steer`, `stop_gate_repair`) and opaque provider
+/// compaction checkpoints.
+pub(crate) fn is_rebuildable_prompt_plane(message: &ModelMessage) -> bool {
+    if matches!(
         message.metadata.get("ee_prompt").map(String::as_str),
         Some(
             "runtime_context"
+                | "runtime_context_retained"
                 | "workspace_instructions"
                 | "global_instructions"
                 | "mcp_server_instructions"
+                | "guardrails"
+                | "skills_catalog"
+                | "memories_catalog"
+                | "experience_catalog"
+                | "scripts_catalog"
+                | "mention"
+                | "user_agent_prompt"
+                | "tool_guidance_override"
+                | "compaction"
+                | "compaction_summary"
         )
-    )
+    ) {
+        return true;
+    }
+    message.role == ModelRole::System
+        && message.metadata.get("ee_prompt").map(String::as_str) != Some("stop_gate_repair")
+        && !message
+            .content
+            .iter()
+            .any(|block| matches!(block, crate::model::ModelContent::CompactionCheckpoint(_)))
+}
+
+/// Canonical predicate for model-visible conversation history messages
+/// (excludes system prompts and `ee_prompt`-tagged planes/notices).
+pub(crate) fn is_conversation_history_message(message: &ModelMessage) -> bool {
+    message.role != ModelRole::System && !message.metadata.contains_key("ee_prompt")
+}
+
+fn is_refreshable_prompt(message: &ModelMessage) -> bool {
+    is_rebuildable_prompt_plane(message)
 }
 
 /// Builds a full runtime snapshot as host policy, not user input.
@@ -704,5 +734,54 @@ mod tests {
             ..RuntimeSnapshot::default()
         };
         assert!(current.delta_against(&RuntimeSnapshotState::default()).is_none());
+    }
+
+    #[test]
+    fn refreshable_planes_strip_all_catalogs_guardrails_and_stale_system_planes() {
+        let mut transcript = Transcript::new();
+        let history = vec![
+            ModelMessage::text(ModelRole::System, "old stable prompt"),
+            ModelMessage::text(ModelRole::System, "Memory facts:\nold fact"),
+            ModelMessage::text(ModelRole::User, "old guardrails")
+                .with_metadata([("ee_prompt".into(), "guardrails".into())]),
+            ModelMessage::text(ModelRole::User, "old skills")
+                .with_metadata([("ee_prompt".into(), "skills_catalog".into())]),
+            ModelMessage::text(ModelRole::User, "old memories")
+                .with_metadata([("ee_prompt".into(), "memories_catalog".into())]),
+            ModelMessage::text(ModelRole::User, "old experience")
+                .with_metadata([("ee_prompt".into(), "experience_catalog".into())]),
+            ModelMessage::text(ModelRole::User, "old scripts")
+                .with_metadata([("ee_prompt".into(), "scripts_catalog".into())]),
+            ModelMessage::text(ModelRole::User, "old mention")
+                .with_metadata([("ee_prompt".into(), "mention".into())]),
+            ModelMessage::text(ModelRole::User, "old user agent")
+                .with_metadata([("ee_prompt".into(), "user_agent_prompt".into())]),
+            ModelMessage::text(ModelRole::User, "old override")
+                .with_metadata([("ee_prompt".into(), "tool_guidance_override".into())]),
+            ModelMessage::text(ModelRole::User, "old retained runtime")
+                .with_metadata([("ee_prompt".into(), "runtime_context_retained".into())]),
+            ModelMessage::text(ModelRole::User, "real user turn"),
+            ModelMessage::text(ModelRole::User, "mid-turn steer")
+                .with_metadata([("ee_prompt".into(), "steer".into())]),
+            ModelMessage::text(ModelRole::System, "repair notice")
+                .with_metadata([("ee_prompt".into(), "stop_gate_repair".into())]),
+        ];
+        TurnSystemContext {
+            stable: Some("fresh stable".into()),
+            history,
+            ..TurnSystemContext::default()
+        }
+        .apply_to_transcript(&mut transcript, Vec::new());
+
+        let texts: Vec<_> = transcript.messages.iter().map(text).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "fresh stable".to_string(),
+                "real user turn".to_string(),
+                "mid-turn steer".to_string(),
+                "repair notice".to_string(),
+            ]
+        );
     }
 }

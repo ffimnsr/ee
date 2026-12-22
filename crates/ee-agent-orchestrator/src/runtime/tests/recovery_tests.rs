@@ -539,3 +539,83 @@ async fn resume_rejects_provider_mismatch_and_expired_sessions() {
         "expired checkpoint discarded"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn resume_with_same_prompt_does_not_duplicate_user_message_or_planes() {
+    let inner = FakeModel::new(vec![
+        ModelResponse::new().text("first"),
+        ModelResponse::new().text("done").completed(),
+    ]);
+    let model = Arc::new(DelayedModel::new(
+        vec![Duration::from_millis(5_000)],
+        Duration::from_millis(1),
+        inner.clone(),
+    ));
+    let runtime = OrchestratorRuntime::new(recovery_config(Duration::from_millis(40)), model);
+    let bundle = PromptBundle {
+        stable: "stable prompt".into(),
+        workspace: vec![crate::prompt::WorkspaceMessage {
+            path: "skills".into(),
+            message: ModelMessage::text(ModelRole::User, "skills catalog body")
+                .with_metadata([("ee_prompt".into(), "skills_catalog".into())]),
+        }],
+        ..PromptBundle::default()
+    };
+
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let outcome = tokio::join!(
+        runtime.run_turn_recoverable(
+            prompt("original prompt"),
+            sink,
+            client,
+            cancel_rx,
+            bundle.clone(),
+            "test-provider",
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::advance(Duration::from_millis(500)).await;
+        },
+    )
+    .0;
+    assert!(matches!(outcome, Ok(TurnOutcome::Interrupted(_))));
+
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let outcome = tokio::join!(
+        runtime.resume_turn(
+            prompt("original prompt"),
+            sink,
+            client,
+            cancel_rx,
+            bundle,
+            "test-provider",
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            tokio::time::advance(Duration::from_millis(10)).await;
+        },
+    )
+    .0;
+    assert!(matches!(outcome, Ok(TurnOutcome::Completed(_))));
+
+    let requests = inner.requests();
+    assert!(!requests.is_empty());
+    let first_resume_request = &requests[0].transcript;
+    let prompt_count = first_resume_request
+        .iter()
+        .filter(|m| m.role == ModelRole::User && m.text_content() == "original prompt")
+        .count();
+    assert_eq!(prompt_count, 1, "original prompt must not be duplicated on resume");
+    let stable_count = first_resume_request
+        .iter()
+        .filter(|m| m.role == ModelRole::System && m.text_content() == "stable prompt")
+        .count();
+    assert_eq!(stable_count, 1, "stable prompt must not be duplicated on resume");
+    let skills_count = first_resume_request
+        .iter()
+        .filter(|m| m.metadata.get("ee_prompt").map(String::as_str) == Some("skills_catalog"))
+        .count();
+    assert_eq!(skills_count, 1, "skills catalog must not be duplicated on resume");
+}

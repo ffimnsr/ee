@@ -153,6 +153,13 @@ pub(crate) struct LoopOptions {
     /// Receives the normalized transcript of this run after the loop ends, so
     /// the provider boundary can retain full multi-turn history.
     pub transcript_out: Option<Arc<Mutex<Vec<ModelMessage>>>>,
+    /// Receives the durable session-log message ids aligned with
+    /// `transcript_out`, so subsequent turns reuse existing ids without
+    /// re-logging prior history.
+    pub transcript_ids_out: Option<Arc<Mutex<Vec<Option<String>>>>>,
+    /// Session-scoped cache mapping rebuildable prompt plane hashes to their
+    /// already-logged session-log ids.
+    pub plane_id_cache: Option<crate::transcript_log::PlaneIdCache>,
     /// Mid-turn nested workspace instruction discovery. `None` disables it;
     /// when set, tool access below `cwd` injects unseen nested `AGENTS.md` and
     /// `CLAUDE.md` files once per session.
@@ -219,6 +226,8 @@ impl Default for LoopOptions {
             stop_veto: None,
             subagent_synthesis: None,
             transcript_out: None,
+            transcript_ids_out: None,
+            plane_id_cache: None,
             workspace_instructions: None,
             background_jobs: None,
             workspace_remap: None,
@@ -429,6 +438,9 @@ impl LoopEngine {
         if let Some(log) = &self.options.session_log {
             transcript.attach_session_log(log.clone());
         }
+        if let Some(cache) = &self.options.plane_id_cache {
+            transcript.attach_plane_id_cache(cache.clone());
+        }
         transcript.set_tool_output_limits(self.config.tool_output);
         // A provider-native checkpoint replaces the conversation prefix the
         // provider already compacted, so it is replayed first on every step.
@@ -485,6 +497,11 @@ impl LoopEngine {
         // failed turn, so new messages are not lost before the next capture.
         if let Some(out) = &self.options.transcript_out {
             *out.lock().expect("transcript output poisoned") = transcript.messages().to_vec();
+        }
+        if let Some(ids_out) = &self.options.transcript_ids_out {
+            let mut ids = transcript.log_ids.clone();
+            ids.resize(transcript.messages().len(), None);
+            *ids_out.lock().expect("transcript ids output poisoned") = ids;
         }
         outcome
     }

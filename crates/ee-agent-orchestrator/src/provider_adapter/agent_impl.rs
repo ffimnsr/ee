@@ -6,12 +6,13 @@ use super::conversation::default_model_labels;
 use super::conversation::emit_mcp_diagnostics;
 use super::conversation::initial_commands_with;
 use super::conversation::model_history;
+use super::conversation::model_history_with_ids;
 use super::conversation::next_session_number;
 use super::conversation::normalize_workspace_roots;
 use super::conversation::persist_session_snapshot;
 use super::conversation::record_agent_message;
 use super::conversation::record_final_response;
-use super::conversation::record_model_transcript;
+use super::conversation::record_model_transcript_with_ids;
 use super::conversation::record_user_message;
 use super::conversation::replay_conversation;
 use super::conversation::restore_runtime_from_checkpoint;
@@ -179,7 +180,7 @@ impl AgentProvider for OrchestratorProvider {
             let model_override = state.as_ref().and_then(|state| state.model_id.clone());
             let agent_override = state.as_ref().and_then(|state| state.agent.clone());
             let effort_override = state.as_ref().and_then(|state| state.reasoning_effort.clone());
-            let (runtime, conversation, mode) = match state {
+            let (runtime, mode) = match state {
                 Some(state) => {
                     let mode = state.mode;
                     (
@@ -190,7 +191,6 @@ impl AgentProvider for OrchestratorProvider {
                         )?
                         .with_plugin_observer(plugins.bridge().observer(session_id.to_string()))
                         .into_shared(),
-                        Vec::new(),
                         mode,
                     )
                 }
@@ -227,7 +227,7 @@ impl AgentProvider for OrchestratorProvider {
                     )?;
                     // Durable checkpoints contain no transcript content, so
                     // crash restore never replays user or model text.
-                    (runtime, Vec::new(), mode)
+                    (runtime, mode)
                 }
             };
             if let Some(model_id) = model_override {
@@ -275,7 +275,6 @@ impl AgentProvider for OrchestratorProvider {
                 &implementation.name,
                 None,
             )?;
-            replay_conversation(ctx.replay_sink.as_ref(), &conversation)?;
             plugins.session_scope(&session_id.to_string()).map_err(ProviderError::from)?;
             // The checkpoint stays pending: the next prompt resumes it.
             let entry = SessionRuntime::new(
@@ -292,6 +291,7 @@ impl AgentProvider for OrchestratorProvider {
                     &session_id.to_string(),
                     &entry.conversation,
                     &entry.model_transcript,
+                    Some(&entry.model_transcript_ids),
                 );
                 replay_conversation(
                     ctx.replay_sink.as_ref(),

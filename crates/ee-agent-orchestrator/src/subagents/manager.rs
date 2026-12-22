@@ -276,12 +276,15 @@ impl SubagentManager {
         // never widen it.
         let child_scope =
             request.scope.as_ref().map(|scope| scope.narrow(&request.role.allowed_scope_globs));
-        // Forked read-only children inherit a compacted parent context; the
-        // raw parent snapshot stays the default for every other role.
+        // Forked read-only children inherit a bounded compacted snapshot; any
+        // non-forked snapshot passed programmatically is also compacted so raw
+        // parent transcripts never multiply across children.
         let context_snapshot = if request.fork_context {
             crate::subagent_transcripts::fork_context_snapshot(&request.context_snapshot)
+        } else if request.context_snapshot.is_empty() {
+            Vec::new()
         } else {
-            request.context_snapshot
+            crate::subagent_transcripts::compact_default_context_snapshot(&request.context_snapshot)
         };
         let seed_transcript = retained.map(|stored| stored.messages).unwrap_or_default();
         let tool_cache = request.tool_cache.clone();

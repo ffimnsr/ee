@@ -300,16 +300,20 @@ pub(super) fn prompt_blocks_with_context(
     next_prompt_context_files: &[AgentContextFile],
 ) -> Vec<ContentBlock> {
     let mut blocks = vec![ContentBlock::Text(TextContent::new(prompt_text))];
+    let mut seen = std::collections::BTreeSet::new();
     for (scope, files) in [
         ("User-selected context file", context_files),
         ("One-turn user mention", next_prompt_context_files),
     ] {
-        blocks.extend(files.iter().map(|file| {
-            ContentBlock::Text(TextContent::new(format!(
+        for file in files {
+            if !seen.insert(file.path.clone()) {
+                continue;
+            }
+            blocks.push(ContentBlock::Text(TextContent::new(format!(
                 "{scope}: `{}`\n--- file snapshot ---\n{}\n--- end file snapshot ---",
                 file.relative_path, file.content
-            )))
-        }));
+            ))));
+        }
     }
     blocks
 }

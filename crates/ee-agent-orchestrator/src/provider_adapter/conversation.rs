@@ -121,28 +121,10 @@ pub(super) fn record_agent_message(
     }
 }
 
-/// Converts the retained normalized transcript into the history handed to the
-/// next turn. Tool calls and tool results are preserved; host-derived final
-/// reports never enter the model transcript. The transcript is kept bounded by
-/// [`record_model_transcript`].
-pub(super) fn model_history(transcript: &Arc<Mutex<Vec<ModelMessage>>>) -> Vec<ModelMessage> {
-    transcript.lock().expect("model transcript poisoned").clone()
-}
-
-/// Replaces the retained transcript with the latest normalized turn transcript,
-/// dropping rebuilt prompt planes and bounding the result to
-/// [`CONVERSATION_MAX_MESSAGES`].
-pub(super) fn record_model_transcript(
-    transcript: &Arc<Mutex<Vec<ModelMessage>>>,
-    messages: Vec<ModelMessage>,
-) {
-    let mut normalized = normalize_model_messages(messages);
-    if normalized.len() > CONVERSATION_MAX_MESSAGES {
-        let overflow = normalized.len() - CONVERSATION_MAX_MESSAGES;
-        normalized.drain(..overflow);
-    }
-    *transcript.lock().expect("model transcript poisoned") = normalized;
-}
+pub(super) use super::transcript_plane::{
+    model_history, model_history_with_ids, normalize_model_entries, normalize_model_messages,
+    record_model_transcript, record_model_transcript_with_ids,
+};
 
 /// History used for compaction: replays only messages logged *after* the most
 /// recent compaction marker (prior history is already folded into
@@ -206,17 +188,19 @@ pub(super) fn restore_planes_from_log(
     session_id: &str,
     conversation: &Arc<Mutex<Vec<ConversationMessage>>>,
     model_transcript: &Arc<Mutex<Vec<ModelMessage>>>,
+    model_transcript_ids: Option<&Arc<Mutex<Vec<Option<String>>>>>,
 ) {
     let Ok(records) = runtime.replay_session_messages(session_id) else { return };
     if records.is_empty() {
         return;
     }
-    let messages = normalize_model_messages(records.into_iter().map(|(_, message)| message));
-    if messages.is_empty() {
+    let entries =
+        normalize_model_entries(records.into_iter().map(|(id, message)| (Some(id), message)));
+    if entries.is_empty() {
         return;
     }
     let mut restored = Vec::new();
-    for message in &messages {
+    for (_, message) in &entries {
         let text = message.text_content();
         if text.trim().is_empty() {
             continue;
@@ -237,25 +221,24 @@ pub(super) fn restore_planes_from_log(
     // `summary:session` into memory and populate `model_transcript` with only
     // post-compaction messages so reloads stay compacted while UI scrollback
     // stays intact.
-    if let Some((summary, post_messages)) =
+    let target_entries = if let Some(state) =
         super::auto_compact::post_compaction_log_state(runtime, session_id)
     {
-        if let Some(summary) = summary {
+        if let Some(summary) = state.summary {
             runtime.restore_session_summary(summary);
         }
-        record_model_transcript(model_transcript, normalize_model_messages(post_messages));
+        normalize_model_entries(state.records.into_iter().map(|(id, message)| (Some(id), message)))
     } else {
-        record_model_transcript(model_transcript, messages);
+        entries
+    };
+    if let Some(transcript_ids) = model_transcript_ids {
+        record_model_transcript_with_ids(model_transcript, transcript_ids, target_entries);
+    } else {
+        record_model_transcript(
+            model_transcript,
+            target_entries.into_iter().map(|(_, message)| message).collect(),
+        );
     }
-}
-
-fn normalize_model_messages(messages: impl IntoIterator<Item = ModelMessage>) -> Vec<ModelMessage> {
-    messages
-        .into_iter()
-        .filter(|message| {
-            message.role != ModelRole::System && !message.metadata.contains_key("ee_prompt")
-        })
-        .collect()
 }
 
 /// Records the host-derived final response as its own replay item. It must

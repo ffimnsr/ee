@@ -123,6 +123,7 @@ impl OrchestratorRuntime {
                 task,
                 prompt: Some(prompt.clone()),
                 history: metadata.history.clone(),
+                history_ids: metadata.history_ids.clone(),
                 task_context: metadata.context_plan.clone(),
                 events: self.events.clone(),
                 options: LoopOptions {
@@ -249,6 +250,7 @@ impl OrchestratorRuntime {
             task,
             prompt: Some(prompt),
             history: metadata.history,
+            history_ids: metadata.history_ids,
             task_context: metadata.context_plan,
             events: self.events.clone(),
             options: LoopOptions {

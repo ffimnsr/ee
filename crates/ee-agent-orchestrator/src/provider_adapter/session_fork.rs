@@ -111,7 +111,7 @@ pub(super) fn fork_session(
         if conversation.lock().expect("conversation poisoned").is_empty()
             && model_transcript.lock().expect("model transcript poisoned").is_empty()
         {
-            restore_planes_from_log(&runtime, &parent_id, &conversation, &model_transcript);
+            restore_planes_from_log(&runtime, &parent_id, &conversation, &model_transcript, None);
         }
         let entry = SessionRuntime {
             runtime,
@@ -125,6 +125,9 @@ pub(super) fn fork_session(
             mcp_state: Arc::new(tokio::sync::Mutex::new(None)),
             conversation,
             model_transcript,
+            // Forked session owns a fresh session log; ids start empty so the
+            // first turn logs its inherited history into the child's own log.
+            model_transcript_ids: Arc::new(Mutex::new(Vec::new())),
             remote_instructions: Arc::new(Mutex::new(None)),
         };
         session_store

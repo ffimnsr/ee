@@ -391,6 +391,8 @@ impl App {
             pending_recovery: None,
             last_prompt: None,
             context_files: Vec::new(),
+            sent_context_files: BTreeMap::new(),
+            sent_reference_block: None,
             next_prompt_context_files: Vec::new(),
             available_commands: snapshot.available_commands,
             session_name: session_name.clone(),

@@ -105,8 +105,15 @@ pub(super) fn handle_branch_command(ctx: BranchCommand<'_>) -> Result<PromptResu
     } else {
         Vec::new()
     };
-    let branch_transcript: Vec<ModelMessage> =
-        replayed.into_iter().map(|(_, message)| message).collect();
+    let normalized = super::conversation::normalize_model_entries(
+        replayed.into_iter().map(|(id, message)| (Some(id), message)),
+    );
+    let mut branch_transcript = Vec::with_capacity(normalized.len());
+    let mut branch_transcript_ids = Vec::with_capacity(normalized.len());
+    for (id, message) in normalized {
+        branch_transcript_ids.push(id);
+        branch_transcript.push(message);
+    }
     let mut branch_conversation = messages_to_conversation(&branch_transcript);
     if !outcome.conversation_replayed {
         branch_conversation.push(ConversationMessage {
@@ -128,6 +135,7 @@ pub(super) fn handle_branch_command(ctx: BranchCommand<'_>) -> Result<PromptResu
         mcp_state: Arc::new(tokio::sync::Mutex::new(None)),
         conversation: Arc::new(Mutex::new(branch_conversation)),
         model_transcript: Arc::new(Mutex::new(branch_transcript)),
+        model_transcript_ids: Arc::new(Mutex::new(branch_transcript_ids)),
         remote_instructions: Arc::new(Mutex::new(None)),
     };
     ctx.session_store

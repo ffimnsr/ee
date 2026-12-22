@@ -64,20 +64,17 @@ async fn delegate_task_spawns_logical_subagent() {
     assert_eq!(model.call_count(), 3);
     let calls = model.requests();
 
-    // The child saw the parent transcript as context and the delegation
-    // prompt as its own user message.
+    // By default (`fork_context: false`), the child receives only its handoff
+    // instructions, role instructions, and scoped delegation prompt instead of
+    // copying the raw parent transcript.
     let child_request = &calls[1];
-    assert_eq!(child_request.transcript.len(), 5);
+    assert_eq!(child_request.transcript.len(), 3);
     assert_eq!(child_request.transcript[0].role, ModelRole::System);
     assert!(child_request.transcript[0].text_content().contains("schema_version"));
     assert_eq!(child_request.transcript[1].role, ModelRole::System);
     assert!(child_request.transcript[1].text_content().contains("Research"));
     assert_eq!(child_request.transcript[2].role, ModelRole::User);
-    assert_eq!(child_request.transcript[2].content[0], ModelContent::Text("hello world".into()));
-    // The parent's delegation call stays in the context the child sees, so its
-    // result is never an orphan observation.
-    assert_eq!(child_request.transcript[3].role, ModelRole::Assistant);
-    assert_eq!(child_request.transcript[4].content[0], ModelContent::Text("do the thing".into()));
+    assert_eq!(child_request.transcript[2].content[0], ModelContent::Text("do the thing".into()));
 
     // Unverified child output returns failure and cannot masquerade as a
     // successful parent observation.

@@ -432,6 +432,44 @@ fn enforce_memory_limit_within_budget_clears_truncation() {
 }
 
 #[test]
+fn enforce_memory_limit_evicts_historical_attachment_prompts_while_keeping_current_prompt() {
+    let mut transcript = Transcript::new();
+    transcript.messages.push(ModelMessage::text(ModelRole::System, "policy"));
+    transcript.log_ids.push(None);
+    transcript.messages.push(ModelMessage::text(
+        ModelRole::User,
+        format!(
+            "User-selected context file: `big.rs`\n--- file snapshot ---\n{}\n--- end file snapshot ---",
+            "a".repeat(20_000)
+        ),
+    ));
+    transcript.log_ids.push(None);
+    transcript.messages.push(ModelMessage::text(ModelRole::Assistant, "ok"));
+    transcript.log_ids.push(None);
+    transcript.messages.push(ModelMessage::text(
+        ModelRole::User,
+        format!(
+            "User-selected context file: `current.rs`\n--- file snapshot ---\n{}\n--- end file snapshot ---",
+            "b".repeat(500)
+        ),
+    ));
+    transcript.log_ids.push(None);
+
+    transcript.enforce_memory_limit(2_000);
+
+    let texts: Vec<String> = transcript.messages.iter().map(ModelMessage::text_content).collect();
+    assert!(texts.iter().any(|t| t == "policy"), "system policy preserved");
+    assert!(
+        !texts.iter().any(|t| t.contains("big.rs")),
+        "historical attachment snapshot evicted: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("current.rs")),
+        "current user prompt attachment preserved: {texts:?}"
+    );
+}
+
+#[test]
 fn tool_result_prune_keeps_head_marker_and_tail() {
     let text = format!(
         "{}{}{}",

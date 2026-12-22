@@ -48,6 +48,7 @@ use crate::ui::ui;
 
 mod acp_native_evidence_tests;
 mod archive_tests;
+mod context_bloat_tests;
 mod flaky_regressions;
 
 const WAIT: Duration = Duration::from_secs(20);

@@ -195,3 +195,43 @@ async fn fork_context_rejects_non_read_only_roles() {
     );
     assert_eq!(model.call_count(), 0);
 }
+
+#[tokio::test]
+async fn non_forked_subagent_compacts_parent_context_and_omits_tool_and_plane_bloat() {
+    let model = FakeModel::new(vec![ModelResponse::new().text("child done").completed()]);
+    let transcripts =
+        Arc::new(Mutex::new(crate::subagent_transcripts::ChildTranscriptStore::default()));
+    let (manager, tasks) =
+        manager_with(OrchestratorConfig::default(), Arc::new(model.clone()), transcripts);
+    let root = tasks.lock().expect("task graph").create_root("root", "root");
+    let snapshot = vec![
+        ModelMessage::text(ModelRole::User, "WORKSPACE_PLANE_BLOAT")
+            .with_metadata([("ee_prompt".into(), "workspace_instructions".into())]),
+        ModelMessage::tool_result(
+            "tc-1",
+            crate::tools::ToolResult::success("RAW_TOOL_OUTPUT_BLOAT"),
+        ),
+        ModelMessage::text(ModelRole::User, "brief parent question"),
+    ];
+
+    manager
+        .spawn(
+            researcher_request(root.id, "do scoped task", None, false, snapshot),
+            bridge(),
+            watch::channel(false).1,
+            EventRecorder::new(),
+        )
+        .await
+        .expect("spawn runs");
+
+    let requests = model.requests();
+    let texts = requests[0]
+        .transcript
+        .iter()
+        .map(ModelMessage::text_content)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!texts.contains("WORKSPACE_PLANE_BLOAT"), "{texts}");
+    assert!(!texts.contains("RAW_TOOL_OUTPUT_BLOAT"), "{texts}");
+    assert!(texts.contains("do scoped task"), "{texts}");
+}

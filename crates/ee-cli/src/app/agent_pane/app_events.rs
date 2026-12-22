@@ -256,16 +256,13 @@ impl App {
                 }
             }
             AgentEvent::SessionUpdate { session_id, update } => {
-                if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
+                if let Some(buffer) = self.agents.pending_replay.get_mut(session_id.0.as_ref()) {
+                    // Reconnect in flight: buffer replay updates until the reply lands so
+                    // existing live threads never append duplicate replay scrollback.
+                    buffer.push(*update);
+                } else if let Some(index) = self.agents.thread_index(session_id.0.as_ref()) {
                     self.apply_session_update(index, &update);
                     self.notify_unread(index);
-                } else if let Some(buffer) =
-                    self.agents.pending_replay.get_mut(&session_id.0.to_string())
-                {
-                    // Reconnect in flight: `session/load` replays the
-                    // conversation before the thread is registered; keep the
-                    // updates and apply them once the reply lands.
-                    buffer.push(*update);
                 }
             }
             AgentEvent::MessageSynced { session_id, kind, message_id, blocks } => {

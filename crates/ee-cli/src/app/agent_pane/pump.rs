@@ -19,6 +19,7 @@ impl App {
         // apply before client requests; every other event keeps the existing
         // ordering below (requests, session reply, then events).
         const MAX_AGENT_EVENTS_PER_TICK: usize = 256;
+        let pending_replay = &self.agents.pending_replay;
         let (early_events, events) = {
             let Some(host) = &mut self.agents.host else {
                 return;
@@ -31,7 +32,14 @@ impl App {
                     break;
                 };
                 drained += 1;
-                if matches!(event, ee_agent_host::AgentEvent::PermissionAutoResolved { .. }) {
+                let is_early = match &event {
+                    ee_agent_host::AgentEvent::PermissionAutoResolved { .. } => true,
+                    ee_agent_host::AgentEvent::SessionUpdate { session_id, .. } => {
+                        pending_replay.contains_key(session_id.0.as_ref())
+                    }
+                    _ => false,
+                };
+                if is_early {
                     early.push(event);
                 } else {
                     events.push(event);
@@ -42,13 +50,6 @@ impl App {
         for event in early_events {
             self.handle_agent_event(event);
         }
-        // New-session replies must register their thread before bridge
-        // requests or host events for that session. The host can emit an
-        // ACP-native MCP proxy call immediately after `session/new`, and those
-        // requests resolve terminal ownership against registered threads; a
-        // request pumped first fails closed with `terminal_not_owned`. Host
-        // events also include `ThreadCreated` and permission/elicitation/
-        // session-update events that lose state keyed by a missing thread.
         // New-session replies must register their thread before bridge
         // requests or host events for that session. The host can emit an
         // ACP-native MCP proxy call immediately after `session/new`, and those

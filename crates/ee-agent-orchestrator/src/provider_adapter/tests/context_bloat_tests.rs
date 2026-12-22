@@ -1,0 +1,222 @@
+//! Regression tests for context bloat, session-log deduplication,
+//! prompt-bundle mention preservation, and full-request budget estimation.
+
+use tokio::sync::{mpsc, watch};
+
+use super::*;
+use crate::model::{ModelMessage, ModelResponse, ModelRole};
+use crate::prompt::{PromptBundle, RuntimeSnapshot, WorkspaceMessage};
+use crate::test_support::FakeModel;
+use crate::tools::{ToolDefinition, ToolResult};
+
+fn prompt_plumbing(
+    session_id: &SessionId,
+) -> (
+    UpdateSink,
+    ClientBridge,
+    mpsc::UnboundedReceiver<ee_agent_acp_server::server::OutboundEvent>,
+    mpsc::UnboundedReceiver<ee_agent_acp_server::server::OutboundEvent>,
+) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let sink = UpdateSink::new_for_test(session_id.clone(), tx);
+    let (client_tx, client_rx) = mpsc::unbounded_channel();
+    let client = ClientBridge::new_for_test(std::time::Duration::from_secs(5), client_tx);
+    (sink, client, rx, client_rx)
+}
+
+#[tokio::test]
+async fn multi_turn_session_log_does_not_relog_prior_history_or_unchanged_planes() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let state_dir = tempfile::tempdir().expect("state dir");
+    let log_dir = tempfile::tempdir().expect("log dir");
+    let model = Arc::new(FakeModel::new(vec![
+        ModelResponse::new().text("answer one").completed(),
+        ModelResponse::new().text("answer two").completed(),
+        ModelResponse::new().text("answer three").completed(),
+    ]));
+    let config = OrchestratorProviderConfig {
+        session_state_dir: Some(state_dir.path().to_path_buf()),
+        session_log_dir: Some(log_dir.path().to_path_buf()),
+        ..OrchestratorProviderConfig::default()
+    };
+    let provider =
+        OrchestratorProvider::with_policy(config.clone(), model, PolicyEngine::default());
+    let init = provider
+        .new_session(NewSessionContext::new(workspace.path()))
+        .await
+        .expect("session starts");
+    let sid = init.session_id;
+
+    for text in ["turn one", "turn two", "turn three"] {
+        let (sink, client, _rx, _client_rx) = prompt_plumbing(&sid);
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        provider
+            .prompt(
+                PromptContext::new(sid.clone(), vec![ContentBlock::Text(TextContent::new(text))]),
+                sink,
+                client,
+                cancel_rx,
+            )
+            .await
+            .expect("turn succeeds");
+    }
+
+    let replayed = {
+        let sessions = provider.sessions.lock().expect("sessions");
+        let entry = sessions.get(&sid.to_string()).expect("session present");
+        entry.runtime.replay_session_messages(&sid.to_string()).expect("replays")
+    };
+    let user_turns: Vec<String> = replayed
+        .iter()
+        .filter(|(_, message)| crate::prompt::context::is_conversation_history_message(message))
+        .filter(|(_, message)| message.role == ModelRole::User)
+        .map(|(_, message)| message.text_content())
+        .collect();
+    assert_eq!(
+        user_turns,
+        vec!["turn one".to_string(), "turn two".to_string(), "turn three".to_string()],
+        "each user prompt must be logged exactly once without quadratic re-logging"
+    );
+    let assistant_turns: Vec<String> = replayed
+        .iter()
+        .filter(|(_, message)| crate::prompt::context::is_conversation_history_message(message))
+        .filter(|(_, message)| message.role == ModelRole::Assistant)
+        .map(|(_, message)| message.text_content())
+        .collect();
+    assert_eq!(
+        assistant_turns,
+        vec!["answer one".to_string(), "answer two".to_string(), "answer three".to_string()],
+        "each assistant response must be logged exactly once"
+    );
+    let system_count =
+        replayed.iter().filter(|(_, message)| message.role == ModelRole::System).count();
+    assert_eq!(
+        system_count, 1,
+        "identical stable system prompt must reuse its log id across turns"
+    );
+
+    // Durable reload into a fresh provider must reconstruct 3 turns, not duplicated history.
+    provider.close_session(sid.clone()).await.expect("closes");
+    let reloaded_provider = OrchestratorProvider::with_policy(
+        config,
+        Arc::new(FakeModel::new(vec![])),
+        PolicyEngine::default(),
+    );
+    reloaded_provider
+        .load_session(LoadSessionContext::new(sid.clone(), workspace.path()))
+        .await
+        .expect("loads");
+    let sessions = reloaded_provider.sessions.lock().expect("sessions");
+    let reloaded = sessions.get(&sid.to_string()).expect("reloaded session");
+    let restored_transcript = reloaded.model_transcript.lock().expect("transcript");
+    let restored_ids = reloaded.model_transcript_ids.lock().expect("ids");
+    assert_eq!(restored_transcript.len(), 6, "3 user + 3 assistant messages, no duplicates");
+    assert_eq!(restored_ids.len(), 6);
+    assert!(restored_ids.iter().all(Option::is_some), "reloaded history retains log ids");
+}
+
+#[tokio::test]
+async fn normal_turn_preserves_prepared_mention_instructions_after_mcp_rebuild() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::write(workspace.path().join("notes.txt"), "MENTION_SENTINEL_CONTENT\n")
+        .expect("writes notes");
+    let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("ack").completed()]));
+    let provider = OrchestratorProvider::with_policy(
+        OrchestratorProviderConfig::default(),
+        model.clone(),
+        PolicyEngine::default(),
+    );
+    let init = provider
+        .new_session(NewSessionContext::new(workspace.path()))
+        .await
+        .expect("session starts");
+    let (sink, client, _rx, _client_rx) = prompt_plumbing(&init.session_id);
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    provider
+        .prompt(
+            PromptContext::new(
+                init.session_id.clone(),
+                vec![ContentBlock::Text(TextContent::new("please read @notes.txt"))],
+            ),
+            sink,
+            client,
+            cancel_rx,
+        )
+        .await
+        .expect("turn succeeds");
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let combined: String = requests[0]
+        .transcript
+        .iter()
+        .map(ModelMessage::text_content)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        combined.contains("MENTION_SENTINEL_CONTENT"),
+        "expanded @notes.txt mention must survive post-MCP prompt bundle assembly: {combined}"
+    );
+}
+
+#[test]
+fn auto_compact_estimate_includes_prompt_planes_tools_memory_and_attachments() {
+    let runtime = OrchestratorRuntime::new(
+        OrchestratorConfig::default(),
+        Arc::new(FakeModel::new(Vec::new())),
+    );
+    runtime.restore_session_summary("m".repeat(400));
+    let bundle = PromptBundle {
+        stable: "s".repeat(400),
+        workspace: vec![WorkspaceMessage {
+            path: "AGENTS.md".into(),
+            message: ModelMessage::text(ModelRole::User, "w".repeat(800)),
+        }],
+        runtime: Some(RuntimeSnapshot { text: "r".repeat(400), ..RuntimeSnapshot::default() }),
+        ..PromptBundle::default()
+    };
+    let tools = vec![ToolDefinition::new("big_tool", "d".repeat(400))];
+    let history = vec![ModelMessage::text(ModelRole::User, "h".repeat(400))];
+    let current = vec![ModelMessage::text(ModelRole::User, "p".repeat(400))];
+
+    let history_only = super::auto_compact::estimated_tokens(&history);
+    let full = super::auto_compact::estimated_turn_request_tokens(
+        &runtime, &bundle, &tools, &history, &current,
+    );
+    assert_eq!(history_only, 100);
+    assert!(
+        full >= 800,
+        "full request estimate must include memory, prompt planes, tool schemas, history, and prompt: {full}"
+    );
+}
+
+#[test]
+fn record_model_transcript_enforces_byte_cap_without_splitting_tool_pairs() {
+    let transcript = Arc::new(Mutex::new(Vec::new()));
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    let large = "x".repeat(400 * 1024);
+    let entries = vec![
+        (Some("msg-1".into()), ModelMessage::text(ModelRole::User, large.clone())),
+        (Some("msg-2".into()), ModelMessage::text(ModelRole::Assistant, large.clone())),
+        (Some("msg-3".into()), ModelMessage::tool_result("tc-1", ToolResult::success(large))),
+        (Some("msg-4".into()), ModelMessage::text(ModelRole::User, "recent prompt")),
+        (Some("msg-5".into()), ModelMessage::text(ModelRole::Assistant, "recent answer")),
+    ];
+
+    super::conversation::record_model_transcript_with_ids(&transcript, &ids, entries);
+
+    let kept = transcript.lock().expect("transcript");
+    let kept_ids = ids.lock().expect("ids");
+    assert_eq!(kept.len(), kept_ids.len());
+    assert!(
+        kept.iter().map(crate::model::message_bytes).sum::<usize>() <= MODEL_TRANSCRIPT_MAX_BYTES
+    );
+    assert_ne!(
+        kept.first().map(|m| m.role),
+        Some(ModelRole::Tool),
+        "byte-cap trim must not leave a leading orphan tool result"
+    );
+    assert_eq!(kept.last().map(ModelMessage::text_content).as_deref(), Some("recent answer"));
+    assert_eq!(kept_ids.last().cloned().flatten().as_deref(), Some("msg-5"));
+}

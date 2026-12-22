@@ -43,6 +43,7 @@ macro_rules! prompt_method {
                         session.mcp_state(),
                         session.conversation.clone(),
                         session.model_transcript.clone(),
+                        session.model_transcript_ids.clone(),
                         session.remote_instructions.clone(),
                     )
                 })
@@ -59,6 +60,7 @@ macro_rules! prompt_method {
                 mcp_state,
                 conversation,
                 model_transcript,
+                model_transcript_ids,
                 remote_cache,
             )) = session
             else {
@@ -86,7 +88,6 @@ macro_rules! prompt_method {
                 .start_turn(&telemetry_turn, telemetry_attribution);
             let mcp_server_names: Vec<String> =
                 mcp_servers.iter().map(|descriptor| descriptor.name.clone()).collect();
-            let background_jobs = runtime.background_jobs_snapshot();
             let global_config_root = crate::prompt::skills::user_config_root_from_env();
             // Declarative middleware is active only while a valid workspace or
             // user file exists; a missing file clears it for following turns.
@@ -136,27 +137,6 @@ macro_rules! prompt_method {
                     })?;
                 }
             }
-            let remote = bootstrap::remote_instructions(
-                &instruction_sources,
-                instruction_fetcher.as_ref(),
-                &remote_cache,
-            )
-            .await;
-            let mut bundle = runtime_prompt_bundle(
-                &runtime,
-                &models,
-                RuntimePromptInputs {
-                    cwd: &workspace,
-                    workspace_roots: &workspace_roots,
-                    mode: &mode,
-                    mcp_servers: &mcp_server_names,
-                    is_v2: client.is_v2(),
-                    global_config_root: global_config_root.as_deref(),
-                    background_jobs: background_jobs.as_deref(),
-                    remote_instructions: &remote,
-                },
-            )?;
-            bundle.workspace.extend(prepared_prompt.instructions.iter().cloned());
             // `/compact` is detected here, before any MCP bridging or tool
             // registration, so compaction turns never connect servers or
             // expose tools; the runtime still routes the turn to its
@@ -181,6 +161,29 @@ macro_rules! prompt_method {
             let compact_command = parse_slash_command(&prompt_text)
                 .filter(|command| command.name == COMPACT_COMMAND_NAME);
             if let Some(command) = compact_command {
+                let remote = bootstrap::remote_instructions(
+                    &instruction_sources,
+                    instruction_fetcher.as_ref(),
+                    &remote_cache,
+                )
+                .await;
+                let background_jobs = runtime.background_jobs_snapshot();
+                let bundle = runtime_prompt_bundle(
+                    &runtime,
+                    &models,
+                    RuntimePromptInputs {
+                        cwd: &workspace,
+                        workspace_roots: &workspace_roots,
+                        mode: &mode,
+                        mcp_servers: &mcp_server_names,
+                        is_v2: client.is_v2(),
+                        global_config_root: global_config_root.as_deref(),
+                        background_jobs: background_jobs.as_deref(),
+                        remote_instructions: &remote,
+                        prepared_instructions: &prepared_prompt.instructions,
+                        mcp_instructions: &[],
+                    },
+                )?;
                 let history = session_compaction_history(
                     &runtime,
                     &session_id.to_string(),
@@ -201,7 +204,10 @@ macro_rules! prompt_method {
                     // Folded entire history into `summary:session`; clear the
                     // model transcript so the next turn actually starts with a
                     // compacted context while keeping user-visible scrollback.
-                    super::auto_compact::clear_model_transcript(&model_transcript);
+                    super::auto_compact::clear_model_transcript_with_ids(
+                        &model_transcript,
+                        &model_transcript_ids,
+                    );
                     let used = super::auto_compact::estimated_session_context_tokens(
                         &runtime,
                         &model_transcript,
@@ -392,6 +398,7 @@ macro_rules! prompt_method {
                         instructions: command.instructions.as_deref(),
                         conversation: &conversation,
                         model_transcript: &model_transcript,
+                        model_transcript_ids: &model_transcript_ids,
                         telemetry: &telemetry,
                         telemetry_turn: &telemetry_turn,
                         telemetry_started_at,
@@ -512,23 +519,6 @@ macro_rules! prompt_method {
                 match outcome {
                     super::command_template::CommandTemplateOutcome::Prompt(rendered) => {
                         prompt_text = rendered;
-                        // Selection may have changed the model route or active
-                        // agent; rebuild the prompt planes for this same turn.
-                        bundle = runtime_prompt_bundle(
-                            &runtime,
-                            &models,
-                            RuntimePromptInputs {
-                                cwd: &workspace,
-                                workspace_roots: &workspace_roots,
-                                mode: &mode,
-                                mcp_servers: &mcp_server_names,
-                                is_v2: client.is_v2(),
-                                global_config_root: global_config_root.as_deref(),
-                                background_jobs: background_jobs.as_deref(),
-                                remote_instructions: &remote,
-                            },
-                        )?;
-                        bundle.workspace.extend(prepared_prompt.instructions.iter().cloned());
                     }
                     super::command_template::CommandTemplateOutcome::Completed(result) => {
                         persist_session_snapshot(
@@ -546,97 +536,6 @@ macro_rules! prompt_method {
             // (client-crash continuation).  Without a pending checkpoint it
             // is an ordinary prompt whose text reaches the model.
             let resume_command = recovery.enabled && is_resume_command(&prompt_text);
-            // Automatic compaction runs before the new user message is
-            // recorded, so the prompt is never summarized away. The summary
-            // lives in orchestrator memory; the provider retains only a recent
-            // verbatim tail.
-            if !has_pending && !resume_command {
-                let history_for_compaction = session_compaction_history(
-                    &runtime,
-                    &session_id.to_string(),
-                    &model_transcript,
-                );
-                let estimated = super::auto_compact::estimated_tokens(&history_for_compaction);
-                let transcript_at_capacity =
-                    model_transcript.lock().expect("model transcript poisoned").len()
-                        >= CONVERSATION_MAX_MESSAGES;
-                if transcript_at_capacity
-                    || super::auto_compact::should_compact(
-                        estimated,
-                        runtime.active_context_window_tokens(),
-                        runtime.config().compaction.auto_threshold_percent,
-                    )
-                {
-                    let compaction = runtime
-                        .run_compact_turn_with_history(
-                            ctx.clone(),
-                            sink.clone(),
-                            cancel.clone(),
-                            None,
-                            Some(bundle.clone()),
-                            history_for_compaction,
-                        )
-                        .await;
-                    if let Err(error) = compaction {
-                        tracing::warn!(%error, "automatic context compaction failed; continuing with full history");
-                    } else {
-                        let retained = runtime.config().compaction.auto_retained_messages;
-                        super::auto_compact::trim_conversation(&conversation, retained);
-                        super::auto_compact::trim_model_transcript(&model_transcript, retained);
-                        let used = super::auto_compact::estimated_session_context_tokens(
-                            &runtime,
-                            &model_transcript,
-                        );
-                        let _ = sink.raw_update(SessionUpdate::UsageUpdate(UsageUpdate::new(
-                            used,
-                            runtime.active_context_window_tokens(),
-                        )));
-                    }
-                }
-            }
-            let history = if has_pending { Vec::new() } else { model_history(&model_transcript) };
-            if !has_pending {
-                record_user_message(&conversation, prompt_text);
-                // Persist prompt receipt before model work so an abrupt host
-                // shutdown never loses the user's last message.
-                persist_session_snapshot(
-                    &session_store,
-                    &implementation_name,
-                    &session_id,
-                    &sessions,
-                )?;
-            }
-            // Record the client-visible conversation for `session/load`
-            // replay: user prompts here, agent text chunks through a sink
-            // observer.
-            let recording_conversation = conversation.clone();
-            let plan_output = Arc::new(Mutex::new(String::new()));
-            let recorded_plan_output = plan_output.clone();
-            let sink = sink.with_observer(Arc::new(move |update| {
-                if let SessionUpdate::AgentMessageChunk(chunk) = update {
-                    let text = match &chunk.content {
-                        ee_agent_protocol::ContentBlock::Text(text) => text.text.clone(),
-                        _ => String::new(),
-                    };
-                    if !text.is_empty() {
-                        let is_final_response =
-                            chunk.message_id.as_ref().is_some_and(|message_id| {
-                                message_id.0.starts_with("ee-final-response-")
-                            });
-                        if is_final_response {
-                            record_final_response(&recording_conversation, text);
-                        } else {
-                            record_agent_message(&recording_conversation, &text);
-                            recorded_plan_output
-                                .lock()
-                                .expect("plan output poisoned")
-                                .push_str(&text);
-                        }
-                    }
-                }
-            }));
-            let plan_sink = sink.clone();
-            let final_sink = sink.clone();
             // Session-scoped MCP: keep one long-lived manager and its server
             // processes across prompt turns. A descriptor change rebuilds it.
             let has_mcp_servers = !mcp_servers.is_empty();
@@ -721,11 +620,18 @@ macro_rules! prompt_method {
                     }
                 }
             }
+            let cleanup = McpTurnCleanup { runtime: runtime.clone(), registered };
             emit_mcp_diagnostics(&sink, &diagnostics, &runtime.policy(), &manager);
-            // Rebuild the stable prompt now that prompt-scoped MCP tools are
-            // registered: guidance must name only tools the model can call.
+            // Build the prompt bundle once after MCP tools are registered,
+            // merging prepared mention instructions and MCP server instructions.
+            let remote = bootstrap::remote_instructions(
+                &instruction_sources,
+                instruction_fetcher.as_ref(),
+                &remote_cache,
+            )
+            .await;
             let background_jobs = runtime.background_jobs_snapshot();
-            let mut bundle = runtime_prompt_bundle(
+            let bundle = runtime_prompt_bundle(
                 &runtime,
                 &models,
                 RuntimePromptInputs {
@@ -737,10 +643,121 @@ macro_rules! prompt_method {
                     global_config_root: global_config_root.as_deref(),
                     background_jobs: background_jobs.as_deref(),
                     remote_instructions: &remote,
+                    prepared_instructions: &prepared_prompt.instructions,
+                    mcp_instructions: &mcp_instructions,
                 },
             )?;
-            bundle.mcp = crate::prompt::mcp::instruction_messages(&mcp_instructions);
-            let cleanup = McpTurnCleanup { runtime: runtime.clone(), registered };
+            // Automatic compaction runs before the new user message is
+            // recorded, so the prompt is never summarized away. The summary
+            // lives in orchestrator memory; the provider retains only a recent
+            // verbatim tail.
+            if !has_pending && !resume_command {
+                let history_for_compaction = session_compaction_history(
+                    &runtime,
+                    &session_id.to_string(),
+                    &model_transcript,
+                );
+                let advertised_tools = runtime.advertised_definitions(client.is_v2());
+                let current_prompt_messages = crate::model::Transcript::from_prompt(&ctx).messages;
+                let estimated = if history_for_compaction.is_empty() {
+                    0
+                } else {
+                    super::auto_compact::estimated_turn_request_tokens(
+                        &runtime,
+                        &bundle,
+                        &advertised_tools,
+                        &history_for_compaction,
+                        &current_prompt_messages,
+                    )
+                };
+                let transcript_at_capacity =
+                    model_transcript.lock().expect("model transcript poisoned").len()
+                        >= CONVERSATION_MAX_MESSAGES;
+                if transcript_at_capacity
+                    || super::auto_compact::should_compact(
+                        estimated,
+                        runtime.active_context_window_tokens(),
+                        runtime.config().compaction.auto_threshold_percent,
+                    )
+                {
+                    let compaction = runtime
+                        .run_compact_turn_with_history(
+                            ctx.clone(),
+                            sink.clone(),
+                            cancel.clone(),
+                            None,
+                            Some(bundle.clone()),
+                            history_for_compaction,
+                        )
+                        .await;
+                    if let Err(error) = compaction {
+                        tracing::warn!(%error, "automatic context compaction failed; continuing with full history");
+                    } else {
+                        let retained = runtime.config().compaction.auto_retained_messages;
+                        super::auto_compact::trim_conversation(&conversation, retained);
+                        super::auto_compact::trim_model_transcript_with_ids(
+                            &model_transcript,
+                            &model_transcript_ids,
+                            retained,
+                        );
+                        let used = super::auto_compact::estimated_session_context_tokens(
+                            &runtime,
+                            &model_transcript,
+                        );
+                        let _ = sink.raw_update(SessionUpdate::UsageUpdate(UsageUpdate::new(
+                            used,
+                            runtime.active_context_window_tokens(),
+                        )));
+                    }
+                }
+            }
+            let (history, history_ids) = if has_pending {
+                (Vec::new(), Vec::new())
+            } else {
+                model_history_with_ids(&model_transcript, &model_transcript_ids)
+            };
+            if !has_pending {
+                record_user_message(&conversation, prompt_text);
+                // Persist prompt receipt before model work so an abrupt host
+                // shutdown never loses the user's last message.
+                persist_session_snapshot(
+                    &session_store,
+                    &implementation_name,
+                    &session_id,
+                    &sessions,
+                )?;
+            }
+            // Record the client-visible conversation for `session/load`
+            // replay: user prompts here, agent text chunks through a sink
+            // observer.
+            let recording_conversation = conversation.clone();
+            let plan_output = Arc::new(Mutex::new(String::new()));
+            let recorded_plan_output = plan_output.clone();
+            let sink = sink.with_observer(Arc::new(move |update| {
+                if let SessionUpdate::AgentMessageChunk(chunk) = update {
+                    let text = match &chunk.content {
+                        ee_agent_protocol::ContentBlock::Text(text) => text.text.clone(),
+                        _ => String::new(),
+                    };
+                    if !text.is_empty() {
+                        let is_final_response =
+                            chunk.message_id.as_ref().is_some_and(|message_id| {
+                                message_id.0.starts_with("ee-final-response-")
+                            });
+                        if is_final_response {
+                            record_final_response(&recording_conversation, text);
+                        } else {
+                            record_agent_message(&recording_conversation, &text);
+                            recorded_plan_output
+                                .lock()
+                                .expect("plan output poisoned")
+                                .push_str(&text);
+                        }
+                    }
+                }
+            }));
+            let plan_sink = sink.clone();
+            let final_sink = sink.clone();
             // The framework's cancellation watch flips on `session/cancel`
             // and `session/close`; run_turn observes it and stops promptly.
             let provider_name = implementation_name.clone();
@@ -802,7 +819,7 @@ macro_rules! prompt_method {
                         client,
                         cancel,
                         recovery_context,
-                        history,
+                        crate::runtime::TurnHistory { messages: history, ids: history_ids },
                     )
                     .await
             };
@@ -852,7 +869,11 @@ macro_rules! prompt_method {
                 }
             });
             if result.is_ok() {
-                record_model_transcript(&model_transcript, runtime.last_turn_transcript());
+                record_model_transcript_with_ids(
+                    &model_transcript,
+                    &model_transcript_ids,
+                    runtime.last_turn_transcript_with_ids(),
+                );
                 if let Some(record) = &snapshot_record {
                     annotate_snapshot_ids(&model_transcript, record);
                 }

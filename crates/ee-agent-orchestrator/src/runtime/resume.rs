@@ -66,6 +66,23 @@ impl OrchestratorRuntime {
                     .into(),
             ));
         }
+        // Prefer the durable append-only log over the checkpoint's in-memory
+        // tail: it is the complete model-visible history, bounded only at
+        // projection time.
+        let (history, history_ids) = match self.session_logs.as_ref() {
+            Some(store) => {
+                let replayed = store
+                    .log_for(&session_id)
+                    .replay_messages_bounded(self.config.memory_limit_bytes)?;
+                if replayed.is_empty() {
+                    (resume.transcript.clone(), Vec::new())
+                } else {
+                    let ids = replayed.iter().map(|(id, _)| Some(id.clone())).collect();
+                    (replayed.into_iter().map(|(_, message)| message).collect(), ids)
+                }
+            }
+            None => (resume.transcript.clone(), Vec::new()),
+        };
         if session_timeout_expired(
             &self.config,
             resume.first_started_at_millis,
@@ -87,30 +104,26 @@ impl OrchestratorRuntime {
         let mut transcript = Transcript::new();
         let steer = ctx.steer.clone();
         let mut prompt_messages = Vec::new();
-        // Durable checkpoints omit transcript content. A non-empty prompt is
-        // therefore required after crash recovery; `/resume` alone fails above.
+        // Only append `ctx.prompt` when it carries genuinely new user input.
+        // Callers that re-send the original prompt on manual or auto resume
+        // would otherwise duplicate the user message already in `history`.
         if !ctx.prompt.is_empty() {
-            prompt_messages.extend(Transcript::from_prompt(&ctx).messages);
+            let incoming = Transcript::from_prompt(&ctx).messages;
+            let duplicates_existing = incoming.len() == 1
+                && history
+                    .iter()
+                    .rev()
+                    .find(|message| {
+                        message.role == ModelRole::User
+                            && !crate::prompt::context::is_rebuildable_prompt_plane(message)
+                    })
+                    .is_some_and(|existing| existing.content == incoming[0].content);
+            if !duplicates_existing {
+                prompt_messages.extend(incoming);
+            }
         }
         let memory = self.memory.lock().expect("memory store poisoned").compact_context();
         let full_runtime = prompt.runtime.clone();
-        // Prefer the durable append-only log over the checkpoint's in-memory
-        // tail: it is the complete model-visible history, bounded only at
-        // projection time.
-        let (history, history_ids) = match self.session_logs.as_ref() {
-            Some(store) => {
-                let replayed = store
-                    .log_for(&session_id)
-                    .replay_messages_bounded(self.config.memory_limit_bytes)?;
-                if replayed.is_empty() {
-                    (resume.transcript.clone(), Vec::new())
-                } else {
-                    let ids = replayed.iter().map(|(id, _)| Some(id.clone())).collect();
-                    (replayed.into_iter().map(|(_, message)| message).collect(), ids)
-                }
-            }
-            None => (resume.transcript.clone(), Vec::new()),
-        };
         TurnSystemContext {
             history,
             history_ids,
@@ -149,6 +162,12 @@ impl OrchestratorRuntime {
                 resume_state: Some(resumed),
                 truncation_flag: Some(truncation_flag.clone()),
                 session_log: self.session_logs.as_ref().map(|store| store.log_for(&session_id)),
+                plane_id_cache: self
+                    .session_logs
+                    .as_ref()
+                    .map(|_| self.plane_id_cache(&session_id)),
+                transcript_out: Some(self.last_turn_transcript.clone()),
+                transcript_ids_out: Some(self.last_turn_transcript_ids.clone()),
                 stop_gate: self.config.stop_gate.enabled.then(|| self.config.stop_gate.bounded()),
                 subagent_synthesis: Some(self.subagents.synthesis()),
                 workspace_instructions: self.workspace_instruction_tracker(),
@@ -301,6 +320,7 @@ impl OrchestratorRuntime {
             task,
             prompt,
             history: Vec::new(),
+            history_ids: Vec::new(),
             task_context: None,
             events,
             options: LoopOptions {
@@ -334,6 +354,7 @@ impl OrchestratorRuntime {
             task,
             prompt,
             history,
+            history_ids,
             task_context,
             events,
             options,
@@ -352,6 +373,7 @@ impl OrchestratorRuntime {
         let truncation_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
         options.truncation_flag = Some(truncation_flag.clone());
         options.transcript_out = Some(self.last_turn_transcript.clone());
+        options.transcript_ids_out = Some(self.last_turn_transcript_ids.clone());
         if options.workspace_instructions.is_none() {
             options.workspace_instructions = self.workspace_instruction_tracker();
         }
@@ -378,6 +400,7 @@ impl OrchestratorRuntime {
         }
         if let Some(store) = &self.session_logs {
             options.session_log = Some(store.log_for(&session_id));
+            options.plane_id_cache = Some(self.plane_id_cache(&session_id));
         }
         if options.depth == 0 && self.config.stop_gate.enabled {
             options.stop_gate = Some(self.config.stop_gate.bounded());
@@ -432,8 +455,13 @@ impl OrchestratorRuntime {
             events,
             options,
         );
-        let mut context =
-            TurnSystemContext { history, memory, task_context, ..TurnSystemContext::default() };
+        let mut context = TurnSystemContext {
+            history,
+            history_ids,
+            memory,
+            task_context,
+            ..TurnSystemContext::default()
+        };
         let mut full_runtime = None;
         if let Some(prompt) = prompt {
             context.stable = (!prompt.stable.trim().is_empty()).then_some(prompt.stable);

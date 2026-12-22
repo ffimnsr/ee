@@ -218,6 +218,8 @@ impl OrchestratorRuntime {
             runtime_snapshots: Mutex::new(HashMap::new()),
             session_logs,
             last_turn_transcript: Arc::new(Mutex::new(Vec::new())),
+            last_turn_transcript_ids: Arc::new(Mutex::new(Vec::new())),
+            logged_plane_ids: Mutex::new(HashMap::new()),
             workspace_scope: Arc::new(Mutex::new(None)),
             middleware_spec: Mutex::new(None),
             session_move_target: Arc::new(Mutex::new(None)),
@@ -925,6 +927,42 @@ impl OrchestratorRuntime {
     #[must_use]
     pub fn last_turn_transcript(&self) -> Vec<ModelMessage> {
         self.last_turn_transcript.lock().expect("last turn transcript poisoned").clone()
+    }
+    /// Normalized model-visible messages from the latest root turn paired with
+    /// their durable session-log ids (`None` when logging is disabled or a
+    /// message was not logged).
+    #[must_use]
+    pub(crate) fn last_turn_transcript_with_ids(&self) -> Vec<(Option<String>, ModelMessage)> {
+        let messages = self.last_turn_transcript.lock().expect("last turn transcript poisoned");
+        let ids = self.last_turn_transcript_ids.lock().expect("last turn transcript ids poisoned");
+        messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| (ids.get(index).cloned().flatten(), message.clone()))
+            .collect()
+    }
+    /// Returns the per-session dedupe cache for rebuildable prompt planes,
+    /// pre-seeding from any existing session-log records on first access.
+    pub(super) fn plane_id_cache(&self, session_id: &str) -> crate::transcript_log::PlaneIdCache {
+        let mut caches = self.logged_plane_ids.lock().expect("logged plane ids poisoned");
+        if let Some(existing) = caches.get(session_id) {
+            return Arc::clone(existing);
+        }
+        let mut seeded = HashMap::new();
+        if let Some(store) = &self.session_logs
+            && let Ok(replayed) = store.log_for(session_id).replay_messages()
+        {
+            for (id, message) in replayed {
+                if crate::prompt::context::is_rebuildable_prompt_plane(&message)
+                    && let Some(hash) = crate::transcript_log::plane_content_hash(&message)
+                {
+                    seeded.entry(hash).or_insert(id);
+                }
+            }
+        }
+        let cache = Arc::new(Mutex::new(seeded));
+        caches.insert(session_id.to_string(), Arc::clone(&cache));
+        cache
     }
     /// Replays the append-only session log for `session_id`, including a branch
     /// session produced by [`Self::branch_from_checkpoint`]. Returns an empty

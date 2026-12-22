@@ -24,7 +24,7 @@ impl OrchestratorRuntime {
             client,
             cancel,
             recovery,
-            Vec::new(),
+            TurnHistory::default(),
         )
         .await
     }
@@ -35,11 +35,12 @@ impl OrchestratorRuntime {
         client: ClientBridge,
         cancel: watch::Receiver<bool>,
         recovery: StrategicRecoveryContext,
-        history: Vec<ModelMessage>,
+        history: TurnHistory,
     ) -> Result<StrategicTurnOutcome, OrchestratorError> {
         self.set_validation_planning_input(&recovery.input);
         let mut metadata = recovery_turn_metadata(&recovery.input);
-        metadata.history = history;
+        metadata.history = history.messages;
+        metadata.history_ids = history.ids;
         match self
             .run_turn_recoverable_with_metadata(RecoveryTurnRequest {
                 inputs: TurnInputs { ctx, sink, client, cancel, prompt: recovery.prompt },

@@ -318,12 +318,15 @@ impl App {
         match self.agents.threads[active].state {
             ThreadUiState::Running => {
                 let blocks = {
-                    let thread = &self.agents.threads[active];
-                    prompt_blocks_with_context(
+                    let thread = &mut self.agents.threads[active];
+                    let unsent_context = thread.unsent_context_files();
+                    let blocks = prompt_blocks_with_context(
                         &prompt_text,
-                        &thread.context_files,
+                        &unsent_context,
                         &thread.next_prompt_context_files,
-                    )
+                    );
+                    thread.mark_context_files_sent(&unsent_context);
+                    blocks
                 };
                 {
                     let thread = &mut self.agents.threads[active];

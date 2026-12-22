@@ -85,6 +85,7 @@ impl App {
             return;
         }
         let attached_path = relative_path.clone();
+        thread.next_prompt_context_files.retain(|file| file.path != canonical);
         let context_file = AgentContextFile { path: canonical, relative_path, content };
         if let Some(existing) = existing {
             thread.context_files[existing] = context_file;
@@ -113,6 +114,7 @@ impl App {
             return;
         };
         let removed = thread.context_files.remove(index);
+        thread.sent_context_files.remove(&removed.path);
         let notice = format!("context removed: {}", removed.relative_path);
         thread.push_system(notice.clone());
         self.backend.status_message = Some(notice);
@@ -126,6 +128,7 @@ impl App {
         let thread = &mut self.agents.threads[active];
         let count = thread.context_files.len();
         thread.context_files.clear();
+        thread.sent_context_files.clear();
         let notice = format!("context files cleared ({count})");
         thread.push_system(notice.clone());
         self.backend.status_message = Some(notice);
@@ -182,18 +185,23 @@ impl App {
             };
         let content_len = content.len();
         let thread = &mut self.agents.threads[active];
-        let existing =
+        let existing_session = thread.context_files.iter().position(|file| file.path == canonical);
+        let existing_mention =
             thread.next_prompt_context_files.iter().position(|file| file.path == canonical);
         let total = thread
             .context_files
             .iter()
-            .chain(thread.next_prompt_context_files.iter())
             .enumerate()
-            .filter(|(index, _)| {
-                *index < thread.context_files.len()
-                    || Some(*index - thread.context_files.len()) != existing
-            })
+            .filter(|(index, _)| Some(*index) != existing_session)
             .map(|(_, file)| file.content.len())
+            .chain(
+                thread
+                    .next_prompt_context_files
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| Some(*index) != existing_mention)
+                    .map(|(_, file)| file.content.len()),
+            )
             .sum::<usize>();
         if total.saturating_add(content_len) > AGENT_CONTEXT_MAX_TOTAL_BYTES {
             self.backend.status_message = Some(format!(
@@ -201,7 +209,8 @@ impl App {
             ));
             return;
         }
-        if existing.is_none()
+        if existing_session.is_none()
+            && existing_mention.is_none()
             && thread.context_files.len() + thread.next_prompt_context_files.len()
                 >= AGENT_CONTEXT_MAX_FILES
         {
@@ -209,9 +218,19 @@ impl App {
                 Some(format!("context file limit reached ({AGENT_CONTEXT_MAX_FILES})"));
             return;
         }
-        let mention =
-            AgentContextFile { path: canonical, relative_path: relative_path.clone(), content };
-        if let Some(existing) = existing {
+        let mention = AgentContextFile {
+            path: canonical.clone(),
+            relative_path: relative_path.clone(),
+            content,
+        };
+        if let Some(existing) = existing_session {
+            // File is already attached at session scope: refresh it in place
+            // and force a one-time resend on the next prompt instead of
+            // duplicating it in `next_prompt_context_files`.
+            thread.context_files[existing] = mention;
+            thread.sent_context_files.remove(&canonical);
+            thread.next_prompt_context_files.retain(|file| file.path != canonical);
+        } else if let Some(existing) = existing_mention {
             thread.next_prompt_context_files[existing] = mention;
         } else {
             thread.next_prompt_context_files.push(mention);

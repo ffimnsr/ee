@@ -492,12 +492,15 @@ impl App {
         next_prompt_context_files: Vec<AgentContextFile>,
     ) {
         let blocks = {
-            let thread = &self.agents.threads[active];
-            prompt_blocks_with_context(
+            let thread = &mut self.agents.threads[active];
+            let unsent_context = thread.unsent_context_files();
+            let blocks = prompt_blocks_with_context(
                 &prompt_text,
-                &thread.context_files,
+                &unsent_context,
                 &next_prompt_context_files,
-            )
+            );
+            thread.mark_context_files_sent(&unsent_context);
+            blocks
         };
         self.send_agent_prompt_blocks(active, prompt_text.clone(), blocks, Some(&prompt_text));
     }
@@ -514,10 +517,28 @@ impl App {
         if let Some(thread) = self.agents.threads.get_mut(active) {
             thread.pending_steers.clear();
         }
-        // I25: read-only reference sources travel with every prompt so the
-        // model knows the `<name>/path` prefixes without extra client setup.
+        // I25: send read-only reference sources once per thread (or when the
+        // configured reference set changes) instead of repeating on every turn.
         if let Some(block) = self.reference_prompt_block() {
-            blocks.push(block);
+            let block_text = match &block {
+                ContentBlock::Text(text) => Some(text.text.clone()),
+                _ => None,
+            };
+            let should_send = match (
+                self.agents.threads.get(active).and_then(|t| t.sent_reference_block.as_ref()),
+                block_text.as_ref(),
+            ) {
+                (Some(sent), Some(current)) => sent != current,
+                _ => true,
+            };
+            if should_send {
+                if let (Some(thread), Some(text)) =
+                    (self.agents.threads.get_mut(active), block_text)
+                {
+                    thread.sent_reference_block = Some(text);
+                }
+                blocks.push(block);
+            }
         }
         let persisted_session_id = persisted_prompt
             .and_then(|_| self.agents.threads.get(active))

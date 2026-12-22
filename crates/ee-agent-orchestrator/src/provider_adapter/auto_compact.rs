@@ -8,8 +8,10 @@
 use std::sync::{Arc, Mutex};
 
 use crate::model::{ModelContent, ModelMessage, ModelRole};
+use crate::prompt::PromptBundle;
 use crate::runtime::OrchestratorRuntime;
 use crate::session_log::SessionLogRecord;
+use crate::tools::ToolDefinition;
 
 use super::ConversationMessage;
 
@@ -19,6 +21,50 @@ use super::ConversationMessage;
 #[must_use]
 pub(super) fn estimated_tokens(messages: &[ModelMessage]) -> usize {
     let bytes: usize = messages.iter().map(estimated_message_bytes).sum();
+    bytes.div_ceil(4)
+}
+
+/// Full-request token estimate used for automatic compaction: includes session
+/// memory, prompt planes (stable, global, workspace/catalogs/mentions, runtime,
+/// MCP), advertised tool schemas, conversation history, and current prompt
+/// blocks so large static planes and attachments never trigger compaction late.
+#[must_use]
+pub(super) fn estimated_turn_request_tokens(
+    runtime: &OrchestratorRuntime,
+    bundle: &PromptBundle,
+    tools: &[ToolDefinition],
+    history: &[ModelMessage],
+    current_prompt: &[ModelMessage],
+) -> usize {
+    let mut bytes = 0usize;
+    if let Some(memory) = runtime.memory().compact_context() {
+        bytes = bytes.saturating_add(memory.len());
+    }
+    bytes = bytes.saturating_add(bundle.stable.len());
+    for item in &bundle.global {
+        bytes = bytes.saturating_add(estimated_message_bytes(&item.message));
+    }
+    for item in &bundle.workspace {
+        bytes = bytes.saturating_add(estimated_message_bytes(&item.message));
+    }
+    if let Some(snapshot) = &bundle.runtime {
+        bytes = bytes.saturating_add(snapshot.text.len());
+    }
+    for item in &bundle.mcp {
+        bytes = bytes.saturating_add(estimated_message_bytes(&item.message));
+    }
+    for tool in tools {
+        bytes = bytes.saturating_add(tool.name.len() + tool.description.len());
+        if let Ok(schema) = serde_json::to_string(&tool.input_schema) {
+            bytes = bytes.saturating_add(schema.len());
+        }
+    }
+    for message in history {
+        bytes = bytes.saturating_add(estimated_message_bytes(message));
+    }
+    for message in current_prompt {
+        bytes = bytes.saturating_add(estimated_message_bytes(message));
+    }
     bytes.div_ceil(4)
 }
 
@@ -76,6 +122,12 @@ pub(super) fn trim_conversation(conversation: &Mutex<Vec<ConversationMessage>>, 
     }
 }
 
+/// Post-compaction state extracted from `session_log`.
+pub(super) struct PostCompactionLogState {
+    pub(super) summary: Option<String>,
+    pub(super) records: Vec<(String, ModelMessage)>,
+}
+
 /// Replays logged messages appended *after* the most recent compaction marker,
 /// so prior turns already folded into `summary:session` are never re-measured
 /// or re-summarized on later turns. Returns an empty vector when logging is
@@ -85,7 +137,7 @@ pub(super) fn post_compaction_logged_messages(
     session_id: &str,
 ) -> Vec<ModelMessage> {
     match post_compaction_log_state(runtime, session_id) {
-        Some((_, messages)) => messages,
+        Some(state) => state.records.into_iter().map(|(_, message)| message).collect(),
         None => runtime
             .replay_session_messages(session_id)
             .map(|records| records.into_iter().map(|(_, message)| message).collect())
@@ -93,14 +145,12 @@ pub(super) fn post_compaction_logged_messages(
     }
 }
 
-/// Inspects `session_log` for a compaction boundary. Returns `Some((summary,
-/// post_messages))` when at least one `SessionLogRecord::Compaction` exists,
-/// where `summary` is the latest stored `ee_compaction_summary` body (if any)
-/// and `post_messages` are all messages logged after that marker.
+/// Inspects `session_log` for a compaction boundary. Returns `Some` when at
+/// least one `SessionLogRecord::Compaction` exists.
 pub(super) fn post_compaction_log_state(
     runtime: &OrchestratorRuntime,
     session_id: &str,
-) -> Option<(Option<String>, Vec<ModelMessage>)> {
+) -> Option<PostCompactionLogState> {
     let log = runtime.session_log(session_id)?;
     let records = log.records().ok()?;
     let compaction_pos =
@@ -113,14 +163,13 @@ pub(super) fn post_compaction_log_state(
     if pre_compaction_messages > 0 {
         messages.drain(..pre_compaction_messages.min(messages.len()));
     }
-    let post: Vec<ModelMessage> = messages.into_iter().map(|(_, message)| message).collect();
-    let summary = post
+    let summary = messages
         .iter()
         .rev()
-        .find(|message| message.metadata.contains_key("ee_compaction_summary"))
-        .map(ModelMessage::text_content)
+        .find(|(_, message)| message.metadata.contains_key("ee_compaction_summary"))
+        .map(|(_, message)| message.text_content())
         .filter(|text| !text.trim().is_empty());
-    Some((summary, post))
+    Some(PostCompactionLogState { summary, records: messages })
 }
 
 /// Estimates current session context tokens from session memory (including any
@@ -135,27 +184,51 @@ pub(super) fn estimated_session_context_tokens(
     (memory_tokens + estimated_tokens(&messages)) as u64
 }
 
-/// Clears the normalized model transcript after a manual `/compact` has
-/// folded the entire conversation into session memory (`summary:session`).
-pub(super) fn clear_model_transcript(transcript: &Mutex<Vec<ModelMessage>>) {
+/// Clears the normalized model transcript and aligned session-log ids after a
+/// manual `/compact` has folded the entire conversation into session memory.
+pub(super) fn clear_model_transcript_with_ids(
+    transcript: &Mutex<Vec<ModelMessage>>,
+    transcript_ids: &Mutex<Vec<Option<String>>>,
+) {
     transcript.lock().expect("model transcript poisoned").clear();
+    transcript_ids.lock().expect("model transcript ids poisoned").clear();
 }
 
 /// Keeps only the newest `retained` normalized model messages, advancing past
 /// any leading tool results so a tool call/result pair is never split across
-/// the compaction boundary.
-pub(super) fn trim_model_transcript(transcript: &Mutex<Vec<ModelMessage>>, retained: usize) {
+/// the compaction boundary, while keeping aligned session-log ids in lockstep.
+pub(super) fn trim_model_transcript_with_ids(
+    transcript: &Mutex<Vec<ModelMessage>>,
+    transcript_ids: &Mutex<Vec<Option<String>>>,
+    retained: usize,
+) {
     let retained = retained.max(1);
     let mut transcript = transcript.lock().expect("model transcript poisoned");
+    let mut ids = transcript_ids.lock().expect("model transcript ids poisoned");
+    ids.resize(transcript.len(), None);
+    ids.truncate(transcript.len());
     let excess = transcript.len().saturating_sub(retained);
     if excess > 0 {
         transcript.drain(..excess);
+        ids.drain(..excess);
     }
     let leading_orphan_tools =
         transcript.iter().take_while(|message| message.role == ModelRole::Tool).count();
     if leading_orphan_tools > 0 {
         transcript.drain(..leading_orphan_tools);
+        ids.drain(..leading_orphan_tools);
     }
+}
+
+#[cfg(test)]
+pub(super) fn clear_model_transcript(transcript: &Mutex<Vec<ModelMessage>>) {
+    transcript.lock().expect("model transcript poisoned").clear();
+}
+
+#[cfg(test)]
+pub(super) fn trim_model_transcript(transcript: &Mutex<Vec<ModelMessage>>, retained: usize) {
+    let ids = Mutex::new(Vec::new());
+    trim_model_transcript_with_ids(transcript, &ids, retained);
 }
 
 #[cfg(test)]

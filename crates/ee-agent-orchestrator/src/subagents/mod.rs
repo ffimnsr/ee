@@ -776,7 +776,7 @@ impl ServerTool for DelegateTool {
                 },
                 "fork_context": {
                     "type": "boolean",
-                    "description": "For researcher/code_reader: inherit a compacted parent context snapshot instead of the raw parent transcript",
+                    "description": "For researcher/code_reader: inherit a bounded compacted snapshot of the parent conversation instead of starting with only the delegation prompt",
                 },
                 "background": {
                     "type": "boolean",
@@ -838,7 +838,10 @@ impl ServerTool for DelegateTool {
                 parent_task_id: context.task.id.clone(),
                 role,
                 scoped_prompt: prompt,
-                context_snapshot: context.transcript,
+                // Children start with their scoped delegation prompt by
+                // default; only explicit `fork_context` inherits a bounded
+                // compacted snapshot of parent conversation text.
+                context_snapshot: if fork_context { context.transcript } else { Vec::new() },
                 scope: context.scope.clone(),
                 model_id: context.model_id.clone(),
                 resume_child_id,

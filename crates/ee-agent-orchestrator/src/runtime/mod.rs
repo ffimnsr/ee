@@ -107,11 +107,20 @@ pub struct StrategicRecoveryContext {
     pub provider: String,
 }
 
+/// Prior conversation history paired with aligned session-log ids so
+/// subsequent turns reuse existing ids without re-logging prior turns.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TurnHistory {
+    pub(crate) messages: Vec<ModelMessage>,
+    pub(crate) ids: Vec<Option<String>>,
+}
+
 /// Host-derived metadata used while preparing one turn. Only redacted provenance
 /// fields are retained in checkpoints; normalized live-session history is transient.
 #[derive(Debug, Clone, Default)]
 struct RecoveryTurnMetadata {
     history: Vec<ModelMessage>,
+    history_ids: Vec<Option<String>>,
     context_plan: Option<ContextPlan>,
     checkpoint_context: CheckpointContextProvenance,
     evidence_refs: Vec<crate::observability::RedactedEvidenceRef>,
@@ -142,6 +151,7 @@ struct LoopTurnRequest {
     task: TaskNode,
     prompt: Option<PromptBundle>,
     history: Vec<ModelMessage>,
+    history_ids: Vec<Option<String>>,
     task_context: Option<ContextPlan>,
     events: EventRecorder,
     options: LoopOptions,
@@ -260,6 +270,11 @@ pub struct OrchestratorRuntime {
     /// adapters use it to preserve full multi-turn history (including tool
     /// calls and results) across prompts instead of a text-only tail.
     last_turn_transcript: Arc<Mutex<Vec<ModelMessage>>>,
+    /// Session-log message ids aligned with `last_turn_transcript`.
+    last_turn_transcript_ids: Arc<Mutex<Vec<Option<String>>>>,
+    /// Per-session cache mapping rebuildable prompt plane hashes to their
+    /// already-logged session-log ids so unchanged planes are not re-logged.
+    logged_plane_ids: Mutex<HashMap<String, crate::transcript_log::PlaneIdCache>>,
     /// Session working directory and workspace roots used for mid-turn nested
     /// instruction discovery. Set by the provider adapter per session and
     /// updated by `session_move`.
@@ -395,6 +410,7 @@ fn recovery_turn_metadata(input: &StrategicInput) -> RecoveryTurnMetadata {
         .collect();
     RecoveryTurnMetadata {
         history: Vec::new(),
+        history_ids: Vec::new(),
         context_plan: input
             .context
             .as_ref()

@@ -4,17 +4,34 @@
 //! durable-log seam grows. Every method appends through the attached
 //! [`SessionLog`] and fails closed before a model call.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use sha2::{Digest, Sha256};
 
 use crate::error::OrchestratorError;
 use crate::model::{ModelMessage, ModelRequest, ModelRole, Transcript};
-use crate::session_log::{SessionLog, projection_hash, tool_call_id as message_tool_call_id};
+use crate::prompt::context::is_rebuildable_prompt_plane;
+use crate::session_log::{
+    SessionLog, loggable_message, projection_hash, tool_call_id as message_tool_call_id,
+};
 use crate::trust::TrustLevel;
+
+/// Session-scoped dedupe cache mapping rebuildable prompt plane hashes to
+/// their already-logged session-log message ids.
+pub(crate) type PlaneIdCache = Arc<Mutex<HashMap<String, String>>>;
 
 impl Transcript {
     /// Attaches a durable session log. Subsequent pushes append to it.
     pub fn attach_session_log(&mut self, log: Arc<SessionLog>) {
         self.log = Some(log);
+    }
+
+    /// Attaches a session-scoped cache of already-logged rebuildable prompt
+    /// plane hashes (`content_hash -> message_id`) so unchanged planes reuse
+    /// their existing log id instead of appending duplicate records each turn.
+    pub(crate) fn attach_plane_id_cache(&mut self, cache: PlaneIdCache) {
+        self.logged_plane_ids = Some(cache);
     }
 
     /// The attached durable session log, when any.
@@ -42,15 +59,13 @@ impl Transcript {
             self.log_ids.resize(self.messages.len(), None);
             return Ok(());
         };
+        let plane_cache = self.logged_plane_ids.clone();
         self.log_ids.resize(self.messages.len(), None);
         for index in 0..self.messages.len() {
             if self.log_ids[index].is_some() {
                 continue;
             }
-            let id = log.record_message(
-                &self.messages[index],
-                message_tool_call_id(&self.messages[index]),
-            )?;
+            let id = record_or_reuse_message_id(&log, plane_cache.as_ref(), &self.messages[index])?;
             self.log_ids[index] = Some(id);
         }
         Ok(())
@@ -64,12 +79,13 @@ impl Transcript {
     ) -> Result<(), OrchestratorError> {
         let Some(log) = self.log.clone() else { return Ok(()) };
         self.ensure_logged()?;
+        let plane_cache = self.logged_plane_ids.clone();
         let mut ids = Vec::with_capacity(request.transcript.len());
         for (index, message) in request.transcript.iter().enumerate() {
             if let Some(Some(id)) = self.log_ids.get(index) {
                 ids.push(id.clone());
             } else {
-                ids.push(log.record_message(message, message_tool_call_id(message))?);
+                ids.push(record_or_reuse_message_id(&log, plane_cache.as_ref(), message)?);
             }
         }
         log.record_model_request(
@@ -122,6 +138,32 @@ impl Transcript {
     fn sync_log_len(&mut self) {
         self.log_ids.resize(self.messages.len(), None);
     }
+}
+
+pub(crate) fn plane_content_hash(message: &ModelMessage) -> Option<String> {
+    let loggable = loggable_message(message);
+    let body = serde_json::to_vec(loggable.as_ref()).ok()?;
+    let digest = Sha256::digest(&body);
+    Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn record_or_reuse_message_id(
+    log: &SessionLog,
+    plane_cache: Option<&PlaneIdCache>,
+    message: &ModelMessage,
+) -> Result<String, OrchestratorError> {
+    if is_rebuildable_prompt_plane(message)
+        && let Some(cache) = plane_cache
+        && let Some(hash) = plane_content_hash(message)
+    {
+        if let Some(existing) = cache.lock().expect("plane id cache poisoned").get(&hash).cloned() {
+            return Ok(existing);
+        }
+        let id = log.record_message(message, message_tool_call_id(message))?;
+        cache.lock().expect("plane id cache poisoned").insert(hash, id.clone());
+        return Ok(id);
+    }
+    log.record_message(message, message_tool_call_id(message))
 }
 
 #[cfg(test)]

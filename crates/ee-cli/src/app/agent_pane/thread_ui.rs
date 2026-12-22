@@ -294,6 +294,12 @@ pub(crate) struct AgentThreadUi {
     pub(crate) last_prompt: Option<Vec<ContentBlock>>,
     /// Explicit, bounded file snapshots included with future turns in this session.
     pub(crate) context_files: Vec<AgentContextFile>,
+    /// Last snapshot content already transmitted per canonical path so session
+    /// context files are sent on attach or change instead of every prompt.
+    pub(crate) sent_context_files: BTreeMap<PathBuf, String>,
+    /// Last reference-sources prompt block sent in this thread, so it is
+    /// transmitted once or on change instead of every prompt.
+    pub(crate) sent_reference_block: Option<String>,
     /// Bounded file snapshots attached to only next submitted prompt.
     /// Never persisted, exported, or copied to child sessions.
     pub(crate) next_prompt_context_files: Vec<AgentContextFile>,
@@ -308,6 +314,22 @@ pub(crate) struct AgentThreadUi {
 }
 
 impl AgentThreadUi {
+    pub(crate) fn unsent_context_files(&self) -> Vec<AgentContextFile> {
+        self.context_files
+            .iter()
+            .filter(|file| {
+                self.sent_context_files.get(&file.path).is_none_or(|sent| sent != &file.content)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn mark_context_files_sent(&mut self, files: &[AgentContextFile]) {
+        for file in files {
+            self.sent_context_files.insert(file.path.clone(), file.content.clone());
+        }
+    }
+
     pub(crate) fn transcript_revision(&self) -> u64 {
         self.transcript_revision.get()
     }

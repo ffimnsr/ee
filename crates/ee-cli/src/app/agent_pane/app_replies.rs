@@ -58,15 +58,14 @@ impl App {
                     );
                     return;
                 }
-                if let Some(index) = session_id.as_ref().and_then(|id| self.agents.thread_index(id))
-                {
+                let reconnected_existing =
+                    session_id.as_ref().and_then(|id| self.agents.thread_index(id));
+                if let Some(index) = reconnected_existing {
                     // Same-process reconnect: a thread for this session
                     // already exists, so rebind the fresh connection
                     // instead of duplicating the thread.
                     self.agents.threads[index].host = thread;
                     self.agents.threads[index].state = ThreadUiState::Ready;
-                    self.agents.threads[index].push_system(String::from("session reconnected"));
-                    self.push_startup_trust_notice(index);
                     self.sync_thread_snapshot_fields(index);
                     if self.agents.workspace_restore.is_none() {
                         self.agents.active_thread = Some(index);
@@ -130,6 +129,10 @@ impl App {
                         // thread was already registered, so collapse existing
                         // groups and keep late replay chunks collapsed too.
                         self.agents.threads[index.0].collapse_restored_response_groups();
+                    }
+                    if let Some(index) = reconnected_existing {
+                        self.agents.threads[index].push_system(String::from("session reconnected"));
+                        self.push_startup_trust_notice(index);
                     }
                     if let Some(text) =
                         self.load_persisted_agent_workspace().and_then(|workspace| {

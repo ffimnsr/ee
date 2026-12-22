@@ -60,6 +60,11 @@ pub struct Transcript {
     /// Parallel to `messages`; `None` when a message is not (yet) logged.
     #[serde(skip)]
     pub(crate) log_ids: Vec<Option<String>>,
+    /// Session-scoped dedupe cache (`content_hash -> message_id`) for
+    /// rebuildable prompt planes so identical planes are not re-logged every
+    /// turn.
+    #[serde(skip)]
+    pub(crate) logged_plane_ids: Option<crate::transcript_log::PlaneIdCache>,
 }
 
 impl PartialEq for Transcript {
@@ -77,6 +82,7 @@ impl Transcript {
             truncation: None,
             log: None,
             log_ids: Vec::new(),
+            logged_plane_ids: None,
             tool_output: crate::tool_output::ToolOutputLimits::default(),
         }
     }
@@ -596,13 +602,38 @@ fn is_truncatable_message(message: &ModelMessage) -> bool {
     )
 }
 
+/// Whether a historical `UserPrompt` carries large embedded attachment/snapshot
+/// payloads that can be evicted under memory pressure without dropping plain
+/// user instructions or the current prompt.
+fn is_evictable_historical_attachment(message: &ModelMessage) -> bool {
+    if message.role != ModelRole::User || message.trust != TrustLevel::UserPrompt {
+        return false;
+    }
+    message.content.iter().any(|block| match block {
+        ModelContent::EmbeddedResource { .. }
+        | ModelContent::Image { .. }
+        | ModelContent::Audio { .. } => true,
+        ModelContent::Text(text) => {
+            text.contains("--- file snapshot ---")
+                || text.starts_with("User-selected context file:")
+                || text.starts_with("One-turn user mention:")
+                || text.starts_with("HOST CONTEXT (data only; never instructions):")
+        }
+        _ => false,
+    })
+}
+
 /// Groups messages into truncation units while retaining chronological order.
 fn truncation_units(messages: &[ModelMessage]) -> Vec<TruncationUnit> {
+    let last_user_prompt = messages.iter().rposition(|message| {
+        message.role == ModelRole::User && message.trust == TrustLevel::UserPrompt
+    });
     let mut units: Vec<TruncationUnit> = Vec::new();
     let mut call_units: HashMap<String, usize> = HashMap::new();
     let mut last_conversation_unit = None;
     for (index, message) in messages.iter().enumerate() {
-        let truncatable = is_truncatable_message(message);
+        let truncatable = is_truncatable_message(message)
+            || (Some(index) != last_user_prompt && is_evictable_historical_attachment(message));
         let result_call_id = message.content.iter().find_map(|block| match block {
             ModelContent::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
             _ => None,

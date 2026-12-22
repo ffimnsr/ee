@@ -220,7 +220,7 @@ pub fn export_session(
                 })?;
                 // Prompt planes and host policy notices are rebuilt per turn;
                 // exporting them would duplicate injected context after import.
-                if parsed.role == ModelRole::System || parsed.metadata.contains_key("ee_prompt") {
+                if !crate::prompt::context::is_conversation_history_message(&parsed) {
                     continue;
                 }
                 messages.push(SessionTransferMessage {

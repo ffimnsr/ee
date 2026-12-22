@@ -180,6 +180,8 @@ pub(super) struct RuntimePromptInputs<'a> {
     pub(super) global_config_root: Option<&'a std::path::Path>,
     pub(super) background_jobs: Option<&'a str>,
     pub(super) remote_instructions: &'a [crate::prompt::WorkspaceMessage],
+    pub(super) prepared_instructions: &'a [crate::prompt::WorkspaceMessage],
+    pub(super) mcp_instructions: &'a [(String, String)],
 }
 
 /// Builds the prompt planes for the runtime's current selection: the
@@ -195,7 +197,7 @@ pub(super) fn runtime_prompt_bundle(
         .unwrap_or_else(|| super::conversation::default_model_labels(models));
     let policy = runtime.policy();
     let user_agent = runtime.active_user_agent();
-    prompt_bundle(PromptBundleInputs {
+    let mut bundle = prompt_bundle(PromptBundleInputs {
         cwd: inputs.cwd,
         workspace_roots: inputs.workspace_roots,
         provider: &provider,
@@ -209,5 +211,10 @@ pub(super) fn runtime_prompt_bundle(
         remote_instructions: inputs.remote_instructions,
         user_agent: user_agent.as_ref(),
         harness_source: runtime.config().harness_source.clone(),
-    })
+    })?;
+    bundle.workspace.extend(inputs.prepared_instructions.iter().cloned());
+    if !inputs.mcp_instructions.is_empty() {
+        bundle.mcp = crate::prompt::mcp::instruction_messages(inputs.mcp_instructions);
+    }
+    Ok(bundle)
 }

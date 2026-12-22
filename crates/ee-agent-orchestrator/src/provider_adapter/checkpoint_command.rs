@@ -75,13 +75,17 @@ pub(super) fn handle_revert_command(ctx: RevertCommand<'_>) -> Result<PromptResu
         .map_err(ProviderError::from)?;
     let conversation_reverted = replayed.is_some();
     if let Some(replayed) = replayed {
-        let transcript: Vec<ModelMessage> =
-            replayed.into_iter().map(|(_, message)| message).collect();
+        let entries: Vec<(Option<String>, ModelMessage)> =
+            replayed.into_iter().map(|(id, message)| (Some(id), message)).collect();
         if let Some(session) =
             ctx.sessions.lock().expect("adapter sessions poisoned").get_mut(&session_id)
         {
-            *session.model_transcript.lock().expect("model transcript poisoned") =
-                transcript.clone();
+            super::conversation::record_model_transcript_with_ids(
+                &session.model_transcript,
+                &session.model_transcript_ids,
+                entries,
+            );
+            let transcript = session.model_transcript.lock().expect("model transcript poisoned");
             *session.conversation.lock().expect("conversation poisoned") =
                 messages_to_conversation(&transcript);
         }
