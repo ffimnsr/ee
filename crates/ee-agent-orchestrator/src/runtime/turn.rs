@@ -2,6 +2,11 @@
 use super::*;
 
 impl OrchestratorRuntime {
+    /// Records one lifecycle event into this runtime's event recorder.
+    pub(crate) fn record_event(&self, event: OrchestratorEvent) {
+        self.events.record(event);
+    }
+
     /// Runs one turn: builds the root task from the prompt, then runs the
     /// bounded model → tool loop, streaming updates through `sink` and
     /// making agent → client calls through `client`.

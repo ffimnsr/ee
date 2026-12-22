@@ -134,6 +134,11 @@ pub const HARNESS_COMMAND_NAME: &str = "harness";
 /// chosen tree to the active `.agents` surface after confirmation.
 pub const ADOPT_COMMAND_NAME: &str = "adopt";
 
+/// The advertised slash-command name for the outer fresh-context Ralph loop.
+/// Arguments: optional leading `max=N`, `stalled=N`, `verify="<cmd>"`,
+/// `promise=<TOKEN>`, followed by the goal text.
+pub const RALPH_COMMAND_NAME: &str = "ralph";
+
 /// One parsed slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlashCommand {
@@ -363,6 +368,20 @@ pub fn adopt_available_command() -> AvailableCommand {
     )
     .input(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
         "optional --include-memories",
+    )))
+}
+
+/// The `/ralph` command advertised by orchestrated providers: runs a bounded
+/// fresh-context outer loop over persistent workspace state until deterministic
+/// verification passes or a budget/stall limit stops it.
+#[must_use]
+pub fn ralph_available_command() -> AvailableCommand {
+    AvailableCommand::new(
+        RALPH_COMMAND_NAME,
+        "Run a bounded fresh-context Ralph loop until deterministic verification passes.",
+    )
+    .input(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
+        "[max=N] [stalled=N] [verify=\"<cmd>\"] [promise=<TOKEN>] <goal>",
     )))
 }
 

@@ -331,6 +331,7 @@ pub(super) fn initial_commands_with(
         reflect_available_command(),
         harness_available_command(),
         adopt_available_command(),
+        ralph_available_command(),
         branch_available_command(),
         revert_available_command(),
         diff_available_command(),

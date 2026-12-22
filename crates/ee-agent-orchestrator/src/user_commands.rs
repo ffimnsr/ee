@@ -19,8 +19,9 @@ use std::path::{Path, PathBuf};
 use ee_agent_protocol::{
     AvailableCommand, AvailableCommandInput, BRANCH_COMMAND_NAME, COMPACT_COMMAND_NAME,
     DIFF_COMMAND_NAME, DISCARD_COMMAND_NAME, EXPORT_SESSION_COMMAND_NAME, HARNESS_COMMAND_NAME,
-    IMPORT_SESSION_COMMAND_NAME, PRIMARY_AGENT_COMMAND_NAME, REFLECT_COMMAND_NAME,
-    RESUME_COMMAND_NAME, REVERT_COMMAND_NAME, RUBBER_DUCK_COMMAND_NAME, UnstructuredCommandInput,
+    IMPORT_SESSION_COMMAND_NAME, PRIMARY_AGENT_COMMAND_NAME, RALPH_COMMAND_NAME,
+    REFLECT_COMMAND_NAME, RESUME_COMMAND_NAME, REVERT_COMMAND_NAME, RUBBER_DUCK_COMMAND_NAME,
+    UnstructuredCommandInput,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,7 @@ pub const RESERVED_COMMAND_NAMES: &[&str] = &[
     PRIMARY_AGENT_COMMAND_NAME,
     REFLECT_COMMAND_NAME,
     HARNESS_COMMAND_NAME,
+    RALPH_COMMAND_NAME,
     // The provider owns `/adopt`; a user template must not shadow it.
     "adopt",
     // The CLI intercepts these before ACP, so a provider-level definition

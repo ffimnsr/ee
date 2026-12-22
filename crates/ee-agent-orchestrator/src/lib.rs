@@ -240,6 +240,9 @@ pub mod prompt_attachments;
 pub mod prompt_injection;
 pub mod provider_adapter;
 pub mod provider_env;
+pub mod ralph;
+#[cfg(test)]
+mod ralph_tests;
 pub mod rate_limit;
 pub mod recovery;
 pub mod reflection;
@@ -468,6 +471,13 @@ pub use provider_adapter::{
     OrchestratorProviderConfig, ReasoningEffortControl, SESSION_ID_PREFIX,
 };
 pub use provider_env::{approval_classifier_from, workspace_isolation_from};
+pub use ralph::{
+    DEFAULT_RALPH_MAX_ITERATIONS, DEFAULT_RALPH_MAX_STALLED, MAX_RALPH_ITERATIONS,
+    MAX_RALPH_STALLED, MAX_RALPH_VERIFY_OUTPUT_BYTES, RalphConfig, RalphIterationSummary,
+    RalphOutcome, RalphRunRequest, RalphStopReason, RalphVerifier, VerifyFuture, VerifyOutcome,
+    WorkspaceCommandVerifier, build_iteration_prompt, contains_promise, parse_ralph_args,
+    run_ralph_loop,
+};
 pub use rate_limit::{RateLimitClock, RateLimitConfig, RateLimitPermit, RateLimiter, TokioClock};
 pub use recovery::{RecoverableInterruption, TurnOutcome, session_timeout_expired};
 pub use reflection::{

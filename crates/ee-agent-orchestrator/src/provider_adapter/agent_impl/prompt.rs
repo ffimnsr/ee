@@ -651,6 +651,20 @@ macro_rules! prompt_method {
                     mcp_instructions: &mcp_instructions,
                 },
             )?;
+            if !has_pending && let Some(command) = parse_slash_command(&prompt_text) && command.name == RALPH_COMMAND_NAME {
+                let outcome = super::ralph_command::handle_ralph_command(super::ralph_command::RalphCommand {
+                    runtime: &runtime, sessions: &sessions, session_store: &session_store,
+                    implementation_name: &implementation_name, next_final_response: &next_final_response,
+                    sink, client, cancel, session_id: &session_id, prompt_text,
+                    instructions: command.instructions.as_deref(), workspace: &workspace,
+                    workspace_roots: &workspace_roots, bundle, validation_workspace,
+                    conversation: &conversation, model_transcript: &model_transcript,
+                    model_transcript_ids: &model_transcript_ids, telemetry: &telemetry,
+                    telemetry_turn: &telemetry_turn, telemetry_started_at, telemetry_event_start,
+                }).await;
+                cleanup.finish().await;
+                return outcome;
+            }
             // Automatic compaction runs before the new user message is
             // recorded, so the prompt is never summarized away. The summary
             // lives in orchestrator memory; the provider retains only a recent

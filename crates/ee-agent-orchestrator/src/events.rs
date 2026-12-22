@@ -222,6 +222,37 @@ pub enum OrchestratorEvent {
         /// Tool name.
         tool_name: String,
     },
+    /// One outer fresh-context Ralph loop iteration started.
+    RalphIterationStarted {
+        /// ACP session id.
+        session_id: String,
+        /// 1-based outer iteration number.
+        iteration: usize,
+        /// Configured outer iteration cap.
+        max_iterations: usize,
+    },
+    /// One outer fresh-context Ralph loop iteration finished.
+    RalphIterationFinished {
+        /// ACP session id.
+        session_id: String,
+        /// 1-based outer iteration number.
+        iteration: usize,
+        /// Whether the iteration satisfied the outer completion gate.
+        verified: bool,
+        /// Files changed during this outer iteration.
+        changed_file_count: usize,
+        /// Inner turn stop reason label.
+        stop_reason: String,
+    },
+    /// The outer Ralph loop reached a terminal stop.
+    RalphStopped {
+        /// ACP session id.
+        session_id: String,
+        /// Total outer iterations executed.
+        iterations: usize,
+        /// Stable stop reason label (`verified`, `max_iterations`, `stalled`, `budget_exhausted`, `cancelled`, `error`).
+        reason: String,
+    },
 }
 
 /// Observe-only event callback used by plugin bridges, runtime observers, and
