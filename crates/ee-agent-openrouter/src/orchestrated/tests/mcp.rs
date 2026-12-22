@@ -219,7 +219,12 @@ async fn orchestrated_mode_routes_ee_write_tool_to_host_approval() {
         response_with_text("approval requested, continuing"),
     ]);
     let adapter = OpenRouterModelAdapter::with_completion(test_config(), scripted_client(script));
-    let (handle, task) = spawn_server(adapter, OrchestratorConfig::default());
+    // This test exercises host-approval dispatch, not stop-gate verification
+    // (covered by the orchestrator stop-gate tests). The fake host result does
+    // not claim a verified mutation, so disable the gate for a clean end_turn.
+    let mut config = OrchestratorConfig::default();
+    config.stop_gate.enabled = false;
+    let (handle, task) = spawn_server(adapter, config);
     let session_id = new_session_with_mcp(&handle, 1, ee_proxy_acp_mcp_servers()).await;
     set_write_mode(&handle, &session_id, 2).await;
 
