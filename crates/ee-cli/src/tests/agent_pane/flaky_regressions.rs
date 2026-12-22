@@ -380,9 +380,16 @@ pub(super) fn live_openrouter_pane_resume_reuses_completed_write() {
 
     type_text(&mut app, "/resume");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    wait_until(&mut app, "resumed provider completion", |app| {
-        app.agents.threads[0].state == ThreadUiState::Ready && scripted.request_bodies().len() == 4
-    });
+    wait_until_timeout(
+        &mut app,
+        "resumed provider completion",
+        WAIT,
+        &mut |app| {
+            app.agents.threads[0].state == ThreadUiState::Ready
+                && scripted.request_bodies().len() == 5
+        },
+        &mut |_| format!("bodies={}", scripted.request_bodies().len()),
+    );
 
     let thread = &app.agents.threads[0];
     assert!(thread.pending_recovery.is_none());
@@ -408,7 +415,17 @@ pub(super) fn live_openrouter_pane_resume_reuses_completed_write() {
         "resume must preserve pre-interruption host evidence"
     );
     let bodies = scripted.request_bodies();
-    assert_eq!(bodies.len(), 4, "resume performs only two bounded model rounds");
+    assert_eq!(
+        bodies.len(),
+        5,
+        "pre-pause write + deadline pause + resumed reuse + completion + one gate repair round"
+    );
+    assert!(
+        bodies[4]["messages"].as_array().expect("gate repair messages").iter().any(|message| {
+            message["content"].as_str().is_some_and(|text| text.contains("Completion is blocked"))
+        }),
+        "resumed turn must run one bounded stop-gate repair round"
+    );
     assert!(
         bodies[3]["messages"]
             .as_array()
