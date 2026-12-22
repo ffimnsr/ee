@@ -225,41 +225,23 @@ impl LoopEngine {
                 log.set_iteration(budget_snapshot.iterations_used);
             }
 
-            if let Some(hook) = &self.options.compact_tool {
-                maybe_auto_compact_mid_turn(MidTurnAutoCompact {
-                    hook,
-                    transcript,
-                    tools: &tools,
-                    sink,
-                    measured_prompt_tokens: &mut measured_prompt_tokens,
-                    continuation: &mut continuation,
-                    context_window_tokens: self.config.context_window_tokens,
-                    threshold_percent: self.config.compaction.auto_threshold_percent,
-                    retained_tail: self.config.compaction.auto_retained_messages,
-                    compacts_used: &mut mid_turn_auto_compacts,
-                    last_compact_step: &mut last_auto_compact_step,
-                    step_count: step_responses.len(),
-                })
-                .await;
-            }
-
-            // Keep the transcript inside the memory budget; oldest messages
-            // are dropped first, the newest context always survives.
-            transcript.enforce_memory_limit(self.config.memory_limit_bytes);
-            if transcript.truncation().is_some() {
-                continuation = None;
-            }
-            // Losslessly elide duplicate/superseded read-only tool results and
-            // offload stale binary multimodal payloads in the request
-            // projection before prompt-injection scanning. The durable
-            // transcript and session log keep the full outputs.
-            let request_messages = crate::compaction::offload_stale_multimodal(
-                crate::compaction::prune_redundant_readonly_tool_outputs(
-                    transcript.request_messages(),
-                ),
-                self.config.compaction.keep_recent_multimodal_turns,
-            )
-            .0;
+            let request_messages = prepare_staged_request_messages(StagedRequestProjection {
+                hook: self.options.compact_tool.as_ref(),
+                transcript,
+                tools: &tools,
+                sink,
+                measured_prompt_tokens: &mut measured_prompt_tokens,
+                continuation: &mut continuation,
+                memory_limit_bytes: self.config.memory_limit_bytes,
+                keep_recent_multimodal_turns: self.config.compaction.keep_recent_multimodal_turns,
+                context_window_tokens: self.config.context_window_tokens,
+                threshold_percent: self.config.compaction.auto_threshold_percent,
+                retained_tail: self.config.compaction.auto_retained_messages,
+                compacts_used: &mut mid_turn_auto_compacts,
+                last_compact_step: &mut last_auto_compact_step,
+                step_count: step_responses.len(),
+            })
+            .await;
             // Untrusted tool output and subagent summaries are labeled,
             // wrapped, and scanned for prompt-injection phrases before the
             // model sees them; suspicious text never changes policy.

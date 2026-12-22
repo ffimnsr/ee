@@ -23,12 +23,17 @@ use crate::tasks::{TaskGraph, TaskStatus};
 
 pub mod overflow;
 pub mod pipeline;
+pub mod pressure;
 
 pub use overflow::{OverflowCompaction, compact_transcript_for_overflow};
 pub use pipeline::{
     CompactPlan, CompactionInput, CompactionStageCounts, CompactionStrategy,
     DEFAULT_KEEP_RECENT_MULTIMODAL_TURNS, DUPLICATE_TOOL_RESULT_MARKER, DefaultCompactionStrategy,
     offload_stale_multimodal, prune_redundant_readonly_tool_outputs,
+};
+pub use pressure::{
+    MICRO_COMPACT_MIN_RESULT_BYTES, PressureBand, StagedPressureReport,
+    apply_staged_pressure_projection, micro_compaction_threshold_tokens,
 };
 
 static DEFAULT_STRATEGY: DefaultCompactionStrategy = DefaultCompactionStrategy;

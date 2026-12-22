@@ -175,7 +175,7 @@ async fn compact_tool_trims_active_transcript_and_refreshes_memory_mid_turn() {
 }
 
 #[tokio::test]
-async fn mid_turn_auto_compact_summarizes_before_overflow_and_keeps_recent_pair() {
+async fn staged_pressure_band_one_relieves_read_bloat_without_llm_compaction() {
     let model = Arc::new(FakeModel::new(vec![
         ModelResponse::new().tool_intents(vec![crate::tools::ToolIntent::new(
             "tc-1",
@@ -187,16 +187,14 @@ async fn mid_turn_auto_compact_summarizes_before_overflow_and_keeps_recent_pair(
             "echo_big",
             serde_json::json!({ "seq": 2 }),
         )]),
-        // Proactive mid-turn auto-compaction fires before step 3.
-        ModelResponse::new().text("MID_TURN_AUTO_COMPACT_SUMMARY").completed(),
-        ModelResponse::new().text("final answer after auto compact").completed(),
+        ModelResponse::new().text("answered without LLM compaction").completed(),
     ]));
     let config = OrchestratorConfig {
-        // Threshold at 50% of 10_000 minus 2_500 reserve = 2_500 tokens:
-        // initial tools + step 1 (~2_250 tokens) stays below threshold, while
-        // step 2 (~3_150 tokens) crosses it and triggers proactive compaction
-        // before step 3.
-        context_window_tokens: 10_000,
+        // llm_threshold(12_000, 50) = 3_000 tokens; micro_threshold = 2_250.
+        // After step 2 raw size (~3_530 tokens) crosses both, but Band 1
+        // shrinks tc-1 (~3_500B -> ~450B) bringing projected tokens down to
+        // ~2_730 (< 3_000) so Band 2 LLM compaction does NOT fire.
+        context_window_tokens: 12_000,
         compaction: crate::compaction::CompactionConfig {
             auto_threshold_percent: 50,
             auto_retained_messages: 2,
@@ -210,6 +208,68 @@ async fn mid_turn_auto_compact_summarizes_before_overflow_and_keeps_recent_pair(
             crate::tools::ToolDefinition::new("echo_big", "returns large read output")
                 .side_effect_class(crate::tools::SideEffectClass::Read),
             crate::tools::ToolResult::success(format!("BIG_READ_PAYLOAD_{}", "x".repeat(3_500))),
+        )))
+        .expect("registers read tool");
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    let result = runtime
+        .run_turn(prompt("run two reads"), sink, client, cancel_rx)
+        .await
+        .expect("turn succeeds");
+    assert_eq!(result.stop_reason, StopReason::EndTurn);
+
+    let calls = model.requests();
+    assert_eq!(calls.len(), 3, "Band 1 relief avoids LLM compaction call");
+    let step3_json = serde_json::to_string(&calls[2].transcript).expect("serializes");
+    assert!(
+        step3_json.contains("compacted read output: echo_big"),
+        "older read result tc-1 must be deterministically shrunk in step 3: {step3_json}"
+    );
+    assert!(
+        step3_json.contains(&"x".repeat(3_000)),
+        "most recent read tc-2 must stay intact in retained tail"
+    );
+    assert!(
+        runtime.memory().query("summary:session").is_none(),
+        "no LLM compaction summary written when Band 1 relieved pressure"
+    );
+}
+
+#[tokio::test]
+async fn mid_turn_auto_compact_summarizes_before_overflow_and_keeps_recent_pair() {
+    let assistant_notes = "N".repeat(2_000);
+    let model = Arc::new(FakeModel::new(vec![
+        ModelResponse::new().text(assistant_notes.clone()).tool_intents(vec![
+            crate::tools::ToolIntent::new("tc-1", "echo_big", serde_json::json!({ "seq": 1 })),
+        ]),
+        ModelResponse::new().text(assistant_notes).tool_intents(vec![
+            crate::tools::ToolIntent::new("tc-2", "echo_big", serde_json::json!({ "seq": 2 })),
+        ]),
+        // Proactive mid-turn auto-compaction fires before step 3 because
+        // post-Band-1 projected tokens still exceed llm_threshold.
+        ModelResponse::new().text("MID_TURN_AUTO_COMPACT_SUMMARY").completed(),
+        ModelResponse::new().text("final answer after auto compact").completed(),
+    ]));
+    let config = OrchestratorConfig {
+        // llm_threshold(10_000, 50) = 2_500 tokens.
+        // Step 1 adds ~1_000 tokens (~2_330 < 2_500). Step 2 adds ~1_000 more;
+        // even after Band 1 shrinks tc-1, non-shrinkable assistant reasoning +
+        // recent tail (~2_950 tokens) stays >= 2_500 so Band 2 fires before step 3.
+        context_window_tokens: 10_000,
+        compaction: crate::compaction::CompactionConfig {
+            auto_threshold_percent: 50,
+            auto_retained_messages: 2,
+            ..crate::compaction::CompactionConfig::default()
+        },
+        ..OrchestratorConfig::default()
+    };
+    let runtime = compact_runtime(config, model.clone()).into_shared();
+    runtime
+        .register_tool(Arc::new(crate::test_support::FakeTool::new(
+            crate::tools::ToolDefinition::new("echo_big", "returns large read output")
+                .side_effect_class(crate::tools::SideEffectClass::Read),
+            crate::tools::ToolResult::success(format!("BIG_READ_PAYLOAD_{}", "x".repeat(2_000))),
         )))
         .expect("registers read tool");
     let (sink, client, _rx) = plumbing();
@@ -242,6 +302,87 @@ async fn mid_turn_auto_compact_summarizes_before_overflow_and_keeps_recent_pair(
     assert_eq!(
         runtime.memory().query("summary:session").expect("summary stored").value,
         "MID_TURN_AUTO_COMPACT_SUMMARY"
+    );
+}
+
+#[tokio::test]
+async fn subagent_without_compact_hook_gets_band_one_micro_compaction() {
+    let model = Arc::new(FakeModel::new(vec![
+        ModelResponse::new().tool_intents(vec![crate::tools::ToolIntent::new(
+            "tc-1",
+            "echo_big",
+            serde_json::json!({ "seq": 1 }),
+        )]),
+        ModelResponse::new().tool_intents(vec![crate::tools::ToolIntent::new(
+            "tc-2",
+            "echo_big",
+            serde_json::json!({ "seq": 2 }),
+        )]),
+        ModelResponse::new().text("subagent finished").completed(),
+    ]));
+    let config = OrchestratorConfig {
+        context_window_tokens: 8_000,
+        compaction: crate::compaction::CompactionConfig {
+            auto_threshold_percent: 50,
+            auto_retained_messages: 2,
+            ..crate::compaction::CompactionConfig::default()
+        },
+        ..OrchestratorConfig::default()
+    };
+    let tools = Arc::new(Mutex::new(crate::tools::ToolRegistry::new()));
+    tools
+        .lock()
+        .expect("registry poisoned")
+        .register(Arc::new(crate::test_support::FakeTool::new(
+            crate::tools::ToolDefinition::new("echo_big", "returns large read output")
+                .side_effect_class(crate::tools::SideEffectClass::Read),
+            crate::tools::ToolResult::success(format!("SUBAGENT_PAYLOAD_{}", "y".repeat(3_500))),
+        )))
+        .expect("registers tool");
+    let budget = Arc::new(Mutex::new(crate::budget::BudgetTracker::new(&config)));
+    let engine = crate::loop_engine::LoopEngine::new(
+        config,
+        model.clone(),
+        tools,
+        budget,
+        crate::policy::PolicyEngine::default(),
+        EventRecorder::new(),
+        crate::loop_engine::LoopOptions {
+            depth: 1,
+            compact_tool: None,
+            ..crate::loop_engine::LoopOptions::default()
+        },
+    );
+    let task = crate::tasks::TaskNode::new(
+        crate::tasks::TaskId::new("child-1"),
+        "research",
+        "inspect files",
+    );
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let result = engine
+        .run_with_system_context(
+            prompt("inspect codebase"),
+            sink,
+            client,
+            cancel_rx,
+            task,
+            crate::prompt::context::TurnSystemContext::default(),
+        )
+        .await
+        .expect("subagent completes");
+    assert_eq!(result.stop_reason, StopReason::EndTurn);
+
+    let calls = model.requests();
+    assert_eq!(calls.len(), 3, "no compact hook means zero LLM compaction calls");
+    let step3_json = serde_json::to_string(&calls[2].transcript).expect("serializes");
+    assert!(
+        step3_json.contains("compacted read output: echo_big"),
+        "child subagent must shrink old bulky read tc-1 under Band 1 pressure: {step3_json}"
+    );
+    assert!(
+        step3_json.contains(&"y".repeat(3_000)),
+        "child subagent must keep newest read tc-2 intact"
     );
 }
 

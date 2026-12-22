@@ -170,23 +170,9 @@ fn is_non_conversation_message(message: &ModelMessage) -> bool {
             && message.text_content().starts_with("Memory facts:\n"))
 }
 
-/// Whether proactive mid-turn automatic compaction should run before the next
-/// model step: estimated or provider-measured prompt tokens cross the
-/// configured threshold and there is pre-tail conversation history to fold.
-#[must_use]
-pub(crate) fn should_auto_compact_mid_turn(
-    transcript: &Transcript,
-    tools: &[ToolDefinition],
-    measured_prompt_tokens: Option<u64>,
-    context_window_tokens: u64,
-    threshold_percent: u8,
-    retained_tail: usize,
-) -> bool {
-    let Some(threshold) =
-        crate::model::compaction_threshold_tokens(context_window_tokens, threshold_percent)
-    else {
-        return false;
-    };
+/// Whether there is at least one conversation message before the retained tail
+/// that proactive mid-turn compaction can fold into session memory.
+fn has_pre_tail_conversation(transcript: &Transcript, retained_tail: usize) -> bool {
     let conv_indices: Vec<usize> = transcript
         .messages
         .iter()
@@ -194,12 +180,7 @@ pub(crate) fn should_auto_compact_mid_turn(
         .filter(|(_, message)| !is_non_conversation_message(message))
         .map(|(index, _)| index)
         .collect();
-    if retained_conversation_start(&transcript.messages, &conv_indices, retained_tail) == 0 {
-        return false;
-    }
-    let byte_est = crate::model::estimate_prompt_tokens(&transcript.messages, tools, "");
-    let effective = measured_prompt_tokens.map_or(byte_est, |measured| measured.max(byte_est));
-    effective >= threshold
+    retained_conversation_start(&transcript.messages, &conv_indices, retained_tail) > 0
 }
 
 /// Compacts an active mid-turn `transcript` in place for proactive
@@ -266,14 +247,16 @@ pub(crate) fn compact_active_transcript_preserving_tail(
     transcript.replace_messages_with_ids(kept_messages, kept_ids);
 }
 
-/// Inputs for one proactive mid-turn auto-compaction check.
-pub(crate) struct MidTurnAutoCompact<'a> {
-    pub hook: &'a CompactToolHook,
+/// Inputs for staged per-step context-pressure compaction and projection.
+pub(crate) struct StagedRequestProjection<'a> {
+    pub hook: Option<&'a CompactToolHook>,
     pub transcript: &'a mut Transcript,
     pub tools: &'a [ToolDefinition],
     pub sink: &'a UpdateSink,
     pub measured_prompt_tokens: &'a mut Option<u64>,
     pub continuation: &'a mut Option<crate::model::Continuation>,
+    pub memory_limit_bytes: usize,
+    pub keep_recent_multimodal_turns: usize,
     pub context_window_tokens: u64,
     pub threshold_percent: u8,
     pub retained_tail: usize,
@@ -282,28 +265,54 @@ pub(crate) struct MidTurnAutoCompact<'a> {
     pub step_count: usize,
 }
 
-/// Runs proactive mid-turn automatic compaction when prompt size crosses the
-/// configured threshold and older conversation turns can be folded into
-/// session memory before hitting a hard provider overflow.
-pub(crate) async fn maybe_auto_compact_mid_turn(input: MidTurnAutoCompact<'_>) {
-    if input.step_count == 0
-        || *input.compacts_used >= MAX_MID_TURN_AUTO_COMPACTS
-        || *input.last_compact_step == Some(input.step_count)
-    {
-        return;
+/// Builds the outgoing request projection through ordered pressure stages:
+///
+/// 1. Enforce the transcript byte ceiling.
+/// 2. Always-on lossless projection: elide duplicate/superseded read-only tool
+///    outputs and offload stale binary multimodal payloads.
+/// 3. Band 1 deterministic micro-compaction (both root turns and subagents):
+///    when projected tokens cross 75% of the compaction threshold, shrink old
+///    bulky disposable read-only tool outputs outside the retained tail.
+/// 4. Band 2 proactive mid-turn LLM compaction (root turns with a compact hook):
+///    only when post-Band-1 tokens still cross the compaction threshold and
+///    pre-tail conversation history exists to fold into session memory.
+pub(crate) async fn prepare_staged_request_messages(
+    input: StagedRequestProjection<'_>,
+) -> Vec<ModelMessage> {
+    input.transcript.enforce_memory_limit(input.memory_limit_bytes);
+    if input.transcript.truncation().is_some() {
+        *input.continuation = None;
     }
-    if !should_auto_compact_mid_turn(
-        input.transcript,
+
+    let lossless =
+        lossless_request_projection(input.transcript, input.keep_recent_multimodal_turns);
+    let (projected, report) = crate::compaction::apply_staged_pressure_projection(
+        lossless,
         input.tools,
         *input.measured_prompt_tokens,
         input.context_window_tokens,
         input.threshold_percent,
         input.retained_tail,
-    ) {
-        return;
+    );
+    if report.shrunk_results > 0 {
+        *input.continuation = None;
+        *input.measured_prompt_tokens = None;
     }
+
+    if report.band != crate::compaction::PressureBand::LlmCompaction
+        || input.step_count == 0
+        || *input.compacts_used >= MAX_MID_TURN_AUTO_COMPACTS
+        || *input.last_compact_step == Some(input.step_count)
+        || !has_pre_tail_conversation(input.transcript, input.retained_tail)
+    {
+        return projected;
+    }
+    let Some(hook) = input.hook else {
+        return projected;
+    };
+
     *input.last_compact_step = Some(input.step_count);
-    match input.hook.invoke(input.transcript.messages().to_vec(), None).await {
+    match hook.invoke(input.transcript.messages().to_vec(), None).await {
         Ok(outcome) => {
             compact_active_transcript_preserving_tail(
                 input.transcript,
@@ -313,15 +322,29 @@ pub(crate) async fn maybe_auto_compact_mid_turn(input: MidTurnAutoCompact<'_>) {
             *input.continuation = None;
             *input.measured_prompt_tokens = None;
             *input.compacts_used += 1;
-            let used =
-                crate::model::estimate_prompt_tokens(input.transcript.messages(), input.tools, "");
+            let compacted =
+                lossless_request_projection(input.transcript, input.keep_recent_multimodal_turns);
+            let used = crate::model::estimate_prompt_tokens(&compacted, input.tools, "");
             let _ = input.sink.raw_update(SessionUpdate::UsageUpdate(UsageUpdate::new(
                 used,
                 input.context_window_tokens,
             )));
+            compacted
         }
         Err(error) => {
             tracing::warn!(%error, "mid-turn automatic compaction failed; continuing");
+            projected
         }
     }
+}
+
+fn lossless_request_projection(
+    transcript: &Transcript,
+    keep_recent_multimodal_turns: usize,
+) -> Vec<ModelMessage> {
+    crate::compaction::offload_stale_multimodal(
+        crate::compaction::prune_redundant_readonly_tool_outputs(transcript.request_messages()),
+        keep_recent_multimodal_turns,
+    )
+    .0
 }
