@@ -367,6 +367,8 @@ pub(crate) struct App {
     pub(crate) search_backward: bool,
     /// Active hover popup for the focused editor surface.
     pub(crate) hover_popup: Option<HoverPopup>,
+    /// Whether the pointer is hovering the right-edge LSP status badge.
+    pub(crate) lsp_status_hovered: bool,
     /// Current transient notification rendered as a floating toast.
     toast: Option<Toast>,
     /// Last backend status observed by [`Self::sync_status_toast`].
@@ -530,6 +532,7 @@ impl App {
             search_pattern: None,
             search_backward: false,
             hover_popup: None,
+            lsp_status_hovered: false,
             toast: None,
             last_status_message: None,
             source_control: HashMap::new(),

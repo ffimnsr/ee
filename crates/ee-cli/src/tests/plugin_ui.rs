@@ -589,3 +589,71 @@ fn plugin_picker_routes_filter_select_activate_and_close_events() {
     assert_eq!(methods[1]["params"]["kind"], "activate");
     assert_eq!(methods[2]["params"]["kind"], "close");
 }
+
+#[test]
+fn lsp_status_items_collapse_into_right_edge_hover_panel() {
+    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    let mut app = App::from_path(None).unwrap();
+    for update in [
+        json!({"kind": "status", "key": "lsp:1:routes", "text": "lsp:rust: rust-analyzer"}),
+        json!({"kind": "status", "key": "lsp:2:routes", "text": "lsp:rust: rust-analyzer"}),
+        json!({"kind": "status", "key": "lsp:markdown:disabled", "text": "lsp:markdown:disabled"}),
+    ] {
+        app.backend.plugin_ui.apply_ui_update(&PluginUiUpdate::parse(&update).unwrap()).unwrap();
+    }
+
+    let width = 90;
+    let height = 18;
+    let render_rows = |app: &App| -> Vec<String> {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| ui(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer.cell((x, y)).unwrap().symbol()).collect::<String>())
+            .collect()
+    };
+
+    let rows = render_rows(&app);
+    let status_row = (height - 2) as usize;
+    assert!(!rows[status_row].contains("lsp:rust"), "status row was {:?}", rows[status_row]);
+    assert!(!rows[status_row].contains("lsp:markdown"), "status row was {:?}", rows[status_row]);
+    assert!(rows[status_row].ends_with(" lsp "), "status row was {:?}", rows[status_row]);
+    assert!(!rows.iter().any(|row| row.contains("rust-analyzer")), "hover panel hidden initially");
+
+    let area = Rect { x: 0, y: 0, width, height };
+    app.handle_mouse_event_in_area(
+        MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: width - 2,
+            row: height - 2,
+            modifiers: KeyModifiers::NONE,
+        },
+        area,
+    );
+    assert!(app.lsp_status_hovered);
+    let hovered = render_rows(&app);
+    let joined = hovered.join("\n");
+    assert_eq!(joined.matches("rust: rust-analyzer").count(), 1, "{joined}");
+    assert_eq!(joined.matches("markdown: disabled").count(), 1, "{joined}");
+    let hover_row = hovered
+        .iter()
+        .position(|row| row.contains("rust: rust-analyzer"))
+        .expect("hover panel rendered above status bar");
+    assert!(hover_row < status_row, "{joined}");
+
+    app.handle_mouse_event_in_area(
+        MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 2,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        },
+        area,
+    );
+    assert!(!app.lsp_status_hovered);
+    let unhovered = render_rows(&app);
+    assert!(!unhovered.iter().any(|row| row.contains("rust: rust-analyzer")));
+}

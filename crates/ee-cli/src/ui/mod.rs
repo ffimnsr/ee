@@ -259,6 +259,13 @@ pub(crate) fn hit_test_buffer_cell(
     Some((line, display_col))
 }
 
+/// Whether a terminal cell lies on the right-edge LSP status badge.
+pub(crate) fn lsp_status_badge_hit(area: Rect, app: &App, column: u16, row: u16) -> bool {
+    let status_area = split_root_areas(area, app).status_area;
+    status_hover::lsp_status_badge_rect(status_area, &app.backend.plugin_ui)
+        .is_some_and(|rect| rect.contains(Position { x: column, y: row }))
+}
+
 pub(crate) fn ui(frame: &mut ratatui::Frame<'_>, app: &App) {
     let area = frame.area();
     frame.render_widget(Clear, area);
@@ -328,6 +335,19 @@ pub(crate) fn ui(frame: &mut ratatui::Frame<'_>, app: &App) {
         &app.backend.plugin_ui,
     );
 
+    if app.lsp_status_hovered
+        && app.picker.is_none()
+        && app.hover_popup.is_none()
+        && app.backend.plugin_ui.picker.is_none()
+    {
+        status_hover::render_lsp_status_hover(
+            frame,
+            area,
+            root.status_area,
+            &app.backend.plugin_ui,
+        );
+    }
+
     // Picker overlay (drawn last so it floats above everything).
     if app.hover_popup.is_some() {
         render_hover_popup(frame, area, app);
@@ -377,6 +397,7 @@ mod picker;
 mod prompt;
 mod render_agents;
 mod spans;
+mod status_hover;
 mod terminal_attach;
 mod toast;
 #[cfg(feature = "agents")]

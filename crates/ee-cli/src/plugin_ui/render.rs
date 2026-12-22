@@ -19,7 +19,10 @@ use ee_plugin_api::contribution::{OverlayAnchor, PanelPlacement, RenderSpec, Sta
 pub(crate) fn status_spans(state: &PluginUiState) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
     let mut left = Vec::new();
     let mut right = Vec::new();
-    for (_, text, alignment, _) in state.status_items() {
+    for (key, text, alignment, _) in state.status_items() {
+        if crate::plugin_ui::is_lsp_status_key(&key) {
+            continue;
+        }
         let span = Span::styled(
             format!("  {} ", text.trim()),
             Style::default().fg(theme::FG_STATUS_FLAG).bg(theme::BG_STATUS),

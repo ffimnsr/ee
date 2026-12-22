@@ -567,6 +567,9 @@ pub(super) fn render_status(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     let (plugin_left, plugin_right) =
         crate::plugin_ui::render::status_spans(&app.backend.plugin_ui);
     spans.extend(plugin_left);
+    let lsp_badge = super::status_hover::lsp_status_badge(&app.backend.plugin_ui);
+    let lsp_badge_width =
+        lsp_badge.as_ref().map_or(0, |span| UnicodeWidthStr::width(span.content.as_ref()));
     let left_width =
         spans.iter().map(|span| UnicodeWidthStr::width(span.content.as_ref())).sum::<usize>();
     let position_width = UnicodeWidthStr::width(position_text.as_str());
@@ -575,17 +578,21 @@ pub(super) fn render_status(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     let mut right_width = 0usize;
     for span in plugin_right {
         let width = UnicodeWidthStr::width(span.content.as_ref());
-        if left_width + right_width + position_width + width <= status_width {
+        if left_width + right_width + position_width + lsp_badge_width + width <= status_width {
             right_width += width;
             right_spans.push(span);
         }
     }
-    let padding = status_width.saturating_sub(left_width + right_width + position_width);
+    let padding =
+        status_width.saturating_sub(left_width + right_width + position_width + lsp_badge_width);
     if padding > 0 {
         spans.push(Span::styled(" ".repeat(padding), Style::default().bg(theme::BG_STATUS)));
     }
     spans.extend(right_spans);
     spans.push(position);
+    if let Some(badge) = lsp_badge {
+        spans.push(badge);
+    }
 
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(theme::BG_STATUS)),

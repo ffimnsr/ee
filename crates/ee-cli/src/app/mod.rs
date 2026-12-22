@@ -47,6 +47,7 @@ mod folding;
 mod key_sequence;
 mod marks;
 mod motion;
+mod mouse;
 mod operators;
 mod parsing;
 mod pickers;

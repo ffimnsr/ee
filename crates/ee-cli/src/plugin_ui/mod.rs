@@ -23,6 +23,12 @@ pub(crate) use picker::PluginPickerState;
 pub(crate) use protocol::{FrontendCapabilities, PluginUiEventKind};
 pub(crate) use registry::{ApplyReport, ContributionRegistry, RegistryError};
 
+/// LSP status items use a reserved `lsp:` key prefix and render through the
+/// status-bar hover panel instead of the inline status spans.
+pub(crate) fn is_lsp_status_key(key: &str) -> bool {
+    key.starts_with("lsp:")
+}
+
 use ee_plugin_api::contribution::StatusAlignment;
 use ee_plugin_api::ids::{CommandId, ContributionId};
 use serde_json::Value;

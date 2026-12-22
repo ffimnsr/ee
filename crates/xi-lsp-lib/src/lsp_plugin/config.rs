@@ -420,12 +420,25 @@ impl LspPlugin {
         format!("lsp:{}:routes", view_id)
     }
 
-    pub(super) fn route_status_value(language_id: &str, routes: &[ViewServerRoute]) -> String {
-        let mut server_ids = routes.iter().map(|route| route.server_id.as_str());
-        let Some(primary) = server_ids.next() else {
+    pub(super) fn route_status_label(&self, route: &ViewServerRoute) -> String {
+        self.config
+            .language_config
+            .get(&route.server_id)
+            .map(|config| config.start_command.clone())
+            .filter(|command| !command.is_empty())
+            .unwrap_or_else(|| route.server_id.clone())
+    }
+
+    pub(super) fn route_status_value(
+        &self,
+        language_id: &str,
+        routes: &[ViewServerRoute],
+    ) -> String {
+        let mut servers = routes.iter().map(|route| self.route_status_label(route));
+        let Some(primary) = servers.next() else {
             return format!("lsp:{language_id}: inactive");
         };
-        let secondary = server_ids.collect::<Vec<_>>();
+        let secondary = servers.collect::<Vec<_>>();
         if secondary.is_empty() {
             format!("lsp:{language_id}: {primary}")
         } else {
@@ -446,7 +459,7 @@ impl LspPlugin {
             return;
         }
         let key = Self::route_status_key(view_id);
-        let value = Self::route_status_value(language_id, routes);
+        let value = self.route_status_value(language_id, routes);
         self.add_status_item(view_id, &key, &value);
         self.route_views.insert(view_id, key);
     }

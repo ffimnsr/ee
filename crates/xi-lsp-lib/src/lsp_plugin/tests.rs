@@ -222,6 +222,34 @@ fn unsupported_single_file_server_has_no_key_without_workspace_root() {
 }
 
 #[test]
+fn route_status_value_uses_language_server_command() {
+    let plugin = LspPlugin::new(Config {
+        language_config: HashMap::from([(
+            String::from("rust"),
+            language_config("rust-analyzer", &["rs"], &[], false, Some("Cargo.toml")),
+        )]),
+        disabled_language_config: HashMap::new(),
+        language_servers: HashMap::from([(String::from("rust"), vec![String::from("rust")])]),
+        formatters: HashMap::new(),
+        language_formatters: HashMap::new(),
+    });
+
+    let routes = vec![super::ViewServerRoute {
+        server_id: String::from("rust"),
+        ls_identifier: String::from("rust"),
+        workspace_root: None,
+    }];
+    assert_eq!(plugin.route_status_value("rust", &routes), "lsp:rust: rust-analyzer");
+
+    let custom = vec![super::ViewServerRoute {
+        server_id: String::from("custom"),
+        ls_identifier: String::from("custom"),
+        workspace_root: None,
+    }];
+    assert_eq!(plugin.route_status_value("rust", &custom), "lsp:rust: custom");
+}
+
+#[test]
 fn spawn_failure_status_includes_install_hint_without_leaking_secrets() {
     let (key, value) = LspPlugin::spawn_failure_status("gleam", "gleam");
 
