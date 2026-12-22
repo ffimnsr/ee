@@ -106,6 +106,75 @@ async fn compact_tool_compacts_mid_turn_and_returns_to_the_loop() {
 }
 
 #[tokio::test]
+async fn compact_tool_trims_active_transcript_and_refreshes_memory_mid_turn() {
+    let model = Arc::new(FakeModel::new(vec![
+        ModelResponse::new().tool_intents(vec![crate::tools::ToolIntent::new(
+            "tc-read",
+            "echo_read",
+            serde_json::json!({}),
+        )]),
+        ModelResponse::new().tool_intents(vec![crate::tools::ToolIntent::new(
+            "tc-compact",
+            "compact",
+            serde_json::json!({ "instructions": "keep only essentials" }),
+        )]),
+        ModelResponse::new().text("COMPACTED MID-TURN SUMMARY").completed(),
+        ModelResponse::new().text("finished after compact").completed(),
+    ]));
+    let runtime = compact_runtime(OrchestratorConfig::default(), model.clone()).into_shared();
+    runtime
+        .register_tool(Arc::new(crate::test_support::FakeTool::new(
+            crate::tools::ToolDefinition::new("echo_read", "read fixture")
+                .side_effect_class(crate::tools::SideEffectClass::Read),
+            crate::tools::ToolResult::success("PRE_COMPACT_BULKY_TOOL_OUTPUT_SENTINEL"),
+        )))
+        .expect("registers read tool");
+    let (sink, client, _rx) = plumbing();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    let result = runtime
+        .run_turn(prompt("initial prompt before compact"), sink, client, cancel_rx)
+        .await
+        .expect("turn succeeds");
+    assert_eq!(result.stop_reason, StopReason::EndTurn);
+
+    let calls = model.requests();
+    assert_eq!(calls.len(), 4, "step1, step2(compact), compaction call, follow-up step");
+    // Step 2 still saw the bulky read result before compaction.
+    let before_json = serde_json::to_string(&calls[1].transcript).expect("serializes");
+    assert!(before_json.contains("PRE_COMPACT_BULKY_TOOL_OUTPUT_SENTINEL"), "{before_json}");
+
+    // Follow-up step after `compact` dropped pre-compaction turns, refreshed
+    // `Memory facts:` with the new summary, and kept the balanced compact pair.
+    let follow_up = &calls[3].transcript;
+    let follow_up_json = serde_json::to_string(follow_up).expect("serializes");
+    assert!(
+        !follow_up_json.contains("PRE_COMPACT_BULKY_TOOL_OUTPUT_SENTINEL"),
+        "pre-compaction tool output must be trimmed mid-turn: {follow_up_json}"
+    );
+    assert!(
+        follow_up_json.contains("COMPACTED MID-TURN SUMMARY"),
+        "follow-up step must see refreshed summary in Memory facts: {follow_up_json}"
+    );
+    assert!(
+        follow_up.iter().any(|message| {
+            message.content.iter().any(|block| {
+                matches!(block, crate::model::ModelContent::ToolCall { tool_call_id, .. } if tool_call_id == "tc-compact")
+            })
+        }),
+        "active compact tool call stays paired with its result"
+    );
+    assert!(
+        follow_up.iter().any(|message| {
+            message.content.iter().any(|block| {
+                matches!(block, crate::model::ModelContent::ToolResult { tool_call_id, .. } if tool_call_id == "tc-compact")
+            })
+        }),
+        "active compact tool result remains present"
+    );
+}
+
+#[tokio::test]
 async fn compact_tool_is_not_advertised_without_a_shared_runtime() {
     let model = Arc::new(FakeModel::new(vec![ModelResponse::new().text("answer").completed()]));
     let runtime = compact_runtime(OrchestratorConfig::default(), model.clone());

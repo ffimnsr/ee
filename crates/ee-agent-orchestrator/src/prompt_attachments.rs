@@ -169,7 +169,12 @@ pub fn prepare_prompt(
 
 fn prompt_is_command(prompt: &[ContentBlock]) -> bool {
     prompt.iter().any(|block| {
-        matches!(block, ContentBlock::Text(text) if text.text.trim_start().starts_with('/'))
+        matches!(
+            block,
+            ContentBlock::Text(text)
+                if !text.text.starts_with(crate::model::HOST_CONTEXT_PREFIX)
+                    && text.text.trim_start().starts_with('/')
+        )
     })
 }
 
@@ -312,6 +317,9 @@ fn expand_mentions(
     let mut reference_count = 0usize;
     for block in &ctx.prompt {
         let ContentBlock::Text(text) = block else { continue };
+        if text.text.starts_with(crate::model::HOST_CONTEXT_PREFIX) {
+            continue;
+        }
         for token in text.text.split_whitespace() {
             let Some(mention) = token.strip_prefix('@') else { continue };
             let mention = mention.trim_end_matches([',', '.', ';', ':', ')', ']', '}']);

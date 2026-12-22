@@ -76,9 +76,9 @@ impl MessagesCodec {
         let transport = self.transport.with_session(options.session)?;
         let profile = transport.profile();
         let transcript = crate::dialect::guarded_transcript(profile, transcript);
-        let prompt = prompt_tokens.unwrap_or_else(|| {
-            estimate_prompt_tokens(transcript.as_ref(), tools, &profile.system_prompt)
-        });
+        let system_prompt = profile.effective_system_prompt(transcript.as_ref());
+        let prompt = prompt_tokens
+            .unwrap_or_else(|| estimate_prompt_tokens(transcript.as_ref(), tools, system_prompt));
         let max_output_tokens = profile
             .fitted_output_limit_with(
                 prompt,
@@ -90,7 +90,7 @@ impl MessagesCodec {
         let body = messages_body(&MessagesBody {
             model: &profile.model,
             provider: Some(profile.label.as_str()),
-            system_prompt: &profile.system_prompt,
+            system_prompt,
             transcript: transcript.as_ref(),
             tools,
             stream: false,
@@ -164,9 +164,9 @@ impl MessagesCodec {
         let transport = self.transport.with_session(options.session)?;
         let profile = transport.profile();
         let transcript = crate::dialect::guarded_transcript(profile, transcript);
-        let prompt = prompt_tokens.unwrap_or_else(|| {
-            estimate_prompt_tokens(transcript.as_ref(), tools, &profile.system_prompt)
-        });
+        let system_prompt = profile.effective_system_prompt(transcript.as_ref());
+        let prompt = prompt_tokens
+            .unwrap_or_else(|| estimate_prompt_tokens(transcript.as_ref(), tools, system_prompt));
         let max_output_tokens = profile
             .fitted_output_limit_with(
                 prompt,
@@ -178,7 +178,7 @@ impl MessagesCodec {
         let body = messages_body(&MessagesBody {
             model: &profile.model,
             provider: Some(profile.label.as_str()),
-            system_prompt: &profile.system_prompt,
+            system_prompt,
             transcript: transcript.as_ref(),
             tools,
             stream: true,

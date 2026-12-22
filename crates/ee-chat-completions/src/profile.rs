@@ -295,6 +295,11 @@ pub struct EndpointProfile {
     pub model: String,
     /// System prompt prepended to a normalized transcript.
     pub system_prompt: String,
+    /// When `true`, [`Self::system_prompt`] acts only as a fallback when the
+    /// normalized transcript does not already carry an
+    /// [`ee_agent_orchestrator::ModelRole::System`] message (avoiding
+    /// duplicating the orchestrator's own stable system prompt).
+    pub fallback_system_prompt: bool,
     /// Per-phase HTTP budgets applied by the HTTP client and the SSE reader.
     pub timeouts: Timeouts,
     /// Query parameters appended to the endpoint, percent-encoded exactly once.
@@ -426,6 +431,7 @@ impl EndpointProfile {
             endpoint,
             model: model.into(),
             system_prompt: String::new(),
+            fallback_system_prompt: false,
             timeouts: Timeouts::new(),
             query: Vec::new(),
             encoding: RequestEncoding::None,
@@ -532,6 +538,35 @@ impl EndpointProfile {
     pub fn with_system_prompt(mut self, system_prompt: impl Into<String>) -> Self {
         self.system_prompt = system_prompt.into();
         self
+    }
+
+    /// Marks [`Self::system_prompt`] as a fallback omitted whenever the
+    /// normalized transcript already carries a system message.
+    #[must_use]
+    pub fn with_fallback_system_prompt(mut self, fallback: bool) -> Self {
+        self.fallback_system_prompt = fallback;
+        self
+    }
+
+    /// Effective profile system prompt for `transcript`.
+    ///
+    /// Returns `""` when [`Self::fallback_system_prompt`] is set and
+    /// `transcript` already carries a `ModelRole::System` message so the
+    /// orchestrator's stable system prompt is not duplicated on the wire.
+    #[must_use]
+    pub fn effective_system_prompt(
+        &self,
+        transcript: &[ee_agent_orchestrator::ModelMessage],
+    ) -> &str {
+        if self.fallback_system_prompt
+            && transcript
+                .iter()
+                .any(|message| message.role == ee_agent_orchestrator::ModelRole::System)
+        {
+            ""
+        } else {
+            &self.system_prompt
+        }
     }
 
     /// Sets the whole-exchange timeout.
@@ -806,5 +841,57 @@ mod tests {
         assert_eq!(profile.retry.max_attempts, 2);
         assert_eq!(profile.headers.len(), 0);
         assert_eq!(profile.extensions.expect("extensions")["reasoning"]["effort"], "low");
+    }
+
+    #[test]
+    fn fallback_system_prompt_omitted_when_transcript_has_system_message() {
+        use ee_agent_orchestrator::{ModelMessage, ModelRole};
+
+        let endpoint =
+            TrustedEndpoint::parse("https://example.test/v1/chat/completions").expect("https");
+        let fallback = EndpointProfile::new("Example", "EXAMPLE_API_KEY", endpoint.clone(), "m")
+            .with_system_prompt("default prompt")
+            .with_fallback_system_prompt(true);
+        let custom = EndpointProfile::new("Example", "EXAMPLE_API_KEY", endpoint, "m")
+            .with_system_prompt("custom prompt")
+            .with_fallback_system_prompt(false);
+
+        let bare = vec![ModelMessage::text(ModelRole::User, "hello")];
+        let orchestrated = vec![
+            ModelMessage::text(ModelRole::System, "stable orchestrator prompt"),
+            ModelMessage::text(ModelRole::User, "hello"),
+        ];
+
+        assert_eq!(fallback.effective_system_prompt(&bare), "default prompt");
+        assert_eq!(fallback.effective_system_prompt(&orchestrated), "");
+        assert_eq!(custom.effective_system_prompt(&orchestrated), "custom prompt");
+
+        // Chat Completions omits an empty system prompt when the transcript
+        // already supplies a system message.
+        let wire = crate::wire::messages_from_transcript(
+            fallback.effective_system_prompt(&orchestrated),
+            &orchestrated,
+        );
+        assert_eq!(wire.len(), 2);
+        assert_eq!(wire[0]["role"], "system");
+        assert_eq!(wire[0]["content"], "stable orchestrator prompt");
+        assert_eq!(wire[1]["role"], "user");
+
+        // Responses omits duplicate `instructions` while preserving
+        // `prompt_cache_key` from the transcript's stable system prompt.
+        let body = crate::responses::request_body(
+            "gpt-5.5",
+            fallback.effective_system_prompt(&orchestrated),
+            &orchestrated,
+            &[],
+            false,
+            None,
+            None,
+        );
+        assert!(body.get("instructions").is_none());
+        assert!(
+            body["prompt_cache_key"].as_str().is_some_and(|key| !key.is_empty()),
+            "responses body must preserve prompt_cache_key when instructions is omitted: {body}"
+        );
     }
 }

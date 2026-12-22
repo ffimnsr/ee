@@ -1,9 +1,17 @@
 //! Transcript assembly order for one turn.
 //!
-//! `TurnSystemContext` owns every message that precedes the current prompt:
-//! the stable system prefix, trusted global instructions, memory facts,
-//! retained history, the previously retained runtime snapshot, workspace
-//! instructions, and the current runtime snapshot.
+//! `TurnSystemContext` owns every message that precedes the current prompt,
+//! keeping static planes ahead of growing conversation history so KV-cache
+//! prefixes remain stable across turns:
+//! 1. stable system prefix (cache breakpoint)
+//! 2. trusted global instructions
+//! 3. workspace instructions (cache breakpoint on last static plane)
+//! 4. MCP server instructions
+//! 5. memory facts
+//! 6. retained full runtime snapshot (delta base)
+//! 7. retained conversation history
+//! 8. current runtime snapshot (full on turn 1, non-empty delta on later turns)
+//! 9. current prompt messages
 
 use sha2::{Digest, Sha256};
 
@@ -97,6 +105,14 @@ impl RuntimeSnapshot {
         }
         self.text.push_str(text);
         self.sections.push(section);
+    }
+
+    /// Whether this snapshot is a delta with no changed or removed sections.
+    #[must_use]
+    pub(crate) fn is_noop_delta(&self) -> bool {
+        self.mode == RuntimeSnapshotMode::Delta
+            && self.sections.is_empty()
+            && !self.text.contains("Removed sections:")
     }
 
     /// Captures the full snapshot state retained for the next turn.
@@ -216,7 +232,8 @@ impl TurnSystemContext {
             ids.push(None);
         }
         // The last static instruction message closes the second cacheable
-        // plane (trusted global + workspace instructions).
+        // plane (trusted global + workspace instructions), placed ahead of
+        // growing history so KV-cache prefixes stay stable across turns.
         let last_static_global = self.global.len().saturating_sub(1);
         let has_workspace = !self.workspace.is_empty();
         for (index, instruction) in self.global.into_iter().enumerate() {
@@ -228,8 +245,28 @@ impl TurnSystemContext {
             messages.push(message);
             ids.push(None);
         }
+        let last_workspace = self.workspace.len().saturating_sub(1);
+        for (index, workspace) in self.workspace.into_iter().enumerate() {
+            let message = if index == last_workspace {
+                workspace.message.with_cache_breakpoint()
+            } else {
+                workspace.message
+            };
+            messages.push(message);
+            ids.push(None);
+        }
+        for instruction in self.mcp {
+            messages.push(instruction.message);
+            ids.push(None);
+        }
         if let Some(facts) = self.memory.filter(|text| !text.trim().is_empty()) {
             messages.push(ModelMessage::text(ModelRole::System, format!("Memory facts:\n{facts}")));
+            ids.push(None);
+        }
+        // Retained full runtime sits immediately before `history` so it stays at
+        // the exact same prefix position as turn 1's full runtime snapshot.
+        if let Some(retained) = self.retained_runtime.filter(|text| !text.trim().is_empty()) {
+            messages.push(retained_runtime_message(&retained));
             ids.push(None);
         }
         // History ids stay aligned with retained history; refreshable prompt
@@ -244,26 +281,11 @@ impl TurnSystemContext {
             messages.push(message);
             ids.push(id);
         }
-        if let Some(retained) = self.retained_runtime.filter(|text| !text.trim().is_empty()) {
-            messages.push(retained_runtime_message(&retained));
-            ids.push(None);
-        }
-        let last_workspace = self.workspace.len().saturating_sub(1);
-        for (index, workspace) in self.workspace.into_iter().enumerate() {
-            let message = if index == last_workspace {
-                workspace.message.with_cache_breakpoint()
-            } else {
-                workspace.message
-            };
-            messages.push(message);
-            ids.push(None);
-        }
-        if let Some(runtime) = self.runtime.filter(|snapshot| !snapshot.text.trim().is_empty()) {
+        if let Some(runtime) = self
+            .runtime
+            .filter(|snapshot| !snapshot.text.trim().is_empty() && !snapshot.is_noop_delta())
+        {
             messages.push(runtime_message(&runtime));
-            ids.push(None);
-        }
-        for instruction in self.mcp {
-            messages.push(instruction.message);
             ids.push(None);
         }
         for message in prompt_messages {
@@ -304,6 +326,9 @@ pub(crate) fn is_rebuildable_prompt_plane(message: &ModelMessage) -> bool {
                 | "tool_guidance_override"
                 | "compaction"
                 | "compaction_summary"
+                | "host_context"
+                | "max_steps"
+                | "output_limit_continue"
         )
     ) {
         return true;
@@ -443,8 +468,8 @@ mod tests {
         assert_eq!(
             texts,
             vec![
-                "done".to_string(),
                 "workspace".to_string(),
+                "done".to_string(),
                 format!("{RUNTIME_CONTEXT_HEADER}\n\ncwd"),
                 "current".to_string(),
             ]
@@ -452,9 +477,10 @@ mod tests {
     }
 
     #[test]
-    fn retained_runtime_precedes_workspace_and_delta() {
+    fn retained_runtime_precedes_history_and_delta_follows_history() {
         let mut transcript = Transcript::new();
         let context = TurnSystemContext {
+            history: vec![ModelMessage::text(ModelRole::User, "turn 1")],
             retained_runtime: Some("old full".into()),
             workspace: vec![WorkspaceMessage {
                 path: "AGENTS.md".into(),
@@ -477,25 +503,26 @@ mod tests {
         assert_eq!(
             texts,
             vec![
-                format!("{RUNTIME_CONTEXT_HEADER}\n\nold full"),
                 "workspace".to_string(),
+                format!("{RUNTIME_CONTEXT_HEADER}\n\nold full"),
+                "turn 1".to_string(),
                 format!("{RUNTIME_CONTEXT_DELTA_HEADER}\n\nWORKING_DIRECTORY:\n/new"),
                 "current".to_string(),
             ]
         );
         assert_eq!(
-            transcript.messages[2].metadata.get("ee_prompt").map(String::as_str),
+            transcript.messages[3].metadata.get("ee_prompt").map(String::as_str),
             Some("runtime_context")
         );
         assert_eq!(
-            transcript.messages[0].metadata.get("ee_prompt").map(String::as_str),
+            transcript.messages[1].metadata.get("ee_prompt").map(String::as_str),
             Some("runtime_context_retained"),
-            "retained base survives history refresh"
+            "retained base sits before history at turn-1 slot"
         );
     }
 
     #[test]
-    fn mcp_instructions_follow_the_runtime_snapshot() {
+    fn mcp_instructions_precede_history_and_runtime_delta() {
         use crate::prompt::mcp::McpInstructionMessage;
         use crate::trust::TrustLevel;
 
@@ -519,12 +546,12 @@ mod tests {
         assert_eq!(
             texts,
             vec![
-                format!("{RUNTIME_CONTEXT_HEADER}\n\ncwd"),
                 "server instructions".to_string(),
+                format!("{RUNTIME_CONTEXT_HEADER}\n\ncwd"),
                 "current".to_string(),
             ]
         );
-        assert_eq!(transcript.messages[1].trust, TrustLevel::McpServerUntrusted);
+        assert_eq!(transcript.messages[0].trust, TrustLevel::McpServerUntrusted);
     }
 
     #[test]
@@ -607,10 +634,66 @@ mod tests {
             texts,
             vec![
                 "new global".to_string(),
-                "repeat reminder".to_string(),
                 "new workspace".to_string(),
+                "repeat reminder".to_string(),
                 format!("{RUNTIME_CONTEXT_HEADER}\n\nnew cwd"),
                 "current".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn static_prefix_and_retained_runtime_stay_identical_across_turns() {
+        let full = RuntimeSnapshot {
+            text: "WORKING_DIRECTORY:\n/repo".into(),
+            sections: vec![section("WORKING_DIRECTORY", 100, "/repo")],
+            ..RuntimeSnapshot::default()
+        };
+        let state = full.full_state();
+        let unchanged_delta = full.delta_against(&state).expect("delta");
+        let workspace = || {
+            vec![WorkspaceMessage {
+                path: "AGENTS.md".into(),
+                message: ModelMessage::text(ModelRole::User, "workspace rules"),
+            }]
+        };
+        let mut turn1 = Transcript::new();
+        TurnSystemContext {
+            stable: Some("stable".into()),
+            workspace: workspace(),
+            memory: Some("fact".into()),
+            runtime: Some(full),
+            ..TurnSystemContext::default()
+        }
+        .apply_to_transcript(&mut turn1, vec![ModelMessage::text(ModelRole::User, "first")]);
+
+        let mut turn2 = Transcript::new();
+        TurnSystemContext {
+            stable: Some("stable".into()),
+            workspace: workspace(),
+            memory: Some("fact".into()),
+            retained_runtime: Some(state.full_text),
+            history: vec![
+                ModelMessage::text(ModelRole::User, "first"),
+                ModelMessage::text(ModelRole::Assistant, "answer 1"),
+            ],
+            runtime: Some(unchanged_delta),
+            ..TurnSystemContext::default()
+        }
+        .apply_to_transcript(&mut turn2, vec![ModelMessage::text(ModelRole::User, "second")]);
+
+        let t1: Vec<(ModelRole, String)> =
+            turn1.messages.iter().map(|m| (m.role, text(m))).collect();
+        let t2: Vec<(ModelRole, String)> =
+            turn2.messages.iter().map(|m| (m.role, text(m))).collect();
+        // Every message from turn 1 is an exact wire prefix of turn 2, and the
+        // unchanged runtime delta emits no extra noise message.
+        assert_eq!(&t2[..t1.len()], t1.as_slice());
+        assert_eq!(
+            &t2[t1.len()..],
+            &[
+                (ModelRole::Assistant, "answer 1".to_string()),
+                (ModelRole::User, "second".to_string()),
             ]
         );
     }

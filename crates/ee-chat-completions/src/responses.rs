@@ -184,14 +184,23 @@ pub fn responses_body(input: &ResponsesBody<'_>) -> Value {
     }
     if !input.system_prompt.is_empty() {
         body["instructions"] = Value::String(input.system_prompt.to_string());
-        // Session affinity wins: every turn of one session (and every child of
-        // it) reuses one provider cache lineage. Without a context the key
-        // falls back to a hash of the model id and stable system prompt.
-        let key = input
-            .session
-            .map(SessionContext::cache_key)
-            .filter(|key| !key.is_empty())
-            .unwrap_or_else(|| prompt_cache_key(input.model, input.system_prompt));
+    }
+    // Session affinity wins: every turn of one session (and every child of
+    // it) reuses one provider cache lineage. Without a context the key falls
+    // back to a hash of the model id and the first stable system prompt.
+    let cache_seed = if !input.system_prompt.is_empty() {
+        Some(input.system_prompt.to_string())
+    } else {
+        input.transcript.iter().find_map(|message| {
+            (message.role == ModelRole::System)
+                .then(|| crate::wire::content_text(&message.content))
+                .filter(|text| !text.is_empty())
+        })
+    };
+    let session_key = input.session.map(SessionContext::cache_key).filter(|key| !key.is_empty());
+    if let Some(key) = session_key
+        .or_else(|| cache_seed.as_deref().map(|seed| prompt_cache_key(input.model, seed)))
+    {
         body["prompt_cache_key"] = Value::String(key);
     }
     if let Some(Value::Object(ttl)) = openai_request_ttl(input.cache)
@@ -655,9 +664,9 @@ impl ResponsesCodec {
         let transport = self.transport.with_session(options.session)?;
         let profile = transport.profile();
         let transcript = guarded_transcript(profile, transcript);
-        let prompt = prompt_tokens.unwrap_or_else(|| {
-            estimate_prompt_tokens(transcript.as_ref(), tools, &profile.system_prompt)
-        });
+        let system_prompt = profile.effective_system_prompt(transcript.as_ref());
+        let prompt = prompt_tokens
+            .unwrap_or_else(|| estimate_prompt_tokens(transcript.as_ref(), tools, system_prompt));
         let max_output_tokens = profile.fitted_output_limit_with(
             prompt,
             options.generation.and_then(|generation| generation.max_output_tokens),
@@ -666,7 +675,7 @@ impl ResponsesCodec {
         let body = responses_body(&ResponsesBody {
             model: &profile.model,
             provider: Some(profile.label.as_str()),
-            system_prompt: &profile.system_prompt,
+            system_prompt,
             transcript: transcript.as_ref(),
             tools,
             stream: false,
@@ -743,9 +752,9 @@ impl ResponsesCodec {
         let transport = self.transport.with_session(options.session)?;
         let profile = transport.profile();
         let transcript = guarded_transcript(profile, transcript);
-        let prompt = prompt_tokens.unwrap_or_else(|| {
-            estimate_prompt_tokens(transcript.as_ref(), tools, &profile.system_prompt)
-        });
+        let system_prompt = profile.effective_system_prompt(transcript.as_ref());
+        let prompt = prompt_tokens
+            .unwrap_or_else(|| estimate_prompt_tokens(transcript.as_ref(), tools, system_prompt));
         let max_output_tokens = profile.fitted_output_limit_with(
             prompt,
             options.generation.and_then(|generation| generation.max_output_tokens),
@@ -763,7 +772,7 @@ impl ResponsesCodec {
         let body = responses_body(&ResponsesBody {
             model: &profile.model,
             provider: Some(profile.label.as_str()),
-            system_prompt: &profile.system_prompt,
+            system_prompt,
             transcript: transcript.as_ref(),
             tools,
             stream: true,

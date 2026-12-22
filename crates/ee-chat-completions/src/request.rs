@@ -241,10 +241,14 @@ pub fn chat_request_parts(parts: &ChatRequestParts<'_>) -> (Vec<Value>, Vec<Valu
     let mut manual_system: Vec<usize> = Vec::new();
     let mut system_parts = 0usize;
 
-    messages.push(json!({ "role": "system", "content": parts.system_prompt }));
-    if !parts.system_prompt.is_empty() {
-        system_entries.push(0);
-        system_parts += 1;
+    let has_transcript_system =
+        parts.transcript.iter().any(|message| message.role == ModelRole::System);
+    if !parts.system_prompt.is_empty() || !has_transcript_system {
+        messages.push(json!({ "role": "system", "content": parts.system_prompt }));
+        if !parts.system_prompt.is_empty() {
+            system_entries.push(0);
+            system_parts += 1;
+        }
     }
     for message in parts.transcript {
         let role = match message.role {

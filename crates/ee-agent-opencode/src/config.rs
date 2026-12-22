@@ -823,8 +823,11 @@ pub fn route_profile(
     let endpoint = TrustedEndpoint::parse(route.endpoint).map_err(|error| {
         ConfigError::UntrustedRouteEndpoint { endpoint: route.endpoint, detail: error.to_string() }
     })?;
+    let system_prompt = system_prompt.into();
+    let is_default_prompt = system_prompt == DEFAULT_SYSTEM_PROMPT;
     Ok(EndpointProfile::new(route.label(), API_KEY_ENV, endpoint, route.model_id)
         .with_system_prompt(system_prompt)
+        .with_fallback_system_prompt(is_default_prompt)
         .with_timeouts(timeouts)
         .with_retry(retry)
         .with_limits(route.limits())

@@ -53,7 +53,7 @@ pub use message::{
 pub(crate) use request::prompt_result_with_usage;
 pub use request::{Continuation, ModelRequest, ModelUsage};
 pub use response::ModelResponse;
-pub(crate) use transcript::message_bytes;
+pub(crate) use transcript::{HOST_CONTEXT_PREFIX, message_bytes};
 pub use transcript::{Transcript, TranscriptTruncation};
 
 /// Boxed future returned by [`ModelAdapter`] methods.

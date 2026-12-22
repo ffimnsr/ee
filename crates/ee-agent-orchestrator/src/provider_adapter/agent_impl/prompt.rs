@@ -145,7 +145,11 @@ macro_rules! prompt_method {
                 .prompt
                 .iter()
                 .filter_map(|block| match block {
-                    ee_agent_protocol::ContentBlock::Text(text) => Some(text.text.clone()),
+                    ee_agent_protocol::ContentBlock::Text(text)
+                        if !text.text.starts_with(crate::model::HOST_CONTEXT_PREFIX) =>
+                    {
+                        Some(text.text.clone())
+                    }
                     ee_agent_protocol::ContentBlock::Resource(resource) => {
                         match &resource.resource {
                             ee_agent_protocol::EmbeddedResourceResource::TextResourceContents(

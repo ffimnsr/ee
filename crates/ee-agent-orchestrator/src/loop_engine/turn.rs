@@ -226,12 +226,20 @@ impl LoopEngine {
             // Keep the transcript inside the memory budget; oldest messages
             // are dropped first, the newest context always survives.
             transcript.enforce_memory_limit(self.config.memory_limit_bytes);
-            // Losslessly elide duplicate/superseded read-only tool results in
-            // the request projection before prompt-injection scanning and the
-            // model call. The durable transcript keeps the full outputs.
-            let request_messages = crate::compaction::prune_redundant_readonly_tool_outputs(
-                transcript.request_messages(),
-            );
+            if transcript.truncation().is_some() {
+                continuation = None;
+            }
+            // Losslessly elide duplicate/superseded read-only tool results and
+            // offload stale binary multimodal payloads in the request
+            // projection before prompt-injection scanning. The durable
+            // transcript and session log keep the full outputs.
+            let request_messages = crate::compaction::offload_stale_multimodal(
+                crate::compaction::prune_redundant_readonly_tool_outputs(
+                    transcript.request_messages(),
+                ),
+                self.config.compaction.keep_recent_multimodal_turns,
+            )
+            .0;
             // Untrusted tool output and subagent summaries are labeled,
             // wrapped, and scanned for prompt-injection phrases before the
             // model sees them; suspicious text never changes policy.
@@ -243,6 +251,8 @@ impl LoopEngine {
                     excerpt: detection.excerpt.clone(),
                 });
             }
+            let base_len = transcript.messages().len();
+            let reminder_added = usize::from(prepared.policy_reminder_appended());
             let mut request =
                 ModelRequest::new(prepared.messages, tools.clone(), budget_snapshot, task.clone())
                     .with_available_models(self.options.available_models.clone())
@@ -253,14 +263,15 @@ impl LoopEngine {
                     .with_session(Some(session.clone()))
                     .with_continuation(continuation.clone());
             // A continuation only carries valid indexes when projection did not
-            // drop messages; otherwise the codec would send the wrong delta.
+            // drop messages; the trailing policy reminder is accounted for so
+            // untrusted content does not unconditionally disable delta sends.
             if request.continuation.as_ref().is_some_and(|anchor| {
-                request.transcript.len() != transcript.messages().len()
-                    || request.transcript.len() < anchor.input_from
+                request.transcript.len() != base_len + reminder_added
+                    || base_len < anchor.input_from
             }) {
                 request.continuation = None;
             }
-            let mut sent_messages = request.transcript.len();
+            let mut sent_messages = base_len;
             // Structured output is protocol-independent: a hidden tool carries
             // the schema and the forced choice makes the model call it.
             crate::structured_output::prepare(&mut request)
@@ -335,7 +346,7 @@ impl LoopEngine {
                         .with_continuation(None);
                         crate::structured_output::prepare(&mut request)
                             .map_err(OrchestratorError::ModelFailure)?;
-                        sent_messages = request.transcript.len();
+                        sent_messages = transcript.messages().len();
                     }
                     Err(error) => {
                         self.events.record(OrchestratorEvent::Error { error: error.to_string() });
@@ -438,10 +449,13 @@ impl LoopEngine {
                     && output_continuations < self.config.max_output_continuations
                 {
                     output_continuations += 1;
-                    transcript.push_message(ModelMessage::text(
-                        ModelRole::User,
-                        CONTINUE_AFTER_OUTPUT_LIMIT,
-                    ));
+                    transcript.push_message(
+                        ModelMessage::text(ModelRole::User, CONTINUE_AFTER_OUTPUT_LIMIT)
+                            .with_metadata([(
+                                "ee_prompt".to_string(),
+                                "output_limit_continue".to_string(),
+                            )]),
+                    );
                     self.capture_checkpoint(transcript, track, task, false).await;
                     continue;
                 }
@@ -689,7 +703,12 @@ impl LoopEngine {
                                 budget.try_reserve_tool_call()?;
                                 budget.emit(&self.events);
                             }
-                            self.run_compact_tool(&intent, transcript, sink, &cancel).await
+                            let (result, compacted) =
+                                self.run_compact_tool(&intent, transcript, sink, &cancel).await?;
+                            if compacted {
+                                continuation = None;
+                            }
+                            Ok(result)
                         }
                         None => {
                             track.lock().expect("recovery track poisoned").in_flight =
@@ -833,20 +852,26 @@ impl LoopEngine {
     async fn run_compact_tool(
         &self,
         intent: &ToolIntent,
-        transcript: &Transcript,
+        transcript: &mut Transcript,
         sink: &UpdateSink,
         cancel: &watch::Receiver<bool>,
-    ) -> Result<ToolResult, OrchestratorError> {
+    ) -> Result<(ToolResult, bool), OrchestratorError> {
         let Some(hook) = &self.options.compact_tool else {
-            return Ok(ToolResult::failure(
-                crate::tools::ToolErrorKind::Backend,
-                "compaction is unavailable in this session".to_string(),
+            return Ok((
+                ToolResult::failure(
+                    crate::tools::ToolErrorKind::Backend,
+                    "compaction is unavailable in this session".to_string(),
+                ),
+                false,
             ));
         };
         if *cancel.borrow() {
-            return Ok(ToolResult::failure(
-                crate::tools::ToolErrorKind::Cancelled,
-                "compaction cancelled".to_string(),
+            return Ok((
+                ToolResult::failure(
+                    crate::tools::ToolErrorKind::Cancelled,
+                    "compaction cancelled".to_string(),
+                ),
+                false,
             ));
         }
         sink.tool_call_pending(&intent.tool_call_id, COMPACT_TOOL_NAME, ToolKind::Read)
@@ -862,7 +887,7 @@ impl LoopEngine {
                     "tool argument instructions must be a string".to_string(),
                 );
                 crate::tools::emit_tool_outcome(sink, intent, &result)?;
-                return Ok(result);
+                return Ok((result, false));
             }
         };
         // The current step's assistant message carries this call but no
@@ -882,15 +907,25 @@ impl LoopEngine {
         if carries_current_call {
             history.pop();
         }
-        let result = match hook.invoke(history, instructions).await {
-            Ok(outcome) => ToolResult::success(outcome.report),
-            Err(error) => ToolResult::failure(
-                crate::tools::ToolErrorKind::Backend,
-                format!("compaction failed: {error}"),
+        let (result, compacted) = match hook.invoke(history, instructions).await {
+            Ok(outcome) => {
+                compact_active_transcript_in_place(
+                    transcript,
+                    carries_current_call,
+                    outcome.memory_context,
+                );
+                (ToolResult::success(outcome.report), true)
+            }
+            Err(error) => (
+                ToolResult::failure(
+                    crate::tools::ToolErrorKind::Backend,
+                    format!("compaction failed: {error}"),
+                ),
+                false,
             ),
         };
         crate::tools::emit_tool_outcome(sink, intent, &result)?;
-        Ok(result)
+        Ok((result, compacted))
     }
 
     /// Waits for detached delegate jobs and appends their bounded completion

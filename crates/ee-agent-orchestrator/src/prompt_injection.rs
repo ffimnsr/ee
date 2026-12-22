@@ -92,6 +92,16 @@ pub struct PreparedMessages {
     pub detections: Vec<InjectionDetection>,
 }
 
+impl PreparedMessages {
+    /// Whether `prepare_request` appended the trailing system policy reminder.
+    #[must_use]
+    pub(crate) fn policy_reminder_appended(&self) -> bool {
+        self.messages.last().is_some_and(|message| {
+            message.role == ModelRole::System && message.text_content() == POLICY_REMINDER
+        })
+    }
+}
+
 /// Prepares a request transcript for the model:
 ///
 /// - untrusted messages get a metadata label (`untrusted: tool_output` /

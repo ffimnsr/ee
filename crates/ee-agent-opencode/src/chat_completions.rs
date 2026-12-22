@@ -78,7 +78,7 @@ impl ChatCompletionsCodec {
         let profile = self.profile();
         let transcript = crate::dialect::guarded_transcript(profile, transcript);
         let (messages, tools) = chat_request_parts(&ChatRequestParts {
-            system_prompt: &profile.system_prompt,
+            system_prompt: profile.effective_system_prompt(transcript.as_ref()),
             transcript: transcript.as_ref(),
             definitions: tools,
             cache: &profile.cache,
@@ -154,7 +154,7 @@ impl ChatCompletionsCodec {
         let profile = self.profile();
         let transcript = crate::dialect::guarded_transcript(profile, transcript);
         let (messages, tools) = chat_request_parts(&ChatRequestParts {
-            system_prompt: &profile.system_prompt,
+            system_prompt: profile.effective_system_prompt(transcript.as_ref()),
             transcript: transcript.as_ref(),
             definitions: tools,
             cache: &profile.cache,
@@ -181,5 +181,27 @@ impl ChatCompletionsCodec {
             )
             .await?;
         Ok(crate::dialect::finalize(response_from_turn(turn), profile))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ee_chat_completions::{RetryPolicy, Timeouts};
+
+    use crate::config::{DEFAULT_SYSTEM_PROMPT, route_profile};
+    use crate::routes::{OpenCodeSurface, resolve_route};
+
+    #[test]
+    fn route_profile_marks_only_default_system_prompt_as_fallback() {
+        let route = resolve_route(OpenCodeSurface::Zen, "minimax-m3").expect("routed");
+        let default_profile =
+            route_profile(&route, DEFAULT_SYSTEM_PROMPT, Timeouts::new(), RetryPolicy::none())
+                .expect("default profile");
+        let custom_profile =
+            route_profile(&route, "custom prompt", Timeouts::new(), RetryPolicy::none())
+                .expect("custom profile");
+
+        assert!(default_profile.fallback_system_prompt);
+        assert!(!custom_profile.fallback_system_prompt);
     }
 }

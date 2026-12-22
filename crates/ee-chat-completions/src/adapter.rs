@@ -447,7 +447,7 @@ fn wire_request(
     let transcript = guarded.as_deref().unwrap_or(&request.transcript);
     let generation = merged_generation(profile, request)?;
     let (messages, tools) = chat_request_parts(&ChatRequestParts {
-        system_prompt: &profile.system_prompt,
+        system_prompt: profile.effective_system_prompt(transcript),
         transcript,
         definitions: &request.tools,
         cache: &profile.cache,

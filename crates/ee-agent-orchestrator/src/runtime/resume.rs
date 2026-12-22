@@ -109,17 +109,21 @@ impl OrchestratorRuntime {
         // would otherwise duplicate the user message already in `history`.
         if !ctx.prompt.is_empty() {
             let incoming = Transcript::from_prompt(&ctx).messages;
-            let duplicates_existing = incoming.len() == 1
-                && history
-                    .iter()
-                    .rev()
-                    .find(|message| {
-                        message.role == ModelRole::User
-                            && !crate::prompt::context::is_rebuildable_prompt_plane(message)
-                    })
-                    .is_some_and(|existing| existing.content == incoming[0].content);
-            if !duplicates_existing {
-                prompt_messages.extend(incoming);
+            let last_user_content = history
+                .iter()
+                .rev()
+                .find(|message| {
+                    message.role == ModelRole::User
+                        && !crate::prompt::context::is_rebuildable_prompt_plane(message)
+                })
+                .map(|existing| &existing.content);
+            for message in incoming {
+                let is_duplicate_user = message.role == ModelRole::User
+                    && !crate::prompt::context::is_rebuildable_prompt_plane(&message)
+                    && last_user_content.is_some_and(|existing| existing == &message.content);
+                if !is_duplicate_user {
+                    prompt_messages.push(message);
+                }
             }
         }
         let memory = self.memory.lock().expect("memory store poisoned").compact_context();
@@ -441,6 +445,7 @@ impl OrchestratorRuntime {
                             report: "Session compacted; continuation summary stored in session \
                                      memory."
                                 .to_string(),
+                            memory_context: runtime.memory().compact_context(),
                         })
                         .map_err(|error| error.to_string())
                 })

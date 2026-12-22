@@ -39,9 +39,15 @@ impl LoopEngine {
                 definitions
             }
         };
-        transcript.push_message(ModelMessage::text(ModelRole::Assistant, MAX_STEPS_PROMPT));
-        let request_messages =
-            crate::compaction::prune_redundant_readonly_tool_outputs(transcript.request_messages());
+        transcript.push_message(
+            ModelMessage::text(ModelRole::Assistant, MAX_STEPS_PROMPT)
+                .with_metadata([("ee_prompt".to_string(), "max_steps".to_string())]),
+        );
+        let request_messages = crate::compaction::offload_stale_multimodal(
+            crate::compaction::prune_redundant_readonly_tool_outputs(transcript.request_messages()),
+            self.config.compaction.keep_recent_multimodal_turns,
+        )
+        .0;
         let prepared = crate::prompt_injection::prepare_request(&request_messages);
         let budget_snapshot = {
             let mut budget = self.budget.lock().expect("budget tracker poisoned");

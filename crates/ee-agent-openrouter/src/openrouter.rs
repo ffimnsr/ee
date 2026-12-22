@@ -126,6 +126,7 @@ pub(crate) fn openrouter_profile_with_options(
     )?;
     let mut profile = EndpointProfile::new("OpenRouter", API_KEY_ENV, endpoint, model)
         .with_system_prompt(config.system_prompt.clone())
+        .with_fallback_system_prompt(config.system_prompt == crate::config::DEFAULT_SYSTEM_PROMPT)
         .with_timeouts(config.timeouts)
         .with_session_headers(config.session_headers)
         .with_session_header_style(ee_chat_completions::SessionHeaderStyle::Ee)
@@ -495,6 +496,16 @@ mod tests {
         assert_eq!(profile.endpoint.as_str(), DEFAULT_API_URL);
         assert_eq!(profile.model, "critic/model");
         assert_eq!(profile.system_prompt, "system");
+        assert!(!profile.fallback_system_prompt, "custom system prompt must not be fallback");
+
+        let mut default_config = test_config();
+        default_config.system_prompt = String::from(crate::config::DEFAULT_SYSTEM_PROMPT);
+        let default_profile =
+            openrouter_profile(&default_config, "critic/model").expect("default profile builds");
+        assert!(
+            default_profile.fallback_system_prompt,
+            "built-in default system prompt must be marked as fallback"
+        );
         assert_eq!(profile.timeouts.total, Some(Duration::from_secs(1)));
         assert_eq!(profile.retry.max_attempts, 2);
         assert_eq!(profile.retry.backoff.base_delay, Duration::from_millis(500));

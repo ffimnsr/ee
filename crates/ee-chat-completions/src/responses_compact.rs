@@ -81,7 +81,7 @@ impl ResponsesCodec {
         let body = compact_body(&CompactBody {
             model: &profile.model,
             provider: Some(profile.label.as_str()),
-            system_prompt: &profile.system_prompt,
+            system_prompt: profile.effective_system_prompt(transcript.as_ref()),
             transcript: transcript.as_ref(),
             tools,
             extensions: profile.extensions.as_ref(),
@@ -180,11 +180,20 @@ pub fn compact_body(input: &CompactBody<'_>) -> Value {
     });
     if !input.system_prompt.is_empty() {
         body["instructions"] = Value::String(input.system_prompt.to_string());
-        let key = input
-            .session
-            .map(SessionContext::cache_key)
-            .filter(|key| !key.is_empty())
-            .unwrap_or_else(|| prompt_cache_key(input.model, input.system_prompt));
+    }
+    let cache_seed = if !input.system_prompt.is_empty() {
+        Some(input.system_prompt.to_string())
+    } else {
+        input.transcript.iter().find_map(|message| {
+            (message.role == ModelRole::System)
+                .then(|| crate::wire::content_text(&message.content))
+                .filter(|text| !text.is_empty())
+        })
+    };
+    let session_key = input.session.map(SessionContext::cache_key).filter(|key| !key.is_empty());
+    if let Some(key) = session_key
+        .or_else(|| cache_seed.as_deref().map(|seed| prompt_cache_key(input.model, seed)))
+    {
         body["prompt_cache_key"] = Value::String(key);
     }
     if let Some(Value::Object(ttl)) = openai_request_ttl(input.cache)

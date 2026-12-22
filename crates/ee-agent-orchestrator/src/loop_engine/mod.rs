@@ -68,7 +68,8 @@ mod turn;
 mod util;
 
 pub(crate) use compact_tool::{
-    COMPACT_TOOL_NAME, CompactToolHook, CompactToolOutcome, compact_tool_definition,
+    COMPACT_TOOL_NAME, CompactToolHook, CompactToolOutcome, compact_active_transcript_in_place,
+    compact_tool_definition,
 };
 
 #[cfg(test)]
