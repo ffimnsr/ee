@@ -1,6 +1,6 @@
 //! Cached document snapshot with revision-checked delta application.
 
-use ee_plugin_api::model::PluginUpdate;
+use ee_plugin_api::model::{DeltaOp, PluginUpdate};
 
 /// Failure modes for cache updates.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -13,6 +13,12 @@ pub enum CacheError {
     InvalidDelta,
 }
 
+/// One reversible text edit, used to roll back a failed update.
+enum UndoOp {
+    DeleteInserted { offset: usize, len: usize },
+    ReinsertRemoved { offset: usize, text: String },
+}
+
 /// Cached document text and derived counters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentCache {
@@ -20,6 +26,9 @@ pub struct DocumentCache {
     text: String,
     len: usize,
     line_count: usize,
+    /// Byte offset of each line start, ascending. `line_starts[0]` is always 0
+    /// and `line_starts.len() == line_count`.
+    line_starts: Vec<usize>,
 }
 
 impl DocumentCache {
@@ -27,8 +36,9 @@ impl DocumentCache {
     pub fn new(rev: u64, text: impl Into<String>) -> Self {
         let text = text.into();
         let len = text.len();
-        let line_count = count_lines(&text);
-        Self { rev, text, len, line_count }
+        let line_starts = line_starts_from_text(&text);
+        let line_count = line_starts.len();
+        Self { rev, text, len, line_count, line_starts }
     }
 
     pub fn rev(&self) -> u64 {
@@ -51,35 +61,139 @@ impl DocumentCache {
         self.line_count
     }
 
+    /// Zero-based logical line containing `offset`, if `offset` is a valid
+    /// UTF-8 boundary in the cached text.
+    pub fn line_of_offset(&self, offset: usize) -> Option<usize> {
+        if offset > self.text.len() || !self.text.is_char_boundary(offset) {
+            return None;
+        }
+        let line = self.line_starts.partition_point(|&start| start <= offset);
+        Some(line.saturating_sub(1))
+    }
+
+    /// Byte offset where logical `line` starts, if the line exists.
+    pub fn offset_of_line(&self, line: usize) -> Option<usize> {
+        self.line_starts.get(line).copied()
+    }
+
+    /// Text of logical `line` without its trailing newline character.
+    pub fn line_text(&self, line: usize) -> Option<&str> {
+        let start = self.offset_of_line(line)?;
+        let end = match self.line_starts.get(line + 1) {
+            Some(&next_start) => next_start.saturating_sub(1),
+            None => self.text.len(),
+        };
+        self.text.get(start..end.max(start))
+    }
+
     /// Apply a sequential update.
     ///
     /// Updates must advance the revision by exactly one. A missing delta means
     /// the host could not stream the change, so the caller must fetch a full
     /// snapshot instead of guessing.
+    ///
+    /// The delta mutates the cached text and line index in place; a rejected
+    /// update is rolled back so the cache stays byte-identical.
     pub fn apply_update(&mut self, update: &PluginUpdate) -> Result<(), CacheError> {
         if update.rev != self.rev + 1 {
             return Err(CacheError::RevisionMismatch { expected: self.rev + 1, found: update.rev });
         }
         let delta = update.delta.as_ref().ok_or(CacheError::NeedsSnapshot)?;
-        let mut text = self.text.clone();
-        delta.apply(&mut text).ok_or(CacheError::InvalidDelta)?;
+        let mut undo = Vec::with_capacity(delta.ops.len());
 
-        let len = text.len();
-        let line_count = count_lines(&text);
-        if len != update.new_len || line_count != update.new_line_count {
+        let applied = delta.ops.iter().all(|op| match op {
+            DeltaOp::Insert { offset, text } => {
+                let offset = *offset;
+                if offset > self.text.len() || !self.text.is_char_boundary(offset) {
+                    return false;
+                }
+                self.text.insert_str(offset, text);
+                self.line_starts_insert(offset, text);
+                undo.push(UndoOp::DeleteInserted { offset, len: text.len() });
+                true
+            }
+            DeltaOp::Delete { start, end } => {
+                let (start, end) = (*start, *end);
+                if start > end
+                    || end > self.text.len()
+                    || !self.text.is_char_boundary(start)
+                    || !self.text.is_char_boundary(end)
+                {
+                    return false;
+                }
+                let removed = self.text[start..end].to_owned();
+                self.text.replace_range(start..end, "");
+                self.line_starts_delete(start, end);
+                undo.push(UndoOp::ReinsertRemoved { offset: start, text: removed });
+                true
+            }
+        });
+
+        let len = self.text.len();
+        let line_count = self.line_starts.len();
+        if !applied || len != update.new_len || line_count != update.new_line_count {
+            for op in undo.into_iter().rev() {
+                match op {
+                    UndoOp::DeleteInserted { offset, len } => {
+                        self.text.replace_range(offset..offset + len, "");
+                    }
+                    UndoOp::ReinsertRemoved { offset, text } => {
+                        self.text.insert_str(offset, &text);
+                    }
+                }
+            }
+            self.rebuild_line_index();
             return Err(CacheError::InvalidDelta);
         }
 
-        self.text = text;
         self.len = len;
         self.line_count = line_count;
         self.rev = update.rev;
         Ok(())
     }
+
+    fn rebuild_line_index(&mut self) {
+        self.len = self.text.len();
+        self.line_starts = line_starts_from_text(&self.text);
+        self.line_count = self.line_starts.len();
+    }
+
+    fn line_starts_insert(&mut self, offset: usize, inserted: &str) {
+        let inserted_len = inserted.len();
+        let first_after = self.line_starts.partition_point(|&start| start <= offset);
+        for start in &mut self.line_starts[first_after..] {
+            *start += inserted_len;
+        }
+        let new_starts = inserted
+            .bytes()
+            .enumerate()
+            .filter_map(|(index, byte)| (byte == b'\n').then_some(offset + index + 1))
+            .collect::<Vec<_>>();
+        if !new_starts.is_empty() {
+            self.line_starts.splice(first_after..first_after, new_starts);
+        }
+    }
+
+    fn line_starts_delete(&mut self, start: usize, end: usize) {
+        let remove_from = self.line_starts.partition_point(|&line_start| line_start <= start);
+        let remove_to = self.line_starts.partition_point(|&line_start| line_start <= end);
+        if remove_to > remove_from {
+            self.line_starts.drain(remove_from..remove_to);
+        }
+        let delta = end - start;
+        for line_start in &mut self.line_starts[remove_from..] {
+            *line_start -= delta;
+        }
+    }
 }
 
-fn count_lines(text: &str) -> usize {
-    text.bytes().filter(|byte| *byte == b'\n').count() + 1
+fn line_starts_from_text(text: &str) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(text.bytes().filter(|byte| *byte == b'\n').count() + 1);
+    starts.push(0);
+    starts.extend(
+        text.bytes().enumerate().filter_map(|(index, byte)| (byte == b'\n').then_some(index + 1)),
+    );
+    starts
 }
 
 #[cfg(test)]
@@ -156,5 +270,61 @@ mod tests {
     fn empty_document_has_one_line() {
         let cache = DocumentCache::new(0, "");
         assert_eq!(cache.line_count(), 1);
+    }
+
+    #[test]
+    fn line_index_tracks_multiline_insert_and_delete() {
+        let mut cache = DocumentCache::new(0, "alpha\nbeta\ngamma");
+        assert_eq!(cache.line_count(), 3);
+        assert_eq!(cache.offset_of_line(1), Some(6));
+        assert_eq!(cache.line_text(1), Some("beta"));
+        assert_eq!(cache.line_of_offset(7), Some(1));
+
+        cache
+            .apply_update(&update(
+                1,
+                vec![DeltaOp::Insert { offset: 3, text: "X\nYY".to_owned() }],
+                20,
+                4,
+            ))
+            .unwrap();
+        assert_eq!(cache.text(), "alpX\nYYha\nbeta\ngamma");
+        assert_eq!(cache.line_count(), 4);
+        assert_eq!(cache.offset_of_line(1), Some(5));
+        assert_eq!(cache.offset_of_line(2), Some(10));
+        assert_eq!(cache.offset_of_line(3), Some(15));
+        assert_eq!(cache.line_text(1), Some("YYha"));
+        assert_eq!(cache.line_text(2), Some("beta"));
+        assert_eq!(cache.line_of_offset(7), Some(1));
+
+        cache.apply_update(&update(2, vec![DeltaOp::Delete { start: 4, end: 5 }], 19, 3)).unwrap();
+        assert_eq!(cache.text(), "alpXYYha\nbeta\ngamma");
+        assert_eq!(cache.line_count(), 3);
+        assert_eq!(cache.offset_of_line(1), Some(9));
+        assert_eq!(cache.line_text(0), Some("alpXYYha"));
+        assert_eq!(cache.line_text(1), Some("beta"));
+        assert_eq!(cache.line_text(2), Some("gamma"));
+    }
+
+    #[test]
+    fn failed_update_rolls_back_earlier_ops_and_line_index() {
+        let mut cache = DocumentCache::new(0, "hello\nworld");
+        let err = cache
+            .apply_update(&update(
+                1,
+                vec![
+                    DeltaOp::Insert { offset: 0, text: "!".to_owned() },
+                    DeltaOp::Delete { start: 0, end: 999 },
+                ],
+                12,
+                2,
+            ))
+            .unwrap_err();
+        assert_eq!(err, CacheError::InvalidDelta);
+        assert_eq!(cache.text(), "hello\nworld");
+        assert_eq!(cache.rev(), 0);
+        assert_eq!(cache.len(), 11);
+        assert_eq!(cache.line_count(), 2);
+        assert_eq!(cache.line_text(1), Some("world"));
     }
 }

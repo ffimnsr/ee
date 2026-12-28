@@ -78,6 +78,16 @@ pub trait Peer: Send + 'static {
     fn box_clone(&self) -> Box<dyn Peer>;
     /// Sends a notification (asynchronous RPC) to the peer.
     fn send_rpc_notification(&self, method: &str, params: &Value);
+    /// Sends a notification whose params are already serialized JSON.
+    ///
+    /// Transports that write JSON directly can embed the prebuilt payload
+    /// without round-tripping it through [`Value`]; the default implementation
+    /// keeps existing peers working by parsing the params back into a `Value`.
+    fn send_rpc_notification_json(&self, method: &str, params_json: &str) {
+        if let Ok(params) = serde_json::from_str::<Value>(params_json) {
+            self.send_rpc_notification(method, &params);
+        }
+    }
     /// Sends a request asynchronously, and the supplied callback will
     /// be called when the response arrives.
     fn send_rpc_request_async(
@@ -543,11 +553,30 @@ impl<W: WriteTransport> Peer for RawPeer<W> {
     fn send_rpc_notification(&self, method: &str, params: &Value) {
         let span = trace_span!(target: "xi_rpc", "send_notification", method = %method);
         let _entered = span.enter();
-        if let Err(e) = self.send(&json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        })) {
+        #[derive(Serialize)]
+        struct NotificationEnvelope<'a> {
+            jsonrpc: &'static str,
+            method: &'a str,
+            params: &'a Value,
+        }
+        let envelope = NotificationEnvelope { jsonrpc: "2.0", method, params };
+        let message = serde_json::to_string(&envelope).expect("notification envelope serializes");
+        if let Err(e) = self.send_serialized(&message) {
+            error!("send error on send_rpc_notification method {}: {}", method, e);
+        }
+    }
+
+    fn send_rpc_notification_json(&self, method: &str, params_json: &str) {
+        let span = trace_span!(target: "xi_rpc", "send_notification", method = %method);
+        let _entered = span.enter();
+        let method_json = serde_json::to_string(method).expect("method name serializes");
+        let mut message = String::with_capacity(params_json.len() + method_json.len() + 44);
+        message.push_str("{\"jsonrpc\":\"2.0\",\"method\":");
+        message.push_str(&method_json);
+        message.push_str(",\"params\":");
+        message.push_str(params_json);
+        message.push('}');
+        if let Err(e) = self.send_serialized(&message) {
             error!("send error on send_rpc_notification method {}: {}", method, e);
         }
     }
@@ -685,6 +714,12 @@ impl<W: WriteTransport> RawPeer<W> {
         let _entered = span.enter();
         let s = serde_json::to_string(v).unwrap();
         self.0.writer.lock().unwrap_or_else(|e| e.into_inner()).write_message(s.as_bytes())
+    }
+
+    fn send_serialized(&self, message: &str) -> Result<(), io::Error> {
+        let span = trace_span!(target: "xi_rpc", "send_raw_message");
+        let _entered = span.enter();
+        self.0.writer.lock().unwrap_or_else(|e| e.into_inner()).write_message(message.as_bytes())
     }
 
     /// Like `send` but accessible outside of the `RawPeer` impl block.

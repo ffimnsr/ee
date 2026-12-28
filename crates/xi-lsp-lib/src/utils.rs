@@ -23,14 +23,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ee_plugin_api::error::PluginError;
-use ee_plugin_api::model::{EditAck, TextEdit as CoreTextEdit};
-use log::{error, warn};
+use ee_plugin_api::model::{DeltaOp, DocumentDelta, EditAck, TextEdit as CoreTextEdit};
+use log::error;
 use lsp_server::Message as LspServerMessage;
 use url::Url;
 #[cfg(test)]
-use xi_rope::rope::RopeDelta;
-#[cfg(test)]
-use xi_rope::rope::count_utf16_code_units;
+use xi_rope::rope::{RopeDelta, count_utf16_code_units};
 
 use crate::conversion_utils::*;
 use crate::language_server_client::LanguageServerClient;
@@ -167,58 +165,35 @@ where
     }])
 }
 
-pub fn get_document_content_changes(
+/// Build incremental content changes for a simple insert/delete delta.
+///
+/// `view` must still hold the pre-edit document cache: LSP incremental ranges
+/// refer to the document before the change. Returns `Ok(None)` when the delta
+/// is not a single insert/delete and the caller must fall back to full text.
+pub(crate) fn incremental_changes_for_delta(
     view: &PluginView,
-) -> Result<Vec<TextDocumentContentChangeEvent>, PluginError> {
-    let document_text = view.get_document()?;
-    Ok(vec![TextDocumentContentChangeEvent {
-        range: None,
-        range_length: None,
-        text: document_text,
-    }])
-}
-
-/// Get changes to be sent to server depending upon the type of Sync supported
-/// by server
-pub fn get_change_for_sync_kind(
-    sync_kind: TextDocumentSyncKind,
-    view: &PluginView,
-) -> Option<Vec<TextDocumentContentChangeEvent>> {
-    match sync_kind {
-        TextDocumentSyncKind::NONE => None,
-        TextDocumentSyncKind::FULL => {
-            let text = match view.get_document() {
-                Ok(text) => text,
-                Err(err) => {
-                    warn!("Error: {:?} Occured. Skipping didChange", err);
-                    return None;
-                }
-            };
-            let text_document_content_change_event =
-                TextDocumentContentChangeEvent { range: None, range_length: None, text };
-            Some(vec![text_document_content_change_event])
+    delta: &DocumentDelta,
+) -> Result<Option<Vec<TextDocumentContentChangeEvent>>, PluginError> {
+    if delta.ops.len() != 1 {
+        return Ok(None);
+    }
+    match &delta.ops[0] {
+        DeltaOp::Insert { offset, text } => {
+            let position = get_position_of_offset(view, *offset)?;
+            Ok(Some(vec![TextDocumentContentChangeEvent {
+                range: Some(Range::new(position, position)),
+                range_length: None,
+                text: text.clone(),
+            }]))
         }
-        TextDocumentSyncKind::INCREMENTAL => match get_document_content_changes(view) {
-            Ok(result) => Some(result),
-            Err(err) => {
-                warn!("Error: {:?} Occured. Sending Whole Doc", err);
-                let Ok(text) = view.get_document() else {
-                    warn!("Error: {:?} Occured. Skipping didChange fallback", err);
-                    return None;
-                };
-                let text_document_content_change_event =
-                    TextDocumentContentChangeEvent { range: None, range_length: None, text };
-                Some(vec![text_document_content_change_event])
-            }
-        },
-        _ => {
-            let Ok(text) = view.get_document() else {
-                warn!("Failed to fetch document for full didChange fallback");
-                return None;
-            };
-            let text_document_content_change_event =
-                TextDocumentContentChangeEvent { range: None, range_length: None, text };
-            Some(vec![text_document_content_change_event])
+        DeltaOp::Delete { start, end } => {
+            let start_position = get_position_of_offset(view, *start)?;
+            let end_position = get_position_of_offset(view, *end)?;
+            Ok(Some(vec![TextDocumentContentChangeEvent {
+                range: Some(Range::new(start_position, end_position)),
+                range_length: None,
+                text: String::new(),
+            }]))
         }
     }
 }
@@ -230,12 +205,15 @@ pub(crate) fn model_edits_from_lsp_text_edits(
     let document_text = view
         .get_document()
         .map_err(|err| Error::Protocol(format!("document fetch failed: {err:?}")))?;
+    let line_index = TextLineIndex::new(&document_text);
     let mut resolved_edits = edits
         .iter()
         .map(|edit| {
-            let start = offset_of_position_in_document(&document_text, edit.range.start)
+            let start = line_index
+                .offset_of_position(edit.range.start, false)
                 .map_err(|err| Error::Protocol(format!("invalid edit start: {err:?}")))?;
-            let end = offset_of_position_in_document(&document_text, edit.range.end)
+            let end = line_index
+                .offset_of_position(edit.range.end, false)
                 .map_err(|err| Error::Protocol(format!("invalid edit end: {err:?}")))?;
             Ok((start, end, edit.new_text.clone()))
         })
@@ -530,10 +508,11 @@ mod tests {
     use std::io::Cursor;
     use std::thread;
 
+    use ee_plugin_api::context::ServiceCaller;
     use xi_rope::{DeltaBuilder, Interval, Rope};
 
     use crate::lsp_plugin::host_ui::HostUi;
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -559,6 +538,89 @@ mod tests {
 
     fn test_core_proxy() -> HostUi {
         HostUi::new(Arc::new(CaptureCaller))
+    }
+
+    struct DocumentCaller {
+        text: &'static str,
+    }
+
+    impl ServiceCaller for DocumentCaller {
+        fn call_service(
+            &self,
+            service: ee_plugin_api::ids::ServiceId,
+            method: &str,
+            _params: Value,
+        ) -> Result<Value, PluginError> {
+            Ok(match (service.as_str(), method) {
+                ("editor.views@1", "view_buffer") => json!(7),
+                ("editor.document@1", "snapshot") => json!({
+                    "buffer_id": 7,
+                    "rev": 1,
+                    "len": self.text.len(),
+                    "line_count": self.text.split('\n').count(),
+                    "path": "/tmp/test.rs",
+                    "language": "rust",
+                    "vlf": false,
+                }),
+                ("editor.document@1", "document_text") => json!(self.text),
+                ("editor.selection@1", "get") => json!([]),
+                _ => Value::Null,
+            })
+        }
+
+        fn submit_effects(
+            &self,
+            _effects: Vec<ee_plugin_api::effect::Effect>,
+        ) -> Result<(), ee_plugin_api::error::PluginError> {
+            Ok(())
+        }
+    }
+
+    fn document_view(text: &'static str) -> PluginView {
+        let caller: Arc<dyn ServiceCaller> = Arc::new(DocumentCaller { text });
+        PluginView::load(caller, ee_plugin_api::model::ViewId(7)).expect("test view should load")
+    }
+
+    #[test]
+    fn incremental_changes_for_delta_use_pre_edit_positions() {
+        let view = document_view("alpha\nbeta");
+
+        let insert = incremental_changes_for_delta(
+            &view,
+            &DocumentDelta { ops: vec![DeltaOp::Insert { offset: 7, text: String::from("X") }] },
+        )
+        .expect("insert changes should build")
+        .expect("single insert should be incremental");
+        assert_eq!(insert.len(), 1);
+        assert_eq!(insert[0].range, Some(Range::new(Position::new(1, 1), Position::new(1, 1))));
+        assert_eq!(insert[0].text, "X");
+
+        let delete = incremental_changes_for_delta(
+            &view,
+            &DocumentDelta { ops: vec![DeltaOp::Delete { start: 5, end: 6 }] },
+        )
+        .expect("delete changes should build")
+        .expect("single delete should be incremental");
+        assert_eq!(delete.len(), 1);
+        assert_eq!(delete[0].range, Some(Range::new(Position::new(0, 5), Position::new(1, 0))));
+        assert_eq!(delete[0].text, "");
+    }
+
+    #[test]
+    fn incremental_changes_for_delta_falls_back_for_multi_op_deltas() {
+        let view = document_view("alpha\nbeta");
+        let changes = incremental_changes_for_delta(
+            &view,
+            &DocumentDelta {
+                ops: vec![
+                    DeltaOp::Insert { offset: 0, text: String::from("!") },
+                    DeltaOp::Delete { start: 1, end: 2 },
+                ],
+            },
+        )
+        .expect("multi-op delta should not fail");
+
+        assert!(changes.is_none());
     }
 
     #[test]

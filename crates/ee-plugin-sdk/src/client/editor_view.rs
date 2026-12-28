@@ -185,37 +185,24 @@ impl EditorView {
 
     pub fn line_of_offset(&self, offset: usize) -> Result<usize, PluginError> {
         let cache = self.cache.read().expect("document cache lock poisoned");
-        let text = cache.text();
-        if offset > text.len() || !text.is_char_boundary(offset) {
-            return Err(PluginError::Schema { message: format!("offset {offset} out of bounds") });
-        }
-        Ok(text[..offset].bytes().filter(|byte| *byte == b'\n').count())
+        cache.line_of_offset(offset).ok_or_else(|| PluginError::Schema {
+            message: format!("offset {offset} out of bounds"),
+        })
     }
 
     pub fn offset_of_line(&self, line: usize) -> Result<usize, PluginError> {
         let cache = self.cache.read().expect("document cache lock poisoned");
-        let text = cache.text();
-        if line == 0 {
-            return Ok(0);
-        }
-        let mut seen = 0;
-        for (index, byte) in text.bytes().enumerate() {
-            if byte == b'\n' {
-                seen += 1;
-                if seen == line {
-                    return Ok(index + 1);
-                }
-            }
-        }
-        Err(PluginError::Schema { message: format!("line {line} out of bounds") })
+        cache
+            .offset_of_line(line)
+            .ok_or_else(|| PluginError::Schema { message: format!("line {line} out of bounds") })
     }
 
     pub fn get_line(&self, line: usize) -> Result<String, PluginError> {
-        let start = self.offset_of_line(line)?;
         let cache = self.cache.read().expect("document cache lock poisoned");
-        let text = cache.text();
-        let end = text[start..].find('\n').map(|offset| start + offset).unwrap_or(text.len());
-        Ok(text[start..end].to_owned())
+        cache
+            .line_text(line)
+            .map(str::to_owned)
+            .ok_or_else(|| PluginError::Schema { message: format!("line {line} out of bounds") })
     }
 
     pub fn line_count(&self) -> usize {

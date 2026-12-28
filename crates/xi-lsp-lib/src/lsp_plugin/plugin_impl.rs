@@ -170,11 +170,22 @@ impl LspPlugin {
         let Some(mut view) = self.views.get(&update.view_id).cloned() else {
             return;
         };
+        // Incremental ranges refer to the pre-edit document, so build them
+        // while the view cache still holds that revision.
+        let incremental =
+            self.view_info
+                .contains_key(&update.view_id)
+                .then(|| {
+                    update.delta.as_ref().and_then(|delta| {
+                        incremental_changes_for_delta(&view, delta).ok().flatten()
+                    })
+                })
+                .flatten();
         if let Err(error) = view.apply_update(&update) {
             error!("failed to apply document update for {:?}: {error}", update.view_id);
             return;
         }
-        self.update(&mut view);
+        self.update(&mut view, &update, incremental);
     }
 
     fn on_document_saved(&mut self, payload: &Value) {
@@ -230,17 +241,15 @@ impl LspPlugin {
         }
     }
 
-    fn update(&mut self, view: &mut PluginView) {
+    fn update(
+        &mut self,
+        view: &mut PluginView,
+        update: &PluginUpdate,
+        incremental: Option<Vec<TextDocumentContentChangeEvent>>,
+    ) {
         if !self.view_info.contains_key(&view.get_id()) {
             return;
         }
-        let document_text = match view.get_document() {
-            Ok(text) => text,
-            Err(err) => {
-                error!("failed to fetch document for view {:?} update: {err}", view.get_id());
-                return;
-            }
-        };
         let Ok(ls_clients) = self.clients_for_view(view) else {
             return;
         };
@@ -254,39 +263,67 @@ impl LspPlugin {
             view_info.version += 1;
             view_info.version
         };
-        if let Some(sync_kind) = sync_kind
-            && let Some(changes) = get_change_for_sync_kind(sync_kind, view)
+        let Some(sync_kind) = sync_kind else {
+            return;
+        };
+        if matches!(sync_kind, TextDocumentSyncKind::NONE) {
+            return;
+        }
+        if let (TextDocumentSyncKind::INCREMENTAL, Some(changes), Some(delta)) =
+            (sync_kind, incremental, update.delta.as_ref())
         {
             for ls_client_arc in ls_clients {
                 let Ok(mut ls_client) = ls_client_arc.lock() else {
                     error!("language server client lock poisoned for view {:?}", view.get_id());
                     continue;
                 };
-                if let Err(err) = ls_client.send_did_change(
+                if let Err(err) = ls_client.send_did_change_delta(
                     view.get_id(),
                     changes.clone(),
                     next_version,
-                    document_text.clone(),
+                    delta,
                 ) {
-                    ls_client.record_server_failure(format!("failed to send didChange: {err}"));
+                    ls_client.record_server_failure(format!(
+                        "failed to send incremental didChange: {err}"
+                    ));
                 }
+            }
+            return;
+        }
+        let document_text = match view.get_document() {
+            Ok(text) => text,
+            Err(err) => {
+                error!("failed to fetch document for view {:?} update: {err}", view.get_id());
+                return;
+            }
+        };
+        let changes = vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: document_text.clone(),
+        }];
+        for ls_client_arc in ls_clients {
+            let Ok(mut ls_client) = ls_client_arc.lock() else {
+                error!("language server client lock poisoned for view {:?}", view.get_id());
+                continue;
+            };
+            if let Err(err) = ls_client.send_did_change(
+                view.get_id(),
+                changes.clone(),
+                next_version,
+                document_text.clone(),
+            ) {
+                ls_client.record_server_failure(format!("failed to send didChange: {err}"));
             }
         }
     }
 
     fn did_save(&mut self, view: &mut PluginView) {
         trace!("saved view {:?}", view.get_id());
-        let document_text = match view.get_document() {
-            Ok(text) => text,
-            Err(err) => {
-                error!("failed to fetch document for view {:?} save: {err}", view.get_id());
-                return;
-            }
-        };
         if let Ok(ls_clients) = self.clients_for_view(view) {
             for ls_client_arc in ls_clients {
                 if let Ok(mut ls_client) = ls_client_arc.lock()
-                    && let Err(err) = ls_client.send_did_save(view.get_id(), &document_text)
+                    && let Err(err) = ls_client.send_did_save(view.get_id())
                 {
                     ls_client.record_server_failure(format!("failed to send didSave: {err}"));
                 }

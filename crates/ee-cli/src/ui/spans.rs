@@ -158,6 +158,9 @@ pub(super) fn control_picture(ch: char) -> Option<char> {
 /// This keeps files containing legacy CR-only line endings or pasted control
 /// bytes from moving the terminal cursor and corrupting the frame.
 pub(super) fn sanitize_control_chars(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
+    if !spans.iter().any(|span| span.content.chars().any(|ch| control_picture(ch).is_some())) {
+        return spans;
+    }
     spans
         .into_iter()
         .map(|span| {
@@ -250,6 +253,9 @@ pub(super) fn expand_tabs_in_spans(
     tab_width: usize,
     start_col: usize,
 ) -> Vec<Span<'static>> {
+    if !spans.iter().any(|span| span.content.contains('\t')) {
+        return spans;
+    }
     let tab_width = tab_width.max(1);
     let mut out = Vec::with_capacity(spans.len());
     let mut col = start_col;
@@ -414,6 +420,18 @@ pub(super) fn apply_visual_highlight(
     out
 }
 
+/// Build the case-aware search-highlight regex once per frame instead of once
+/// per rendered line.
+pub(super) fn search_highlight_regex(pattern: &str) -> Option<regex::Regex> {
+    let case_insensitive = !smart_case_sensitive(pattern);
+    let re_src = if case_insensitive {
+        format!("(?i){}", regex::escape(pattern))
+    } else {
+        regex::escape(pattern)
+    };
+    regex::Regex::new(&re_src).ok()
+}
+
 /// Overlay search match highlighting on an already-rendered span list.
 ///
 /// Matches are located in `line` bytes and painted through the display-column
@@ -421,6 +439,7 @@ pub(super) fn apply_visual_highlight(
 /// are no longer byte-identical to `line` (tabs expanded, wide glyphs, visible
 /// whitespace markers).  Only matches overlapping `byte_start..byte_end` are
 /// painted; the caller passes the slice it rendered.
+#[cfg(test)]
 pub(super) fn apply_search_highlights(
     spans: Vec<Span<'static>>,
     line: &str,
@@ -430,29 +449,105 @@ pub(super) fn apply_search_highlights(
     left: usize,
     tab_width: usize,
 ) -> Vec<Span<'static>> {
-    // Build case-aware regex from the plain-text pattern.
-    let case_insensitive = !smart_case_sensitive(pattern);
-    let re_src = if case_insensitive {
-        format!("(?i){}", regex::escape(pattern))
-    } else {
-        regex::escape(pattern)
-    };
-    let Ok(re) = regex::Regex::new(&re_src) else {
+    let Some(re) = search_highlight_regex(pattern) else {
         return spans;
     };
+    apply_search_highlights_regex(spans, line, &re, byte_start, byte_end, left, tab_width)
+}
 
+/// Same as [`apply_search_highlights`], with a prebuilt frame-level regex and
+/// one overlay pass for all matches on the line instead of rebuilding the
+/// span list per match.
+pub(super) fn apply_search_highlights_regex(
+    spans: Vec<Span<'static>>,
+    line: &str,
+    re: &regex::Regex,
+    byte_start: usize,
+    byte_end: usize,
+    left: usize,
+    tab_width: usize,
+) -> Vec<Span<'static>> {
     let visual = annotation_visual("find");
-    let mut out = spans;
+    let mut intervals: Vec<(usize, usize)> = Vec::new();
     for found in re.find_iter(line) {
         if found.end() <= byte_start || found.start() >= byte_end {
             continue;
         }
         let start = byte_col_to_display_col(line, found.start(), tab_width);
         let end = byte_col_to_display_col(line, found.end(), tab_width);
-        if end <= start {
+        if end <= start || end <= left {
             continue;
         }
-        out = apply_annotation_overlay(out, start, end, left, visual, tab_width);
+        let start = start.saturating_sub(left);
+        let mut end = end.saturating_sub(left);
+        if end <= start {
+            end = start.saturating_add(1);
+        }
+        if let Some(last) = intervals.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+            continue;
+        }
+        intervals.push((start, end));
+    }
+    if intervals.is_empty() {
+        return spans;
+    }
+
+    let mut out = Vec::with_capacity(spans.len() + intervals.len() * 2);
+    let mut col = 0usize;
+    let mut interval_index = 0usize;
+    let mut painted = false;
+    for span in spans {
+        let content = span.content.into_owned();
+        let style = span.style;
+        let span_cols = UnicodeWidthStr::width(content.as_str());
+        let span_end = col + span_cols;
+        while interval_index < intervals.len() && intervals[interval_index].1 <= col {
+            interval_index += 1;
+        }
+        if interval_index >= intervals.len() || intervals[interval_index].0 >= span_end {
+            out.push(Span::styled(content, style));
+            col = span_end;
+            continue;
+        }
+
+        let mut byte_cursor = 0usize;
+        let mut index = interval_index;
+        while index < intervals.len() && intervals[index].0 < span_end {
+            let (start, end) = intervals[index];
+            let clipped_start = start.max(col);
+            let clipped_end = end.min(span_end);
+            if clipped_end > clipped_start {
+                let local_start = display_col_to_byte(&content, clipped_start - col, tab_width);
+                let local_end = display_col_to_byte(&content, clipped_end - col, tab_width);
+                if local_start > byte_cursor {
+                    out.push(Span::styled(content[byte_cursor..local_start].to_owned(), style));
+                }
+                if local_end > local_start {
+                    out.push(Span::styled(
+                        content[local_start..local_end].to_owned(),
+                        annotation_style(style, visual),
+                    ));
+                    painted = true;
+                }
+                byte_cursor = byte_cursor.max(local_end);
+            }
+            if end <= span_end {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        if byte_cursor < content.len() {
+            out.push(Span::styled(content[byte_cursor..].to_owned(), style));
+        }
+        interval_index = index;
+        col = span_end;
+    }
+    if painted && intervals.last().is_some_and(|&(_, end)| end > col) {
+        out.push(Span::styled(" ", annotation_style(Style::default(), visual)));
     }
     out
 }

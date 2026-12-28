@@ -14,6 +14,7 @@
 mod bundled_catalog_generated;
 pub mod conversion_utils;
 mod document_symbols;
+mod document_sync;
 mod external_format;
 pub mod language_server_client;
 pub mod lsp_plugin;

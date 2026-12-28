@@ -196,96 +196,92 @@ fn apply_highlight_query_spans(
         return false;
     }
 
-    with_default_runtime_loader_mut(|loader| {
-        let Ok(highlights) =
-            loader.compile_query_kind_transient(language_name, RuntimeQueryKind::Highlights)
-        else {
-            return false;
-        };
-        let Some(highlights) = highlights else {
-            return false;
-        };
+    let highlights = match with_default_runtime_loader_mut(|loader| {
+        loader.compile_query_kind_render(language_name, RuntimeQueryKind::Highlights)
+    }) {
+        Ok(Some(highlights)) => highlights,
+        _ => return false,
+    };
 
-        let bytes = chunk_text.as_bytes();
-        let capture_names = highlights.query.capture_names();
-        let mut cursor = QueryCursor::new();
-        // Only pattern roots intersecting the requested byte range are walked;
-        // roots outside it cannot contribute captures that overlap requested
-        // rows, so the emitted spans are identical while deep windows skip the
-        // parse-context prefix.
-        if let Some(range) = requested_segment_bytes(segments, requested) {
-            cursor.set_byte_range(range);
+    let bytes = chunk_text.as_bytes();
+    let capture_names = highlights.query.capture_names();
+    let mut cursor = QueryCursor::new();
+    // Only pattern roots intersecting the requested byte range are walked;
+    // roots outside it cannot contribute captures that overlap requested
+    // rows, so the emitted spans are identical while deep windows skip the
+    // parse-context prefix.
+    if let Some(range) = requested_segment_bytes(segments, requested) {
+        cursor.set_byte_range(range);
+    }
+    let mut captures = cursor.captures(&highlights.query, tree.root_node(), bytes);
+    let scan_started = Instant::now();
+    let mut match_count = 0usize;
+    let mut capture_count = 0usize;
+    let mut emitted = false;
+
+    while scan_started.elapsed() < limits.timeout
+        && match_count < limits.max_matches
+        && capture_count < limits.max_captures
+    {
+        captures.advance();
+        let Some((query_match, capture_index)) = captures.get() else {
+            break;
+        };
+        let capture = &query_match.captures[*capture_index];
+        let Some(scope) = capture_names.get(capture.index as usize) else {
+            continue;
+        };
+        if scope.starts_with("injection.") || scope.starts_with("local.") {
+            continue;
         }
-        let mut captures = cursor.captures(&highlights.query, tree.root_node(), bytes);
-        let scan_started = Instant::now();
-        let mut match_count = 0usize;
-        let mut capture_count = 0usize;
-        let mut emitted = false;
-
-        while scan_started.elapsed() < limits.timeout
-            && match_count < limits.max_matches
-            && capture_count < limits.max_captures
-        {
-            captures.advance();
-            let Some((query_match, capture_index)) = captures.get() else {
-                break;
-            };
-            let capture = &query_match.captures[*capture_index];
-            let Some(scope) = capture_names.get(capture.index as usize) else {
-                continue;
-            };
-            if scope.starts_with("injection.") || scope.starts_with("local.") {
-                continue;
-            }
-            let start = capture.node.start_byte().min(chunk_text.len());
-            let end = capture.node.end_byte().min(chunk_text.len());
-            if end <= start {
-                continue;
-            }
-            if requested.start >= requested.end || requested.start >= segments.len() {
+        let start = capture.node.start_byte().min(chunk_text.len());
+        let end = capture.node.end_byte().min(chunk_text.len());
+        if end <= start {
+            continue;
+        }
+        if requested.start >= requested.end || requested.start >= segments.len() {
+            break;
+        }
+        // Segments are line ranges in ascending order, so a capture can
+        // only overlap the ones starting before `end`; visit just those.
+        // Context rows outside `requested` are not window work: they must
+        // not consume the match budget, or deep windows in
+        // parse-from-document-start languages (YAML) starve before the
+        // walk reaches them and render without spans.
+        let first_overlapping = segments.partition_point(|segment| segment.end <= start);
+        if first_overlapping >= segments.len() || segments[first_overlapping].start >= end {
+            continue;
+        }
+        let mut emitted_by_capture = false;
+        for (segment_idx, segment) in segments.iter().enumerate().skip(first_overlapping) {
+            if segment.start >= end {
                 break;
             }
-            // Segments are line ranges in ascending order, so a capture can
-            // only overlap the ones starting before `end`; visit just those.
-            // Context rows outside `requested` are not window work: they must
-            // not consume the match budget, or deep windows in
-            // parse-from-document-start languages (YAML) starve before the
-            // walk reaches them and render without spans.
-            let first_overlapping = segments.partition_point(|segment| segment.end <= start);
-            if first_overlapping >= segments.len() || segments[first_overlapping].start >= end {
+            if !requested.contains(&segment_idx) {
                 continue;
             }
-            let mut emitted_by_capture = false;
-            for (segment_idx, segment) in segments.iter().enumerate().skip(first_overlapping) {
-                if segment.start >= end {
-                    break;
-                }
-                if !requested.contains(&segment_idx) {
-                    continue;
-                }
-                if capture_count >= limits.max_captures {
-                    break;
-                }
-                let span_start = start.max(segment.start).saturating_sub(segment.start);
-                let span_end = end.min(segment.end).saturating_sub(segment.start);
-                if span_end > span_start {
-                    per_segment[segment_idx].push(VisibleSyntaxSpan {
-                        start_byte: span_start,
-                        end_byte: span_end,
-                        scope: scope.to_string(),
-                    });
-                    capture_count += 1;
-                    emitted_by_capture = true;
-                }
+            if capture_count >= limits.max_captures {
+                break;
             }
-            if emitted_by_capture {
-                match_count += 1;
-                emitted = true;
+            let span_start = start.max(segment.start).saturating_sub(segment.start);
+            let span_end = end.min(segment.end).saturating_sub(segment.start);
+            if span_end > span_start {
+                per_segment[segment_idx].push(VisibleSyntaxSpan {
+                    start_byte: span_start,
+                    end_byte: span_end,
+                    scope: scope.to_string(),
+                });
+                capture_count += 1;
+                emitted_by_capture = true;
             }
         }
+        if emitted_by_capture {
+            match_count += 1;
+            emitted = true;
+        }
+    }
 
-        emitted
-    })
+    emitted
 }
 
 fn apply_injection_spans(
@@ -364,84 +360,83 @@ fn injection_regions(
     tree: &Tree,
     limits: VisibleSyntaxLimits,
 ) -> Vec<InjectionRegion> {
-    with_default_runtime_loader_mut(|loader| {
-        let Ok(injections) =
-            loader.compile_query_kind_transient(language_name, RuntimeQueryKind::Injections)
-        else {
-            return Vec::new();
-        };
-        let Some(injections) = injections else {
-            return Vec::new();
-        };
-        let content_capture = injections.query.capture_index_for_name("injection.content");
-        let language_capture = injections.query.capture_index_for_name("injection.language");
-        let Some(content_capture) = content_capture else {
-            return Vec::new();
-        };
+    let injections = match with_default_runtime_loader_mut(|loader| {
+        loader.compile_query_kind_render(language_name, RuntimeQueryKind::Injections)
+    }) {
+        Ok(Some(injections)) => injections,
+        _ => return Vec::new(),
+    };
+    let content_capture = injections.query.capture_index_for_name("injection.content");
+    let language_capture = injections.query.capture_index_for_name("injection.language");
+    let Some(content_capture) = content_capture else {
+        return Vec::new();
+    };
 
-        let bytes = chunk_text.as_bytes();
-        let mut cursor = QueryCursor::new();
-        // Same requested-range restriction as the highlight walk: injection
-        // matches whose root cannot intersect the window cannot produce child
-        // spans for requested rows either.
-        if let Some(range) = requested_bytes {
-            cursor.set_byte_range(range.clone());
+    let bytes = chunk_text.as_bytes();
+    let mut cursor = QueryCursor::new();
+    // Same requested-range restriction as the highlight walk: injection
+    // matches whose root cannot intersect the window cannot produce child
+    // spans for requested rows either.
+    if let Some(range) = requested_bytes {
+        cursor.set_byte_range(range.clone());
+    }
+    let mut captures = cursor.captures(&injections.query, tree.root_node(), bytes);
+    let mut configured_regions = Vec::new();
+    let scan_started = Instant::now();
+    while scan_started.elapsed() < limits.timeout && configured_regions.len() < limits.max_matches {
+        captures.advance();
+        let Some((query_match, capture_index)) = captures.get() else {
+            break;
+        };
+        if query_match.captures[*capture_index].index != content_capture {
+            continue;
         }
-        let mut captures = cursor.captures(&injections.query, tree.root_node(), bytes);
-        let mut regions = Vec::new();
-        let scan_started = Instant::now();
-        while scan_started.elapsed() < limits.timeout && regions.len() < limits.max_matches {
-            captures.advance();
-            let Some((query_match, capture_index)) = captures.get() else {
-                break;
-            };
-            if query_match.captures[*capture_index].index != content_capture {
-                continue;
-            }
-            let Some(resolved_language) = resolve_injection_language(
-                loader,
-                &injections.query,
-                query_match,
-                language_capture,
-                bytes,
-            ) else {
-                continue;
-            };
-            let node = query_match.captures[*capture_index].node;
-            let start = node.start_byte().min(chunk_text.len());
-            let end = node.end_byte().min(chunk_text.len());
-            if end > start {
-                regions
-                    .push(InjectionRegion { language_name: resolved_language, range: start..end });
-            }
+        let Some(configured_language) =
+            configured_injection_language(&injections.query, query_match, language_capture, bytes)
+        else {
+            continue;
+        };
+        let node = query_match.captures[*capture_index].node;
+        let start = node.start_byte().min(chunk_text.len());
+        let end = node.end_byte().min(chunk_text.len());
+        if end > start {
+            configured_regions.push((configured_language, start..end));
         }
-        regions.sort_by(|left, right| {
-            left.range
-                .start
-                .cmp(&right.range.start)
-                .then_with(|| left.range.end.cmp(&right.range.end))
-        });
-        let mut deduped = Vec::with_capacity(regions.len());
-        for region in regions {
-            if deduped.iter().any(|existing: &InjectionRegion| {
-                region.range.start < existing.range.end && existing.range.start < region.range.end
-            }) {
-                continue;
-            }
-            deduped.push(region);
+    }
+
+    // Resolve configured tokens under one read lock after the query walk so no
+    // loader lock is held while walking captures.
+    let mut regions = with_default_runtime_loader(|loader| {
+        configured_regions
+            .into_iter()
+            .filter_map(|(configured, range)| {
+                resolve_configured_injection_language(loader, &configured)
+                    .map(|language_name| InjectionRegion { language_name, range })
+            })
+            .collect::<Vec<_>>()
+    });
+    regions.sort_by(|left, right| {
+        left.range.start.cmp(&right.range.start).then_with(|| left.range.end.cmp(&right.range.end))
+    });
+    let mut deduped = Vec::with_capacity(regions.len());
+    for region in regions {
+        if deduped.iter().any(|existing: &InjectionRegion| {
+            region.range.start < existing.range.end && existing.range.start < region.range.end
+        }) {
+            continue;
         }
-        deduped
-    })
+        deduped.push(region);
+    }
+    deduped
 }
 
-fn resolve_injection_language(
-    loader: &mut RuntimeLoader,
+fn configured_injection_language(
     query: &tree_sitter::Query,
     query_match: &tree_sitter::QueryMatch<'_, '_>,
     language_capture: Option<u32>,
     bytes: &[u8],
 ) -> Option<String> {
-    let configured = query
+    query
         .property_settings(query_match.pattern_index)
         .iter()
         .find(|property| property.key.as_ref() == "injection.language")
@@ -454,12 +449,17 @@ fn resolve_injection_language(
                 .and_then(|node| node.utf8_text(bytes).ok())
                 .map(normalize_injection_language_identifier)
                 .filter(|value| !value.is_empty())
-        })?;
+        })
+}
 
+fn resolve_configured_injection_language(
+    loader: &RuntimeLoader,
+    configured: &str,
+) -> Option<String> {
     loader
-        .match_injection_language(&configured)
+        .match_injection_language(configured)
         .map(|matched| matched.canonical_id)
-        .or_else(|| loader.canonical_language_name(&configured))
+        .or_else(|| loader.canonical_language_name(configured))
 }
 
 fn normalize_injection_language_identifier(value: &str) -> String {

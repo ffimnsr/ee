@@ -136,6 +136,7 @@ impl RuntimeLoader {
 
     pub fn invalidate_all(&mut self) {
         self.grammar_cache.clear();
+        self.loaded_grammars.clear();
         self.query_cache.clear();
         self.compiled_query_cache.clear();
     }
@@ -154,7 +155,8 @@ impl RuntimeLoader {
         if let Some(library_path) = library_path {
             self.grammar_cache.remove(&canonicalize_or_original(library_path));
         }
-        self.compiled_query_cache.retain(|(cached_language_id, _), _| {
+        self.loaded_grammars.remove(&canonical_id);
+        self.compiled_query_cache.retain(|cached_language_id, _| {
             !cached_language_id.eq_ignore_ascii_case(&canonical_id)
         });
         self.query_cache.retain(|(cached_language_id, _), _| {
@@ -209,8 +211,10 @@ impl RuntimeLoader {
         let Some(artifact) = artifact else {
             return Ok(None);
         };
-        let cache_key = (artifact.language_id.clone(), kind);
-        if let Some(cached) = self.compiled_query_cache.get(&cache_key) {
+        let cache_key = artifact.language_id.clone();
+        if let Some(cached) =
+            self.compiled_query_cache.get(&cache_key).and_then(|entries| entries.get(&kind))
+        {
             if cached.newest_mtime == artifact.newest_mtime
                 && cached.source_mtimes == artifact.source_mtimes
                 && cached.source_paths == artifact.source_paths
@@ -220,8 +224,17 @@ impl RuntimeLoader {
             }
         }
         let compiled = self.compile_query_artifact(language_name, kind, artifact)?;
-        self.compiled_query_cache.insert(cache_key, Arc::clone(&compiled));
+        self.store_compiled_query(cache_key, kind, Arc::clone(&compiled));
         Ok(Some(compiled))
+    }
+
+    fn store_compiled_query(
+        &mut self,
+        canonical_id: String,
+        kind: RuntimeQueryKind,
+        compiled: Arc<CompiledQueryArtifact>,
+    ) {
+        self.compiled_query_cache.entry(canonical_id).or_default().insert(kind, compiled);
     }
 
     pub fn compile_indent_query(
@@ -229,6 +242,26 @@ impl RuntimeLoader {
         language_name: &str,
     ) -> Result<Option<Arc<CompiledQueryArtifact>>, RuntimeLoaderError> {
         self.compile_query_kind(language_name, RuntimeQueryKind::Indents)
+    }
+
+    /// Render-path query lookup: compiled artifacts are immutable for a loaded
+    /// language and are dropped by `invalidate_*` / reload, so a cached entry
+    /// is served without cloning its source metadata or re-statting query files
+    /// on every render. The first miss runs the strict freshness-checked path.
+    pub fn compile_query_kind_render(
+        &mut self,
+        language_name: &str,
+        kind: RuntimeQueryKind,
+    ) -> Result<Option<Arc<CompiledQueryArtifact>>, RuntimeLoaderError> {
+        if let Some(language) = self.language_for_name(language_name)
+            && let Some(cached) = self
+                .compiled_query_cache
+                .get(language.canonical_id())
+                .and_then(|entries| entries.get(&kind))
+        {
+            return Ok(Some(Arc::clone(cached)));
+        }
+        self.compile_query_kind_transient(language_name, kind)
     }
 
     pub fn compile_query_kind_transient(
@@ -268,8 +301,9 @@ impl RuntimeLoader {
         // The transient variant is used on every render; reuse the compiled
         // cache when the sources are unchanged instead of recompiling the
         // same query text repeatedly.
-        let cache_key = (canonical_id.clone(), kind);
-        if let Some(cached) = self.compiled_query_cache.get(&cache_key) {
+        if let Some(cached) =
+            self.compiled_query_cache.get(&canonical_id).and_then(|entries| entries.get(&kind))
+        {
             if cached.newest_mtime == artifact.newest_mtime
                 && cached.source_mtimes == artifact.source_mtimes
                 && cached.source_paths == artifact.source_paths
@@ -279,7 +313,7 @@ impl RuntimeLoader {
             }
         }
         let compiled = self.compile_query_artifact(language_name, kind, artifact)?;
-        self.compiled_query_cache.insert(cache_key, Arc::clone(&compiled));
+        self.store_compiled_query(canonical_id, kind, Arc::clone(&compiled));
         Ok(Some(compiled))
     }
 

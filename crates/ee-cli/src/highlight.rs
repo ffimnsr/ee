@@ -110,39 +110,37 @@ impl Highlighter {
     }
 
     fn style_for_scope(scope: &str) -> Style {
-        for candidate in Self::scope_candidates(scope) {
-            if let Some(style) = Self::lookup_scope_style(&candidate) {
-                return style;
-            }
-        }
-        Style::default()
-    }
-
-    fn scope_candidates(scope: &str) -> Vec<String> {
         let scope = scope.trim();
         if scope.is_empty() {
-            return Vec::new();
+            return Style::default();
         }
 
-        let mut candidates = Vec::new();
-        let stack: Vec<&str> = scope.split_whitespace().collect();
-
-        for entry in stack.iter().rev() {
-            let mut current = (*entry).to_owned();
+        // Walk the scope stack from the most specific entry down its dotted
+        // parents without allocating a candidate list per span.
+        for entry in scope.split_whitespace().rev() {
+            let mut current = entry;
             loop {
-                candidates.push(current.clone());
+                if let Some(style) = Self::lookup_scope_style(current) {
+                    return style;
+                }
                 let Some((parent, _)) = current.rsplit_once('.') else {
                     break;
                 };
-                current = parent.to_owned();
+                current = parent;
             }
         }
-
-        for len in (1..=stack.len()).rev() {
-            candidates.push(stack[..len].join(" "));
+        // Preserve the joined-prefix fallback for multi-entry scopes without
+        // paying its allocation on the common single-entry path.
+        if scope.split_whitespace().nth(1).is_some() {
+            let entries = scope.split_whitespace().collect::<Vec<_>>();
+            for len in (2..=entries.len()).rev() {
+                let candidate = entries[..len].join(" ");
+                if let Some(style) = Self::lookup_scope_style(&candidate) {
+                    return style;
+                }
+            }
         }
-
-        candidates
+        Style::default()
     }
 
     fn lookup_scope_style(scope: &str) -> Option<Style> {

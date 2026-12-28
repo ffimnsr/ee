@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::process::{self, Child, ExitStatus};
+use std::process::{Child, ExitStatus};
 use std::sync::{Arc, Mutex};
 
 use log::{error, trace, warn};
@@ -27,7 +27,7 @@ use lsp_server::Message as LspServerMessage;
 use lsp_types::Uri;
 use serde_json::{Value, json, to_value};
 
-use crate::conversion_utils::core_diagnostic_from_lsp_document;
+use crate::conversion_utils::{TextLineIndex, core_diagnostic_from_lsp_with_index};
 use crate::result_queue::ResultQueue;
 use crate::types::{Callback, Error as LspError, LspResponse};
 use ee_plugin_api::model::ViewId;
@@ -55,7 +55,7 @@ pub struct LanguageServerClient {
     process: Arc<Mutex<Child>>,
     pending: HashMap<u64, Callback>,
     next_id: u64,
-    language_id: String,
+    pub(crate) language_id: String,
     pub result_queue: ResultQueue,
     pub status_items: HashSet<String>,
     pub core: HostUi,
@@ -64,7 +64,7 @@ pub struct LanguageServerClient {
     pub opened_documents: HashMap<ViewId, OpenDocumentState>,
     pub server_capabilities: Option<ServerCapabilities>,
     pub file_extensions: Vec<String>,
-    initialization_options: Option<Value>,
+    pub(crate) initialization_options: Option<Value>,
 }
 
 /// Get numeric id from the request id.
@@ -278,22 +278,25 @@ impl LanguageServerClient {
             }
         };
 
-        let Some((view_id, state)) = self
+        let Some(view_id) = self
             .opened_documents
             .iter()
-            .find(|(_, state)| state.uri == params.uri)
-            .map(|(view_id, state)| (*view_id, state.clone()))
+            .find_map(|(view_id, state)| (state.uri == params.uri).then_some(*view_id))
         else {
             warn!("dropping diagnostics for unopened document {}", params.uri.as_str());
             return;
         };
 
-        let diagnostics = params
-            .diagnostics
-            .clone()
-            .into_iter()
-            .map(|diagnostic| core_diagnostic_from_lsp_document(&state.text, diagnostic))
-            .collect::<Result<Vec<_>, _>>();
+        let diagnostics = {
+            let Some(state) = self.opened_documents.get(&view_id) else { return };
+            let index = TextLineIndex::new(&state.text);
+            params
+                .diagnostics
+                .iter()
+                .cloned()
+                .map(|diagnostic| core_diagnostic_from_lsp_with_index(&index, diagnostic))
+                .collect::<Result<Vec<_>, _>>()
+        };
 
         if let Some(state) = self.opened_documents.get_mut(&view_id) {
             state.diagnostics = params.diagnostics;
@@ -400,175 +403,6 @@ impl LanguageServerClient {
 
 /// Methods to abstract sending notifications and requests to the language server
 impl LanguageServerClient {
-    /// Send the Initialize Request given the Root URI of the
-    /// Workspace. It is None for non-workspace projects.
-    pub fn send_initialize<CB>(
-        &mut self,
-        root_uri: Option<Uri>,
-        on_init: CB,
-    ) -> Result<(), LspError>
-    where
-        CB: 'static + Send + FnOnce(&mut LanguageServerClient, Result<Value, jsonrpc_lite::Error>),
-    {
-        #[derive(serde::Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct InitializeParamsCompat {
-            process_id: Option<u32>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            initialization_options: Option<Value>,
-            capabilities: ClientCapabilities,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            trace: Option<TraceValue>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            workspace_folders: Option<Vec<WorkspaceFolder>>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            client_info: Option<ClientInfo>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            locale: Option<String>,
-            #[serde(flatten)]
-            work_done_progress_params: WorkDoneProgressParams,
-        }
-
-        let client_capabilities = ClientCapabilities::default();
-        let workspace_folders = root_uri.clone().map(|uri| {
-            let name = uri
-                .as_str()
-                .trim_end_matches('/')
-                .rsplit('/')
-                .find(|segment| !segment.is_empty())
-                .unwrap_or("workspace")
-                .to_string();
-            vec![WorkspaceFolder { uri, name }]
-        });
-
-        let init_params = InitializeParamsCompat {
-            process_id: Some(process::id()),
-            initialization_options: self.initialization_options.clone(),
-            capabilities: client_capabilities,
-            trace: Some(TraceValue::Verbose),
-            workspace_folders,
-            client_info: None,
-            locale: None,
-            work_done_progress_params: WorkDoneProgressParams::default(),
-        };
-
-        let params = Params::from(serde_json::to_value(init_params).map_err(LspError::from)?);
-        self.initialization_pending = true;
-        self.try_send_request("initialize", params, Box::new(on_init)).map(|_| ())
-    }
-
-    /// Send textDocument/didOpen Notification to the Language Server
-    pub fn send_did_open(
-        &mut self,
-        view_id: ViewId,
-        document_uri: Uri,
-        document_text: String,
-    ) -> Result<(), LspError> {
-        self.opened_documents.insert(
-            view_id,
-            OpenDocumentState {
-                uri: document_uri.clone(),
-                text: document_text.clone(),
-                diagnostics: Vec::new(),
-            },
-        );
-
-        if !self.is_initialized {
-            return Ok(());
-        }
-
-        let text_document_did_open_params = DidOpenTextDocumentParams {
-            text_document: TextDocumentItem {
-                language_id: self.language_id.clone(),
-                uri: document_uri,
-                version: 0,
-                text: document_text,
-            },
-        };
-
-        let params = Params::from(
-            serde_json::to_value(text_document_did_open_params).map_err(LspError::from)?,
-        );
-        self.send_notification("textDocument/didOpen", params)
-    }
-
-    pub fn resend_open_documents(&mut self) -> Result<(), LspError> {
-        let documents = self
-            .opened_documents
-            .iter()
-            .map(|(view_id, state)| (*view_id, state.uri.clone(), state.text.clone()))
-            .collect::<Vec<_>>();
-
-        for (view_id, uri, text) in documents {
-            self.send_did_open(view_id, uri, text)?;
-        }
-        Ok(())
-    }
-
-    /// Send textDocument/didClose Notification to the Language Server
-    pub fn send_did_close(&mut self, view_id: ViewId) -> Result<(), LspError> {
-        let Some(state) = self.opened_documents.remove(&view_id) else {
-            return Ok(());
-        };
-        if !self.is_initialized {
-            return Ok(());
-        }
-        let text_document_did_close_params =
-            DidCloseTextDocumentParams { text_document: TextDocumentIdentifier { uri: state.uri } };
-
-        let params = Params::from(
-            serde_json::to_value(text_document_did_close_params).map_err(LspError::from)?,
-        );
-        self.send_notification("textDocument/didClose", params)
-    }
-
-    /// Send textDocument/didChange Notification to the Language Server
-    pub fn send_did_change(
-        &mut self,
-        view_id: ViewId,
-        changes: Vec<TextDocumentContentChangeEvent>,
-        version: i32,
-        document_text: String,
-    ) -> Result<(), LspError> {
-        let Some(state) = self.opened_documents.get_mut(&view_id) else {
-            return Err(LspError::Protocol(format!("missing open document for view {view_id}")));
-        };
-        state.text = document_text;
-        if !self.is_initialized {
-            return Ok(());
-        }
-
-        let text_document_did_change_params = DidChangeTextDocumentParams {
-            text_document: VersionedTextDocumentIdentifier { uri: state.uri.clone(), version },
-            content_changes: changes,
-        };
-
-        let params = Params::from(
-            serde_json::to_value(text_document_did_change_params).map_err(LspError::from)?,
-        );
-        self.send_notification("textDocument/didChange", params)
-    }
-
-    /// Send textDocument/didSave notification to the Language Server
-    pub fn send_did_save(&mut self, view_id: ViewId, _document_text: &str) -> Result<(), LspError> {
-        // Add support for sending document text as well. Currently missing in LSP types
-        // and is optional in LSP Specification
-        let Some(state) = self.opened_documents.get(&view_id) else {
-            return Err(LspError::Protocol(format!("missing open document for view {view_id}")));
-        };
-        if !self.is_initialized {
-            return Ok(());
-        }
-        let text_document_did_save_params = DidSaveTextDocumentParams {
-            text_document: TextDocumentIdentifier { uri: state.uri.clone() },
-            text: None,
-        };
-        let params = Params::from(
-            serde_json::to_value(text_document_did_save_params).map_err(LspError::from)?,
-        );
-        self.send_notification("textDocument/didSave", params)
-    }
-
     pub fn request_hover<CB>(
         &mut self,
         view_id: ViewId,
@@ -998,155 +832,5 @@ impl LanguageServerClient {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io;
-
-    use crate::lsp_plugin::host_ui::HostUi;
-    use serde_json::json;
-
-    use super::*;
-
-    struct CaptureCaller;
-
-    impl ee_plugin_api::context::ServiceCaller for CaptureCaller {
-        fn call_service(
-            &self,
-            _service: ee_plugin_api::ids::ServiceId,
-            _method: &str,
-            _params: Value,
-        ) -> Result<Value, ee_plugin_api::error::PluginError> {
-            Ok(Value::Null)
-        }
-
-        fn submit_effects(
-            &self,
-            _effects: Vec<ee_plugin_api::effect::Effect>,
-        ) -> Result<(), ee_plugin_api::error::PluginError> {
-            Ok(())
-        }
-    }
-
-    fn test_core_proxy() -> HostUi {
-        HostUi::new(Arc::new(CaptureCaller))
-    }
-
-    #[test]
-    fn progress_status_keys_are_namespaced_and_cleared() {
-        let process = Arc::new(Mutex::new(
-            process::Command::new("sh")
-                .arg("-c")
-                .arg("cat >/dev/null")
-                .stdin(process::Stdio::piped())
-                .stdout(process::Stdio::null())
-                .spawn()
-                .expect("test child should spawn"),
-        ));
-        let mut client = LanguageServerClient::new(
-            Box::new(io::sink()),
-            process,
-            test_core_proxy(),
-            ResultQueue::new(),
-            String::from("rust"),
-            vec![String::from("rs")],
-            None,
-        );
-
-        client.handle_rust_misc_notification(
-            "window/progress",
-            Params::from(json!({"id": "Indexing", "title": "Indexing", "percentage": 0.5})),
-        );
-        assert!(client.status_items.contains("lsp:rust:progress:Indexing"));
-
-        client.handle_rust_misc_notification(
-            "window/progress",
-            Params::from(json!({"id": "Indexing", "done": true})),
-        );
-        assert!(!client.status_items.contains("lsp:rust:progress:Indexing"));
-    }
-
-    #[test]
-    fn malformed_success_response_sets_failure_status_without_panicking() {
-        let process = Arc::new(Mutex::new(
-            process::Command::new("sh")
-                .arg("-c")
-                .arg("cat >/dev/null")
-                .stdin(process::Stdio::piped())
-                .stdout(process::Stdio::null())
-                .spawn()
-                .expect("test child should spawn"),
-        ));
-        let mut client = LanguageServerClient::new(
-            Box::new(io::sink()),
-            process,
-            test_core_proxy(),
-            ResultQueue::new(),
-            String::from("rust"),
-            vec![String::from("rs")],
-            None,
-        );
-
-        client.handle_message(&json!({ "jsonrpc": "2.0", "result": { "ok": true } }).to_string());
-
-        assert!(client.status_items.contains(&client.status_item_key()));
-    }
-
-    #[test]
-    fn publish_diagnostics_queues_results_for_matching_view() {
-        let process = Arc::new(Mutex::new(
-            process::Command::new("sh")
-                .arg("-c")
-                .arg("cat >/dev/null")
-                .stdin(process::Stdio::piped())
-                .stdout(process::Stdio::null())
-                .spawn()
-                .expect("test child should spawn"),
-        ));
-        let mut queue = ResultQueue::new();
-        let mut client = LanguageServerClient::new(
-            Box::new(io::sink()),
-            process,
-            test_core_proxy(),
-            queue.clone(),
-            String::from("rust"),
-            vec![String::from("rs")],
-            None,
-        );
-        let uri: Uri = "file:///tmp/test.rs".parse().expect("uri should parse");
-        client.opened_documents.insert(
-            ViewId(7),
-            OpenDocumentState {
-                uri: uri.clone(),
-                text: String::from("fn main() {}\n"),
-                diagnostics: Vec::new(),
-            },
-        );
-
-        client.handle_notification(
-            "textDocument/publishDiagnostics",
-            Params::from(json!({
-                "uri": uri,
-                "diagnostics": [{
-                    "range": {
-                        "start": { "line": 0, "character": 3 },
-                        "end": { "line": 0, "character": 7 }
-                    },
-                    "severity": 1,
-                    "message": "boom",
-                    "source": "test"
-                }]
-            })),
-        );
-
-        let drained = queue.drain_results_for(7);
-        assert_eq!(drained.len(), 1);
-        match drained.into_iter().next().expect("diagnostic response expected") {
-            LspResponse::Diagnostics(Ok(diagnostics)) => {
-                assert_eq!(diagnostics.len(), 1);
-                assert_eq!(diagnostics[0].message, "boom");
-                assert_eq!(diagnostics[0].range.start, 3);
-                assert_eq!(diagnostics[0].range.end, 7);
-            }
-            other => panic!("unexpected response: {:?}", other),
-        }
-    }
-}
+#[path = "language_server_client_tests.rs"]
+mod tests;

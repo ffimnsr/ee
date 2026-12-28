@@ -1,6 +1,6 @@
 use super::*;
 
-use super::parse::{QueryWarmup, resolve_runtime_language_name, runtime_language};
+use super::parse::{QueryWarmup, runtime_language};
 
 // ---------------------------------------------------------------------------
 // Language registry
@@ -43,18 +43,33 @@ pub(crate) fn syntax_feature_availability(
 
     with_default_runtime_loader_mut(|loader| {
         let gates = mode.feature_gates();
-        let Some(resolved_language_name) =
-            resolve_runtime_language_name(loader, language_name, file_path)
-        else {
-            return SyntaxFeatureAvailability {
-                syntax_spans: false,
-                semantic_motions: false,
-                line_comments: false,
-                block_comments: false,
-                reindent: false,
-            };
+        let detected;
+        let resolved_language_name = match language_name {
+            Some(name) if loader.language_for_name(name).is_some() => name,
+            _ => {
+                let Some(path) = file_path else {
+                    return SyntaxFeatureAvailability {
+                        syntax_spans: false,
+                        semantic_motions: false,
+                        line_comments: false,
+                        block_comments: false,
+                        reindent: false,
+                    };
+                };
+                let Some(detected_language) = loader.detect_language(Some(path), None, None) else {
+                    return SyntaxFeatureAvailability {
+                        syntax_spans: false,
+                        semantic_motions: false,
+                        line_comments: false,
+                        block_comments: false,
+                        reindent: false,
+                    };
+                };
+                detected = detected_language.canonical_id;
+                detected.as_str()
+            }
         };
-        let Some(language) = loader.language_for_name(&resolved_language_name) else {
+        let Some(language) = loader.language_for_name(resolved_language_name) else {
             return SyntaxFeatureAvailability {
                 syntax_spans: false,
                 semantic_motions: false,
@@ -64,7 +79,7 @@ pub(crate) fn syntax_feature_availability(
             };
         };
         let metadata = language.metadata();
-        let has_grammar = loader.load_language_for_name(&resolved_language_name).is_ok();
+        let has_grammar = loader.load_language_for_name_fast(resolved_language_name).is_ok();
         let has_semantic_target = [
             SemanticTargetKind::Function,
             SemanticTargetKind::Class,
@@ -79,7 +94,7 @@ pub(crate) fn syntax_feature_availability(
             syntax_spans: gates.syntax
                 && has_grammar
                 && loader.supports_any_query_kind(
-                    &resolved_language_name,
+                    resolved_language_name,
                     &[
                         RuntimeQueryKind::Highlights,
                         RuntimeQueryKind::Injections,
@@ -90,7 +105,7 @@ pub(crate) fn syntax_feature_availability(
                 && has_grammar
                 && has_semantic_target
                 && loader
-                    .supports_query_kind(&resolved_language_name, RuntimeQueryKind::Textobjects),
+                    .supports_query_kind(resolved_language_name, RuntimeQueryKind::Textobjects),
             line_comments: gates.editing
                 && matches!(metadata.line_comment, LineCommentStyle::Token(_)),
             block_comments: gates.editing
@@ -98,7 +113,7 @@ pub(crate) fn syntax_feature_availability(
             reindent: gates.whole_doc_ops
                 && has_grammar
                 && matches!(metadata.indentation, IndentationStrategy::TreeSitter)
-                && loader.supports_query_kind(&resolved_language_name, RuntimeQueryKind::Indents),
+                && loader.supports_query_kind(resolved_language_name, RuntimeQueryKind::Indents),
         }
     })
 }

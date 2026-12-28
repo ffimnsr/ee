@@ -27,6 +27,8 @@ impl RuntimeLoader {
             .collect::<BTreeSet<_>>();
         self.query_cache.clear();
         self.compiled_query_cache.clear();
+        self.loaded_grammars
+            .retain(|language_id, _| !changed.contains(&normalize_lookup_key(language_id)));
 
         let grammar_paths = changed
             .iter()

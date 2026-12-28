@@ -90,11 +90,16 @@ pub(super) fn render_hover_popup(frame: &mut ratatui::Frame<'_>, area: Rect, app
     );
 }
 
-pub(super) fn diagnostic_marker_for_line(
+/// Highest-priority diagnostic overlapping a precomputed byte range.
+///
+/// Render loops walk visible rows while maintaining the byte offset, so the
+/// gutter no longer recomputes the prefix offset of every visible line per
+/// frame.
+pub(super) fn diagnostic_marker_in_range(
     buf: &BufState,
-    line_index: usize,
+    line_start: usize,
+    line_end: usize,
 ) -> Option<DiagnosticSeverity> {
-    let (line_start, line_end) = line_byte_range(&buf.lines, line_index)?;
     buf.diagnostics
         .iter()
         .filter_map(|diagnostic| {
@@ -102,15 +107,6 @@ pub(super) fn diagnostic_marker_for_line(
             overlaps.then_some(diagnostic.severity)
         })
         .min_by_key(diagnostic_rank)
-}
-
-pub(super) fn line_byte_range(lines: &[String], target_line: usize) -> Option<(usize, usize)> {
-    if target_line >= lines.len() {
-        return None;
-    }
-    let start = lines.iter().take(target_line).fold(0usize, |acc, line| acc + line.len() + 1);
-    let end = start + lines[target_line].len();
-    Some((start, end))
 }
 
 pub(super) fn diagnostic_rank(severity: &DiagnosticSeverity) -> u8 {

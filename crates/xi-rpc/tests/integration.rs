@@ -330,6 +330,30 @@ fn test_outbound_messages_include_jsonrpc_field() {
 }
 
 #[test]
+fn test_serialized_notification_matches_typed_notification_payload() {
+    let (tx, mut rx) = test_channel();
+    let rpc_loop = RpcLoop::new(tx);
+    let peer = rpc_loop.get_raw_peer();
+    let params = json!({
+        "view_id": "view-1",
+        "update": {
+            "ops": [{"op": "ins", "n": 1, "lines": [{"text": "hello"}]}],
+            "pristine": false,
+        },
+    });
+
+    peer.send_rpc_notification("update", &params);
+    let typed = rx.expect_rpc("update");
+
+    peer.send_rpc_notification_json("update", &serde_json::to_string(&params).unwrap());
+    let serialized = rx.expect_rpc("update");
+
+    assert_eq!(typed.0, serialized.0);
+    assert_eq!(typed.0["jsonrpc"], json!("2.0"));
+    assert_eq!(serialized.0["params"], params);
+}
+
+#[test]
 fn test_response_includes_jsonrpc_field() {
     // Responses sent by the loop must carry the `jsonrpc: "2.0"` field.
     let mut handler = EchoHandler;

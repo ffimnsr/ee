@@ -1,3 +1,4 @@
+mod assets;
 mod build_stamps;
 pub mod builtin;
 mod builtin_catalog_generated;
@@ -6,6 +7,7 @@ mod git_ops;
 pub mod grammar;
 mod grammar_layout;
 pub mod helpers;
+mod injection;
 pub mod languages;
 pub mod loader;
 pub mod queries;

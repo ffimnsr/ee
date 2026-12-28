@@ -66,23 +66,52 @@ pub(crate) fn get_position_of_offset(
     })
 }
 
-fn offset_of_position_in_document_impl(
-    text: &str,
-    position: Position,
-    clamp: bool,
-) -> Result<usize, LanguageResponseError> {
-    let target_line = usize::try_from(position.line)
-        .map_err(|_| LanguageResponseError::Transport(String::from("line index overflow")))?;
-    let target_character = usize::try_from(position.character)
-        .map_err(|_| LanguageResponseError::Transport(String::from("character index overflow")))?;
+/// Reusable line-start index for LSP position transforms.
+///
+/// Diagnostics, code actions, and symbol responses convert many positions
+/// against the same document text; building the line starts once makes every
+/// conversion logarithmic instead of rescanning the document per diagnostic.
+pub(crate) struct TextLineIndex<'a> {
+    text: &'a str,
+    line_starts: Vec<usize>,
+}
 
-    let mut offset = 0usize;
-    let mut lines = text.split_inclusive('\n');
+impl<'a> TextLineIndex<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        let mut line_starts =
+            Vec::with_capacity(text.bytes().filter(|byte| *byte == b'\n').count() + 1);
+        line_starts.push(0);
+        line_starts.extend(
+            text.bytes()
+                .enumerate()
+                .filter_map(|(index, byte)| (byte == b'\n').then_some(index + 1)),
+        );
+        Self { text, line_starts }
+    }
 
-    for _ in 0..target_line {
-        let Some(line_text) = lines.next() else {
+    fn line_without_newline(&self, line: usize) -> Option<(usize, &'a str)> {
+        let start = *self.line_starts.get(line)?;
+        let end = self
+            .line_starts
+            .get(line + 1)
+            .map(|&next_start| next_start.saturating_sub(1))
+            .unwrap_or(self.text.len());
+        Some((start, self.text.get(start..end.max(start))?))
+    }
+
+    pub(crate) fn offset_of_position(
+        &self,
+        position: Position,
+        clamp: bool,
+    ) -> Result<usize, LanguageResponseError> {
+        let target_line = usize::try_from(position.line)
+            .map_err(|_| LanguageResponseError::Transport(String::from("line index overflow")))?;
+        let target_character = usize::try_from(position.character).map_err(|_| {
+            LanguageResponseError::Transport(String::from("character index overflow"))
+        })?;
+        let Some((line_start, line_text)) = self.line_without_newline(target_line) else {
             return if clamp {
-                Ok(text.len())
+                Ok(self.text.len())
             } else {
                 Err(LanguageResponseError::Transport(format!(
                     "line {} out of bounds for diagnostics document",
@@ -90,53 +119,22 @@ fn offset_of_position_in_document_impl(
                 )))
             };
         };
-        offset += line_text.len();
+        match utf16_cu_to_byte_idx(line_text, target_character) {
+            Some(within_line) => Ok(line_start + within_line),
+            None if clamp => Ok(line_start + line_text.len()),
+            None => Err(LanguageResponseError::Transport(format!(
+                "character {} out of bounds for diagnostics line {}",
+                position.character, position.line
+            ))),
+        }
     }
 
-    let Some(line_text) = lines.next() else {
-        return if clamp {
-            Ok(text.len())
-        } else {
-            Err(LanguageResponseError::Transport(format!(
-                "line {} out of bounds for diagnostics document",
-                position.line
-            )))
-        };
-    };
-    let line_without_newline = line_text.strip_suffix('\n').unwrap_or(line_text);
-
-    match utf16_cu_to_byte_idx(line_without_newline, target_character) {
-        Some(within_line) => Ok(offset + within_line),
-        None if clamp => Ok(offset + line_without_newline.len()),
-        None => Err(LanguageResponseError::Transport(format!(
-            "character {} out of bounds for diagnostics line {}",
-            position.character, position.line
-        ))),
+    fn byte_column_of_position(&self, position: Position) -> Result<usize, LanguageResponseError> {
+        let line_start =
+            self.offset_of_position(Position { line: position.line, character: 0 }, false)?;
+        let position_offset = self.offset_of_position(position, false)?;
+        Ok(position_offset.saturating_sub(line_start))
     }
-}
-
-pub(crate) fn offset_of_position_in_document(
-    text: &str,
-    position: Position,
-) -> Result<usize, LanguageResponseError> {
-    offset_of_position_in_document_impl(text, position, false)
-}
-
-fn offset_of_position_in_document_clamped(
-    text: &str,
-    position: Position,
-) -> Result<usize, LanguageResponseError> {
-    offset_of_position_in_document_impl(text, position, true)
-}
-
-fn byte_column_of_position_in_document(
-    text: &str,
-    position: Position,
-) -> Result<usize, LanguageResponseError> {
-    let line_start =
-        offset_of_position_in_document(text, Position { line: position.line, character: 0 })?;
-    let position_offset = offset_of_position_in_document(text, position)?;
-    Ok(position_offset.saturating_sub(line_start))
 }
 
 fn document_text_for_uri(
@@ -181,14 +179,15 @@ fn navigation_target_from_uri_and_range(
                 uri
             ))
         })?;
+    let index = TextLineIndex::new(&text);
     Ok(NavigationTarget {
         path: path.to_string_lossy().to_string(),
         line: usize::try_from(range.start.line)
             .map_err(|_| LanguageResponseError::Transport(String::from("line index overflow")))?,
-        column: byte_column_of_position_in_document(&text, range.start)?,
+        column: index.byte_column_of_position(range.start)?,
         end_line: usize::try_from(range.end.line)
             .map_err(|_| LanguageResponseError::Transport(String::from("line index overflow")))?,
-        end_column: byte_column_of_position_in_document(&text, range.end)?,
+        end_column: index.byte_column_of_position(range.end)?,
     })
 }
 
@@ -438,12 +437,21 @@ fn core_diagnostic_severity_from_lsp(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn core_diagnostic_from_lsp_document(
     text: &str,
     diagnostic: Diagnostic,
 ) -> Result<CoreDiagnostic, LanguageResponseError> {
-    let start = offset_of_position_in_document_clamped(text, diagnostic.range.start)?;
-    let end = offset_of_position_in_document_clamped(text, diagnostic.range.end)?;
+    let index = TextLineIndex::new(text);
+    core_diagnostic_from_lsp_with_index(&index, diagnostic)
+}
+
+pub(crate) fn core_diagnostic_from_lsp_with_index(
+    index: &TextLineIndex<'_>,
+    diagnostic: Diagnostic,
+) -> Result<CoreDiagnostic, LanguageResponseError> {
+    let start = index.offset_of_position(diagnostic.range.start, true)?;
+    let end = index.offset_of_position(diagnostic.range.end, true)?;
 
     Ok(CoreDiagnostic {
         range: CoreRange { start: start.min(end), end: start.max(end) },
@@ -499,27 +507,28 @@ pub(crate) fn symbol_items_from_document_symbols(
     file_path: &str,
     document_text: Option<&str>,
 ) -> Result<Vec<SymbolItem>, LanguageResponseError> {
+    let line_index = document_text.map(TextLineIndex::new);
     symbols
         .into_iter()
-        .map(|symbol| document_symbol_item(symbol, file_path, document_text))
+        .map(|symbol| document_symbol_item(symbol, file_path, line_index.as_ref()))
         .collect()
 }
 
 fn document_symbol_item(
     symbol: DocumentSymbol,
     file_path: &str,
-    document_text: Option<&str>,
+    line_index: Option<&TextLineIndex<'_>>,
 ) -> Result<SymbolItem, LanguageResponseError> {
     let position = symbol.selection_range.start;
-    let column = match document_text {
-        Some(text) => byte_column_of_position_in_document(text, position)?,
+    let column = match line_index {
+        Some(index) => index.byte_column_of_position(position)?,
         None => 0,
     };
     let children = symbol
         .children
         .unwrap_or_default()
         .into_iter()
-        .map(|child| document_symbol_item(child, file_path, document_text))
+        .map(|child| document_symbol_item(child, file_path, line_index))
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(SymbolItem {

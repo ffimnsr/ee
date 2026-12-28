@@ -38,13 +38,14 @@ impl Client {
     }
 
     pub fn update_view(&self, view_id: ViewId, update: &Update) {
-        self.0.send_rpc_notification(
-            "update",
-            &json!({
-                "view_id": view_id,
-                "update": update,
-            }),
-        );
+        #[derive(Serialize)]
+        struct UpdateParams<'a> {
+            view_id: ViewId,
+            update: &'a Update,
+        }
+        let params = serde_json::to_string(&UpdateParams { view_id, update })
+            .expect("view update payload serializes");
+        self.0.send_rpc_notification_json("update", &params);
         // The blob (when the renderer used the binary text carrier) follows the
         // notification as one raw frame; the presence of `blob` slices in the
         // payload is what tells the frontend to read it.

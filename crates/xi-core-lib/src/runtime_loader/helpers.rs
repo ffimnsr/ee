@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::env;
 use std::error::Error;
 use std::fs;
@@ -11,6 +12,23 @@ use globset::Glob;
 use regex::Regex;
 
 pub fn normalize_lookup_key(value: &str) -> String {
+    normalize_lookup_key_cow(value).into_owned()
+}
+
+/// Borrowing variant of [`normalize_lookup_key`]: already-normalized lookup
+/// keys avoid an allocation on every language/query lookup.
+pub fn normalize_lookup_key_cow(value: &str) -> Cow<'_, str> {
+    if value.is_ascii()
+        && !value.bytes().any(|byte| {
+            byte.is_ascii_uppercase() || byte.is_ascii_whitespace() || byte == b'_' || byte == b'-'
+        })
+    {
+        return Cow::Borrowed(value);
+    }
+    Cow::Owned(normalize_lookup_key_owned(value))
+}
+
+fn normalize_lookup_key_owned(value: &str) -> String {
     value
         .trim()
         .chars()

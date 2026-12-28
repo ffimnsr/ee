@@ -142,6 +142,43 @@ fn compiled_query_cache_reuses_compiled_query_until_invalidation() {
 }
 
 #[test]
+fn render_query_lookup_reuses_compiled_query_until_invalidation() {
+    let temp_dir = TempDir::new().unwrap();
+    let bundled_root = temp_dir.path().join("bundle");
+    fs::create_dir_all(bundled_root.join("queries").join("rust")).unwrap();
+    fs::write(
+        bundled_root.join("queries").join("rust").join("tags.scm"),
+        "((function_item name: (identifier) @definition.function))",
+    )
+    .unwrap();
+
+    let roots = RuntimeRoots::new(&bundled_root, temp_dir.path().join("user"), None);
+    let mut loader = RuntimeLoader::new(roots, Vec::new()).unwrap();
+    let languages = Languages::new(&[language_definition("rust", &["rs"])]);
+    let mut overrides = RuntimeLanguageOverrides::new();
+    overrides.insert(
+        "rust".to_string(),
+        RuntimeLanguageConfig {
+            supported_query_kinds: Some(BTreeSet::from([RuntimeQueryKind::Tags])),
+            ..runtime_language_override("tree-sitter-rust", "tree_sitter_rust")
+        },
+    );
+    loader.reload_merged_languages(&languages, &overrides, None).unwrap();
+    loader.preload_language(
+        "rust",
+        GrammarHandle::from_loaded(test_grammars::rust(), "__builtin__/rust", "tree_sitter_rust"),
+    );
+
+    let first = loader.compile_query_kind_render("rust", RuntimeQueryKind::Tags).unwrap().unwrap();
+    let second = loader.compile_query_kind_render("rust", RuntimeQueryKind::Tags).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+
+    loader.invalidate_language("rust");
+    let third = loader.compile_query_kind_render("rust", RuntimeQueryKind::Tags).unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&first, &third));
+}
+
+#[test]
 fn unloadable_installed_grammar_falls_back_to_preloaded_grammar() {
     let temp_dir = TempDir::new().unwrap();
     let bundled_root = temp_dir.path().join("bundle");

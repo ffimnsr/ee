@@ -60,6 +60,14 @@ pub(super) fn render_gutter(
 
     let mut lines: Vec<Line> = Vec::with_capacity(height);
     let mut li = top;
+    // Byte offset of `li` in the mirrored text, advanced as the loop walks
+    // rows. Recomputing the prefix sum per row made the gutter quadratic in
+    // the cursor line number.
+    let mut line_byte_start = if buf.is_vlf {
+        None
+    } else {
+        Some(buf.lines.iter().take(top).map(|line| line.len() + 1).sum::<usize>())
+    };
     let tilde_style = Style::default().fg(theme::FG_TILDE).bg(theme::BG_CHROME);
     // Walk rows top-to-bottom carrying the last reported logical line forward.
     // The backend reports `ln` only on the first visual row of a logical line,
@@ -99,7 +107,11 @@ pub(super) fn render_gutter(
 
         // Sign column: show fold markers when applicable.
         let sign_spans = if sign_col {
-            let (marker, fg) = if let Some(severity) = diagnostic_marker_for_line(buf, li) {
+            let diagnostic_severity = line_byte_start.and_then(|start| {
+                let line = buf.lines.get(li)?;
+                diagnostic_marker_in_range(buf, start, start + line.len())
+            });
+            let (marker, fg) = if let Some(severity) = diagnostic_severity {
                 match severity {
                     DiagnosticSeverity::Error => ('E', theme::FG_ERROR),
                     DiagnosticSeverity::Warning => ('W', theme::FG_WARNING),
@@ -156,11 +168,15 @@ pub(super) fn render_gutter(
         let num_span = Span::styled(num_text, Style::default().fg(num_fg).bg(bg));
 
         // Fold-aware: advance past fold body.
-        if let Some((_, end)) = app.folds.fold_at(buf.id, li) {
-            li = end + 1;
-        } else {
-            li += 1;
+        let next_li =
+            if let Some((_, end)) = app.folds.fold_at(buf.id, li) { end + 1 } else { li + 1 };
+        if let Some(offset) = line_byte_start.as_mut() {
+            *offset += buf
+                .lines
+                .get(li..next_li)
+                .map_or(0, |lines| lines.iter().map(|line| line.len() + 1).sum::<usize>());
         }
+        li = next_li;
 
         if sign_col {
             let mut row = sign_spans;
@@ -227,6 +243,9 @@ pub(super) fn render_buffer(
         );
         return;
     }
+
+    // Compile the search highlight regex once per frame instead of per row.
+    let search_regex = app.search_pattern.as_deref().and_then(search_highlight_regex);
 
     // Collect visible logical lines (fold-aware).  Use line_count() so VLF
     // buffers iterate over `line_cache` size rather than the empty `lines` vec.
@@ -369,12 +388,12 @@ pub(super) fn render_buffer(
             }
 
             // Apply search match highlighting over the rendered spans.
-            if let Some(ref pat) = app.search_pattern
+            if let Some(re) = search_regex.as_ref()
                 && !is_fold_header
                 && !buf.is_vlf
             {
-                spans = apply_search_highlights(
-                    spans, line, pat, byte_start, byte_end, left, tab_width,
+                spans = apply_search_highlights_regex(
+                    spans, line, re, byte_start, byte_end, left, tab_width,
                 );
             }
 

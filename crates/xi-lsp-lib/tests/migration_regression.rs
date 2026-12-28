@@ -198,7 +198,7 @@ fn fake_language_server_covers_migration_flows() {
     client
         .lock()
         .expect("client lock should succeed")
-        .send_did_save(view_id, "fn updated() {}\n")
+        .send_did_save(view_id)
         .expect("didSave should send");
 
     let (hover_tx, hover_rx) = mpsc::channel();

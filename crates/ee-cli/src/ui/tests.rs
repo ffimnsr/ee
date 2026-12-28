@@ -478,6 +478,26 @@ fn visible_whitespace_only_line_prefers_the_lead_marker() {
 }
 
 #[test]
+fn search_highlight_paints_multiple_matches_in_one_overlay() {
+    let spans = vec![Span::styled("one two one", Style::default())];
+    let out = apply_search_highlights(spans, "one two one", "one", 0, 11, 0, 4);
+    let highlighted = paint_contents(&out, theme::BG_FIND);
+
+    assert_eq!(highlighted, vec!["one", "one"]);
+}
+
+#[test]
+fn search_highlight_clips_matches_to_horizontally_scrolled_view() {
+    // The render path passes spans already sliced to the visible bytes; the
+    // match intervals still use absolute display columns and subtract `left`.
+    let spans = vec![Span::styled("two one", Style::default())];
+    let out = apply_search_highlights(spans, "one two one", "one", 4, 11, 4, 4);
+    let highlighted = paint_contents(&out, theme::BG_FIND);
+
+    assert_eq!(highlighted, vec!["one"]);
+}
+
+#[test]
 fn search_highlight_follows_display_columns_after_markers_expand_tabs() {
     // Rendered spans stop being byte-identical to the line once tabs expand
     // into `→` plus padding, so the highlight must work in display columns.
