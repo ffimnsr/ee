@@ -15,6 +15,49 @@ use super::helpers::{
     init_test_git_repo, render_editor_screen, run_ex, run_git, tree_sitter_test_lock,
 };
 
+/// Pumps backend events and the diff worker until the focused workspace has
+/// loaded its file and sidebar status.
+pub(crate) fn wait_diff_ready(app: &mut App) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = app.backend.sync_pending_events();
+        app.pump_diff_workspace();
+        let ready = app
+            .tabs
+            .focused_diff_workspace()
+            .is_some_and(|workspace| !workspace.loading && !workspace.status_in_flight);
+        if ready {
+            break;
+        }
+        assert!(Instant::now() < deadline, "diff workspace did not finish loading");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    settle_reference_buffers(app);
+}
+
+/// Lets reference buffer updates (line cache + syntax spans) settle.
+pub(crate) fn settle_reference_buffers(app: &mut App) {
+    for _ in 0..30 {
+        let _ = app.backend.sync_pending_events();
+        app.pump_diff_workspace();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    app.pump_diff_workspace();
+}
+
+pub(crate) fn wait_diff_until(app: &mut App, label: &str, predicate: impl Fn(&App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = app.backend.sync_pending_events();
+        app.pump_diff_workspace();
+        if predicate(app) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "diff condition timed out: {label}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn open_diff(initial: &str, updated: &str) -> (tempfile::TempDir, App) {
     let temp = tempfile::tempdir().expect("temp repo");
     init_test_git_repo(temp.path());
@@ -30,7 +73,8 @@ fn open_diff(initial: &str, updated: &str) -> (tempfile::TempDir, App) {
     run_ex(&mut app, "diffview");
     assert_eq!(app.tabs.focused_kind(), crate::window::TabKind::Diff);
     assert_eq!(app.mode, Mode::Diff);
-    app.last_editor_height = 10;
+    app.last_editor_height = 12;
+    wait_diff_ready(&mut app);
     (temp, app)
 }
 
@@ -53,6 +97,7 @@ fn diff_view_untracked_file_starts_from_empty_left() {
         .pump_until(|state| state.is_fully_cached() && state.line_count() >= 2)
         .expect("buffer loaded");
     run_ex(&mut app, "diffview");
+    wait_diff_ready(&mut app);
     let workspace = app.tabs.focused_diff_workspace().expect("diff workspace");
     assert!(workspace.diff.left_lines().is_empty());
     assert!(
@@ -72,7 +117,7 @@ const UPDATED: &str =
 #[test]
 fn diff_view_side_by_side_snapshot() {
     let (_temp, app) = open_diff(INITIAL, UPDATED);
-    let grid = render_editor_screen(&app, 120, 12);
+    let grid = render_editor_screen(&app, 120, 14);
     insta::assert_snapshot!(grid);
 }
 
@@ -81,14 +126,14 @@ fn diff_view_unified_snapshot() {
     let (_temp, mut app) = open_diff(INITIAL, UPDATED);
     press_char(&mut app, 'v');
     assert!(!app.tabs.focused_diff_workspace().expect("diff workspace").side_by_side);
-    let grid = render_editor_screen(&app, 120, 14);
+    let grid = render_editor_screen(&app, 120, 16);
     insta::assert_snapshot!(grid);
 }
 
 #[test]
 fn diff_view_narrow_width_falls_back_to_unified() {
     let (_temp, app) = open_diff(INITIAL, UPDATED);
-    let grid = render_editor_screen(&app, 90, 12);
+    let grid = render_editor_screen(&app, 90, 14);
     assert!(grid.contains("UNIFIED"), "narrow render should be unified:\n{grid}");
     assert!(!grid.contains("WORKTREE"), "narrow render must not be side-by-side:\n{grid}");
 }
@@ -175,14 +220,21 @@ fn diff_view_whitespace_cycle_rediffs() {
     let (_temp, mut app) = open_diff("let value = 1;\n", "let   value = 1;\n");
     assert_eq!(app.tabs.focused_diff_workspace().expect("workspace").diff.hunks().len(), 1);
     press_char(&mut app, 'w');
-    assert!(
-        app.tabs.focused_diff_workspace().expect("workspace").diff.hunks().is_empty(),
-        "IgnoreChanges should hide whitespace-amount change"
-    );
+    wait_diff_until(&mut app, "IgnoreChanges hides hunk", |app| {
+        app.tabs.focused_diff_workspace().is_some_and(|ws| ws.diff.hunks().is_empty())
+    });
     press_char(&mut app, 'w');
-    assert!(app.tabs.focused_diff_workspace().expect("workspace").diff.hunks().is_empty());
+    wait_diff_until(&mut app, "IgnoreAll hides hunk", |app| {
+        app.tabs
+            .focused_diff_workspace()
+            .is_some_and(|ws| !ws.align_in_flight && ws.diff.hunks().is_empty())
+    });
     press_char(&mut app, 'w');
-    assert_eq!(app.tabs.focused_diff_workspace().expect("workspace").diff.hunks().len(), 1);
+    wait_diff_until(&mut app, "Exact restores hunk", |app| {
+        app.tabs
+            .focused_diff_workspace()
+            .is_some_and(|ws| !ws.align_in_flight && ws.diff.hunks().len() == 1)
+    });
 }
 
 #[test]
@@ -196,7 +248,7 @@ fn diff_view_insert_mode_live_debounced_rediff() {
     app.backend
         .pump_until(|state| state.lines.first().is_some_and(|line| line.starts_with('X')))
         .expect("insert applied");
-    let live_grid = render_editor_screen(&app, 90, 12);
+    let live_grid = render_editor_screen(&app, 90, 14);
     assert!(
         live_grid.contains("Xalpha"),
         "insert mode should render live right text:\n{live_grid}"
@@ -210,17 +262,21 @@ fn diff_view_insert_mode_live_debounced_rediff() {
         app.tabs.focused_diff_workspace().expect("workspace").diff.hunks().is_empty(),
         "re-diff must wait for the debounce window"
     );
-    app.pump_diff_workspace_at(t0 + DIFF_RE_DIFF_DEBOUNCE + Duration::from_millis(1));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = app.backend.sync_pending_events();
+        app.pump_diff_workspace_at(t0 + DIFF_RE_DIFF_DEBOUNCE + Duration::from_millis(1));
+        let done = app
+            .tabs
+            .focused_diff_workspace()
+            .is_some_and(|ws| !ws.align_in_flight && !ws.diff.hunks().is_empty());
+        if done {
+            break;
+        }
+        assert!(Instant::now() < deadline, "debounced re-align did not complete");
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let workspace = app.tabs.focused_diff_workspace().expect("workspace");
-    assert!(
-        !workspace.diff.hunks().is_empty(),
-        "right={:?} backend={:?} left={:?} cursor_line={} mode={:?}",
-        workspace.diff.right_lines(),
-        app.backend.active().lines,
-        workspace.diff.left_lines(),
-        app.backend.cursor_line,
-        app.mode
-    );
     assert_eq!(workspace.diff.right_lines()[0], "Xalpha");
 }
 
@@ -243,20 +299,23 @@ fn diff_view_search_jumps_to_matching_row() {
 fn diff_view_renders_backend_syntax_foregrounds() {
     let _lock = tree_sitter_test_lock().lock().unwrap();
     let (_temp, app) = open_diff(INITIAL, UPDATED);
-    let backend = TestBackend::new(120, 12);
+    let backend = TestBackend::new(120, 14);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| ui(frame, &app)).unwrap();
     let buffer = terminal.backend().buffer();
     let mut found_left_number = false;
     let mut found_right_number = false;
     let mut found_diff_bg = false;
-    for y in 0..12 {
+    // Sidebar takes 30 columns; content spans 90 columns split into 44/1/45.
+    let content_x = 30u16;
+    let divider_x = content_x + (120 - content_x - 1) / 2;
+    for y in 0..14 {
         for x in 0..120 {
             let cell = buffer.cell((x, y)).unwrap();
             if cell.fg == syntax::FG_NUMBER {
-                if x < 59 {
+                if (content_x..divider_x).contains(&x) {
                     found_left_number = true;
-                } else if x > 60 {
+                } else if x > divider_x {
                     found_right_number = true;
                 }
             }

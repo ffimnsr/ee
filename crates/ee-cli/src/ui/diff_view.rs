@@ -1,38 +1,53 @@
-//! Interactive two-way diff workspace state and rendering.
+//! Interactive two-way diff workspace state and side-by-side rendering.
 //!
 //! The workspace is hosted by a `TabKind::Diff` tab. Left/right panes render
 //! from real `xi-core-lib` view buffers; left is read-only by frontend policy,
-//! right stays live and editable through the normal editor pipeline.
+//! right stays live and editable for working-tree targets.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ee_diff::{
-    AlignedDiff, AlignedRow, DiffOptions, InlineDiff, InlineSpan, InlineSpanKind, WhitespaceMode,
+    AlignedDiff, AlignedRow, DiffOptions, InlineDiff, InlineSpanKind, WhitespaceMode,
+    right_span_for_rows,
 };
 
 use crate::buffer::BufferId;
-use crate::highlight::Highlighter;
+use crate::diff_target::DiffTarget;
+use crate::diff_worker::DiffFileSnapshot;
 
+use super::diff_common::{
+    SIDE_GUTTER_WIDTH, TextStyle, clip_and_pad, full_width_line, line_text_from_buffer,
+    right_cursor_col, styled_text_spans, syntax_spans_for,
+};
+use super::diff_sidebar::{
+    DiffSidebar, SIDEBAR_MIN_AREA_WIDTH, SIDEBAR_WIDTH, render_sidebar, render_summary_card,
+};
+use super::diff_unified::render_unified;
 use super::*;
 
 pub(crate) const DIFF_SIDE_BY_SIDE_MIN_WIDTH: u16 = 110;
 /// Idle time after the last right-pane edit before re-aligning.
 pub(crate) const DIFF_RE_DIFF_DEBOUNCE: Duration = Duration::from_millis(80);
-const SIDE_GUTTER_WIDTH: usize = 8;
-const UNIFIED_GUTTER_WIDTH: usize = 10;
 
 /// Live two-way diff state hosted inside a `TabKind::Diff` tab.
 #[derive(Debug)]
 pub(crate) struct DiffWorkspace {
     pub(crate) title: String,
+    pub(crate) target: DiffTarget,
+    /// Absolute worktree path (or the right file for `TwoFiles` targets).
+    pub(crate) path: PathBuf,
+    pub(crate) relative: Option<PathBuf>,
+    pub(crate) repo_root: Option<PathBuf>,
     pub(crate) left_buffer_id: BufferId,
     pub(crate) right_buffer_id: BufferId,
-    /// Temporary directory holding the reference file for the left xi view.
+    /// Temporary directory holding reference files for read-only views.
     reference_dir: Option<PathBuf>,
     pub(crate) diff: AlignedDiff,
     pub(crate) options: DiffOptions,
     pub(crate) cursor_row: usize,
+    pub(crate) visual_anchor: Option<usize>,
     pub(crate) vscroll: usize,
     pub(crate) hscroll: usize,
     pub(crate) side_by_side: bool,
@@ -41,6 +56,20 @@ pub(crate) struct DiffWorkspace {
     pub(crate) right_fingerprint: u64,
     pub(crate) dirty_since: Option<Instant>,
     pub(crate) pending_key: Option<char>,
+    pub(crate) loading: bool,
+    pub(crate) load_generation: u64,
+    pub(crate) align_generation: u64,
+    pub(crate) align_in_flight: bool,
+    pub(crate) pending_align_fingerprint: u64,
+    pub(crate) summary: Option<String>,
+    pub(crate) notes: Vec<String>,
+    pub(crate) staging_enabled: bool,
+    pub(crate) right_editable: bool,
+    pub(crate) left_label: String,
+    pub(crate) right_label: String,
+    pub(crate) sidebar: DiffSidebar,
+    pub(crate) status_generation: u64,
+    pub(crate) status_in_flight: bool,
 }
 
 impl Drop for DiffWorkspace {
@@ -52,45 +81,121 @@ impl Drop for DiffWorkspace {
 }
 
 impl DiffWorkspace {
-    pub(crate) fn new(
-        title: String,
-        left_buffer_id: BufferId,
-        right_buffer_id: BufferId,
-        reference_dir: Option<PathBuf>,
-        diff: AlignedDiff,
-        right_lines: &[String],
-    ) -> Self {
-        let options = diff.options();
-        Self {
-            title,
-            left_buffer_id,
+    /// Creates a workspace placeholder that renders a loading card until the
+    /// worker delivers the first file snapshot.
+    pub(crate) fn new_loading(init: DiffWorkspaceInit) -> Self {
+        let DiffWorkspaceInit {
+            target,
+            path,
+            relative,
+            repo_root,
             right_buffer_id,
-            reference_dir,
-            diff,
+            options,
+            sidebar_open,
+        } = init;
+        let title = relative
+            .as_deref()
+            .and_then(|path| path.file_name())
+            .or_else(|| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("diff")
+            .to_owned();
+        Self {
+            left_label: target.left_label(),
+            right_label: target.right_label(),
+            title,
+            target,
+            path,
+            relative,
+            repo_root,
+            left_buffer_id: right_buffer_id,
+            right_buffer_id,
+            reference_dir: None,
+            diff: AlignedDiff::new(&[], &[], options),
             options,
             cursor_row: 0,
+            visual_anchor: None,
             vscroll: 0,
             hscroll: 0,
             side_by_side: true,
             show_inline: true,
             search_query: None,
-            right_fingerprint: crate::git::buffer_fingerprint(None, right_lines),
+            right_fingerprint: 0,
             dirty_since: None,
             pending_key: None,
+            loading: true,
+            load_generation: 0,
+            align_generation: 0,
+            align_in_flight: false,
+            pending_align_fingerprint: 0,
+            summary: None,
+            notes: Vec::new(),
+            staging_enabled: false,
+            right_editable: false,
+            sidebar: DiffSidebar::new(sidebar_open),
+            status_generation: 0,
+            status_in_flight: false,
         }
     }
 
-    /// Re-aligns the workspace against updated right-side lines.
-    pub(crate) fn rebuild_with_right(&mut self, right_lines: &[String]) {
-        let left_lines = self.diff.left_lines().to_vec();
-        self.diff = AlignedDiff::new(&left_lines, right_lines, self.options);
-        self.right_fingerprint = crate::git::buffer_fingerprint(None, right_lines);
-        let row_count = self.diff.rows().len();
-        self.cursor_row = self.cursor_row.min(row_count.saturating_sub(1));
-        self.vscroll = self.vscroll.min(row_count.saturating_sub(1));
+    /// Installs a loaded worker snapshot after reference buffers were opened.
+    pub(crate) fn install_snapshot(
+        &mut self,
+        snapshot: DiffFileSnapshot,
+        left_buffer_id: BufferId,
+        right_buffer_id: BufferId,
+        reference_dir: Option<PathBuf>,
+        right_fingerprint: u64,
+    ) {
+        if let Some(old_dir) = self.reference_dir.take() {
+            let _ = std::fs::remove_dir_all(old_dir);
+        }
+        self.reference_dir = reference_dir;
+        self.title = snapshot.title;
+        self.left_label = snapshot.left.label;
+        self.right_label = snapshot.right.label;
+        self.diff = snapshot.diff;
+        self.right_editable = snapshot.right_live;
+        self.staging_enabled = snapshot.staging_enabled;
+        self.summary = snapshot.summary;
+        self.notes = snapshot.notes;
+        self.left_buffer_id = left_buffer_id;
+        self.right_buffer_id = right_buffer_id;
+        self.loading = false;
+        self.align_in_flight = false;
+        self.cursor_row = 0;
+        self.visual_anchor = None;
+        self.vscroll = 0;
+        self.hscroll = 0;
+        self.search_query = None;
+        self.right_fingerprint = right_fingerprint;
+        self.dirty_since = None;
     }
 
-    /// Whether the side-by-side renderer should be used at `width`.
+    /// Failure path: replace the loading state with a summary card.
+    pub(crate) fn install_error(&mut self, message: String) {
+        self.loading = false;
+        self.summary = Some(message);
+        self.diff = AlignedDiff::new(&[], &[], self.options);
+        self.staging_enabled = false;
+        self.right_editable = false;
+        self.notes.clear();
+    }
+
+    /// Installs an asynchronously re-aligned diff for the live right lines.
+    pub(crate) fn install_aligned(&mut self, diff: AlignedDiff, right_fingerprint: u64) {
+        self.diff = diff;
+        self.right_fingerprint = right_fingerprint;
+        self.dirty_since = None;
+        self.align_in_flight = false;
+        let row_count = self.diff.rows().len();
+        self.cursor_row = self.cursor_row.min(row_count.saturating_sub(1));
+        self.vscroll = self.vscroll.min(self.cursor_row);
+        self.visual_anchor =
+            self.visual_anchor.map(|anchor| anchor.min(row_count.saturating_sub(1)));
+    }
+
+    /// Whether the side-by-side renderer should be used at full editor `width`.
     pub(crate) fn uses_side_by_side(&self, width: u16) -> bool {
         self.side_by_side && width >= DIFF_SIDE_BY_SIDE_MIN_WIDTH
     }
@@ -162,6 +267,69 @@ impl DiffWorkspace {
         self.options.whitespace
     }
 
+    /// Toggles visual row selection at the cursor.
+    pub(crate) fn toggle_visual_selection(&mut self) {
+        if self.visual_anchor.is_some() {
+            self.visual_anchor = None;
+        } else if !self.diff.rows().is_empty() {
+            self.visual_anchor = Some(self.cursor_row);
+        }
+    }
+
+    /// Inclusive row range of the active visual selection.
+    pub(crate) fn visual_rows(&self) -> Option<Range<usize>> {
+        let anchor = self.visual_anchor?;
+        let (start, end) = if anchor <= self.cursor_row {
+            (anchor, self.cursor_row)
+        } else {
+            (self.cursor_row, anchor)
+        };
+        Some(start..end + 1)
+    }
+
+    /// Rows acted on by `s`/`u`/`X`: the visual selection, else the hunk under
+    /// the cursor.
+    pub(crate) fn action_row_range(&self) -> Option<Range<usize>> {
+        if let Some(rows) = self.visual_rows() {
+            return Some(rows);
+        }
+        let row = self.cursor_row;
+        self.diff
+            .hunks()
+            .iter()
+            .find(|hunk| hunk.contains_row(row))
+            .map(|hunk| hunk.row_start..hunk.row_end)
+    }
+
+    /// Right-side line span selected by `action_row_range`.
+    pub(crate) fn action_right_span(&self) -> Option<Range<usize>> {
+        let rows = self.action_row_range()?;
+        right_span_for_rows(&self.diff, rows)
+    }
+
+    /// Hunk reverts for `X`, ordered bottom-up so line indices stay valid.
+    pub(crate) fn hunk_revert_edits(&self) -> Vec<HunkRevert> {
+        let Some(rows) = self.action_row_range() else {
+            return Vec::new();
+        };
+        let mut edits: Vec<HunkRevert> = self
+            .diff
+            .hunks()
+            .iter()
+            .filter(|hunk| hunk.row_start < rows.end && hunk.row_end > rows.start)
+            .map(|hunk| {
+                let old = &self.diff.left_lines()[hunk.old_start
+                    ..(hunk.old_start + hunk.old_len).min(self.diff.left_lines().len())];
+                HunkRevert {
+                    new_range: hunk.new_start..hunk.new_start + hunk.new_len,
+                    lines: old.to_vec(),
+                }
+            })
+            .collect();
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.new_range.start));
+        edits
+    }
+
     /// Right-side logical line for the selected aligned row, when present.
     pub(crate) fn selected_right_line(&self) -> Option<usize> {
         let row = *self.diff.rows().get(self.cursor_row)?;
@@ -221,6 +389,29 @@ impl DiffWorkspace {
     fn line_contains(&self, line: Option<&String>, query_lower: &str) -> bool {
         line.is_some_and(|line| line.to_lowercase().contains(query_lower))
     }
+
+    /// Default sidebar open state for a freshly opened workspace.
+    pub(crate) fn default_sidebar_open(_target: &DiffTarget) -> bool {
+        true
+    }
+}
+
+/// Inputs for creating a loading `DiffWorkspace`.
+pub(crate) struct DiffWorkspaceInit {
+    pub(crate) target: DiffTarget,
+    pub(crate) path: PathBuf,
+    pub(crate) relative: Option<PathBuf>,
+    pub(crate) repo_root: Option<PathBuf>,
+    pub(crate) right_buffer_id: BufferId,
+    pub(crate) options: DiffOptions,
+    pub(crate) sidebar_open: bool,
+}
+
+/// One hunk revert to apply to the live right buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HunkRevert {
+    pub(crate) new_range: Range<usize>,
+    pub(crate) lines: Vec<String>,
 }
 
 /// Render the diff workspace into `area`, returning the cursor position when
@@ -235,11 +426,57 @@ pub(crate) fn render(
         return None;
     }
     frame.render_widget(Block::default().style(Style::default().bg(theme::BG_APP)), area);
-    if workspace.uses_side_by_side(area.width) {
-        render_side_by_side(frame, area, app, workspace)
-    } else {
-        render_unified(frame, area, app, workspace)
+    if workspace.loading {
+        render_loading(frame, area, workspace);
+        return None;
     }
+    let (sidebar_area, content_area) = if workspace.sidebar.open
+        && area.width >= SIDEBAR_MIN_AREA_WIDTH
+    {
+        let width = SIDEBAR_WIDTH.min(area.width.saturating_sub(1));
+        let sidebar_rect = Rect { x: area.x, y: area.y, width, height: area.height };
+        let content_rect =
+            Rect { x: area.x + width, y: area.y, width: area.width - width, height: area.height };
+        (Some(sidebar_rect), content_rect)
+    } else {
+        (None, area)
+    };
+    if let Some(sidebar_area) = sidebar_area {
+        render_sidebar(frame, sidebar_area, &workspace.sidebar);
+    }
+    let mut content_area = content_area;
+    if let Some(summary) = &workspace.summary {
+        let card_height = render_summary_card(frame, content_area, summary);
+        if card_height >= content_area.height {
+            return None;
+        }
+        content_area = Rect {
+            x: content_area.x,
+            y: content_area.y + card_height,
+            width: content_area.width,
+            height: content_area.height - card_height,
+        };
+    }
+    if workspace.uses_side_by_side(area.width) {
+        render_side_by_side(frame, content_area, app, workspace)
+    } else {
+        render_unified(frame, content_area, app, workspace)
+    }
+}
+
+fn render_loading(frame: &mut ratatui::Frame<'_>, area: Rect, workspace: &DiffWorkspace) {
+    let lines = vec![
+        Line::from(Span::styled(
+            format!(" {}  {}", workspace.target.label(), workspace.title),
+            Style::default().fg(theme::FG_TEXT).bg(theme::BG_DIFF_MOD),
+        )),
+        Line::default(),
+        Line::from(Span::styled(
+            " Loading diff…",
+            Style::default().fg(theme::FG_DIM).bg(theme::BG_APP),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines).style(Style::default().bg(theme::BG_APP)), area);
 }
 
 fn render_side_by_side(
@@ -248,13 +485,22 @@ fn render_side_by_side(
     app: &App,
     workspace: &DiffWorkspace,
 ) -> Option<(u16, u16)> {
+    if area.width == 0 || area.height == 0 {
+        return None;
+    }
     let left_width = area.width.saturating_sub(1) / 2;
     let right_width = area.width.saturating_sub(left_width + 1);
     let left_width_usize = left_width as usize;
     let right_width_usize = right_width as usize;
     let mut lines = Vec::with_capacity(area.height as usize);
-    lines.push(side_by_side_header(left_width_usize, right_width_usize, &workspace.title));
+    lines.push(side_by_side_header(
+        left_width_usize,
+        right_width_usize,
+        &workspace.title,
+        workspace,
+    ));
 
+    let visual_rows = workspace.visual_rows();
     let mut cursor = None;
     let data_height = area.height.saturating_sub(1) as usize;
     for offset in 0..data_height {
@@ -267,29 +513,16 @@ fn render_side_by_side(
             ));
             continue;
         };
-        let is_cursor = row_index == workspace.cursor_row;
+        let marker = row_marker(row_index, workspace.cursor_row, visual_rows.as_ref());
         let inline =
             if workspace.show_inline { workspace.diff.inline_diff_row(row_index) } else { None };
-        let left_cell = side_cell(
-            app,
-            workspace,
-            row,
-            Side::Left,
-            is_cursor,
-            left_width_usize,
-            inline.as_ref(),
-        );
-        let right_cell = side_cell(
-            app,
-            workspace,
-            row,
-            Side::Right,
-            is_cursor,
-            right_width_usize,
-            inline.as_ref(),
-        );
+        let left_cell =
+            side_cell(app, workspace, row, Side::Left, marker, left_width_usize, inline.as_ref());
+        let right_cell =
+            side_cell(app, workspace, row, Side::Right, marker, right_width_usize, inline.as_ref());
         if app.mode == Mode::Insert
-            && let Some(col) = right_cursor_col(app, workspace, row)
+            && workspace.right_editable
+            && let Some(col) = row_right_cursor_col(app, workspace, row)
         {
             let x = area.x
                 + left_width
@@ -308,15 +541,37 @@ fn render_side_by_side(
     cursor
 }
 
-fn side_by_side_header(left_width: usize, right_width: usize, title: &str) -> Line<'static> {
+pub(super) fn row_marker(
+    row_index: usize,
+    cursor_row: usize,
+    visual_rows: Option<&Range<usize>>,
+) -> char {
+    if row_index == cursor_row {
+        '>'
+    } else if visual_rows.is_some_and(|rows| rows.contains(&row_index)) {
+        'V'
+    } else {
+        ' '
+    }
+}
+
+fn side_by_side_header(
+    left_width: usize,
+    right_width: usize,
+    title: &str,
+    workspace: &DiffWorkspace,
+) -> Line<'static> {
     let style = Style::default().fg(theme::FG_TEXT).bg(theme::BG_DIFF_MOD);
     let left = clip_and_pad(
-        vec![Span::styled(format!(" HEAD  {title}"), style)],
+        vec![Span::styled(format!(" {}  {title}", workspace.left_label), style)],
         left_width,
         theme::BG_DIFF_MOD,
     );
     let right = clip_and_pad(
-        vec![Span::styled(format!(" WORKTREE  {title}"), style)],
+        vec![Span::styled(
+            format!(" {}  {title}{}", workspace.right_label, notes_suffix(&workspace.notes)),
+            style,
+        )],
         right_width,
         theme::BG_DIFF_MOD,
     );
@@ -326,8 +581,12 @@ fn side_by_side_header(left_width: usize, right_width: usize, title: &str) -> Li
     Line::from(spans)
 }
 
+pub(super) fn notes_suffix(notes: &[String]) -> String {
+    if notes.is_empty() { String::new() } else { format!("  [{}]", notes.join(" · ")) }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
+pub(super) enum Side {
     Left,
     Right,
 }
@@ -337,14 +596,12 @@ fn side_cell(
     workspace: &DiffWorkspace,
     row: AlignedRow,
     side: Side,
-    is_cursor: bool,
+    marker: char,
     width: usize,
     inline: Option<&InlineDiff>,
 ) -> Vec<Span<'static>> {
-    let cursor_char = if is_cursor { '>' } else { ' ' };
     if let AlignedRow::ContextFold { hidden_lines, .. } = row {
-        let sign = '~';
-        let gutter = format!("{cursor_char}{sign}      ");
+        let gutter = format!("{marker}~      ");
         let label = if side == Side::Left {
             format!(" ⋯ {hidden_lines} unchanged lines")
         } else {
@@ -398,7 +655,7 @@ fn side_cell(
     };
 
     if is_filler {
-        let text = format!("{cursor_char}│      ");
+        let text = format!("{marker}│      ");
         return clip_and_pad(
             vec![Span::styled(
                 text,
@@ -414,22 +671,24 @@ fn side_cell(
         _ => ' ',
     };
     let number = line_index.map(|index| format!("{:>4}", index + 1)).unwrap_or_default();
+    let is_cursor = marker == '>';
     let gutter_style = Style::default()
         .fg(if is_cursor { theme::FG_KEY } else { theme::FG_GUTTER_DIM })
         .bg(base_bg);
-    let mut spans = vec![Span::styled(format!("{cursor_char}{sign} {number} "), gutter_style)];
+    let mut spans = vec![Span::styled(format!("{marker}{sign} {number} "), gutter_style)];
     let engine_line = line_index
         .and_then(|index| match side {
             Side::Left => workspace.diff.left_lines().get(index),
             Side::Right => workspace.diff.right_lines().get(index),
         })
         .map(String::as_str);
-    let text =
-        line_index.and_then(|index| line_text_for_side(app, workspace, side, index)).unwrap_or("");
     let buffer_id = match side {
         Side::Left => workspace.left_buffer_id,
         Side::Right => workspace.right_buffer_id,
     };
+    let text = line_index
+        .and_then(|index| line_text_from_buffer(app, buffer_id, index, engine_line))
+        .unwrap_or("");
     let syntax = line_index.and_then(|index| syntax_spans_for(app, buffer_id, index));
     let inline_spans = if side == Side::Right && engine_line != Some(text) {
         None
@@ -457,442 +716,11 @@ fn side_cell(
     clip_and_pad(spans, width, base_bg)
 }
 
-fn render_unified(
-    frame: &mut ratatui::Frame<'_>,
-    area: Rect,
-    app: &App,
-    workspace: &DiffWorkspace,
-) -> Option<(u16, u16)> {
-    let mut lines = Vec::with_capacity(area.height as usize);
-    lines.push(full_width_line(
-        vec![Span::styled(
-            format!(" UNIFIED  {}", workspace.title),
-            Style::default().fg(theme::FG_TEXT).bg(theme::BG_DIFF_MOD),
-        )],
-        area.width as usize,
-        theme::BG_DIFF_MOD,
-    ));
-    let data_height = area.height.saturating_sub(1) as usize;
-    let content_width = (area.width as usize).saturating_sub(UNIFIED_GUTTER_WIDTH);
-    let mut cursor = None;
-    let mut row_index = workspace.vscroll;
-    while lines.len() - 1 < data_height && row_index < workspace.diff.rows().len() {
-        let row = workspace.diff.rows()[row_index];
-        let is_cursor = row_index == workspace.cursor_row;
-        let inline =
-            if workspace.show_inline { workspace.diff.inline_diff_row(row_index) } else { None };
-        match row {
-            AlignedRow::ContextFold { hidden_lines, .. } => {
-                let cursor_char = if is_cursor { '>' } else { ' ' };
-                lines.push(full_width_line(
-                    vec![Span::styled(
-                        format!("{cursor_char}~     ⋯ {hidden_lines} unchanged lines"),
-                        Style::default().fg(theme::FG_FOLD).bg(theme::BG_DIFF_FOLD),
-                    )],
-                    area.width as usize,
-                    theme::BG_DIFF_FOLD,
-                ));
-            }
-            AlignedRow::Pair { left_line: _, right_line, modified: false } => {
-                let spans = unified_line(
-                    app,
-                    workspace,
-                    UnifiedLineSpec {
-                        side: Side::Right,
-                        sign: ' ',
-                        line_index: Some(right_line),
-                        is_cursor,
-                        base_bg: theme::BG_APP,
-                        inline_spans: None,
-                        inline_kind: None,
-                    },
-                    content_width,
-                );
-                lines.push(Line::from(clip_and_pad(spans, area.width as usize, theme::BG_APP)));
-                if app.mode == Mode::Insert
-                    && let Some((x, y)) = unified_cursor_position(
-                        app,
-                        workspace,
-                        area,
-                        lines.len() as u16,
-                        right_line,
-                        Side::Right,
-                    )
-                {
-                    cursor = Some((x, y));
-                }
-            }
-            AlignedRow::Pair { left_line, right_line, modified: true } => {
-                let left_spans = unified_line(
-                    app,
-                    workspace,
-                    UnifiedLineSpec {
-                        side: Side::Left,
-                        sign: '-',
-                        line_index: Some(left_line),
-                        is_cursor,
-                        base_bg: theme::BG_DIFF_DEL,
-                        inline_spans: inline.as_ref().map(|diff| diff.left.as_slice()),
-                        inline_kind: Some(InlineSpanKind::Removed),
-                    },
-                    content_width,
-                );
-                lines.push(Line::from(clip_and_pad(
-                    left_spans,
-                    area.width as usize,
-                    theme::BG_DIFF_DEL,
-                )));
-                if lines.len() - 1 < data_height {
-                    let right_spans = unified_line(
-                        app,
-                        workspace,
-                        UnifiedLineSpec {
-                            side: Side::Right,
-                            sign: '+',
-                            line_index: Some(right_line),
-                            is_cursor,
-                            base_bg: theme::BG_DIFF_ADD,
-                            inline_spans: inline.as_ref().map(|diff| diff.right.as_slice()),
-                            inline_kind: Some(InlineSpanKind::Added),
-                        },
-                        content_width,
-                    );
-                    lines.push(Line::from(clip_and_pad(
-                        right_spans,
-                        area.width as usize,
-                        theme::BG_DIFF_ADD,
-                    )));
-                }
-                if app.mode == Mode::Insert
-                    && let Some((x, y)) = unified_cursor_position(
-                        app,
-                        workspace,
-                        area,
-                        lines.len() as u16,
-                        right_line,
-                        Side::Right,
-                    )
-                {
-                    cursor = Some((x, y));
-                }
-            }
-            AlignedRow::LeftOnly { left_line, .. } => {
-                let spans = unified_line(
-                    app,
-                    workspace,
-                    UnifiedLineSpec {
-                        side: Side::Left,
-                        sign: '-',
-                        line_index: Some(left_line),
-                        is_cursor,
-                        base_bg: theme::BG_DIFF_DEL,
-                        inline_spans: inline.as_ref().map(|diff| diff.left.as_slice()),
-                        inline_kind: Some(InlineSpanKind::Removed),
-                    },
-                    content_width,
-                );
-                lines.push(Line::from(clip_and_pad(
-                    spans,
-                    area.width as usize,
-                    theme::BG_DIFF_DEL,
-                )));
-            }
-            AlignedRow::RightOnly { right_line, .. } => {
-                let spans = unified_line(
-                    app,
-                    workspace,
-                    UnifiedLineSpec {
-                        side: Side::Right,
-                        sign: '+',
-                        line_index: Some(right_line),
-                        is_cursor,
-                        base_bg: theme::BG_DIFF_ADD,
-                        inline_spans: inline.as_ref().map(|diff| diff.right.as_slice()),
-                        inline_kind: Some(InlineSpanKind::Added),
-                    },
-                    content_width,
-                );
-                lines.push(Line::from(clip_and_pad(
-                    spans,
-                    area.width as usize,
-                    theme::BG_DIFF_ADD,
-                )));
-                if app.mode == Mode::Insert
-                    && let Some((x, y)) = unified_cursor_position(
-                        app,
-                        workspace,
-                        area,
-                        lines.len() as u16,
-                        right_line,
-                        Side::Right,
-                    )
-                {
-                    cursor = Some((x, y));
-                }
-            }
-        }
-        row_index += 1;
-    }
-    while lines.len() < area.height as usize {
-        lines.push(Line::from(Span::styled(
-            "~",
-            Style::default().fg(theme::FG_TILDE).bg(theme::BG_APP),
-        )));
-    }
-    frame.render_widget(Paragraph::new(lines).style(Style::default().bg(theme::BG_APP)), area);
-    cursor
-}
-
-struct UnifiedLineSpec<'a> {
-    side: Side,
-    sign: char,
-    line_index: Option<usize>,
-    is_cursor: bool,
-    base_bg: Color,
-    inline_spans: Option<&'a [InlineSpan]>,
-    inline_kind: Option<InlineSpanKind>,
-}
-
-fn unified_line(
-    app: &App,
-    workspace: &DiffWorkspace,
-    spec: UnifiedLineSpec<'_>,
-    content_width: usize,
-) -> Vec<Span<'static>> {
-    let cursor_char = if spec.is_cursor { '>' } else { ' ' };
-    let number = spec.line_index.map(|index| format!("{:>4}", index + 1)).unwrap_or_default();
-    let gutter_style = Style::default()
-        .fg(if spec.is_cursor { theme::FG_KEY } else { theme::FG_GUTTER_DIM })
-        .bg(spec.base_bg);
-    let mut spans =
-        vec![Span::styled(format!("{cursor_char}{} {number} │ ", spec.sign), gutter_style)];
-    let engine_line = spec
-        .line_index
-        .and_then(|index| match spec.side {
-            Side::Left => workspace.diff.left_lines().get(index),
-            Side::Right => workspace.diff.right_lines().get(index),
-        })
-        .map(String::as_str);
-    let text = spec
-        .line_index
-        .and_then(|index| line_text_for_side(app, workspace, spec.side, index))
-        .unwrap_or("");
-    let buffer_id = match spec.side {
-        Side::Left => workspace.left_buffer_id,
-        Side::Right => workspace.right_buffer_id,
-    };
-    let syntax = spec.line_index.and_then(|index| syntax_spans_for(app, buffer_id, index));
-    let word_bg = match spec.side {
-        Side::Left => theme::BG_DIFF_DEL_WORD,
-        Side::Right => theme::BG_DIFF_ADD_WORD,
-    };
-    let inline_spans = if spec.side == Side::Right && engine_line != Some(text) {
-        None
-    } else {
-        spec.inline_spans
-    };
-    spans.extend(styled_text_spans(
-        text,
-        syntax,
-        inline_spans,
-        spec.inline_kind.unwrap_or(InlineSpanKind::Equal),
-        TextStyle {
-            base_bg: spec.base_bg,
-            word_bg,
-            hscroll: workspace.hscroll,
-            content_width,
-            tab_width: app.config.tab_width,
-        },
-    ));
-    spans
-}
-
-fn line_text_for_side<'a>(
-    app: &'a App,
-    workspace: &'a DiffWorkspace,
-    side: Side,
-    index: usize,
-) -> Option<&'a str> {
-    if side == Side::Right
-        && let Some(buf) =
-            app.backend.all_bufs().iter().find(|buf| buf.id == workspace.right_buffer_id)
-        && let Some(line) = buf.get_line(index)
-    {
-        return Some(line);
-    }
-    match side {
-        Side::Left => workspace.diff.left_lines().get(index).map(String::as_str),
-        Side::Right => workspace.diff.right_lines().get(index).map(String::as_str),
-    }
-}
-
-fn right_cursor_col(app: &App, workspace: &DiffWorkspace, row: AlignedRow) -> Option<usize> {
-    if app.backend.active().id != workspace.right_buffer_id {
-        return None;
-    }
+fn row_right_cursor_col(app: &App, workspace: &DiffWorkspace, row: AlignedRow) -> Option<usize> {
     let line_index = match row {
         AlignedRow::Pair { right_line, .. } => right_line,
         AlignedRow::RightOnly { right_line, .. } => right_line,
         _ => return None,
     };
-    if line_index != app.backend.cursor_line {
-        return None;
-    }
-    let line = line_text_for_side(app, workspace, Side::Right, line_index)?;
-    let display_col = byte_col_to_display_col(line, app.backend.cursor_col, app.config.tab_width);
-    Some(display_col.saturating_sub(workspace.hscroll))
-}
-
-fn unified_cursor_position(
-    app: &App,
-    workspace: &DiffWorkspace,
-    area: Rect,
-    line_number_within: u16,
-    right_line: usize,
-    _side: Side,
-) -> Option<(u16, u16)> {
-    if app.backend.active().id != workspace.right_buffer_id || app.backend.cursor_line != right_line
-    {
-        return None;
-    }
-    let line = line_text_for_side(app, workspace, Side::Right, right_line)?;
-    let display_col = byte_col_to_display_col(line, app.backend.cursor_col, app.config.tab_width);
-    let content_col = display_col.saturating_sub(workspace.hscroll);
-    let max_col = (area.width as usize).saturating_sub(UNIFIED_GUTTER_WIDTH).saturating_sub(1);
-    let x = area.x
-        + UNIFIED_GUTTER_WIDTH.min(area.width as usize) as u16
-        + content_col.min(max_col) as u16;
-    let y = area.y + line_number_within.saturating_sub(1);
-    Some((x.min(area.right().saturating_sub(1)), y.min(area.bottom().saturating_sub(1))))
-}
-
-fn syntax_spans_for(
-    app: &App,
-    buffer_id: BufferId,
-    line_index: usize,
-) -> Option<&[crate::backend::CoreSyntaxSpan]> {
-    let buf = app.backend.all_bufs().iter().find(|buf| buf.id == buffer_id)?;
-    match buf.line_slot(line_index)? {
-        LineSlot::Known(cached) if !cached.syntax_spans.is_empty() => {
-            Some(cached.syntax_spans.as_slice())
-        }
-        _ => None,
-    }
-}
-
-#[derive(Clone, Copy)]
-struct TextStyle {
-    base_bg: Color,
-    word_bg: Color,
-    hscroll: usize,
-    content_width: usize,
-    tab_width: usize,
-}
-
-fn styled_text_spans(
-    line: &str,
-    syntax_spans: Option<&[crate::backend::CoreSyntaxSpan]>,
-    inline_spans: Option<&[InlineSpan]>,
-    inline_kind: InlineSpanKind,
-    style_spec: TextStyle,
-) -> Vec<Span<'static>> {
-    let TextStyle { base_bg, word_bg, hscroll, content_width, tab_width } = style_spec;
-    if content_width == 0 {
-        return Vec::new();
-    }
-    let byte_start = display_col_to_byte(line, hscroll, tab_width).min(line.len());
-    let byte_end =
-        display_col_to_byte(line, hscroll.saturating_add(content_width), tab_width).min(line.len());
-    let syntax = syntax_spans.unwrap_or(&[]);
-    let basic_spans = Highlighter::scope_spans_in_range(line, syntax, byte_start, byte_end);
-    let mut cursor = byte_start;
-    let mut out: Vec<Span<'static>> = Vec::new();
-    for span in basic_spans {
-        let start = cursor.min(line.len());
-        let end = (cursor + span.content.len()).min(line.len());
-        cursor = end;
-        if start >= end {
-            continue;
-        }
-        let fg = span.style.fg;
-        if let Some(inline_spans) = inline_spans {
-            let mut points = vec![start, end];
-            for inline in inline_spans.iter().filter(|inline| inline.kind == inline_kind) {
-                if inline.end <= start || inline.start >= end {
-                    continue;
-                }
-                for boundary in [inline.start.clamp(start, end), inline.end.clamp(start, end)] {
-                    if line.is_char_boundary(boundary) {
-                        points.push(boundary);
-                    }
-                }
-            }
-            points.sort_unstable();
-            points.dedup();
-            for pair in points.windows(2) {
-                let seg_start = pair[0];
-                let seg_end = pair[1];
-                if seg_start >= seg_end {
-                    continue;
-                }
-                let changed = inline_spans.iter().any(|inline| {
-                    inline.kind == inline_kind
-                        && seg_start >= inline.start
-                        && seg_start < inline.end
-                });
-                let bg = if changed { word_bg } else { base_bg };
-                let mut style = Style::default().bg(bg);
-                if let Some(fg) = fg {
-                    style = style.fg(fg);
-                }
-                out.push(Span::styled(line[seg_start..seg_end].to_owned(), style));
-            }
-        } else {
-            let mut style = Style::default().bg(base_bg);
-            if let Some(fg) = fg {
-                style = style.fg(fg);
-            }
-            out.push(Span::styled(line[start..end].to_owned(), style));
-        }
-    }
-    if out.is_empty() && byte_start < byte_end {
-        out.push(Span::styled(line[byte_start..byte_end].to_owned(), Style::default().bg(base_bg)));
-    }
-    let spans = super::expand_tabs_in_spans(out, tab_width, hscroll);
-    let spans = super::sanitize_control_chars(spans);
-    let spans = super::clip_spans_to_width(spans, content_width);
-    super::pad_spans_to_width(spans, content_width, Style::default().bg(base_bg))
-}
-
-/// Minimal Phase 1 placeholder surface for an empty Merge tab; Phase 3
-/// replaces this with `MergeWorkspace`, reusing the same merge color tokens.
-pub(crate) fn render_merge_placeholder(frame: &mut ratatui::Frame<'_>, area: Rect) {
-    let chips = [
-        (" OURS ", theme::BG_MERGE_OURS),
-        (" BASE ", theme::BG_MERGE_BASE),
-        (" THEIRS ", theme::BG_MERGE_THEIRS),
-        (" RESULT ", theme::BG_MERGE_RESULT),
-        (" CONFLICT ", theme::BG_MERGE_CONFLICT),
-        (" RESOLVED ", theme::BG_MERGE_RESOLVED),
-    ];
-    let spans: Vec<Span<'static>> = chips
-        .into_iter()
-        .map(|(label, bg)| Span::styled(label, Style::default().fg(theme::FG_TEXT).bg(bg)))
-        .collect();
-    let lines = vec![Line::from(" Merge workspace"), Line::from(""), Line::from(spans)];
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::default().fg(theme::FG_TEXT).bg(theme::BG_APP)),
-        area,
-    );
-}
-
-fn full_width_line(spans: Vec<Span<'static>>, width: usize, bg: Color) -> Line<'static> {
-    let clipped = super::clip_spans_to_width(spans, width);
-    let spans = super::pad_spans_to_width(clipped, width, Style::default().bg(bg));
-    Line::from(spans)
-}
-
-fn clip_and_pad(spans: Vec<Span<'static>>, width: usize, bg: Color) -> Vec<Span<'static>> {
-    let clipped = super::clip_spans_to_width(spans, width);
-    super::pad_spans_to_width(clipped, width, Style::default().bg(bg))
+    right_cursor_col(app, workspace.right_buffer_id, line_index, workspace.hscroll)
 }

@@ -5,6 +5,7 @@ use ratatui::layout::Rect;
 use crate::app::{Mode, Viewport};
 use crate::buffer::BufferId;
 use crate::ui::diff_view::DiffWorkspace;
+use crate::ui::merge_view::MergeWorkspace;
 
 pub(crate) type WindowId = u32;
 
@@ -301,6 +302,7 @@ pub(crate) struct TabPage {
     /// Viewport preserved when this tab is not focused.
     pub(crate) saved_viewport: Viewport,
     pub(crate) diff_workspace: Option<Box<DiffWorkspace>>,
+    pub(crate) merge_workspace: Option<Box<MergeWorkspace>>,
 }
 
 impl TabKind {
@@ -321,6 +323,7 @@ impl TabPage {
             windows: WindowLayout::new(buffer_id),
             saved_viewport: Viewport::default(),
             diff_workspace: None,
+            merge_workspace: None,
         }
     }
 
@@ -330,6 +333,17 @@ impl TabPage {
             windows: WindowLayout::new(buffer_id),
             saved_viewport: Viewport::default(),
             diff_workspace: Some(Box::new(workspace)),
+            merge_workspace: None,
+        }
+    }
+
+    fn new_merge(buffer_id: BufferId, workspace: MergeWorkspace) -> Self {
+        Self {
+            kind: TabKind::from_mode(Mode::Merge),
+            windows: WindowLayout::new(buffer_id),
+            saved_viewport: Viewport::default(),
+            diff_workspace: None,
+            merge_workspace: Some(Box::new(workspace)),
         }
     }
 }
@@ -376,6 +390,30 @@ impl TabManager {
     /// Mutably borrow the focused tab's diff workspace, if it hosts one.
     pub(crate) fn focused_diff_workspace_mut(&mut self) -> Option<&mut DiffWorkspace> {
         self.tabs[self.focused].diff_workspace.as_deref_mut()
+    }
+
+    /// Borrow the focused tab's merge workspace, if it hosts one.
+    pub(crate) fn focused_merge_workspace(&self) -> Option<&MergeWorkspace> {
+        self.tabs[self.focused].merge_workspace.as_deref()
+    }
+
+    /// Mutably borrow the focused tab's merge workspace, if it hosts one.
+    pub(crate) fn focused_merge_workspace_mut(&mut self) -> Option<&mut MergeWorkspace> {
+        self.tabs[self.focused].merge_workspace.as_deref_mut()
+    }
+
+    /// Open a new focused Merge tab hosting `workspace`.
+    pub(crate) fn new_merge_tab(
+        &mut self,
+        buffer_id: BufferId,
+        active_viewport: Viewport,
+        workspace: MergeWorkspace,
+    ) -> Viewport {
+        self.tabs[self.focused].saved_viewport = active_viewport;
+        let page = TabPage::new_merge(buffer_id, workspace);
+        self.focused += 1;
+        self.tabs.insert(self.focused, page);
+        Viewport::default()
     }
 
     /// Open a new focused Diff tab hosting `workspace`.

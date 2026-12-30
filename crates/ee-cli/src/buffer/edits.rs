@@ -11,6 +11,44 @@ pub(crate) struct UndoListSnapshot {
 }
 
 impl BufferManager {
+    /// Replaces the 0-based half-open line span `start..end` of the active
+    /// buffer with `lines`, handling empty spans and end-of-buffer inserts.
+    pub(crate) fn replace_line_span(
+        &mut self,
+        start: usize,
+        end: usize,
+        lines: &[String],
+    ) -> io::Result<()> {
+        let total = self.line_count();
+        let start = start.min(total.saturating_sub(1));
+        let end = end.min(total.max(start));
+        if end > start {
+            return self.replace_line_range(start, end - 1, lines);
+        }
+        let existing =
+            self.bufs.get(self.current).and_then(|buf| buf.get_line(start)).map(str::to_owned);
+        match existing {
+            Some(line) if total <= 1 && line.is_empty() => self.replace_line_range(0, 0, lines),
+            Some(line) => {
+                let mut replacement = lines.to_vec();
+                replacement.push(line);
+                self.replace_line_range(start, start, &replacement)
+            }
+            None => {
+                let last = total.saturating_sub(1);
+                let last_line = self
+                    .bufs
+                    .get(self.current)
+                    .and_then(|buf| buf.get_line(last))
+                    .unwrap_or("")
+                    .to_owned();
+                let mut replacement = vec![last_line];
+                replacement.extend(lines.iter().cloned());
+                self.replace_line_range(last, last, &replacement)
+            }
+        }
+    }
+
     pub(crate) fn send_edit(&self, method: &str, params: Value) -> io::Result<()> {
         let view_id = &self.bufs[self.current].view_id;
         send_xi_notification(

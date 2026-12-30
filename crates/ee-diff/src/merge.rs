@@ -295,11 +295,17 @@ impl MergeSession {
         !self.all_resolved() || !self.stray_markers().is_empty()
     }
 
-    /// Index of the conflict hunk containing `line`, if any.
+    /// Index of the conflict hunk containing `line`, if any. An empty hunk
+    /// (e.g. resolved to an empty side) still owns its anchor line so the
+    /// cursor can resolve it again.
     pub fn conflict_at_line(&self, line: usize) -> Option<usize> {
-        self.conflicts
-            .iter()
-            .position(|hunk| line >= hunk.result_range.start && line < hunk.result_range.end)
+        self.conflicts.iter().position(|hunk| {
+            if hunk.result_range.is_empty() {
+                hunk.result_range.start == line
+            } else {
+                line >= hunk.result_range.start && line < hunk.result_range.end
+            }
+        })
     }
 
     /// Applies a resolution pick to hunk `index`, mutating `result_lines` and
@@ -361,10 +367,27 @@ impl MergeSession {
             let start = start.min(new_len);
             let end = end.max(start).min(new_len);
             let touched = ops.iter().any(|op| edit_touches_hunk(op, &old_range));
+            let mut mapped_start = start;
+            let mut mapped_end = end;
             if touched {
-                hunk.resolution = ConflictResolution::Custom;
+                let new_slice = new_lines.get(mapped_start..mapped_end).unwrap_or(&[]);
+                if new_slice == hunk.original_lines.as_slice() {
+                    hunk.resolution = ConflictResolution::Unresolved;
+                } else if let Some(range) =
+                    snap_original_range(new_lines, &hunk.original_lines, mapped_start..mapped_end)
+                {
+                    // Undo can restore a marker block where the resolved
+                    // content shares a line with the original; snap back to
+                    // the full original block instead of the ambiguous diff
+                    // position.
+                    mapped_start = range.start;
+                    mapped_end = range.end;
+                    hunk.resolution = ConflictResolution::Unresolved;
+                } else {
+                    hunk.resolution = infer_resolution(hunk, new_slice);
+                }
             }
-            hunk.result_range = start..end;
+            hunk.result_range = mapped_start..mapped_end;
         }
         self.result_lines = new_lines.to_vec();
         true
@@ -439,10 +462,58 @@ fn map_position(
 }
 
 fn edit_touches_hunk(op: &DiffOp, hunk: &Range<usize>) -> bool {
-    let old_range = op.old_range();
-    if old_range.start == old_range.end {
-        return (hunk.start <= old_range.start && old_range.start < hunk.end)
-            || (hunk.is_empty() && hunk.start == old_range.start);
+    match op {
+        DiffOp::Equal { .. } => false,
+        DiffOp::Delete { .. } | DiffOp::Replace { .. } => {
+            let old_range = op.old_range();
+            old_range.start < hunk.end && old_range.end > hunk.start
+        }
+        DiffOp::Insert { .. } => {
+            let position = op.old_range().start;
+            (position >= hunk.start && position < hunk.end)
+                || (hunk.is_empty() && position == hunk.start)
+        }
     }
-    old_range.start < hunk.end && old_range.end > hunk.start
+}
+
+fn snap_original_range(
+    new_lines: &[String],
+    original: &[String],
+    mapped: Range<usize>,
+) -> Option<Range<usize>> {
+    if original.is_empty() {
+        return None;
+    }
+    let max_start = new_lines.len().checked_sub(original.len())?;
+    let window = original.len().saturating_add(1);
+    let low = mapped.start.saturating_sub(window);
+    let high = mapped.start.saturating_add(window).min(max_start);
+    let mut best: Option<(usize, Range<usize>)> = None;
+    for start in low..=high {
+        if new_lines.get(start..start + original.len()) == Some(original) {
+            let distance = start.abs_diff(mapped.start);
+            if best.as_ref().is_none_or(|(best_distance, _)| distance < *best_distance) {
+                best = Some((distance, start..start + original.len()));
+            }
+        }
+    }
+    best.map(|(_, range)| range)
+}
+
+fn infer_resolution(hunk: &ConflictHunk, new_slice: &[String]) -> ConflictResolution {
+    if new_slice == hunk.original_lines.as_slice() {
+        return ConflictResolution::Unresolved;
+    }
+    for resolution in [
+        ConflictResolution::Ours,
+        ConflictResolution::Theirs,
+        ConflictResolution::BothOursFirst,
+        ConflictResolution::BothTheirsFirst,
+        ConflictResolution::Base,
+    ] {
+        if hunk.replacement_lines(resolution).as_slice() == new_slice {
+            return resolution;
+        }
+    }
+    ConflictResolution::Custom
 }

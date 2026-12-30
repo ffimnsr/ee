@@ -188,7 +188,11 @@ fn manual_edits_shift_anchors_and_mark_custom() {
         &[String::from("inserted 1"), String::from("inserted 2")]
     ));
     assert_eq!(session.conflicts[0].result_range, 3..9);
-    assert_eq!(session.conflicts[0].resolution, ConflictResolution::Custom);
+    assert_eq!(
+        session.conflicts[0].resolution,
+        ConflictResolution::Unresolved,
+        "an edit outside the hunk shifts anchors without changing resolution"
+    );
 
     let range = session.conflicts[0].result_range.clone();
     assert!(session.apply_result_edit(
@@ -208,7 +212,11 @@ fn manual_edits_shift_anchors_and_mark_custom() {
     new_lines.insert(0, String::from("prefix"));
     assert!(synced.sync_result_lines(&new_lines));
     assert_eq!(synced.conflicts[0].result_range, 2..8);
-    assert_eq!(synced.conflicts[0].resolution, ConflictResolution::Custom);
+    assert_eq!(
+        synced.conflicts[0].resolution,
+        ConflictResolution::Unresolved,
+        "an external edit above the hunk shifts anchors only"
+    );
     assert!(!synced.sync_result_lines(&new_lines));
 }
 
@@ -228,6 +236,7 @@ fn empty_conflict_sections_and_missing_base_resolve_to_empty_lines() {
     assert_eq!(session.conflicts.len(), 1);
     session.resolve(0, ConflictResolution::Ours).expect("empty ours");
     assert_eq!(session.result_lines, vec!["before", "after"]);
+    assert_eq!(session.conflict_at_line(1), Some(0), "empty hunk keeps its anchor line");
 
     let stages = MergeStages {
         base: None,

@@ -1,0 +1,28 @@
+---
+source: crates/ee-cli/src/tests/merge_view.rs
+expression: grid
+---
+ sample.txt   MERGE sample.txt
+ CONFLICT LENS  sample.txt  ·  layout Inline (V cycles)  ·  ]x/[x next conflict
+    1 │ top
+── Conflict 1/1  [CONFLICT]  unresolved  (ours 1L · theirs 1L) ──
+>   2 │ <<<<<<< HEAD
+    3 │ ours
+    4 │ =======
+    5 │ theirs
+    6 │ >>>>>>> feature
+    7 │ bottom
+    8 │
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~
+~

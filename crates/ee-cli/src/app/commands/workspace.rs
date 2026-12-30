@@ -173,6 +173,24 @@ impl App {
             .map_err(|err| format!("insert_register failed: {err}"))?;
         Ok(format!("inserted register {name}"))
     }
+    pub(super) fn save_active_buffer_command(&mut self) -> Result<SaveOutcome, String> {
+        if self.tabs.focused_kind() == crate::app::TabKind::Merge {
+            self.save_merge_buffer()
+        } else {
+            self.save_current_buffer()
+        }
+    }
+    pub(super) fn save_merge_buffer(&mut self) -> Result<SaveOutcome, String> {
+        self.backend.flush_all_pending_edits().map_err(|err| format!("save failed: {err}"))?;
+        match self.backend.save() {
+            Ok(()) => Ok(SaveOutcome::Saved),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                self.start_privileged_save_confirm()?;
+                Ok(SaveOutcome::AwaitingPrivilegeConfirm)
+            }
+            Err(err) => Err(format!("save failed: {err}")),
+        }
+    }
     pub(super) fn save_current_buffer(&mut self) -> Result<SaveOutcome, String> {
         let buf_id = self.backend.active().id;
         if self.pending_format_saves.contains_key(&buf_id) {

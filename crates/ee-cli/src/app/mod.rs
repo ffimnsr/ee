@@ -40,6 +40,7 @@ mod agents;
 #[cfg(feature = "agents")]
 pub(crate) mod agents_mcp;
 mod commands;
+mod diff_actions;
 mod diff_view;
 mod dispatch;
 mod editing;
@@ -47,6 +48,7 @@ mod fold_navigation;
 mod folding;
 mod key_sequence;
 mod marks;
+mod merge_actions;
 mod motion;
 mod mouse;
 mod operators;

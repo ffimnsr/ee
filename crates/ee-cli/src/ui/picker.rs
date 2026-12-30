@@ -74,6 +74,9 @@ pub(super) fn picker_kind_badge(kind: PickerKind) -> &'static str {
         PickerKind::Locations => " LOCATIONS ",
         PickerKind::CommandHistory => " HISTORY ",
         PickerKind::UndoList => " UNDO ",
+        PickerKind::DiffTarget => " DIFF TARGET ",
+        PickerKind::DiffLog => " DIFF COMMIT ",
+        PickerKind::DiffFile => " DIFF FILE ",
         #[cfg(feature = "agents")]
         PickerKind::AgentThreads => " AGENTS ",
         #[cfg(feature = "agents")]

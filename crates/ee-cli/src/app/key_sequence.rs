@@ -151,6 +151,11 @@ impl App {
             }
         }
 
+        if self.tabs.focused_kind() == TabKind::Merge && self.mode == Mode::Merge {
+            self.handle_merge_key(key);
+            return;
+        }
+
         if self.handle_swift_motion_key(key) {
             return;
         }

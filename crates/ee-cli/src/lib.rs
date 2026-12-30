@@ -61,6 +61,8 @@ mod cli_error;
 mod clipboard;
 mod config;
 mod config_cmd;
+mod diff_target;
+mod diff_worker;
 mod dispatch;
 mod doctor;
 mod effective_authority;

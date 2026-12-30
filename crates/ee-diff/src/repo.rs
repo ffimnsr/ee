@@ -62,6 +62,11 @@ impl GitRepository {
         &self.root
     }
 
+    /// Repository-relative path for `path` (absolute or already relative).
+    pub fn relative_path_for(&self, path: &Path) -> Result<PathBuf, git2::Error> {
+        self.relative_path(path)
+    }
+
     /// Reads bounded working-tree status grouped into staged, unstaged, untracked, and conflicts.
     pub fn status(&self, limits: GitReadLimits) -> Result<GitStatusReport, git2::Error> {
         let repository = self.open()?;
@@ -183,6 +188,95 @@ impl GitRepository {
         render_git_diff(&diff, limits.max_diff_bytes)
     }
 
+    /// Unified diff of staged (HEAD tree -> index) changes for one path.
+    pub fn staged_diff_for_path(
+        &self,
+        path: &Path,
+        limits: GitReadLimits,
+    ) -> Result<GitDiff, git2::Error> {
+        let relative = self.relative_path(path)?;
+        let repository = self.open()?;
+        let index = repository.index()?;
+        let head_tree = repository.head().ok().and_then(|head| head.peel_to_tree().ok());
+        let mut options = git2::DiffOptions::new();
+        options.pathspec(relative.to_string_lossy().as_ref());
+        let diff =
+            repository.diff_tree_to_index(head_tree.as_ref(), Some(&index), Some(&mut options))?;
+        render_git_diff(&diff, limits.max_diff_bytes)
+    }
+
+    /// Reads raw blob bytes for `path` from `source`; absent paths yield `None`.
+    ///
+    /// `BlobSource::Worktree` reads the live file, `Head`/`Index` read the
+    /// committed/staged blobs, `Rev` peels any commit-ish revspec, and
+    /// `MergeBase` resolves the merge-base commit of two revspecs.
+    pub fn read_blob_bytes(
+        &self,
+        source: &BlobSource,
+        path: &Path,
+    ) -> Result<Option<Vec<u8>>, git2::Error> {
+        match source {
+            BlobSource::Empty => Ok(None),
+            BlobSource::Worktree => {
+                let absolute =
+                    if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) };
+                match std::fs::read(&absolute) {
+                    Ok(bytes) => Ok(Some(bytes)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(git2::Error::from_str(&format!(
+                        "cannot read {}: {error}",
+                        absolute.display()
+                    ))),
+                }
+            }
+            BlobSource::Head => {
+                let relative = self.relative_path(path)?;
+                let repository = self.open()?;
+                let Some(tree) = repository.head().ok().and_then(|head| head.peel_to_tree().ok())
+                else {
+                    return Ok(None);
+                };
+                read_tree_blob(&repository, &tree, &relative)
+            }
+            BlobSource::Index => {
+                let relative = self.relative_path(path)?;
+                let repository = self.open()?;
+                let index = repository.index()?;
+                let Some(entry) = index.get_path(&relative, 0) else {
+                    return Ok(None);
+                };
+                Ok(Some(repository.find_blob(entry.id)?.content().to_vec()))
+            }
+            BlobSource::Rev(rev) => {
+                let relative = self.relative_path(path)?;
+                let repository = self.open()?;
+                let object = repository.revparse_single(rev)?;
+                let tree = object.peel_to_tree()?;
+                read_tree_blob(&repository, &tree, &relative)
+            }
+            BlobSource::MergeBase { left, right } => {
+                let relative = self.relative_path(path)?;
+                let repository = self.open()?;
+                let left_commit = repository.revparse_single(left)?.peel_to_commit()?;
+                let right_commit = repository.revparse_single(right)?.peel_to_commit()?;
+                let base = repository.merge_base(left_commit.id(), right_commit.id())?;
+                let tree = repository.find_commit(base)?.tree()?;
+                read_tree_blob(&repository, &tree, &relative)
+            }
+        }
+    }
+
+    /// Reads logical lines for `path` from `source`.
+    pub fn blob_lines(
+        &self,
+        source: &BlobSource,
+        path: &Path,
+    ) -> Result<Option<Vec<String>>, git2::Error> {
+        Ok(self
+            .read_blob_bytes(source, path)?
+            .map(|bytes| split_frontend_lines(&String::from_utf8_lossy(&bytes))))
+    }
+
     /// Reads the HEAD blob lines for `path`, or `None` when the path is not
     /// committed in HEAD (new/untracked file or unborn branch).
     pub fn head_blob_lines(&self, path: &Path) -> Result<Option<Vec<String>>, git2::Error> {
@@ -245,6 +339,38 @@ impl GitRepository {
         }
         Ok(relative)
     }
+}
+
+/// Source of read-only content for diff and merge panes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobSource {
+    /// No baseline content (empty document).
+    Empty,
+    /// Current HEAD tree blob.
+    Head,
+    /// Stage-0 index blob.
+    Index,
+    /// Working-tree file bytes.
+    Worktree,
+    /// Blob at an arbitrary commit-ish revspec.
+    Rev(String),
+    /// Blob at the merge-base commit of two revspecs.
+    MergeBase { left: String, right: String },
+}
+
+fn read_tree_blob(
+    repository: &Repository,
+    tree: &git2::Tree<'_>,
+    relative: &Path,
+) -> Result<Option<Vec<u8>>, git2::Error> {
+    let Ok(entry) = tree.get_path(relative) else {
+        return Ok(None);
+    };
+    if entry.kind() != Some(git2::ObjectType::Blob) {
+        return Ok(None);
+    }
+    let blob = repository.find_blob(entry.id())?;
+    Ok(Some(blob.content().to_vec()))
 }
 
 /// Bounded working-tree status. File paths are relative to `repo_root`.

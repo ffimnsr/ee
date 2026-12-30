@@ -401,19 +401,19 @@ Scope: native TUI Git diff viewer, interactive hunk/line staging, 3-way merge to
 
 ### Phase 2 — File Tree Sidebar, Ref Picker, and Pure-`git2` Hunk/Line Staging
 
-- [ ] P2.1 Implement pure-`git2` staging/unstaging operations in `crates/ee-diff`: stage/unstage whole file, stage/unstage single hunk, and stage/unstage Visual-selected line ranges by patching index blobs in memory and updating `git2::IndexEntry` (preserving executable mode; no `git apply` subprocess).
-- [ ] P2.2 Add collapsible Changed Files sidebar (`Conflicts`, `Staged`, `Unstaged`, `Untracked` groups with status badges and `+N/-M` stats), `]f`/`[f`/`f` navigation, `s`/`u`/`S`/`U` staging, and undoable `X` hunk revert on the live right buffer.
-- [ ] P2.3 Add off-UI background worker for `git2` status/blob reads and diff alignment with generation-based cancellation, plus large-file/binary/rename/mode/CRLF summary handling.
-- [ ] P2.4 Add Diff Target / Ref Picker overlay (`T`: Working Tree, Staged, All Changes, `HEAD~1..HEAD`, branch merge-base `main...HEAD`, commit log picker, two files) and wire `:Gdiff [rev]`, `:Gdiff --staged`, `:Gdiff --raw`, and `:Gstatus`.
-- [ ] P2.5 Add integration tests with temporary Git repositories verifying file/hunk/line staging, unstaging, undoable revert, renames, binary deltas, and non-blocking worker refresh.
+- [x] P2.1 Implement pure-`git2` staging/unstaging operations in `crates/ee-diff`: stage/unstage whole file, stage/unstage single hunk, and stage/unstage Visual-selected line ranges by patching index blobs in memory and updating `git2::IndexEntry` (preserving executable mode; no `git apply` subprocess).
+- [x] P2.2 Add collapsible Changed Files sidebar (`Conflicts`, `Staged`, `Unstaged`, `Untracked` groups with status badges and `+N/-M` stats), `]f`/`[f`/`f` navigation, `s`/`u`/`S`/`U` staging, and undoable `X` hunk revert on the live right buffer.
+- [x] P2.3 Add off-UI background worker for `git2` status/blob reads and diff alignment with generation-based cancellation, plus large-file/binary/rename/mode/CRLF summary handling.
+- [x] P2.4 Add Diff Target / Ref Picker overlay (`T`: Working Tree, Staged, All Changes, `HEAD~1..HEAD`, branch merge-base `main...HEAD`, commit log picker, two files) and wire `:Gdiff [rev]`, `:Gdiff --staged`, `:Gdiff --raw`, and `:Gstatus`.
+- [x] P2.5 Add integration tests with temporary Git repositories verifying file/hunk/line staging, unstaging, undoable revert, renames, binary deltas, and non-blocking worker refresh.
 
 ### Phase 3 — 3-Way Git Merge Tool (`ee-cli`)
 
-- [ ] P3.1 Implement `MergeWorkspace` backed by read-only `xi-core-lib` reference views (`OURS`, `BASE`, `THEIRS`) and live editable `xi-core-lib` `RESULT` buffer (preserving tree-sitter highlighting, LSP diagnostics, and native undo/redo).
-- [ ] P3.2 Implement `crates/ee-cli/src/ui/merge_view.rs` with synchronized 3-top + 1-bottom (`3+1`), compact 2-top + 1-bottom (`2+1`, `b` toggles `BASE`), and narrow Inline Conflict Lens (`V` cycles) layouts, conflict lens banners, resolved badges, and collapsible conflict-file drawer (`F`).
-- [ ] P3.3 Wire conflict navigation & resolution hotkeys (`]x`/`[x`, `1`/`co` Ours, `2`/`ct` Theirs, `3`/`cb` Both O+T, `4`/`cB` Both T+O, `0`/`ca` Base, `r` Reset, `i` manual edit in `RESULT`, `u`/`Ctrl-r` atomic undo/redo).
-- [ ] P3.4 Implement save/abort guards (`:w`/`:wq` blocks when unresolved conflicts or stray `<<<<<<<`/`=======`/`>>>>>>>` markers remain unless `:wq!`; `:cq` aborts without writing) and `:Gmerge [path]` in-editor command.
-- [ ] P3.5 Add unit and render tests covering 3-way conflict resolution, atomic undo of picks, manual edit anchor tracking, missing `$BASE` (add/add), delete/modify conflicts, and unresolved save guard.
+- [x] P3.1 Implement `MergeWorkspace` backed by read-only `xi-core-lib` reference views (`OURS`, `BASE`, `THEIRS`) and live editable `xi-core-lib` `RESULT` buffer (preserving tree-sitter highlighting, LSP diagnostics, and native undo/redo).
+- [x] P3.2 Implement `crates/ee-cli/src/ui/merge_view.rs` with synchronized 3-top + 1-bottom (`3+1`), compact 2-top + 1-bottom (`2+1`, `b` toggles `BASE`), and narrow Inline Conflict Lens (`V` cycles) layouts, conflict lens banners, resolved badges, and collapsible conflict-file drawer (`F`).
+- [x] P3.3 Wire conflict navigation & resolution hotkeys (`]x`/`[x`, `1`/`co` Ours, `2`/`ct` Theirs, `3`/`cb` Both O+T, `4`/`cB` Both T+O, `0`/`ca` Base, `r` Reset, `i` manual edit in `RESULT`, `u`/`Ctrl-r` atomic undo/redo).
+- [x] P3.4 Implement save/abort guards (`:w`/`:wq` blocks when unresolved conflicts or stray `<<<<<<<`/`=======`/`>>>>>>>` markers remain unless `:wq!`; `:cq` aborts without writing) and `:Gmerge [path]` in-editor command.
+- [x] P3.5 Add unit and render tests covering 3-way conflict resolution, atomic undo of picks, manual edit anchor tracking, missing `$BASE` (add/add), delete/modify conflicts, and unresolved save guard.
 
 ### Phase 4 — Standalone CLI (`ee diff`, `ee merge`) & `git difftool` / `git mergetool` Integration
 

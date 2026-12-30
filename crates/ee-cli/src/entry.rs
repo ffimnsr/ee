@@ -298,7 +298,11 @@ pub fn run_cli() -> io::Result<()> {
         }
     }
 
-    run(&mut app, shutdown)
+    run(&mut app, shutdown)?;
+    if app.exit_code != 0 {
+        std::process::exit(app.exit_code);
+    }
+    Ok(())
 }
 
 fn run(app: &mut App, shutdown: Arc<AtomicBool>) -> io::Result<()> {
@@ -565,6 +569,7 @@ fn run_app(
         // dropping stale repeated arrow motion from the same input tick.
         app.backend.drain_events()?;
         app.pump_diff_workspace();
+        app.pump_merge_workspace();
         // Complete deferred saves after format/code-action results settled.
         app.pump_format_on_save();
         // Surface any clipboard failure the worker reported this frame.
@@ -592,7 +597,9 @@ fn run_app(
         if app.config.wrap_lines {
             app.sync_backend_viewport_size();
         }
-        if app.tabs.focused_kind() != crate::app::TabKind::Diff {
+        if app.tabs.focused_kind() != crate::app::TabKind::Diff
+            && app.tabs.focused_kind() != crate::app::TabKind::Merge
+        {
             app.scroll_into_view(editor_height, editor_width);
             let active = app.backend.active();
             let viewport_range = app.folds.line_range_for_rendered_rows(

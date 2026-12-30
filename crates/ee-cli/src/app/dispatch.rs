@@ -651,12 +651,14 @@ impl App {
                 self.viewport = new_vp;
                 let new_buf = self.tabs.focused_windows().focused_window().buffer_id;
                 let _ = self.backend.switch_to_id(new_buf);
+                self.sync_mode_to_focused_tab();
             }
             Action::TabPrev => {
                 let new_vp = self.tabs.focus_prev(self.viewport);
                 self.viewport = new_vp;
                 let new_buf = self.tabs.focused_windows().focused_window().buffer_id;
                 let _ = self.backend.switch_to_id(new_buf);
+                self.sync_mode_to_focused_tab();
             }
             Action::RotateView => self.rotate_view(),
             Action::RotateViewReverse => self.rotate_view_reverse(),

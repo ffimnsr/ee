@@ -1,0 +1,28 @@
+---
+source: crates/ee-cli/src/tests/merge_view.rs
+expression: grid
+---
+ sample.txt   MERGE sample.txt
+ OURS  sample.txt                       │ BASE  sample.txt                      │ THEIRS  sample.txt
+   1 │ top                              │   1 │ top                             │   1 │ top
+   2 │ ours                             │   2 │ base                            │   2 │ theirs
+   3 │ bottom                           │   3 │ bottom                          │   3 │ bottom
+   4 │                                  │   4 │                                 │   4 │
+~                                       │~                                      │~
+~                                       │~                                      │~
+~                                       │~                                      │~
+~                                       │~                                      │~
+~                                       │~                                      │~
+~                                       │~                                      │~
+~                                       │~                                      │~
+~                                       │~                                      │~
+ RESULT  sample.txt  ·  Conflict 1/1  [CONFLICT]  unresolved  (ours 1L · theirs 1L)  ·  layout 3+1 (V)
+    1 │ top
+>   2 │ <<<<<<< HEAD
+    3 │ ours
+    4 │ =======
+    5 │ theirs
+    6 │ >>>>>>> feature
+    7 │ bottom
+    8 │
+~

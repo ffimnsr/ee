@@ -167,6 +167,11 @@ impl App {
         let Some(item) = picker.selected_item().cloned() else { return };
 
         match picker.kind {
+            crate::picker::PickerKind::DiffTarget
+            | crate::picker::PickerKind::DiffLog
+            | crate::picker::PickerKind::DiffFile => {
+                self.confirm_diff_picker(picker.kind, &item);
+            }
             crate::picker::PickerKind::Files | crate::picker::PickerKind::LiveGrep => {
                 let Some(path) = item.path else { return };
                 match self.backend.open_buffer(Some(path)) {

@@ -425,6 +425,12 @@ pub(crate) struct App {
     /// `:wq`/`:x` requested a quit; defer it until the pending deferred save
     /// completes (or the pipeline fails to save).
     pub(crate) quit_after_format_save: bool,
+    /// Background worker for Git status/blob reads and diff alignment.
+    pub(crate) diff_worker: crate::diff_worker::DiffWorker,
+    /// Requested process exit status (set by `:cq` and merge aborts).
+    pub(crate) exit_code: i32,
+    /// Left path chosen in the two-file diff picker flow.
+    pub(crate) pending_diff_two_left: Option<PathBuf>,
 }
 
 impl App {
@@ -564,6 +570,9 @@ impl App {
                 super::agent_bridge::test_hooks::WriteVerificationTestHooks::default(),
             redraw_requested: false,
             render_metrics: crate::render_metrics::RenderMetrics::new(),
+            diff_worker: crate::diff_worker::DiffWorker::new(),
+            exit_code: 0,
+            pending_diff_two_left: None,
         })
     }
 

@@ -3,14 +3,16 @@ source: crates/ee-cli/src/tests/diff_view.rs
 expression: grid
 ---
  sample.rs   DIFF sample.rs
- UNIFIED  sample.rs
->     1 │ fn main() {
- -    2 │     let answer = 42;
- +    2 │     let answer = 43;
- -    3 │     let name = "old";
- +    3 │     let name = "new";
- +    4 │     let extra = true;
-      5 │ }
-      6 │
-~
-~
+ CHANGES  master               UNIFIED  sample.rs  Working Tree
+ ▾ Unstaged (1)               >     1 │ fn main() {
+> M sample.rs            +3 -2 -    2 │     let answer = 42;
+                               +    2 │     let answer = 43;
+                               -    3 │     let name = "old";
+                               +    3 │     let name = "new";
+                               +    4 │     let extra = true;
+                                    5 │ }
+                                    6 │
+                              ~
+                              ~
+                              ~
+                              ~

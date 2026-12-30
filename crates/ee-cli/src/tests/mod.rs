@@ -19,6 +19,7 @@ pub(crate) mod cli_tree;
 pub(crate) mod command_profiles;
 pub(crate) mod command_trust;
 pub(crate) mod commands;
+pub(crate) mod diff_staging;
 pub(crate) mod diff_view;
 pub(crate) mod edit_buffer;
 pub(crate) mod edit_commands;
@@ -36,6 +37,7 @@ pub(crate) mod mcp_exec_trust;
 pub(crate) mod mcp_trust;
 #[cfg(feature = "agents")]
 pub(crate) mod mcp_trust_forward;
+pub(crate) mod merge_view;
 pub(crate) mod misc;
 pub(crate) mod modes;
 pub(crate) mod notifications;

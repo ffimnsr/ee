@@ -1,13 +1,16 @@
 //! Pure diff, three-way merge, and Git repository engine for `ee` frontends.
 //!
 //! This crate owns line alignment, bounded intra-line spans, conflict-marker
-//! parsing, merge anchor tracking, and `git2` repository reads. It has no
-//! terminal/UI dependencies so `ee-cli` and `ee-web-frontend` can share it.
+//! parsing, merge anchor tracking, `git2` repository reads, and in-memory
+//! index-blob staging. It has no terminal/UI dependencies so `ee-cli` and
+//! `ee-web-frontend` can share it.
 
 mod aligned;
 mod conflict;
 mod merge;
 mod repo;
+mod stage;
+mod status;
 mod text;
 mod worktree;
 
@@ -24,10 +27,15 @@ pub use merge::{
     load_git_stages,
 };
 pub use repo::{
-    DEFAULT_GIT_DIFF_BYTE_LIMIT, DEFAULT_GIT_LOG_LIMIT, DEFAULT_GIT_STATUS_FILE_LIMIT, GitDiff,
-    GitLogEntry, GitLogReport, GitReadLimits, GitRepository, GitStatusReport, MAX_GIT_LOG_LIMIT,
-    changed_files,
+    BlobSource, DEFAULT_GIT_DIFF_BYTE_LIMIT, DEFAULT_GIT_LOG_LIMIT, DEFAULT_GIT_STATUS_FILE_LIMIT,
+    GitDiff, GitLogEntry, GitLogReport, GitReadLimits, GitRepository, GitStatusReport,
+    MAX_GIT_LOG_LIMIT, changed_files,
 };
+pub use stage::{
+    PatchDirection, StageError, left_span_for_right_span, patch_lines, right_span_for_rows,
+    write_index_lines,
+};
+pub use status::{GitChangeKind, GitStatusEntry, GitStatusSummary};
 pub use text::{LineEnding, detect_line_ending, join_lines, split_text_lines};
 pub use worktree::{
     DiffLine, DiffLineKind, GitBlameInfo, GitBufferCache, GitBufferStatus, GitHunk, GitSign,
@@ -38,5 +46,7 @@ pub use worktree::{
 mod aligned_tests;
 #[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod stage_tests;
 #[cfg(test)]
 mod worktree_tests;

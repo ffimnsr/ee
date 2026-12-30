@@ -287,8 +287,13 @@ pub(crate) fn ui(frame: &mut ratatui::Frame<'_>, app: &App) {
             focused_cursor = Some((x, y));
             frame.set_cursor_position(Position { x, y });
         }
-    } else if app.tabs.focused_kind() == crate::window::TabKind::Merge {
-        diff_view::render_merge_placeholder(frame, root.editor_area);
+    } else if let Some(workspace) = app.tabs.focused_merge_workspace() {
+        if !cursor_hidden_by_agents(app)
+            && let Some((x, y)) = merge_view::render(frame, root.editor_area, app, workspace)
+        {
+            focused_cursor = Some((x, y));
+            frame.set_cursor_position(Position { x, y });
+        }
     } else {
         for (win_id, buf_id, win_rect, is_focused) in
             app.tabs.focused_windows().layout_for_area(root.editor_area)
@@ -400,9 +405,13 @@ mod agents_selection;
 mod agents_transcript;
 mod annotations;
 mod composer;
+mod diff_common;
+pub(crate) mod diff_sidebar;
+mod diff_unified;
 pub(crate) mod diff_view;
 mod indent_guides;
 pub(crate) mod markdown;
+pub(crate) mod merge_view;
 mod panels;
 mod picker;
 mod prompt;

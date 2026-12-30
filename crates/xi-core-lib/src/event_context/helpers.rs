@@ -60,12 +60,14 @@ pub(crate) fn apply_line_replacements(text: &Rope, replacements: &[LineReplaceme
     builder.build()
 }
 
-/// Replace a line range with new text.
+/// Replace a line range with new text, joining replacement lines with the
+/// buffer's configured `line_ending` so CRLF documents stay CRLF.
 pub(crate) fn replace_line_range(
     text: &Rope,
     start_line: usize,
     end_line: usize,
     lines: &[String],
+    line_ending: &str,
 ) -> RopeDelta {
     let total_lines = text.measure::<LinesMetric>() + 1;
     let last_line = total_lines.saturating_sub(1);
@@ -75,9 +77,9 @@ pub(crate) fn replace_line_range(
     let end_offset =
         if end_line + 1 < total_lines { text.offset_of_line(end_line + 1) } else { text.len() };
 
-    let mut replacement = lines.join("\n");
+    let mut replacement = lines.join(line_ending);
     if end_line + 1 < total_lines && !lines.is_empty() {
-        replacement.push('\n');
+        replacement.push_str(line_ending);
     }
 
     replace_interval_with_text(text, Interval::new(start_offset, end_offset), &replacement)
@@ -861,4 +863,20 @@ fn line_with_ending_interval(text: &Rope, line: usize) -> Interval {
     let start = text.offset_of_line(line);
     let end = if line + 1 < total_lines { text.offset_of_line(line + 1) } else { text.len() };
     Interval::new(start, end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_line_range_uses_configured_line_ending() {
+        let crlf = Rope::from("a\r\nb\r\nc\r\n");
+        let delta = replace_line_range(&crlf, 1, 1, &[String::from("B")], "\r\n");
+        assert_eq!(String::from(delta.apply(&crlf)), "a\r\nB\r\nc\r\n");
+
+        let lf = Rope::from("a\nb\nc\n");
+        let delta = replace_line_range(&lf, 1, 2, &[String::from("B")], "\n");
+        assert_eq!(String::from(delta.apply(&lf)), "a\nB\n");
+    }
 }

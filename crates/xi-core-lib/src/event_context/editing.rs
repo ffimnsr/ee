@@ -355,7 +355,13 @@ impl<'a> EventContext<'a> {
     ) {
         let delta = {
             let editor = self.editor.borrow();
-            replace_line_range(editor.get_buffer(), start_line, end_line, lines)
+            replace_line_range(
+                editor.get_buffer(),
+                start_line,
+                end_line,
+                lines,
+                &self.config.line_ending,
+            )
         };
         if !delta.is_identity() {
             self.editor.borrow_mut().apply_direct_delta(EditType::Other, delta);

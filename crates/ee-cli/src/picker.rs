@@ -32,6 +32,9 @@ pub(crate) enum PickerKind {
     Locations,
     CommandHistory,
     UndoList,
+    DiffTarget,
+    DiffLog,
+    DiffFile,
     #[cfg(feature = "agents")]
     AgentThreads,
     #[cfg(feature = "agents")]
@@ -207,6 +210,25 @@ impl PickerState {
             items,
             filtered,
             selected,
+            grep_rx: None,
+        }
+    }
+
+    /// Open a picker from pre-built items with a fixed kind and title.
+    pub(crate) fn new_items(
+        kind: PickerKind,
+        title: impl Into<String>,
+        items: Vec<PickerItem>,
+    ) -> Self {
+        let filtered = (0..items.len()).collect();
+        Self {
+            kind,
+            title: title.into(),
+            query: String::new(),
+            cwd: PathBuf::from("."),
+            items,
+            filtered,
+            selected: 0,
             grep_rx: None,
         }
     }

@@ -3,12 +3,14 @@ source: crates/ee-cli/src/tests/diff_view.rs
 expression: grid
 ---
  sample.rs   DIFF sample.rs
- HEAD  sample.rs                                           │ WORKTREE  sample.rs
->     1 fn main() {                                        │>     1 fn main() {
- -    2     let answer = 42;                               │ +    2     let answer = 43;
- -    3     let name = "old";                              │ +    3     let name = "new";
- │                                                         │ +    4     let extra = true;
-      4 }                                                  │      5 }
-      5                                                    │      6
-~
-~
+ CHANGES  master               HEAD  sample.rs                            │ WORKTREE  sample.rs
+ ▾ Unstaged (1)               >     1 fn main() {                         │>     1 fn main() {
+> M sample.rs            +3 -2 -    2     let answer = 42;                │ +    2     let answer = 43;
+                               -    3     let name = "old";               │ +    3     let name = "new";
+                               │                                          │ +    4     let extra = true;
+                                    4 }                                   │      5 }
+                                    5                                     │      6
+                              ~
+                              ~
+                              ~
+                              ~

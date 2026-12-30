@@ -328,8 +328,18 @@ impl App {
             }
             "gblame" => (Cow::Borrowed("show git blame metadata for current line"), None),
             "gdiff" => (Cow::Borrowed("open git diff for current buffer in scratch view"), None),
+            "Gdiff" => (
+                Cow::Borrowed("open interactive diff workspace for a target or revision"),
+                Some("[--staged|--raw] [rev]"),
+            ),
             "diffview" => (Cow::Borrowed("open interactive side-by-side git diff view"), None),
             "ghunkdiff" => (Cow::Borrowed("open git diff for current hunk in scratch view"), None),
+            "Gstatus" => (Cow::Borrowed("open diff workspace with changed-files sidebar"), None),
+            "Gmerge" => (
+                Cow::Borrowed("open three-way merge workspace for a conflicted file"),
+                Some("[path]"),
+            ),
+            "cq" => (Cow::Borrowed("quit with error status without saving"), None),
             "expandtab" => {
                 (Cow::Borrowed("convert tabs to spaces in selection or addressed lines"), None)
             }

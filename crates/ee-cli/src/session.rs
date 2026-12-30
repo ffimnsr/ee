@@ -226,6 +226,7 @@ impl SessionState {
                 ),
                 saved_viewport: active_viewport,
                 diff_workspace: None,
+                merge_workspace: None,
             });
             if tab_idx == self.focused_tab {
                 focused_tab = Some(restored_tabs.len() - 1);

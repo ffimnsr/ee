@@ -62,6 +62,10 @@ impl App {
         let mut parts = command.split_whitespace();
         let head = parts.next().unwrap_or_default();
         let tail = command[head.len()..].trim_start();
+        // Alias rewriting drops the trailing `!` (`wq!` -> `wq`), so detect a
+        // forced command from the raw token the user typed.
+        let force_bang =
+            raw_command.split_whitespace().next().is_some_and(|word| word.ends_with('!'));
         match head {
             "q" | "quit" => {
                 if !self.backend.pristine {
@@ -70,9 +74,17 @@ impl App {
                     self.enter_normal_mode();
                     return;
                 }
+                self.note_merge_quit();
                 self.should_quit = true;
             }
-            "q!" | "quit!" => self.should_quit = true,
+            "q!" | "quit!" => {
+                self.note_merge_quit();
+                self.should_quit = true;
+            }
+            "cq" | "cquit" => {
+                self.exit_code = 1;
+                self.should_quit = true;
+            }
             "qa" | "quit_all" => {
                 if self.backend.all_bufs().iter().any(|buf| !buf.pristine) {
                     self.backend.status_message =
@@ -80,11 +92,18 @@ impl App {
                     self.enter_normal_mode();
                     return;
                 }
+                self.note_merge_quit();
                 self.should_quit = true;
             }
-            "qa!" | "quit_all!" => self.should_quit = true,
+            "qa!" | "quit_all!" => {
+                self.note_merge_quit();
+                self.should_quit = true;
+            }
             "w" | "write" | "w!" | "write!" => {
-                if let Err(message) = self.save_current_buffer() {
+                let force = force_bang;
+                if !force && let Some(message) = self.merge_save_block_message() {
+                    self.backend.status_message = Some(message);
+                } else if let Err(message) = self.save_active_buffer_command() {
                     self.backend.status_message = Some(message);
                 }
             }
@@ -96,26 +115,39 @@ impl App {
                 }
             }
             "wq" | "x" | "wq!" | "x!" | "write_quit" | "write_quit!" => {
-                match self.save_current_buffer() {
-                    Err(message) => self.backend.status_message = Some(message),
-                    Ok(SaveOutcome::Saved) => self.should_quit = true,
-                    Ok(SaveOutcome::AwaitingPrivilegeConfirm) => {}
-                    Ok(SaveOutcome::AwaitingFormat) => {
-                        // Quit after the deferred format-on-save pipeline saves.
-                        self.quit_after_format_save = true;
+                let force = force_bang;
+                if !force && let Some(message) = self.merge_save_block_message() {
+                    self.backend.status_message = Some(message);
+                } else {
+                    match self.save_active_buffer_command() {
+                        Err(message) => self.backend.status_message = Some(message),
+                        Ok(SaveOutcome::Saved) => self.should_quit = true,
+                        Ok(SaveOutcome::AwaitingPrivilegeConfirm) => {}
+                        Ok(SaveOutcome::AwaitingFormat) => {
+                            // Quit after the deferred format-on-save pipeline saves.
+                            self.quit_after_format_save = true;
+                        }
                     }
                 }
             }
             "wa" | "wa!" | "write_all" | "write_all!" => {
-                if let Err(message) = self.save_all_dirty_buffers() {
+                let force = force_bang;
+                if !force && let Some(message) = self.merge_save_block_message() {
+                    self.backend.status_message = Some(message);
+                } else if let Err(message) = self.save_all_dirty_buffers() {
                     self.backend.status_message = Some(message);
                 }
             }
             "wqa" | "xa" | "wqa!" | "xa!" | "write_quit_all" | "write_quit_all!" => {
-                match self.save_all_dirty_buffers() {
-                    Err(message) => self.backend.status_message = Some(message),
-                    Ok(SaveOutcome::Saved) => self.should_quit = true,
-                    Ok(SaveOutcome::AwaitingPrivilegeConfirm) | Ok(SaveOutcome::AwaitingFormat) => {
+                let force = force_bang;
+                if !force && let Some(message) = self.merge_save_block_message() {
+                    self.backend.status_message = Some(message);
+                } else {
+                    match self.save_all_dirty_buffers() {
+                        Err(message) => self.backend.status_message = Some(message),
+                        Ok(SaveOutcome::Saved) => self.should_quit = true,
+                        Ok(SaveOutcome::AwaitingPrivilegeConfirm)
+                        | Ok(SaveOutcome::AwaitingFormat) => {}
                     }
                 }
             }
@@ -337,6 +369,21 @@ impl App {
             }
             "gdiff" => {
                 self.open_git_diff_view(false);
+                self.enter_normal_mode();
+                return;
+            }
+            "Gdiff" => {
+                self.execute_gdiff_command(tail);
+                self.enter_normal_mode();
+                return;
+            }
+            "Gstatus" => {
+                self.open_diff_workspace_target(crate::diff_target::DiffTarget::AllChanges, None);
+                self.enter_normal_mode();
+                return;
+            }
+            "Gmerge" => {
+                self.execute_gmerge_command(tail);
                 self.enter_normal_mode();
                 return;
             }
@@ -1261,6 +1308,7 @@ impl App {
                     self.viewport = new_vp;
                     let new_buf = self.tabs.focused_windows().focused_window().buffer_id;
                     let _ = self.backend.switch_to_id(new_buf);
+                    self.sync_mode_to_focused_tab();
                 } else {
                     self.should_quit = true;
                 }
@@ -1270,12 +1318,14 @@ impl App {
                 self.viewport = new_vp;
                 let new_buf = self.tabs.focused_windows().focused_window().buffer_id;
                 let _ = self.backend.switch_to_id(new_buf);
+                self.sync_mode_to_focused_tab();
             }
             "tabp" | "tabprev" | "tabprevious" => {
                 let new_vp = self.tabs.focus_prev(self.viewport);
                 self.viewport = new_vp;
                 let new_buf = self.tabs.focused_windows().focused_window().buffer_id;
                 let _ = self.backend.switch_to_id(new_buf);
+                self.sync_mode_to_focused_tab();
             }
             "rotate_view" | "cycle_view" => {
                 self.rotate_view();
