@@ -115,9 +115,9 @@ pub(super) fn line_text_from_buffer<'a>(
     fallback: Option<&'a str>,
 ) -> Option<&'a str> {
     if let Some(buf) = app.backend.all_bufs().iter().find(|buf| buf.id == buffer_id)
-        && let Some(line) = buf.get_line(line_index)
+        && let Some(LineSlot::Known(line)) = buf.line_slot(line_index)
     {
-        return Some(line);
+        return Some(line.text.as_str());
     }
     fallback
 }

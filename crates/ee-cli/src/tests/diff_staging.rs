@@ -9,7 +9,7 @@ use crate::app::{App, Mode};
 use crate::diff_target::DiffTarget;
 use crate::picker::PickerKind;
 use crate::tests::diff_view::{wait_diff_ready, wait_diff_until};
-use crate::tests::helpers::{init_test_git_repo, run_ex, run_git};
+use crate::tests::helpers::{init_test_git_repo, render_editor_screen, run_ex, run_git};
 use crate::ui::diff_sidebar::SidebarGroup;
 
 fn press(app: &mut App, code: KeyCode) {
@@ -76,6 +76,38 @@ fn wait_backend_line(app: &mut App, label: &str, predicate: impl Fn(&str) -> boo
         assert!(Instant::now() < deadline, "backend line timeout: {label}");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+#[test]
+fn diff_range_renders_lines_beyond_the_default_line_request_window() {
+    let temp = tempfile::tempdir().expect("temp repo");
+    init_test_git_repo(temp.path());
+    let path = temp.path().join("big.txt");
+    let original: String = (0..450).map(|index| format!("line {index} original\n")).collect();
+    fs::write(&path, &original).expect("write initial");
+    run_git(temp.path(), &["add", "big.txt"]);
+    run_git(temp.path(), &["commit", "-m", "base"]);
+    let mut updated: Vec<String> = (0..450).map(|index| format!("line {index} original")).collect();
+    updated[419] = String::from("line 419 CHANGED");
+    fs::write(&path, format!("{}\n", updated.join("\n"))).expect("write modified");
+    run_git(temp.path(), &["commit", "-qam", "modify late line"]);
+
+    let mut app = open_app(&path);
+    run_ex(&mut app, "Gdiff HEAD~1..HEAD");
+    wait_diff_ready(&mut app);
+    let (left_id, right_id) = {
+        let ws = app.tabs.focused_diff_workspace().expect("workspace");
+        (ws.left_buffer_id, ws.right_buffer_id)
+    };
+    for (side, id) in [("left", left_id), ("right", right_id)] {
+        let loaded = app.backend.all_bufs().iter().find(|buf| buf.id == id).is_some_and(|buf| {
+            matches!(buf.line_slot(419), Some(crate::backend::LineSlot::Known(_)))
+        });
+        assert!(loaded, "{side} reference buffer should load visible line 419");
+    }
+    let grid = render_editor_screen(&app, 120, 20);
+    assert!(grid.contains("line 419 CHANGED"), "{grid}");
+    assert!(grid.contains("line 418 original"), "{grid}");
 }
 
 #[test]

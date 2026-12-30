@@ -175,6 +175,28 @@ impl App {
         }
         self.pump_diff_realign(now);
         self.ensure_diff_cursor_visible();
+        self.request_diff_visible_lines();
+    }
+
+    fn request_diff_visible_lines(&mut self) {
+        let Some((left_id, right_id, left_ranges, right_ranges)) =
+            self.tabs.focused_diff_workspace().filter(|ws| !ws.loading).map(|ws| {
+                let visible = self.last_editor_height.saturating_sub(1).max(1);
+                let (left, right) = ws.visible_line_ranges(visible);
+                (ws.left_buffer_id, ws.right_buffer_id, left, right)
+            })
+        else {
+            return;
+        };
+        const OVERSCAN: usize = 32;
+        let padded = |ranges: Vec<(usize, usize)>| {
+            ranges
+                .into_iter()
+                .map(|(start, end)| (start.saturating_sub(OVERSCAN), end.saturating_add(OVERSCAN)))
+                .collect::<Vec<_>>()
+        };
+        let _ = self.backend.request_line_ranges(left_id, &padded(left_ranges));
+        let _ = self.backend.request_line_ranges(right_id, &padded(right_ranges));
     }
 
     fn pump_diff_realign(&mut self, now: Instant) {

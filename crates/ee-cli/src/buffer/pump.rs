@@ -10,6 +10,50 @@ impl BufferManager {
         self.sync_pending_events_with_scope(LineRequestScope::WholeDocument)
     }
 
+    /// Requests `ranges` from one view when their slots are still invalid.
+    /// Used by diff panes, whose rows are not tied to the view's own scroll
+    /// position, so only visible line runs are fetched.
+    pub(crate) fn request_line_ranges(
+        &mut self,
+        id: BufferId,
+        ranges: &[(usize, usize)],
+    ) -> io::Result<()> {
+        let Some(idx) = self.bufs.iter().position(|buf| buf.id == id) else {
+            return Ok(());
+        };
+        let Some(buf) = self.bufs.get_mut(idx) else {
+            return Ok(());
+        };
+        if buf.is_vlf || buf.pending_line_request || buf.view_id.is_empty() {
+            return Ok(());
+        }
+        let mut requests = Vec::new();
+        for &(start, end) in ranges {
+            let end = end.min(buf.line_cache.len());
+            if start >= end {
+                continue;
+            }
+            requests.extend(invalid_line_ranges_bounded(&buf.line_cache, start, end));
+        }
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let view_id = buf.view_id.clone();
+        for (start, end) in requests {
+            send_rpc_notification(
+                &self.tx,
+                "edit",
+                json!({
+                    "view_id": view_id,
+                    "method": "request_lines",
+                    "params": [start, end],
+                }),
+            )?;
+        }
+        buf.pending_line_request = true;
+        Ok(())
+    }
+
     /// Drain events already produced by a completed RPC barrier and any line
     /// work they expose. Unlike [`Self::sync_pending_events`] this does not
     /// wait through an idle grace window when no line work remains: callers

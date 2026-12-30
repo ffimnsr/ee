@@ -32,6 +32,9 @@ pub(crate) const DIFF_SIDE_BY_SIDE_MIN_WIDTH: u16 = 110;
 /// Idle time after the last right-pane edit before re-aligning.
 pub(crate) const DIFF_RE_DIFF_DEBOUNCE: Duration = Duration::from_millis(80);
 
+/// Coalesced half-open line ranges requested for one diff pane.
+pub(crate) type LineRangeList = Vec<(usize, usize)>;
+
 /// Live two-way diff state hosted inside a `TabKind::Diff` tab.
 #[derive(Debug)]
 pub(crate) struct DiffWorkspace {
@@ -229,6 +232,28 @@ impl DiffWorkspace {
         self.vscroll = self.vscroll.min(max_top);
     }
 
+    /// Visible left/right line runs (half-open ranges) for the current
+    /// scroll position, so reference views can fetch only displayed rows.
+    pub(crate) fn visible_line_ranges(
+        &self,
+        visible_rows: usize,
+    ) -> (LineRangeList, LineRangeList) {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for row in self.diff.rows().iter().skip(self.vscroll).take(visible_rows.max(1)) {
+            match *row {
+                AlignedRow::Pair { left_line, right_line, .. } => {
+                    left.push(left_line);
+                    right.push(right_line);
+                }
+                AlignedRow::LeftOnly { left_line, .. } => left.push(left_line),
+                AlignedRow::RightOnly { right_line, .. } => right.push(right_line),
+                AlignedRow::ContextFold { .. } => {}
+            }
+        }
+        (coalesce_line_runs(left), coalesce_line_runs(right))
+    }
+
     pub(crate) fn goto_hunk(&mut self, forward: bool) -> bool {
         let target = if forward {
             self.diff.next_hunk_row(self.cursor_row)
@@ -403,6 +428,18 @@ impl DiffWorkspace {
     pub(crate) fn default_sidebar_open(target: &DiffTarget) -> bool {
         !matches!(target, DiffTarget::Files { .. } | DiffTarget::TextPair { .. })
     }
+}
+
+fn coalesce_line_runs(mut lines: Vec<usize>) -> LineRangeList {
+    lines.sort_unstable();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for line in lines {
+        match ranges.last_mut() {
+            Some((_, end)) if line <= *end => *end = (*end).max(line + 1),
+            _ => ranges.push((line, line + 1)),
+        }
+    }
+    ranges
 }
 
 /// Inputs for creating a loading `DiffWorkspace`.
