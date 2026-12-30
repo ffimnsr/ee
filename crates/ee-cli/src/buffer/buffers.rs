@@ -81,6 +81,7 @@ impl BufferManager {
             vlf_tail_jump_viewport: None,
             vlf_requested_viewport: None,
             vlf_search_ranges: Vec::new(),
+            long_line_metrics: Default::default(),
         });
         Ok(buf_id)
     }
@@ -312,6 +313,7 @@ mod tests {
             vlf_tail_jump_viewport: None,
             vlf_requested_viewport: None,
             vlf_search_ranges: Vec::new(),
+            long_line_metrics: Default::default(),
         }
     }
 

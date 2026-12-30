@@ -439,6 +439,16 @@ pub(super) fn search_highlight_regex(pattern: &str) -> Option<regex::Regex> {
 /// are no longer byte-identical to `line` (tabs expanded, wide glyphs, visible
 /// whitespace markers).  Only matches overlapping `byte_start..byte_end` are
 /// painted; the caller passes the slice it rendered.
+pub(super) struct SearchHighlightParams<'a> {
+    pub(super) line: &'a str,
+    pub(super) re: &'a regex::Regex,
+    pub(super) pattern_len: usize,
+    pub(super) byte_start: usize,
+    pub(super) byte_end: usize,
+    pub(super) left: usize,
+    pub(super) tab_width: usize,
+}
+
 #[cfg(test)]
 pub(super) fn apply_search_highlights(
     spans: Vec<Span<'static>>,
@@ -452,29 +462,64 @@ pub(super) fn apply_search_highlights(
     let Some(re) = search_highlight_regex(pattern) else {
         return spans;
     };
-    apply_search_highlights_regex(spans, line, &re, byte_start, byte_end, left, tab_width)
+    let params = SearchHighlightParams {
+        line,
+        re: &re,
+        pattern_len: pattern.len(),
+        byte_start,
+        byte_end,
+        left,
+        tab_width,
+    };
+    apply_search_highlights_with_mapper(spans, &params, |byte_col| {
+        byte_col_to_display_col(line, byte_col, tab_width)
+    })
 }
 
-/// Same as [`apply_search_highlights`], with a prebuilt frame-level regex and
-/// one overlay pass for all matches on the line instead of rebuilding the
-/// span list per match.
+/// Same as [`apply_search_highlights`], with a prebuilt frame-level regex,
+/// cached long-line display-column metrics, and a bounded viewport search window
+/// so active searches stay O(viewport_width) on megabyte-long lines.
 pub(super) fn apply_search_highlights_regex(
     spans: Vec<Span<'static>>,
-    line: &str,
-    re: &regex::Regex,
-    byte_start: usize,
-    byte_end: usize,
-    left: usize,
-    tab_width: usize,
+    buf: &BufState,
+    log_idx: usize,
+    params: &SearchHighlightParams<'_>,
 ) -> Vec<Span<'static>> {
+    apply_search_highlights_with_mapper(spans, params, |byte_col| {
+        buf.byte_col_to_display_col(log_idx, byte_col, params.tab_width)
+    })
+}
+
+fn next_char_boundary_at_or_after(line: &str, byte: usize) -> usize {
+    let mut byte = byte.min(line.len());
+    while byte < line.len() && !line.is_char_boundary(byte) {
+        byte += 1;
+    }
+    byte
+}
+
+fn apply_search_highlights_with_mapper(
+    spans: Vec<Span<'static>>,
+    params: &SearchHighlightParams<'_>,
+    byte_to_display: impl Fn(usize) -> usize,
+) -> Vec<Span<'static>> {
+    let SearchHighlightParams { line, re, pattern_len, byte_start, byte_end, left, tab_width } =
+        *params;
     let visual = annotation_visual("find");
+    let margin = pattern_len.saturating_mul(4).max(64);
+    let search_start = crate::text::previous_char_boundary(line, byte_start.saturating_sub(margin));
+    let search_end =
+        next_char_boundary_at_or_after(line, byte_end.saturating_add(margin).min(line.len()));
+
     let mut intervals: Vec<(usize, usize)> = Vec::new();
-    for found in re.find_iter(line) {
-        if found.end() <= byte_start || found.start() >= byte_end {
+    for found in re.find_iter(&line[search_start..search_end]) {
+        let abs_start = search_start + found.start();
+        let abs_end = search_start + found.end();
+        if abs_end <= byte_start || abs_start >= byte_end {
             continue;
         }
-        let start = byte_col_to_display_col(line, found.start(), tab_width);
-        let end = byte_col_to_display_col(line, found.end(), tab_width);
+        let start = byte_to_display(abs_start);
+        let end = byte_to_display(abs_end);
         if end <= start || end <= left {
             continue;
         }

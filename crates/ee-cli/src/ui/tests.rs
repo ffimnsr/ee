@@ -227,6 +227,7 @@ fn annotation_marker_for_line_prefers_payload_backed_plugin_annotations() {
         vlf_tail_jump_viewport: None,
         vlf_requested_viewport: None,
         vlf_search_ranges: Vec::new(),
+        long_line_metrics: Default::default(),
     };
 
     assert_eq!(annotation_marker_for_line(&buf, 0), Some(('T', theme::FG_MARKER_HINT)));

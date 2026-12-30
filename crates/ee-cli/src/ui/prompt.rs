@@ -205,8 +205,8 @@ pub(super) fn cursor_position_for(
     let max_x = editor_area.right().saturating_sub(1);
     let max_y = editor_area.bottom().saturating_sub(1);
 
-    let line = buf.get_line(buf.cursor_line).unwrap_or("");
-    let display_col = byte_col_to_display_col(line, buf.cursor_col, app.config.tab_width);
+    let display_col =
+        buf.byte_col_to_display_col(buf.cursor_line, buf.cursor_col, app.config.tab_width);
 
     let screen_line =
         app.folds.rendered_row_for_line(buf.id, vp.top_line, buf.cursor_line).unwrap_or_default();

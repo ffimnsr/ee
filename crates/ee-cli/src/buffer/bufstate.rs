@@ -34,6 +34,25 @@ impl BufState {
         }
         let CoreUpdate { ops, pristine, annotations, vlf_total_lines: _, scopes, blob, .. } =
             update;
+        if apply::try_rope_update_in_place(&mut self.line_cache, &ops, &scopes, blob.as_deref())? {
+            let expected_lines_len = if matches!(
+                self.line_cache.as_slice(),
+                [LineSlot::Known(line)] if line.text.is_empty()
+            ) {
+                0
+            } else {
+                self.line_cache.len()
+            };
+            if self.lines.len() != expected_lines_len {
+                self.lines = apply::line_texts_for_cache(&self.line_cache);
+                self.long_line_metrics.clear();
+            }
+            self.pristine = pristine;
+            self.annotations = annotations;
+            self.sync_cursor_from_cache();
+            return Ok(ApplyUpdateStats { rebuild_lines: Duration::ZERO });
+        }
+
         // A rejected op must leave the buffer exactly as it was. The cache is
         // taken here, so returning early with it emptied would strand the buffer:
         // following `copy`/`skip` ops would fail against an empty cache, no range
@@ -45,6 +64,7 @@ impl BufState {
             Ok(next_cache) => {
                 self.line_cache = next_cache;
                 self.lines = apply::line_texts_for_cache(&self.line_cache);
+                self.long_line_metrics.clear();
                 self.pristine = pristine;
                 self.annotations = annotations;
                 self.sync_cursor_from_cache();
@@ -95,6 +115,7 @@ impl BufState {
         };
         self.vlf_cache_start_line = start;
         self.last_scroll = Some((start, end));
+        self.long_line_metrics.clear();
         if self.pending_vlf_tail_jump {
             // Only a window that reaches the document tail is the sentinel's own
             // answer: the plan clamps a goto-end scroll onto the last line, so
@@ -133,6 +154,38 @@ impl BufState {
         }
 
         self.lines = apply::line_texts_for_cache(&self.line_cache);
+        self.long_line_metrics.clear();
+    }
+
+    pub(crate) fn byte_col_to_display_col(
+        &self,
+        line_idx: usize,
+        byte_col: usize,
+        tab_width: usize,
+    ) -> usize {
+        let line = self.get_line(line_idx).unwrap_or("");
+        self.long_line_metrics.byte_col_to_display_col(line_idx, line, byte_col, tab_width)
+    }
+
+    pub(crate) fn display_col_to_byte(
+        &self,
+        line_idx: usize,
+        display_col: usize,
+        tab_width: usize,
+    ) -> usize {
+        let line = self.get_line(line_idx).unwrap_or("");
+        self.long_line_metrics.display_col_to_byte(line_idx, line, display_col, tab_width)
+    }
+
+    pub(crate) fn display_col_window(
+        &self,
+        line_idx: usize,
+        left_col: usize,
+        width: usize,
+        tab_width: usize,
+    ) -> (usize, usize, usize) {
+        let line = self.get_line(line_idx).unwrap_or("");
+        self.long_line_metrics.display_col_window(line_idx, line, left_col, width, tab_width)
     }
 
     pub(super) fn sync_cursor_from_cache(&mut self) {
@@ -327,6 +380,7 @@ impl BufState {
             });
         let replaced_count = end_local - start_local + 1;
         self.line_cache.splice(start_local..=end_local, replacement);
+        self.long_line_metrics.clear();
 
         match replacement_count.cmp(&replaced_count) {
             std::cmp::Ordering::Greater => {

@@ -427,6 +427,10 @@ impl UpdateOp {
             blob,
         }
     }
+
+    pub(crate) fn uses_blob(&self) -> bool {
+        self.blob
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

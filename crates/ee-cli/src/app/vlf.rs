@@ -21,11 +21,36 @@ impl App {
                 Some((line.saturating_add(count).min(line_count.saturating_sub(1)), col))
             }
             "move_left" | "move_left_and_modify_selection" => {
-                Some((line, col.saturating_sub(count)))
+                let target_col = self.backend.get_line(line).map_or_else(
+                    || col.saturating_sub(count),
+                    |text| {
+                        let cur = previous_char_boundary(text, col);
+                        if count == 0 {
+                            cur
+                        } else {
+                            text[..cur]
+                                .char_indices()
+                                .rev()
+                                .nth(count - 1)
+                                .map_or(0, |(idx, _)| idx)
+                        }
+                    },
+                );
+                Some((line, target_col))
             }
             "move_right" | "move_right_and_modify_selection" => {
-                let max_col = self.backend.get_line(line).map(str::len).unwrap_or(col);
-                Some((line, col.saturating_add(count).min(max_col)))
+                let target_col = self.backend.get_line(line).map_or(col, |text| {
+                    let cur = previous_char_boundary(text, col);
+                    if count == 0 {
+                        cur
+                    } else {
+                        text[cur..]
+                            .char_indices()
+                            .nth(count)
+                            .map_or(text.len(), |(rel, _)| cur + rel)
+                    }
+                });
+                Some((line, target_col))
             }
             "move_to_left_end_of_line" => Some((line, 0)),
             "move_to_right_end_of_line" | "move_to_right_end_of_line_and_modify_selection" => {

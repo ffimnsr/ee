@@ -49,6 +49,10 @@ impl BufferManager {
         }
     }
 
+    pub(crate) fn sent_edit_count(&self) -> u64 {
+        self.sent_edits.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn send_edit(&self, method: &str, params: Value) -> io::Result<()> {
         let view_id = &self.bufs[self.current].view_id;
         send_xi_notification(
@@ -59,7 +63,9 @@ impl BufferManager {
                 "method": method,
                 "params": params,
             }),
-        )
+        )?;
+        self.sent_edits.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     pub(super) fn send_request(&mut self, method: &str, params: Value) -> io::Result<Value> {

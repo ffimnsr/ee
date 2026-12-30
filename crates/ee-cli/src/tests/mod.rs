@@ -32,6 +32,7 @@ pub(crate) mod helpers;
 pub(crate) mod input;
 pub(crate) mod keybindings;
 pub(crate) mod keymap_config;
+pub(crate) mod long_line;
 pub(crate) mod lsp_edits;
 pub(crate) mod mandatory_confirm;
 pub(crate) mod mcp_exec_trust;

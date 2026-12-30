@@ -260,6 +260,7 @@ pub(super) fn apply_swift_motion_targets(
     spans
 }
 
+#[cfg(test)]
 pub(super) fn collect_line_annotation_segments(
     line: &str,
     log_idx: usize,
@@ -307,6 +308,7 @@ pub(super) fn collect_line_annotation_segments(
     merged
 }
 
+#[cfg(test)]
 pub(super) fn apply_core_annotations(
     mut spans: Vec<Span<'static>>,
     line: &str,
@@ -316,6 +318,84 @@ pub(super) fn apply_core_annotations(
     tab_width: usize,
 ) -> Vec<Span<'static>> {
     for segment in collect_line_annotation_segments(line, log_idx, annotations, tab_width) {
+        spans = apply_annotation_overlay(
+            spans,
+            segment.start_display,
+            segment.end_display,
+            left,
+            segment.visual,
+            tab_width,
+        );
+    }
+    spans
+}
+
+pub(super) struct LineAnnotationWindow<'a> {
+    pub(super) line: &'a str,
+    pub(super) log_idx: usize,
+    pub(super) byte_start: usize,
+    pub(super) byte_end: usize,
+    pub(super) left: usize,
+    pub(super) tab_width: usize,
+}
+
+pub(super) fn apply_core_annotations_for_buf(
+    mut spans: Vec<Span<'static>>,
+    buf: &BufState,
+    window: &LineAnnotationWindow<'_>,
+) -> Vec<Span<'static>> {
+    if buf.annotations.is_empty() {
+        return spans;
+    }
+
+    let LineAnnotationWindow { line, log_idx, byte_start, byte_end, left, tab_width } = *window;
+    let mut segments = Vec::new();
+    for annotation in &buf.annotations {
+        let visual = annotation_visual(&annotation.annotation_type);
+        let priority = annotation_priority(&annotation.annotation_type);
+        for range in &annotation.ranges {
+            let [start_line, start_col, end_line, end_col] = *range;
+            if log_idx < start_line || log_idx > end_line {
+                continue;
+            }
+
+            let start_byte = if log_idx == start_line { start_col.min(line.len()) } else { 0 };
+            let end_byte = if log_idx == end_line { end_col.min(line.len()) } else { line.len() };
+            // Skip ranges completely outside the visible byte slice unless a
+            // zero-width annotation lands right on `byte_start`.
+            if end_byte < byte_start || start_byte > byte_end {
+                continue;
+            }
+
+            let start_display = buf.byte_col_to_display_col(log_idx, start_byte, tab_width);
+            let mut end_display = buf.byte_col_to_display_col(log_idx, end_byte, tab_width);
+            if end_display <= start_display {
+                end_display = start_display + 1;
+            }
+
+            segments.push(LineAnnotationSegment { start_display, end_display, visual, priority });
+        }
+    }
+
+    if segments.is_empty() {
+        return spans;
+    }
+
+    segments.sort_by_key(|segment| (segment.priority, segment.start_display, segment.end_display));
+    let mut merged: Vec<LineAnnotationSegment> = Vec::new();
+    for segment in segments {
+        if let Some(last) = merged.last_mut()
+            && last.priority == segment.priority
+            && last.visual == segment.visual
+            && segment.start_display <= last.end_display
+        {
+            last.end_display = last.end_display.max(segment.end_display);
+            continue;
+        }
+        merged.push(segment);
+    }
+
+    for segment in merged {
         spans = apply_annotation_overlay(
             spans,
             segment.start_display,

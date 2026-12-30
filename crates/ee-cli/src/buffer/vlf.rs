@@ -96,10 +96,84 @@ impl BufferManager {
             .apply_local_vlf_replace_range(start_line, start_col, end_line, end_col, text)
     }
     pub(crate) fn drain_events(&mut self) -> io::Result<()> {
+        self.drain_events_waiting(Duration::ZERO)
+    }
+
+    pub(crate) fn drain_events_waiting(&mut self, wait: Duration) -> io::Result<()> {
+        const TRAILING_SCROLL_GRACE: Duration = Duration::from_micros(300);
+
         let mut events = Vec::new();
-        while let Ok(event) = self.backend_rx.try_recv() {
+        let mut saw_update = false;
+        let mut saw_scroll_after_update = false;
+
+        let push_event = |event: BackendEvent,
+                          events: &mut Vec<BackendEvent>,
+                          saw_update: &mut bool,
+                          saw_scroll_after_update: &mut bool| {
+            match &event {
+                BackendEvent::Update { .. } => {
+                    *saw_update = true;
+                    *saw_scroll_after_update = false;
+                }
+                BackendEvent::ScrollTo { .. } if *saw_update => {
+                    *saw_scroll_after_update = true;
+                }
+                _ => {}
+            }
             events.push(event);
+        };
+
+        while let Ok(event) = self.backend_rx.try_recv() {
+            push_event(event, &mut events, &mut saw_update, &mut saw_scroll_after_update);
         }
+
+        if !wait.is_zero() {
+            let deadline = Instant::now() + wait;
+            while !saw_update {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if remaining.is_zero() {
+                    break;
+                }
+                let Some(event) = recv_with_timeout(&mut self.backend_rx, remaining) else {
+                    break;
+                };
+                push_event(event, &mut events, &mut saw_update, &mut saw_scroll_after_update);
+                while let Ok(next) = self.backend_rx.try_recv() {
+                    push_event(next, &mut events, &mut saw_update, &mut saw_scroll_after_update);
+                }
+            }
+
+            // `View::render_if_dirty` sends `update` and `scroll_to` back to
+            // back; briefly wait for the paired `scroll_to` so it does not lag
+            // into the next input tick.
+            if saw_update && !saw_scroll_after_update {
+                let grace_deadline = (Instant::now() + TRAILING_SCROLL_GRACE).min(deadline);
+                while !saw_scroll_after_update {
+                    let Some(remaining) = grace_deadline.checked_duration_since(Instant::now())
+                    else {
+                        break;
+                    };
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let Some(event) = recv_with_timeout(&mut self.backend_rx, remaining) else {
+                        break;
+                    };
+                    push_event(event, &mut events, &mut saw_update, &mut saw_scroll_after_update);
+                    while let Ok(next) = self.backend_rx.try_recv() {
+                        push_event(
+                            next,
+                            &mut events,
+                            &mut saw_update,
+                            &mut saw_scroll_after_update,
+                        );
+                    }
+                }
+            }
+        }
+
         for event in coalesce_backend_events(events) {
             self.apply_event_to_buffer(event)?;
         }

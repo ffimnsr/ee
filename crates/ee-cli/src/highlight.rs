@@ -36,11 +36,23 @@ impl Highlighter {
         byte_end: usize,
     ) -> Vec<Span<'static>> {
         let mut out = Vec::new();
-        let mut cursor = 0usize;
         let byte_end = byte_end.min(line.len());
+        let byte_start = byte_start.min(byte_end);
+        if byte_start >= byte_end {
+            return out;
+        }
 
-        for span in syntax_spans {
+        // `decode_spans` guarantees sorted, non-overlapping spans; binary-search
+        // directly to the first span that can overlap `byte_start..byte_end` so
+        // horizontal scrolling on long lines stays O(log(spans) + visible_spans).
+        let first = syntax_spans.partition_point(|span| span.end_byte <= byte_start);
+        let mut cursor = byte_start;
+
+        for span in &syntax_spans[first..] {
             let start = span.start_byte.min(line.len());
+            if start >= byte_end {
+                break;
+            }
             let end = span.end_byte.min(line.len());
             if end <= start {
                 continue;
@@ -65,15 +77,15 @@ impl Highlighter {
                 byte_end,
                 Self::style_for_scope(&span.scope),
             );
-            cursor = end;
+            cursor = cursor.max(end);
         }
 
-        if cursor < line.len() {
+        if cursor < byte_end {
             Self::push_segment(
                 &mut out,
                 line,
                 cursor,
-                line.len(),
+                byte_end,
                 byte_start,
                 byte_end,
                 Style::default(),

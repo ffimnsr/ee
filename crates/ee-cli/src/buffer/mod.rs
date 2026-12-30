@@ -129,6 +129,8 @@ pub(crate) struct BufState {
     pub(crate) vlf_requested_viewport: Option<(usize, usize)>,
     /// Backend-authoritative visible VLF match ranges for current search.
     pub(crate) vlf_search_ranges: Vec<VlfSearchRange>,
+    /// Derived display-column metrics for long lines (>= 4 KiB).
+    pub(crate) long_line_metrics: line_metrics::LongLineMetricCache,
 }
 fn build_optimistic_vlf_spans(
     first_line: &CachedLine,
@@ -380,6 +382,9 @@ pub(crate) struct BufferManager {
     /// used by the §4 render benchmarks to measure per-render latency without
     /// polling for content (empty `Pending` windows never fill slots).
     pub(crate) render_updates: u64,
+    /// Monotone count of edit notifications sent to xi-core (used by the event
+    /// loop to wait briefly for the backend's reply before painting).
+    sent_edits: std::sync::atomic::AtomicU64,
     next_buf_id: BufferId,
     next_rpc_id: u64,
     /// Pending synchronous RPC responses keyed by request id.
@@ -521,6 +526,7 @@ mod bufstate;
 mod construction;
 mod edits;
 mod events;
+pub(crate) mod line_metrics;
 mod pump;
 mod requests;
 mod vlf;

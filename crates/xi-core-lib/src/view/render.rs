@@ -389,9 +389,9 @@ impl View {
                         } else {
                             // !CURSOR_VALID; update cursors. Text and syntax are
                             // still valid (the branch above checked both), so the
-                            // frontend keeps the spans it already decoded for
-                            // these rows: omitting `spans` avoids re-parsing and
-                            // re-walking the window on every caret move.
+                            // frontend keeps the text and spans it already cached
+                            // for these rows: omitting both avoids re-serializing
+                            // long lines and re-walking syntax on every caret move.
                             // `iter_lines` reports logical line numbers 1-based.
                             let start_line = seg.our_line_num;
                             let mut running_logical = match rope {
@@ -430,7 +430,7 @@ impl View {
                                         self.encode_line(
                                             LineEncodeInput {
                                                 line,
-                                                text: Some(text),
+                                                text: None,
                                                 syntax_spans: &[],
                                                 last_pos: text.len_bytes(),
                                                 logical_line: running_logical,
@@ -442,7 +442,6 @@ impl View {
                                     .collect::<Vec<_>>()
                             };
 
-                            let op_blob = blob.as_mut().map(|blob| OpBlob { blob, used: false });
                             let logical_line_opt =
                                 if logical_line == 0 { None } else { Some(logical_line + 1) };
                             // Wrapped VLF emits more rows than the segment's
@@ -452,10 +451,9 @@ impl View {
                             if rope.is_none() && self.facade_wrap_cols().is_some() {
                                 span_rows = encoded_lines.len();
                             }
-                            let blob_used = op_blob.as_ref().is_some_and(|op_blob| op_blob.used);
-                            ops.push(UpdateOp::update(encoded_lines, logical_line_opt, blob_used));
+                            ops.push(UpdateOp::update(encoded_lines, logical_line_opt, false));
                         }
-                        b.add_span(span_rows, seg.our_line_num, seg.validity);
+                        b.add_span(span_rows, seg.our_line_num, line_cache_shadow::ALL_VALID);
                         line_num = seg.their_line_num + span_rows;
                     } else if seg.tactic == RenderTactic::Preserve {
                         ops.push(UpdateOp::invalidate(seg.n));
@@ -554,6 +552,7 @@ impl View {
         }
 
         let scopes = if scopes.is_empty() { None } else { Some(scopes.into_names()) };
+        let any_blob = ops.iter().any(UpdateOp::uses_blob);
         let update = Update {
             ops,
             pristine,
@@ -562,7 +561,7 @@ impl View {
             scopes,
             blob: None,
         }
-        .with_blob(blob.map(TextBlob::into_frame));
+        .with_blob(blob.filter(|_| any_blob).map(TextBlob::into_frame));
         client.update_view(self.view_id, &update);
     }
 

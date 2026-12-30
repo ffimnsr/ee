@@ -1,0 +1,284 @@
+use std::time::{Duration, Instant};
+
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+
+use crate::app::App;
+use crate::backend::update::{CoreLine, VlfTotalLines};
+use crate::backend::{
+    CachedLine, CoreSyntaxSpan, CoreUpdate, CoreUpdateKind, CoreUpdateOp, LineSlot,
+};
+use crate::highlight::Highlighter;
+use crate::tests::helpers::test_buf_state;
+use crate::text::{byte_col_to_display_col, display_col_to_byte, display_col_window};
+use crate::ui::ui;
+
+#[test]
+fn cursor_only_update_preserves_line_buffers_without_cloning() {
+    let mut buf = test_buf_state();
+    let long_text = "3".repeat(200_000);
+    buf.apply_update(CoreUpdate {
+        blob: None,
+        pristine: true,
+        vlf_total_lines: None,
+        annotations: Vec::new(),
+        scopes: Vec::new(),
+        ops: vec![CoreUpdateOp {
+            blob: false,
+            op: CoreUpdateKind::Insert,
+            n: 1,
+            lines: vec![CoreLine {
+                text: Some(long_text),
+                cursor: vec![0],
+                spans: None,
+                logical_line: Some(0),
+            }],
+        }],
+    })
+    .unwrap();
+
+    let cache_ptr_before = match &buf.line_cache[0] {
+        LineSlot::Known(line) => line.text.as_ptr(),
+        LineSlot::Invalid => panic!("expected known line"),
+    };
+    let lines_ptr_before = buf.lines[0].as_ptr();
+
+    buf.apply_update(CoreUpdate {
+        blob: None,
+        pristine: true,
+        vlf_total_lines: None,
+        annotations: Vec::new(),
+        scopes: Vec::new(),
+        ops: vec![CoreUpdateOp {
+            blob: false,
+            op: CoreUpdateKind::Update,
+            n: 1,
+            lines: vec![CoreLine {
+                text: None,
+                cursor: vec![42],
+                spans: None,
+                logical_line: Some(0),
+            }],
+        }],
+    })
+    .unwrap();
+
+    let cache_ptr_after = match &buf.line_cache[0] {
+        LineSlot::Known(line) => line.text.as_ptr(),
+        LineSlot::Invalid => panic!("expected known line"),
+    };
+    assert_eq!(
+        cache_ptr_after, cache_ptr_before,
+        "in-place cursor update must not reallocate text"
+    );
+    assert_eq!(
+        buf.lines[0].as_ptr(),
+        lines_ptr_before,
+        "in-place cursor update must not rebuild lines"
+    );
+    assert_eq!((buf.cursor_line, buf.cursor_col), (0, 42));
+
+    // Malformed span update must reject cleanly without mutating the cursor.
+    let err = buf.apply_update(CoreUpdate {
+        blob: None,
+        pristine: true,
+        vlf_total_lines: None,
+        annotations: Vec::new(),
+        scopes: Vec::new(),
+        ops: vec![CoreUpdateOp {
+            blob: false,
+            op: CoreUpdateKind::Update,
+            n: 1,
+            lines: vec![CoreLine {
+                text: None,
+                cursor: vec![99],
+                spans: Some(vec![0, 5, 7]),
+                logical_line: Some(0),
+            }],
+        }],
+    });
+    assert!(err.is_err(), "invalid scope id must reject in-place update");
+    assert_eq!((buf.cursor_line, buf.cursor_col), (0, 42));
+}
+
+#[test]
+fn vlf_window_update_keeps_lines_mirror_empty() {
+    let mut buf = test_buf_state();
+    buf.is_vlf = true;
+    buf.apply_update(CoreUpdate {
+        blob: None,
+        pristine: true,
+        annotations: Vec::new(),
+        scopes: Vec::new(),
+        vlf_total_lines: Some(VlfTotalLines { count: 2, exact: true, index_progress: 1.0 }),
+        ops: vec![CoreUpdateOp {
+            blob: false,
+            op: CoreUpdateKind::Insert,
+            n: 1,
+            lines: vec![CoreLine {
+                text: Some("x".repeat(50_000)),
+                cursor: Vec::new(),
+                spans: None,
+                logical_line: Some(0),
+            }],
+        }],
+    })
+    .unwrap();
+
+    assert!(buf.lines.is_empty(), "VLF buffers must not duplicate cached rows into `lines`");
+    assert_eq!(buf.get_line(0).map(str::len), Some(50_000));
+}
+
+#[test]
+fn vlf_horizontal_navigation_steps_utf8_characters() {
+    let mut app = App::from_path(None).unwrap();
+    app.backend.is_vlf = true;
+    app.backend.vlf_approx_line_count = 1;
+    app.backend.vlf_line_count_exact = true;
+    app.backend.line_cache = vec![LineSlot::Known(CachedLine {
+        text: String::from("a界é!"),
+        cursors: Vec::new(),
+        syntax_spans: Vec::new(),
+        logical_line: Some(0),
+    })];
+    app.backend.lines.clear();
+    app.backend.cursor_line = 0;
+    app.backend.cursor_col = 0;
+
+    let right = Event::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    let left = Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+
+    // Step forward across 'a' (1B), '界' (3B), 'é' (2B), '!' (1B).
+    app.handle_event(right.clone());
+    assert_eq!(app.backend.cursor_col, 1);
+    app.handle_event(right.clone());
+    assert_eq!(app.backend.cursor_col, 4);
+    app.handle_event(right.clone());
+    assert_eq!(app.backend.cursor_col, 6);
+    app.handle_event(right);
+    assert_eq!(app.backend.cursor_col, 7);
+
+    // Step backward across the exact same boundaries.
+    app.handle_event(left.clone());
+    assert_eq!(app.backend.cursor_col, 6);
+    app.handle_event(left.clone());
+    assert_eq!(app.backend.cursor_col, 4);
+    app.handle_event(left.clone());
+    assert_eq!(app.backend.cursor_col, 1);
+    app.handle_event(left);
+    assert_eq!(app.backend.cursor_col, 0);
+}
+
+#[test]
+fn long_line_display_metrics_match_exact_for_ascii_tabs_and_utf8() {
+    let mut buf = test_buf_state();
+    let ascii = "3".repeat(20_000);
+    let mixed = format!("{}界\t{}", "ab\t界".repeat(2_000), "z".repeat(4_000));
+    buf.lines = vec![ascii.clone(), mixed.clone()];
+
+    for tab_width in [2usize, 4, 8] {
+        for byte_col in [0usize, 1, 17, 4095, 4096, 8192, 12345, ascii.len()] {
+            assert_eq!(
+                buf.byte_col_to_display_col(0, byte_col, tab_width),
+                byte_col_to_display_col(&ascii, byte_col, tab_width),
+            );
+        }
+        for display_col in [0usize, 10, 4096, 9999, 19950, 20050] {
+            assert_eq!(
+                buf.display_col_to_byte(0, display_col, tab_width),
+                display_col_to_byte(&ascii, display_col, tab_width),
+            );
+            assert_eq!(
+                buf.display_col_window(0, display_col, 80, tab_width),
+                display_col_window(&ascii, display_col, 80, tab_width),
+            );
+        }
+
+        for byte_col in [0usize, 3, 500, 4097, 8195, mixed.len() / 2, mixed.len()] {
+            assert_eq!(
+                buf.byte_col_to_display_col(1, byte_col, tab_width),
+                byte_col_to_display_col(&mixed, byte_col, tab_width),
+            );
+        }
+        for display_col in [0usize, 5, 100, 5000, 12000, 18000, 50000] {
+            assert_eq!(
+                buf.display_col_to_byte(1, display_col, tab_width),
+                display_col_to_byte(&mixed, display_col, tab_width),
+            );
+            assert_eq!(
+                buf.display_col_window(1, display_col, 80, tab_width),
+                display_col_window(&mixed, display_col, 80, tab_width),
+            );
+        }
+    }
+}
+
+#[test]
+fn scope_spans_in_range_binary_search_matches_sliced_window() {
+    let line = "let x = 1; ".repeat(2_000);
+    let mut spans = Vec::with_capacity(4_000);
+    for i in 0..2_000 {
+        let base = i * 11;
+        spans.push(CoreSyntaxSpan {
+            start_byte: base,
+            end_byte: base + 3,
+            scope: "keyword.control.rust".into(),
+        });
+        spans.push(CoreSyntaxSpan {
+            start_byte: base + 8,
+            end_byte: base + 9,
+            scope: "constant.numeric.decimal.rust".into(),
+        });
+    }
+
+    let start = 11_000 + 2;
+    let end = start + 35;
+    let rendered = Highlighter::scope_spans_in_range(&line, &spans, start, end);
+    let joined: String = rendered.iter().map(|span| span.content.as_ref()).collect();
+    assert_eq!(joined, &line[start..end]);
+    assert!(rendered.len() >= 3, "window should include styled and unstyled segments");
+}
+
+#[test]
+fn long_line_left_right_roundtrip_and_direction_reversal_stays_fast() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("pi_1mb.txt");
+    let content = format!("3.{}", "1415926535".repeat(100_000));
+    std::fs::write(&path, &content).expect("write fixture");
+
+    let mut app = App::from_path(Some(path)).expect("open long-line file");
+    app.backend
+        .pump_until(|buf| buf.get_line(0).is_some_and(|l| l.len() == content.len()))
+        .unwrap();
+    app.config.show_visible_whitespace = true;
+    app.search_pattern = Some(String::from("14159"));
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).expect("terminal");
+    let right = Event::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    let left = Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+
+    let started = Instant::now();
+    for step in 1..=50 {
+        app.handle_event(right.clone());
+        app.backend.drain_events_waiting(Duration::from_millis(50)).unwrap();
+        app.scroll_into_view(18, 110);
+        terminal.draw(|frame| ui(frame, &app)).unwrap();
+        assert_eq!(app.backend.cursor_col, step);
+    }
+    for step in (25..50).rev() {
+        app.handle_event(left.clone());
+        app.backend.drain_events_waiting(Duration::from_millis(50)).unwrap();
+        app.scroll_into_view(18, 110);
+        terminal.draw(|frame| ui(frame, &app)).unwrap();
+        assert_eq!(app.backend.cursor_col, step);
+    }
+    let elapsed = started.elapsed();
+
+    assert_eq!((app.backend.cursor_line, app.backend.cursor_col), (0, 25));
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "75 left/right roundtrips on 1 MB line took {:?}, expected < 2s",
+        elapsed
+    );
+}

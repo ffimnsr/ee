@@ -8,7 +8,9 @@ pub(crate) use ratatui::widgets::{
 pub(crate) use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub(crate) use crate::app::{App, Mode, SwiftMotionTarget, Viewport, smart_case_sensitive};
-pub(crate) use crate::backend::{CoreAnnotation, LineSlot, VlfSearchRange};
+#[cfg(test)]
+pub(crate) use crate::backend::CoreAnnotation;
+pub(crate) use crate::backend::{LineSlot, VlfSearchRange};
 pub(crate) use crate::buffer::BufState;
 pub(crate) use crate::config::{NumberStyle, StatuslineFormat};
 pub(crate) use crate::picker::PickerKind;

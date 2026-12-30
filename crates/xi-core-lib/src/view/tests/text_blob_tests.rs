@@ -223,3 +223,65 @@ fn empty_rows_carry_zero_length_slices_and_still_send_a_frame() {
     );
     assert_eq!(blob_rows, text_rows);
 }
+
+#[test]
+fn cursor_only_update_omits_line_text_and_restores_cursor_validity() {
+    use crate::movement::Movement;
+
+    // A 1 MB single line (same shape as `test_assets/pi.txt`): initial render
+    // delivers the row text once, and every subsequent left/right caret move
+    // must send cursor metadata only — never re-serializing the 1 MB line.
+    let fixture = "3".repeat(1_000_000);
+    let text = Rope::from(fixture);
+    let mut view = View::new(1.into(), BufferId::new(2));
+    view.debug_force_rewrap_cols(&text, 0);
+    view.set_scroll(0, 20);
+    let store = RopeTextStore::new(text.clone(), 0);
+    let (client, peer) = recording_client_with_binary();
+
+    // Cold render: sends the 1 MB row via the blob carrier.
+    view.render_if_dirty(&store, &client, true, "plain", false);
+    let _ = peer.take_notifications();
+    let cold_blobs = peer.take_binary_frames();
+    assert_eq!(cold_blobs.len(), 1, "initial render carries the line bytes once");
+
+    // Move right by one grapheme: must send an `update` op with cursor=[1],
+    // no `text` field, and no binary blob frame.
+    view.do_move(&text, Movement::Right, false);
+    view.render_if_dirty(&store, &client, true, "plain", false);
+    let move_notifications = peer.take_notifications();
+    let move_blobs = peer.take_binary_frames();
+    assert!(move_blobs.is_empty(), "cursor-only repaint must not send a binary text frame");
+
+    let update_params = move_notifications
+        .iter()
+        .find(|(method, _)| method == "update")
+        .map(|(_, params)| params)
+        .expect("cursor move emits update notification");
+    let json_bytes = update_params.to_string().len();
+    assert!(json_bytes < 1024, "cursor-only update payload should be tiny, got {json_bytes} bytes");
+    let ops = update_params["update"]["ops"].as_array().expect("ops array");
+    let update_op = ops.iter().find(|op| op["op"] == "update").expect("expected update op");
+    assert!(
+        !update_op["blob"].as_bool().unwrap_or(false),
+        "cursor-only update op must not declare a blob"
+    );
+    let lines = update_op["lines"].as_array().expect("update lines");
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].get("text").is_none(), "cursor-only update must omit row text");
+    assert_eq!(lines[0]["cursor"], json!([1]));
+
+    // A follow-up render with no further cursor movement must see CURSOR_VALID
+    // restored in `lc_shadow` and emit only a copy op (no redundant update).
+    view.render_if_dirty(&store, &client, true, "plain", false);
+    let steady_notifications = peer.take_notifications();
+    let steady_ops = steady_notifications
+        .iter()
+        .find(|(method, _)| method == "update")
+        .and_then(|(_, params)| params["update"]["ops"].as_array())
+        .expect("steady render emits copy update");
+    assert!(
+        steady_ops.iter().all(|op| op["op"] == "copy"),
+        "restored CURSOR_VALID must take the copy fast path, got {steady_ops:?}"
+    );
+}

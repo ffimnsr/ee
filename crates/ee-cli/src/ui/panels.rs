@@ -305,12 +305,8 @@ pub(super) fn render_buffer(
             let line = line_opt.unwrap_or("");
             let is_fold_header = app.folds.fold_at(buf.id, log_idx).is_some();
             let guide_mask = guides.as_ref().map_or(0, |plan| plan.mask(log_idx));
-            let byte_start = display_col_to_byte(line, left, tab_width);
-            let byte_end = display_col_to_byte(
-                line,
-                left.saturating_add(viewport_width).saturating_add(1),
-                tab_width,
-            );
+            let (byte_start, start_col, byte_end) =
+                buf.display_col_window(log_idx, left, viewport_width.saturating_add(1), tab_width);
 
             let mut spans: Vec<Span<'static>> = if is_fold_header {
                 // Show fold marker line (abbreviated first line + fold indicator).
@@ -356,31 +352,44 @@ pub(super) fn render_buffer(
             // columns, so they stay aligned when the line is scrolled
             // horizontally.  With `list` on the marker pass expands tabs itself
             // (`→` plus padding), so the two passes must not both run.
-            let line_end_col = byte_col_to_display_col(line, line.len(), tab_width);
-            let start_col = byte_col_to_display_col(line, byte_start, tab_width);
+            let mut continues_right = false;
             if app.config.show_visible_whitespace && !is_fold_header {
                 let lead_end_byte = line.len() - line.trim_start_matches([' ', '\t']).len();
+                let lead_end_col = if lead_end_byte <= byte_start {
+                    0
+                } else {
+                    buf.byte_col_to_display_col(log_idx, lead_end_byte, tab_width)
+                };
                 let trail_start_byte = line.trim_end_matches([' ', '\t']).len();
+                let trail_start_col = (trail_start_byte > 0
+                    && trail_start_byte < line.len()
+                    && trail_start_byte < byte_end)
+                    .then(|| buf.byte_col_to_display_col(log_idx, trail_start_byte, tab_width));
+                // Show the EOL marker only when the line end is inside the
+                // viewport with one cell to spare for the marker itself.
+                let eol = if byte_end < line.len() {
+                    continues_right = true;
+                    false
+                } else {
+                    let end_col = buf.byte_col_to_display_col(log_idx, line.len(), tab_width);
+                    continues_right = end_col > left + viewport_width;
+                    left <= end_col && end_col < left + viewport_width
+                };
                 spans = apply_visible_whitespace(
                     spans,
                     tab_width,
-                    WhitespaceLayout {
-                        start_col,
-                        lead_end_col: byte_col_to_display_col(line, lead_end_byte, tab_width),
-                        trail_start_col: (trail_start_byte > 0 && trail_start_byte < line.len())
-                            .then(|| byte_col_to_display_col(line, trail_start_byte, tab_width)),
-                        // Show the EOL marker only when the line end is inside the
-                        // viewport with one cell to spare for the marker itself.
-                        eol: left <= line_end_col && line_end_col < left + viewport_width,
-                    },
+                    WhitespaceLayout { start_col, lead_end_col, trail_start_col, eol },
                 );
             } else {
                 spans = expand_tabs_in_spans(spans, tab_width, start_col);
             }
 
             if !is_fold_header {
-                spans =
-                    apply_core_annotations(spans, line, log_idx, &buf.annotations, left, tab_width);
+                spans = apply_core_annotations_for_buf(
+                    spans,
+                    buf,
+                    &LineAnnotationWindow { line, log_idx, byte_start, byte_end, left, tab_width },
+                );
                 if buf.is_vlf {
                     spans = apply_vlf_search_ranges(
                         spans,
@@ -393,12 +402,24 @@ pub(super) fn render_buffer(
             }
 
             // Apply search match highlighting over the rendered spans.
-            if let Some(re) = search_regex.as_ref()
+            if let (Some(re), Some(pattern)) =
+                (search_regex.as_ref(), app.search_pattern.as_deref())
                 && !is_fold_header
                 && !buf.is_vlf
             {
                 spans = apply_search_highlights_regex(
-                    spans, line, re, byte_start, byte_end, left, tab_width,
+                    spans,
+                    buf,
+                    log_idx,
+                    &SearchHighlightParams {
+                        line,
+                        re,
+                        pattern_len: pattern.len(),
+                        byte_start,
+                        byte_end,
+                        left,
+                        tab_width,
+                    },
                 );
             }
 
@@ -470,7 +491,6 @@ pub(super) fn render_buffer(
             // edge cells when the line continues off-screen.
             if app.config.show_visible_whitespace && !app.config.wrap_lines && !is_fold_header {
                 let continues_left = left > 0;
-                let continues_right = line_end_col > left + viewport_width;
                 if continues_left || continues_right {
                     spans =
                         apply_edge_markers(spans, viewport_width, continues_left, continues_right);

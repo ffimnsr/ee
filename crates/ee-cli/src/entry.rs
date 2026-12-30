@@ -35,6 +35,9 @@ use crate::ui::{self, ui};
 use crate::workspace_trust;
 use crate::{INPUT_POLL_TIMEOUT, MAX_INPUT_EVENTS_PER_TICK};
 
+const ARROW_PRESS_BURST_THRESHOLD: usize = 3;
+const BACKEND_REPLY_WAIT_AFTER_INPUT: Duration = Duration::from_millis(4);
+
 fn is_repeated_arrow_motion(event: &Event) -> bool {
     let Event::Key(key) = event else { return false };
     key.kind == KeyEventKind::Repeat && is_arrow_motion_key(key)
@@ -47,8 +50,41 @@ fn is_arrow_motion_key(key: &KeyEvent) -> bool {
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
 }
 
+fn arrow_motion_code(event: &Event) -> Option<KeyCode> {
+    let Event::Key(key) = event else { return None };
+    (matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) && is_arrow_motion_key(key))
+        .then_some(key.code)
+}
+
+/// Detect held-key arrow auto-repeat bursts on terminals that report repeats
+/// as `KeyEventKind::Press` (without Kitty `REPORT_EVENT_TYPES`). Short manual
+/// taps (`[Up, Down]` or `[Right, Right]`) stay intact.
+fn has_arrow_press_burst(events: &[Event]) -> bool {
+    let mut last_code: Option<KeyCode> = None;
+    let mut run = 0usize;
+    for event in events {
+        match arrow_motion_code(event) {
+            Some(code) if Some(code) == last_code => {
+                run += 1;
+                if run >= ARROW_PRESS_BURST_THRESHOLD {
+                    return true;
+                }
+            }
+            Some(code) => {
+                last_code = Some(code);
+                run = 1;
+            }
+            None => {
+                last_code = None;
+                run = 0;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn coalesce_input_events(events: Vec<Event>) -> Vec<Event> {
-    if !events.iter().any(is_repeated_arrow_motion) {
+    if !events.iter().any(is_repeated_arrow_motion) && !has_arrow_press_burst(&events) {
         return events;
     }
 
@@ -545,6 +581,7 @@ fn run_app(
         // Write crash-recovery artifacts every ~30 s for modified buffers.
         app.write_recovery_if_due();
 
+        let edits_before = app.backend.sent_edit_count();
         if event::poll(INPUT_POLL_TIMEOUT)? {
             let mut events = Vec::new();
             loop {
@@ -584,9 +621,15 @@ fn run_app(
             terminal.clear()?;
         }
 
-        // Apply backend responses from just-handled input before drawing, after
-        // dropping stale repeated arrow motion from the same input tick.
-        app.backend.drain_events()?;
+        // Apply backend responses from just-handled input before drawing. When
+        // this tick dispatched edits to xi-core, wait briefly for the reply so
+        // cursor motion lands in the same frame instead of waiting another poll
+        // interval.
+        if app.backend.sent_edit_count() != edits_before {
+            app.backend.drain_events_waiting(BACKEND_REPLY_WAIT_AFTER_INPUT)?;
+        } else {
+            app.backend.drain_events()?;
+        }
         app.pump_diff_workspace();
         app.pump_merge_workspace();
         // Complete deferred saves after format/code-action results settled.

@@ -43,6 +43,26 @@ fn input_loop_does_not_coalesce_typed_repeat_chars() {
     assert_eq!(coalesced, vec![repeat.clone(), repeat]);
 }
 
+#[test]
+fn input_loop_coalesces_press_arrow_burst_on_direction_reversal() {
+    let right = Event::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    let left = Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+
+    let coalesced =
+        crate::coalesce_input_events(vec![right.clone(), right.clone(), right, left.clone()]);
+
+    assert_eq!(coalesced, vec![left]);
+}
+
+#[test]
+fn input_loop_preserves_short_arrow_double_tap() {
+    let right = Event::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+
+    let coalesced = crate::coalesce_input_events(vec![right.clone(), right.clone()]);
+
+    assert_eq!(coalesced, vec![right.clone(), right]);
+}
+
 // ── Count / prefix ──────────────────────────────────────────────────────────────
 
 #[test]

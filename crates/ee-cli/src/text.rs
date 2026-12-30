@@ -190,6 +190,49 @@ pub(crate) fn display_col_to_byte(line: &str, display_col: usize, tab_width: usi
     line.len()
 }
 
+/// Resolve the visible byte slice for `[left_col, left_col + width)` in one
+/// pass, returning `(byte_start, start_display_col, byte_end)`.
+pub(crate) fn display_col_window(
+    line: &str,
+    left_col: usize,
+    width: usize,
+    tab_width: usize,
+) -> (usize, usize, usize) {
+    let tab_width = tab_width.max(1);
+    let end_col = left_col.saturating_add(width);
+    let prefix_end = end_col.min(line.len());
+    let prefix = &line.as_bytes()[..prefix_end];
+    if prefix.is_ascii() && !prefix.contains(&b'\t') {
+        let byte_start = left_col.min(line.len());
+        return (byte_start, byte_start, prefix_end);
+    }
+
+    let mut col = 0usize;
+    let mut byte_start = line.len();
+    let mut start_col = 0usize;
+    let mut found_start = false;
+    for (byte_idx, ch) in line.char_indices() {
+        if !found_start && col >= left_col {
+            byte_start = byte_idx;
+            start_col = col;
+            found_start = true;
+        }
+        if found_start && col >= end_col {
+            return (byte_start, start_col, byte_idx);
+        }
+        if ch == '\t' {
+            col += tab_width - (col % tab_width);
+        } else {
+            col += UnicodeWidthChar::width(ch).unwrap_or(0);
+        }
+    }
+    if !found_start {
+        byte_start = line.len();
+        start_col = col;
+    }
+    (byte_start, start_col, line.len())
+}
+
 #[cfg(test)]
 pub(crate) fn find_char_forward(line: &str, from_byte: usize, target: char) -> Option<usize> {
     let skip = line[from_byte..].chars().next().map(|c| c.len_utf8()).unwrap_or(0);

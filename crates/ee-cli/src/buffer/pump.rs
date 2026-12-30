@@ -207,6 +207,7 @@ impl BufferManager {
             vlf_tail_jump_viewport: None,
             vlf_requested_viewport: None,
             vlf_search_ranges: Vec::new(),
+            long_line_metrics: Default::default(),
         };
         let mut view_to_idx = HashMap::new();
         view_to_idx.insert(view_id, 0);
@@ -224,6 +225,7 @@ impl BufferManager {
             modified_history: Vec::new(),
             last_resize: None,
             render_updates: 0,
+            sent_edits: std::sync::atomic::AtomicU64::new(0),
             next_buf_id: 2,
             next_rpc_id: 2,
             pending: Arc::new(Mutex::new(HashMap::new())),
