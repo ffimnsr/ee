@@ -22,16 +22,12 @@ enum MergePlan {
 
 /// Runs `ee merge` end to end.
 pub(crate) fn run(args: MergeArgs) -> std::io::Result<()> {
-    if let Err(message) = require_tty("ee merge") {
-        eprintln!("{message}");
-        std::process::exit(2);
+    if let Err(message) = require_tty("merge view") {
+        fail_usage(&message);
     }
     let plan = match build_plan(&args) {
         Ok(plan) => plan,
-        Err(message) => {
-            eprintln!("ee merge: {message}");
-            std::process::exit(2);
-        }
+        Err(message) => fail_usage(&message),
     };
     let mut app = App::from_path(None)?;
     match plan {
@@ -42,8 +38,7 @@ pub(crate) fn run(args: MergeArgs) -> std::io::Result<()> {
                     .status_message
                     .clone()
                     .unwrap_or_else(|| String::from("no conflicted files found"));
-                eprintln!("ee merge: {message}");
-                std::process::exit(2);
+                fail_usage(&message);
             }
         }
         MergePlan::Single(path) => {
@@ -54,34 +49,39 @@ pub(crate) fn run(args: MergeArgs) -> std::io::Result<()> {
                     .status_message
                     .clone()
                     .unwrap_or_else(|| format!("cannot open merge for {}", path.display()));
-                eprintln!("ee merge: {message}");
-                std::process::exit(2);
+                fail_usage(&message);
             }
         }
         MergePlan::Explicit { base, local, remote, output } => {
             if let Err(message) =
                 open_explicit_merge(&mut app, base.as_deref(), &local, &remote, &output)
             {
-                eprintln!("ee merge: {message}");
-                std::process::exit(2);
+                fail_usage(&message);
             }
         }
     }
     crate::entry::run_command_tui(app)
 }
 
-fn require_tty(command: &str) -> Result<(), String> {
+fn fail_usage(message: &str) -> ! {
+    let detail = message
+        .strip_prefix("merge: ")
+        .or_else(|| message.strip_prefix("diff: "))
+        .unwrap_or(message);
+    eprintln!("{}", crate::cli_error::render_cli_error_context("ee merge", &detail));
+    std::process::exit(2);
+}
+
+fn require_tty(view: &str) -> Result<(), String> {
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         return Ok(());
     }
-    Err(format!(
-        "{command}: interactive merge view requires a terminal (stdin/stdout must be a TTY)"
-    ))
+    Err(format!("interactive {view} requires a terminal; stdin and stdout must be TTYs"))
 }
 
 fn build_plan(args: &MergeArgs) -> Result<MergePlan, String> {
     let cwd = std::env::current_dir()
-        .map_err(|error| format!("cannot resolve current directory: {error}"))?;
+        .map_err(|error| format!("cannot resolve current directory ({error})"))?;
     let has_flags = args.base.is_some()
         || args.local.is_some()
         || args.remote.is_some()
@@ -112,7 +112,7 @@ fn build_plan(args: &MergeArgs) -> Result<MergePlan, String> {
         [a, b, c] => Ok(map_positional_mergetool(&cwd, [a, b, c], None)),
         [a, b, c, d] => Ok(map_positional_mergetool(&cwd, [a, b, c], Some(d))),
         _ => Err(String::from(
-            "usage: ee merge <FILE> | --base <BASE> --local <LOCAL> --remote <REMOTE> --output <MERGED>",
+            "use ee merge <FILE>, --base/--local/--remote/--output, or 3/4 path arguments",
         )),
     }
 }
@@ -187,7 +187,7 @@ fn open_explicit_merge(
         Ok(bytes) if !bytes.is_empty() => Some(String::from_utf8_lossy(&bytes).into_owned()),
         Ok(_) => None,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("cannot read {}: {error}", output.display())),
+        Err(error) => return Err(format!("cannot read {} ({error})", output.display())),
     };
     let result_text = match existing {
         Some(text) => text,
@@ -197,10 +197,10 @@ fn open_explicit_merge(
                 && !parent.as_os_str().is_empty()
             {
                 std::fs::create_dir_all(parent)
-                    .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+                    .map_err(|error| format!("cannot create {} ({error})", parent.display()))?;
             }
             std::fs::write(output, &text)
-                .map_err(|error| format!("cannot write {}: {error}", output.display()))?;
+                .map_err(|error| format!("cannot write {} ({error})", output.display()))?;
             preserve_mode(output, &[local, remote, base.unwrap_or(Path::new(""))]);
             text
         }
@@ -226,7 +226,7 @@ fn read_base_side(path: Option<&Path>) -> Result<Option<MergeSide>, String> {
         Ok(bytes) if bytes.is_empty() => Ok(None),
         Ok(bytes) => Ok(Some(MergeSide::from_bytes(&bytes))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("cannot read base {}: {error}", path.display())),
+        Err(error) => Err(format!("cannot read base {} ({error})", path.display())),
     }
 }
 
@@ -234,7 +234,7 @@ fn read_side(path: &Path, label: &str) -> Result<Option<MergeSide>, String> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(MergeSide::from_bytes(&bytes))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("cannot read {label}: {error}")),
+        Err(error) => Err(format!("cannot read {label} ({error})")),
     }
 }
 

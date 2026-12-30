@@ -234,6 +234,21 @@ impl PtyChild {
             }
         }
     }
+
+    fn drain_output(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return;
+            }
+            match self.rx.recv_timeout(deadline - now) {
+                Ok(Some(bytes)) => self.parser.process(&bytes),
+                Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => return,
+            }
+        }
+    }
 }
 
 impl Drop for PtyChild {
@@ -603,6 +618,80 @@ fn standalone_diff_cli_plans_no_index_staged_range_and_worktree() {
     tui.wait_text("worktree diff", "four");
     tui.send(b":q\r");
     assert!(tui.wait_exit(WAIT, "ee diff worktree").success());
+}
+
+#[test]
+fn standalone_diff_cli_accepts_paths_directories_and_clean_errors() {
+    let env = TestEnv::new();
+    let repo = env.repo("diff-paths");
+    fs::create_dir_all(repo.join("sub")).expect("subdir");
+    fs::write(repo.join("sample.txt"), "root\nbase\n").expect("write sample");
+    fs::write(repo.join("sub/nested.txt"), "sub\nbase\n").expect("write nested");
+    env.git_ok(&repo, &["add", "."]);
+    env.git_ok(&repo, &["commit", "-qm", "base"]);
+    fs::write(repo.join("sample.txt"), "root\nBASE\n").expect("modify sample");
+    fs::write(repo.join("sub/nested.txt"), "sub\nSTAGED\n").expect("modify nested");
+
+    // `ee diff .` — dotted directory path is a path, not a revision.
+    let mut tui = PtyChild::spawn(&["ee", "diff", "."], &repo, env.home());
+    tui.wait_text("dot path diff", "BASE");
+    tui.send(b":q\r");
+    assert!(tui.wait_exit(WAIT, "ee diff .").success());
+
+    // Directory scope selects a changed file under that directory.
+    let mut tui = PtyChild::spawn(&["ee", "diff", "sub"], &repo, env.home());
+    tui.wait_text("subdirectory diff", "STAGED");
+    tui.send(b":q\r");
+    assert!(tui.wait_exit(WAIT, "ee diff sub").success());
+
+    // `--staged` accepts a directory path too.
+    env.git_ok(&repo, &["add", "sub/nested.txt"]);
+    let mut tui = PtyChild::spawn(&["ee", "diff", "--staged", "."], &repo, env.home());
+    tui.wait_text("staged dot diff", "STAGED");
+    tui.send(b":q\r");
+    assert!(tui.wait_exit(WAIT, "ee diff --staged .").success());
+
+    // Revision range with a directory path filters the diff.
+    env.git_ok(&repo, &["commit", "-qm", "stage nested"]);
+    fs::write(repo.join("sub/nested.txt"), "sub\nSECOND\n").expect("modify nested again");
+    env.git_ok(&repo, &["commit", "-qam", "second nested"]);
+    let mut tui = PtyChild::spawn(&["ee", "diff", "HEAD~1..HEAD", "sub"], &repo, env.home());
+    tui.wait_text("range directory diff", "SECOND");
+    tui.send(b":q\r");
+    assert!(tui.wait_exit(WAIT, "ee diff range sub").success());
+
+    // Invalid paths/revisions report one plain error, not raw libgit2 text.
+    let mut tui = PtyChild::spawn(&["ee", "diff", "missing-file"], &repo, env.home());
+    let status = tui.wait_exit(WAIT, "ee diff missing-file");
+    tui.drain_output(Duration::from_millis(500));
+    assert_eq!(status.code(), Some(2));
+    let screen = tui.screen_text();
+    assert!(screen.contains("error: ee diff ("), "{screen}");
+    assert!(
+        screen.contains("'missing-file' is not a file, directory, or known revision"),
+        "{screen}"
+    );
+    assert!(!screen.contains("class="), "{screen}");
+    assert!(!screen.contains("InvalidSpec"), "{screen}");
+
+    let mut tui = PtyChild::spawn(&["ee", "diff", "HEAD", "missing-file"], &repo, env.home());
+    let status = tui.wait_exit(WAIT, "ee diff HEAD missing-file");
+    tui.drain_output(Duration::from_millis(500));
+    assert_eq!(status.code(), Some(2));
+    let screen = tui.screen_text();
+    assert!(screen.contains("is not a file, directory, or known revision"), "{screen}");
+    assert!(!screen.contains("class="), "{screen}");
+
+    // Deleted tracked paths still resolve as file paths instead of revisions.
+    let repo = env.repo("diff-deleted-path");
+    fs::write(repo.join("removed.txt"), "removed-line\n").expect("write removed");
+    env.git_ok(&repo, &["add", "."]);
+    env.git_ok(&repo, &["commit", "-qm", "base"]);
+    fs::remove_file(repo.join("removed.txt")).expect("delete removed");
+    let mut tui = PtyChild::spawn(&["ee", "diff", "removed.txt"], &repo, env.home());
+    tui.wait_text("deleted path diff", "removed-line");
+    tui.send(b":q\r");
+    assert!(tui.wait_exit(WAIT, "ee diff deleted path").success());
 }
 
 #[test]
