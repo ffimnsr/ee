@@ -580,6 +580,21 @@ fn diff_gstatus_sidebar_groups_and_file_navigation() {
     assert!(app.tabs.focused_diff_workspace().expect("workspace").sidebar.open);
 
     press_prefix(&mut app, ']', 'f');
+    {
+        // The previous snapshot and layout stay on screen while the next file
+        // loads in the background; only the content changes once it arrives.
+        let ws = app.tabs.focused_diff_workspace().expect("workspace");
+        assert!(ws.loading, "file switch should be in flight");
+        assert!(ws.has_content, "previous snapshot should still be present");
+        assert!(ws.sidebar.open);
+        assert_eq!(ws.title, "a.txt", "title swaps with the snapshot");
+        let grid = render_editor_screen(&app, 120, 20);
+        assert!(grid.contains("CHANGES"), "sidebar lost during load: {grid}");
+        assert!(grid.contains("Unstaged"), "sidebar groups lost during load: {grid}");
+        assert!(grid.contains("A2"), "previous content lost during load: {grid}");
+        assert!(grid.contains('│'), "split layout lost during load: {grid}");
+        assert!(!grid.contains("Loading diff…"), "whole pane replaced by loading: {grid}");
+    }
     wait_diff_until(&mut app, "next file loaded", |app| {
         app.tabs.focused_diff_workspace().is_some_and(|ws| {
             !ws.loading && ws.path.file_name().and_then(|name| name.to_str()) == Some("b.txt")
@@ -633,6 +648,9 @@ fn diff_worker_initial_load_is_async_and_large_file_aligns() {
         let ws = app.tabs.focused_diff_workspace().expect("workspace");
         assert!(ws.loading, "worker result must not be applied before pumping");
         assert!(ws.diff.rows().is_empty());
+        let grid = render_editor_screen(&app, 120, 20);
+        assert!(grid.contains("CHANGES"), "initial loading hides sidebar: {grid}");
+        assert!(grid.contains("Loading diff…"), "initial content loading marker missing: {grid}");
     }
     wait_diff_ready(&mut app);
     let ws = app.tabs.focused_diff_workspace().expect("workspace");

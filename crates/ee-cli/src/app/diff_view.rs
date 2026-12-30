@@ -63,9 +63,6 @@ impl App {
     pub(crate) fn reload_diff_workspace(&mut self) {
         if let Some(ws) = self.tabs.focused_diff_workspace_mut() {
             ws.loading = true;
-            ws.summary = None;
-            ws.notes.clear();
-            ws.visual_anchor = None;
             ws.sidebar.loaded_at = None;
         }
         self.submit_diff_file_load();
@@ -79,17 +76,9 @@ impl App {
         if let Some(ws) = self.tabs.focused_diff_workspace_mut() {
             ws.path = path.clone();
             ws.relative = relative.clone();
-            ws.title = relative
-                .as_deref()
-                .and_then(|path| path.file_name())
-                .or_else(|| path.file_name())
-                .and_then(|name| name.to_str())
-                .unwrap_or("diff")
-                .to_owned();
+            // Keep the current snapshot (and its layout) visible until the
+            // worker returns the new file instead of blanking the whole pane.
             ws.loading = true;
-            ws.summary = None;
-            ws.notes.clear();
-            ws.visual_anchor = None;
             if let Some(relative) = &relative
                 && ws.sidebar.selected_entry().is_none_or(|entry| entry.path != *relative)
             {

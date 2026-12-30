@@ -64,6 +64,8 @@ pub(crate) struct DiffWorkspace {
     pub(crate) dirty_since: Option<Instant>,
     pub(crate) pending_key: Option<char>,
     pub(crate) loading: bool,
+    /// Whether a snapshot was ever installed in this workspace.
+    pub(crate) has_content: bool,
     pub(crate) load_generation: u64,
     pub(crate) align_generation: u64,
     pub(crate) align_in_flight: bool,
@@ -136,6 +138,7 @@ impl DiffWorkspace {
             dirty_since: None,
             pending_key: None,
             loading: true,
+            has_content: false,
             load_generation: 0,
             align_generation: 0,
             align_in_flight: false,
@@ -174,6 +177,7 @@ impl DiffWorkspace {
         self.left_buffer_id = left_buffer_id;
         self.right_buffer_id = right_buffer_id;
         self.loading = false;
+        self.has_content = true;
         self.align_in_flight = false;
         self.cursor_row = 0;
         self.visual_anchor = None;
@@ -187,6 +191,7 @@ impl DiffWorkspace {
     /// Failure path: replace the loading state with a summary card.
     pub(crate) fn install_error(&mut self, message: String) {
         self.loading = false;
+        self.has_content = true;
         self.summary = Some(message);
         self.diff = AlignedDiff::new(&[], &[], self.options);
         self.staging_enabled = false;
@@ -506,13 +511,13 @@ pub(crate) fn render(
         return None;
     }
     frame.render_widget(Block::default().style(Style::default().bg(theme::BG_APP)), area);
-    if workspace.loading {
-        render_loading(frame, area, workspace);
-        return None;
-    }
     let areas = layout_areas(area, workspace);
     if let Some(sidebar_area) = areas.sidebar {
         render_sidebar(frame, sidebar_area, &workspace.sidebar);
+    }
+    if workspace.loading && !workspace.has_content {
+        render_loading(frame, areas.body, workspace);
+        return None;
     }
     if let Some(summary) = &workspace.summary {
         let card_height = render_summary_card(frame, areas.content, summary);
@@ -528,17 +533,66 @@ pub(crate) fn render(
 }
 
 fn render_loading(frame: &mut ratatui::Frame<'_>, area: Rect, workspace: &DiffWorkspace) {
-    let lines = vec![
-        Line::from(Span::styled(
-            format!(" {}  {}", workspace.target.label(), workspace.title),
-            Style::default().fg(theme::FG_TEXT).bg(theme::BG_DIFF_MOD),
-        )),
-        Line::default(),
-        Line::from(Span::styled(
-            " Loading diff…",
-            Style::default().fg(theme::FG_DIM).bg(theme::BG_APP),
-        )),
-    ];
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let mut lines = Vec::with_capacity(area.height as usize);
+    if workspace.uses_side_by_side(area.width) {
+        let left_width = area.width.saturating_sub(1) / 2;
+        let right_width = area.width.saturating_sub(left_width + 1);
+        lines.push(side_by_side_header(
+            left_width as usize,
+            right_width as usize,
+            &workspace.title,
+            workspace,
+        ));
+        for row in 1..area.height as usize {
+            let left = if row == 1 {
+                clip_and_pad(
+                    vec![Span::styled(
+                        " Loading diff…",
+                        Style::default().fg(theme::FG_DIM).bg(theme::BG_APP),
+                    )],
+                    left_width as usize,
+                    theme::BG_APP,
+                )
+            } else {
+                clip_and_pad(Vec::new(), left_width as usize, theme::BG_APP)
+            };
+            let right = clip_and_pad(Vec::new(), right_width as usize, theme::BG_APP);
+            let mut spans = left;
+            spans.push(Span::styled(
+                "│",
+                Style::default().fg(theme::BORDER_MUTED).bg(theme::BG_APP),
+            ));
+            spans.extend(right);
+            lines.push(Line::from(spans));
+        }
+    } else {
+        lines.push(full_width_line(
+            vec![Span::styled(
+                format!(
+                    " UNIFIED  {}  {}{}",
+                    workspace.title,
+                    workspace.target.label(),
+                    notes_suffix(&workspace.notes)
+                ),
+                Style::default().fg(theme::FG_TEXT).bg(theme::BG_DIFF_MOD),
+            )],
+            area.width as usize,
+            theme::BG_DIFF_MOD,
+        ));
+        if area.height > 1 {
+            lines.push(full_width_line(
+                vec![Span::styled(
+                    " Loading diff…",
+                    Style::default().fg(theme::FG_DIM).bg(theme::BG_APP),
+                )],
+                area.width as usize,
+                theme::BG_APP,
+            ));
+        }
+    }
     frame.render_widget(Paragraph::new(lines).style(Style::default().bg(theme::BG_APP)), area);
 }
 
