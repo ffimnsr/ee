@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use clap::Subcommand;
 
+use super::GitToolsArgs;
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum PluginCommands {
     /// List installed plugins discovered from bundled and user plugin directories
@@ -75,6 +77,8 @@ pub(crate) enum ConfigCommands {
         #[command(subcommand)]
         command: SchemaCommands,
     },
+    /// Print or install Git diff/merge tool configuration
+    GitTools(GitToolsArgs),
 }
 
 #[derive(Debug, Subcommand)]

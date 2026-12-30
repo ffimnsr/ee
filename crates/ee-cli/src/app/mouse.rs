@@ -75,6 +75,9 @@ impl App {
                 self.agents.status_bar_hovered = false;
             }
         }
+        if self.handle_diff_merge_mouse(m, area) {
+            return;
+        }
         match m.kind {
             MouseEventKind::ScrollUp => {
                 self.backend.cancel_vlf_tail_jump();

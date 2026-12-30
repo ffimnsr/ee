@@ -194,6 +194,11 @@ fn split_root_areas(area: Rect, app: &App) -> RootAreas {
     }
 }
 
+/// Editor-area rect for `area` (mouse hit-testing for diff/merge surfaces).
+pub(crate) fn editor_area_for(area: Rect, app: &App) -> Rect {
+    split_root_areas(area, app).editor_area
+}
+
 /// Return the visible editor row count for the current app state and terminal
 /// size. Use this wherever xi-core must be told how many lines fit on screen.
 pub(crate) fn compute_editor_height(terminal_size: ratatui::layout::Rect, app: &App) -> usize {

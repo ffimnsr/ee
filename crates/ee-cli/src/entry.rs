@@ -223,6 +223,8 @@ pub fn run_cli() -> io::Result<()> {
     let launch_agent_shell = match dispatch::run(&cli, command)? {
         DispatchOutcome::Exit => return Ok(()),
         DispatchOutcome::LaunchEditor { open_agent_shell } => open_agent_shell,
+        DispatchOutcome::Diff(args) => return crate::diff_cli::run(args),
+        DispatchOutcome::Merge(args) => return crate::merge_cli::run(args),
     };
 
     install_panic_hook();
@@ -298,14 +300,31 @@ pub fn run_cli() -> io::Result<()> {
         }
     }
 
-    run(&mut app, shutdown)?;
+    run(&mut app, shutdown, true)?;
     if app.exit_code != 0 {
         std::process::exit(app.exit_code);
     }
     Ok(())
 }
 
-fn run(app: &mut App, shutdown: Arc<AtomicBool>) -> io::Result<()> {
+/// Runs a pre-configured app (standalone `ee diff` / `ee merge`) in the TUI
+/// without persisting the interactive editor session.
+pub(crate) fn run_command_tui(mut app: App) -> io::Result<()> {
+    install_panic_hook();
+    let _ = logs::append_editor_log_line("ee tool startup");
+    let shutdown = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&shutdown))
+        .map_err(io::Error::other)?;
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&shutdown))
+        .map_err(io::Error::other)?;
+    run(&mut app, shutdown, false)?;
+    if app.exit_code != 0 {
+        std::process::exit(app.exit_code);
+    }
+    Ok(())
+}
+
+fn run(app: &mut App, shutdown: Arc<AtomicBool>, persist_session: bool) -> io::Result<()> {
     enable_raw_mode()?;
     // Keep process stderr out of the alternate screen: warnings, panics, and
     // stray diagnostics land in the editor log and are restored on exit.
@@ -328,7 +347,7 @@ fn run(app: &mut App, shutdown: Arc<AtomicBool>) -> io::Result<()> {
 
     let result = run_app(&mut terminal, app, shutdown);
 
-    if let Err(err) = session::SessionState::save(app) {
+    if persist_session && let Err(err) = session::SessionState::save(app) {
         eprintln!("ee: warning: failed to save session: {err}");
         let _ = logs::append_editor_log_line(&format!("warning: failed to save session: {err}"));
     }

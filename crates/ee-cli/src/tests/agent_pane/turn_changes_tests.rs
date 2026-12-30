@@ -266,3 +266,256 @@ fn changes_dialog_scrolls_long_file_lists_with_selection() {
     press(&mut app, KeyCode::Home, KeyModifiers::NONE);
     assert_eq!(app.agents.turn_changes.dialog.as_ref().expect("dialog").selected, 0);
 }
+
+fn full_diff_patch(path: &str, patch: &str) -> Value {
+    json!({
+        "sessionId": "s1",
+        "turn": 7,
+        "files": [{
+            "path": path,
+            "change": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "patch": patch,
+            "patchTruncated": false
+        }],
+        "truncated": false
+    })
+}
+
+fn diff_buffer_lines(app: &App, id: crate::buffer::BufferId) -> Vec<String> {
+    app.backend
+        .all_bufs()
+        .iter()
+        .find(|buf| buf.id == id)
+        .map(|buf| buf.lines.clone())
+        .expect("diff side buffer should exist")
+}
+
+#[test]
+fn changes_dialog_d_opens_full_diff_workspace() {
+    let patch = "@@ -1,2 +1,2 @@\n-old value\n+new value\n keep\n";
+    let script = base_script()
+        .wait_for("session/turn_diff")
+        .respond(summary_response())
+        .wait_for("session/turn_diff")
+        .respond(full_diff_patch("src/a.rs", patch));
+    let (mut app, _temp, fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+    advertise_turn_diff(&mut app);
+
+    type_text(&mut app, "/changes");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "changes dialog opens", |app| app.agents.turn_changes.dialog.is_some());
+    press(&mut app, KeyCode::Char('D'), KeyModifiers::NONE);
+    wait_until(&mut app, "full diff tab opens", |app| {
+        app.tabs.focused_kind() == crate::window::TabKind::Diff
+    });
+    crate::tests::diff_view::wait_diff_ready(&mut app);
+
+    assert_eq!(app.mode, Mode::Diff);
+    assert!(app.agents.turn_changes.dialog.is_none());
+    assert!(app.agents.turn_changes.diff.is_none());
+    let ws = app.tabs.focused_diff_workspace().expect("diff workspace");
+    match &ws.target {
+        crate::diff_target::DiffTarget::TextPair {
+            title,
+            left,
+            right,
+            left_label,
+            right_label,
+            note,
+        } => {
+            assert_eq!(title, "a.rs");
+            assert_eq!(left_label, "BEFORE");
+            assert_eq!(right_label, "AFTER");
+            assert_eq!(left, "old value\nkeep");
+            assert_eq!(right, "new value\nkeep");
+            assert!(note.is_none());
+        }
+        other => panic!("expected TextPair target, got {other:?}"),
+    }
+    let left_id = ws.left_buffer_id;
+    let right_id = ws.right_buffer_id;
+    assert_eq!(diff_buffer_lines(&app, left_id), vec!["old value", "keep"]);
+    assert_eq!(diff_buffer_lines(&app, right_id), vec!["new value", "keep"]);
+    assert!(!ws.diff.hunks().is_empty(), "expected a changed hunk");
+
+    let requests = fake.agent().requests_by_method("session/turn_diff");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1]["params"]["includePatches"], true);
+    assert_eq!(requests[1]["params"]["turn"], 7);
+    assert_eq!(requests[1]["params"]["path"], "src/a.rs");
+    let rendered = render_text(&app, 130, 24);
+    assert!(rendered.contains("old value"), "{rendered}");
+    assert!(rendered.contains("new value"), "{rendered}");
+}
+
+#[test]
+fn changes_overlay_d_opens_full_diff_workspace() {
+    let patch = "@@ -1 +1 @@\n-before line\n+after line\n";
+    let script = base_script()
+        .wait_for("session/turn_diff")
+        .respond(summary_response())
+        .wait_for("session/turn_diff")
+        .respond(full_diff_patch("src/a.rs", patch))
+        .wait_for("session/turn_diff")
+        .respond(full_diff_patch("src/a.rs", patch));
+    let (mut app, _temp, fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+    advertise_turn_diff(&mut app);
+
+    type_text(&mut app, "/changes");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "changes dialog opens", |app| app.agents.turn_changes.dialog.is_some());
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "diff overlay opens", |app| app.agents.turn_changes.diff.is_some());
+    press(&mut app, KeyCode::Char('D'), KeyModifiers::NONE);
+    wait_until(&mut app, "full diff tab opens", |app| {
+        app.tabs.focused_kind() == crate::window::TabKind::Diff
+    });
+    crate::tests::diff_view::wait_diff_ready(&mut app);
+
+    assert_eq!(app.mode, Mode::Diff);
+    assert!(app.agents.turn_changes.dialog.is_none());
+    assert!(app.agents.turn_changes.diff.is_none());
+    let ws = app.tabs.focused_diff_workspace().expect("diff workspace");
+    match &ws.target {
+        crate::diff_target::DiffTarget::TextPair { left, right, .. } => {
+            assert_eq!(left, "before line");
+            assert_eq!(right, "after line");
+        }
+        other => panic!("expected TextPair target, got {other:?}"),
+    }
+    assert_eq!(fake.agent().requests_by_method("session/turn_diff").len(), 3);
+}
+
+#[test]
+fn changes_full_diff_withholds_protected_paths_and_redacts_secrets() {
+    let secret_patch = "@@ -1 +1 @@\n-old supersecret value\n+new supersecret value\n";
+    let script = base_script()
+        .wait_for("session/turn_diff")
+        .respond(json!({
+            "sessionId": "s1",
+            "turn": 7,
+            "files": [{
+                "path": ".env",
+                "change": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-SECRET=topsecret\n+SECRET=topsecret2\n",
+                "patchTruncated": false
+            }],
+            "truncated": false
+        }))
+        .wait_for("session/turn_diff")
+        .respond(full_diff_patch(".env", "@@ -1 +1 @@\n-SECRET=topsecret\n+SECRET=topsecret2\n"));
+    let (mut app, _temp, _fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+    advertise_turn_diff(&mut app);
+
+    type_text(&mut app, "/changes");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "changes dialog opens", |app| app.agents.turn_changes.dialog.is_some());
+    press(&mut app, KeyCode::Char('D'), KeyModifiers::NONE);
+    wait_until(&mut app, "protected path diff opens", |app| {
+        app.tabs.focused_kind() == crate::window::TabKind::Diff
+    });
+    crate::tests::diff_view::wait_diff_ready(&mut app);
+    let ws = app.tabs.focused_diff_workspace().expect("diff workspace");
+    match &ws.target {
+        crate::diff_target::DiffTarget::TextPair { left, right, note, .. } => {
+            assert!(left.is_empty(), "protected path content must be withheld: {left}");
+            assert!(right.is_empty(), "protected path content must be withheld: {right}");
+            assert!(note.as_deref().is_some_and(|note| note.contains("protected path")));
+        }
+        other => panic!("expected TextPair target, got {other:?}"),
+    }
+    assert!(ws.notes.iter().any(|note| note.contains("protected path")));
+    let rendered = render_text(&app, 130, 24);
+    assert!(rendered.contains("protected path"), "{rendered}");
+    assert!(!rendered.contains("topsecret"), "{rendered}");
+
+    // Same handoff with an explicit secret value redacts both sides.
+    let script = base_script()
+        .wait_for("session/turn_diff")
+        .respond(summary_response())
+        .wait_for("session/turn_diff")
+        .respond(full_diff_patch("src/a.rs", secret_patch));
+    let (mut app, _temp, _fake) = fake_agents_app(script);
+    app.agents.resolved_secret_values.push(String::from("supersecret"));
+    open_pane_and_wait_ready(&mut app);
+    advertise_turn_diff(&mut app);
+    type_text(&mut app, "/changes");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "changes dialog opens", |app| app.agents.turn_changes.dialog.is_some());
+    press(&mut app, KeyCode::Char('D'), KeyModifiers::NONE);
+    wait_until(&mut app, "redacted diff opens", |app| {
+        app.tabs.focused_kind() == crate::window::TabKind::Diff
+    });
+    crate::tests::diff_view::wait_diff_ready(&mut app);
+    let ws = app.tabs.focused_diff_workspace().expect("diff workspace");
+    match &ws.target {
+        crate::diff_target::DiffTarget::TextPair { left, right, .. } => {
+            assert_eq!(left, "old *** value");
+            assert_eq!(right, "new *** value");
+            assert!(!left.contains("supersecret"));
+            assert!(!right.contains("supersecret"));
+        }
+        other => panic!("expected TextPair target, got {other:?}"),
+    }
+    let rendered = render_text(&app, 130, 24);
+    assert!(rendered.contains("***"), "{rendered}");
+    assert!(!rendered.contains("supersecret"), "{rendered}");
+}
+
+#[test]
+fn changes_full_diff_skips_binary_files() {
+    let script = base_script()
+        .wait_for("session/turn_diff")
+        .respond(json!({
+            "sessionId": "s1",
+            "turn": 7,
+            "files": [{
+                "path": "src/image.png",
+                "change": "modified",
+                "additions": 0,
+                "deletions": 0,
+                "binary": true
+            }],
+            "truncated": false
+        }))
+        .wait_for("session/turn_diff")
+        .respond(json!({
+            "sessionId": "s1",
+            "turn": 7,
+            "files": [{
+                "path": "src/image.png",
+                "change": "modified",
+                "additions": 0,
+                "deletions": 0,
+                "binary": true
+            }],
+            "truncated": false
+        }));
+    let (mut app, _temp, _fake) = fake_agents_app(script);
+    open_pane_and_wait_ready(&mut app);
+    advertise_turn_diff(&mut app);
+
+    type_text(&mut app, "/changes");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait_until(&mut app, "changes dialog opens", |app| app.agents.turn_changes.dialog.is_some());
+    press(&mut app, KeyCode::Char('D'), KeyModifiers::NONE);
+    wait_until(&mut app, "binary diff status reported", |app| {
+        app.backend.status_message.as_deref().is_some_and(|message| message.contains("is binary"))
+    });
+    assert_ne!(app.tabs.focused_kind(), crate::window::TabKind::Diff);
+    assert!(
+        app.backend
+            .status_message
+            .as_deref()
+            .is_some_and(|message| message.contains("src/image.png")),
+        "{:?}",
+        app.backend.status_message
+    );
+}

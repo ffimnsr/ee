@@ -87,6 +87,8 @@ pub(crate) fn resolved_config_with_env(
         keymap: keymap_settings_to_toml(&settings.keymap),
         agents: agents_settings_to_toml(&settings.agents),
         mcp: mcp_settings_to_toml(&settings.mcp),
+        diff: Some(settings.diff.to_toml()),
+        merge: Some(settings.merge.to_toml()),
         plugins: settings.plugins,
     }
 }

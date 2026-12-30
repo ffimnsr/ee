@@ -23,6 +23,7 @@ use super::diff_common::{
 };
 use super::diff_sidebar::{
     DiffSidebar, SIDEBAR_MIN_AREA_WIDTH, SIDEBAR_WIDTH, render_sidebar, render_summary_card,
+    summary_card_height,
 };
 use super::diff_unified::render_unified;
 use super::*;
@@ -51,6 +52,9 @@ pub(crate) struct DiffWorkspace {
     pub(crate) vscroll: usize,
     pub(crate) hscroll: usize,
     pub(crate) side_by_side: bool,
+    pub(crate) sync_horizontal_scroll: bool,
+    pub(crate) sidebar_width: u16,
+    pub(crate) sidebar_drag: bool,
     pub(crate) show_inline: bool,
     pub(crate) search_query: Option<String>,
     pub(crate) right_fingerprint: u64,
@@ -92,6 +96,8 @@ impl DiffWorkspace {
             right_buffer_id,
             options,
             sidebar_open,
+            side_by_side,
+            sync_horizontal_scroll,
         } = init;
         let title = relative
             .as_deref()
@@ -117,8 +123,11 @@ impl DiffWorkspace {
             visual_anchor: None,
             vscroll: 0,
             hscroll: 0,
-            side_by_side: true,
-            show_inline: true,
+            side_by_side,
+            sync_horizontal_scroll,
+            sidebar_width: SIDEBAR_WIDTH,
+            sidebar_drag: false,
+            show_inline: options.inline_diff,
             search_query: None,
             right_fingerprint: 0,
             dirty_since: None,
@@ -391,8 +400,8 @@ impl DiffWorkspace {
     }
 
     /// Default sidebar open state for a freshly opened workspace.
-    pub(crate) fn default_sidebar_open(_target: &DiffTarget) -> bool {
-        true
+    pub(crate) fn default_sidebar_open(target: &DiffTarget) -> bool {
+        !matches!(target, DiffTarget::Files { .. } | DiffTarget::TextPair { .. })
     }
 }
 
@@ -405,6 +414,8 @@ pub(crate) struct DiffWorkspaceInit {
     pub(crate) right_buffer_id: BufferId,
     pub(crate) options: DiffOptions,
     pub(crate) sidebar_open: bool,
+    pub(crate) side_by_side: bool,
+    pub(crate) sync_horizontal_scroll: bool,
 }
 
 /// One hunk revert to apply to the live right buffer.
@@ -412,6 +423,38 @@ pub(crate) struct DiffWorkspaceInit {
 pub(crate) struct HunkRevert {
     pub(crate) new_range: Range<usize>,
     pub(crate) lines: Vec<String>,
+}
+
+/// Rects computed for diff workspace rendering and mouse hit-testing.
+pub(crate) struct DiffLayoutAreas {
+    pub(crate) sidebar: Option<Rect>,
+    pub(crate) content: Rect,
+    pub(crate) body: Rect,
+}
+
+/// Computes sidebar/content/body rects for `area` exactly as [`render`] does.
+pub(crate) fn layout_areas(area: Rect, workspace: &DiffWorkspace) -> DiffLayoutAreas {
+    let (sidebar, content) = if workspace.sidebar.open && area.width >= SIDEBAR_MIN_AREA_WIDTH {
+        let width = workspace.sidebar_width.min(area.width.saturating_sub(1));
+        let sidebar_rect = Rect { x: area.x, y: area.y, width, height: area.height };
+        let content_rect =
+            Rect { x: area.x + width, y: area.y, width: area.width - width, height: area.height };
+        (Some(sidebar_rect), content_rect)
+    } else {
+        (None, area)
+    };
+    let summary_height = workspace
+        .summary
+        .as_ref()
+        .map(|summary| summary_card_height(content.width, summary).min(content.height))
+        .unwrap_or(0);
+    let body = Rect {
+        x: content.x,
+        y: content.y + summary_height,
+        width: content.width,
+        height: content.height.saturating_sub(summary_height),
+    };
+    DiffLayoutAreas { sidebar, content, body }
 }
 
 /// Render the diff workspace into `area`, returning the cursor position when
@@ -430,37 +473,20 @@ pub(crate) fn render(
         render_loading(frame, area, workspace);
         return None;
     }
-    let (sidebar_area, content_area) = if workspace.sidebar.open
-        && area.width >= SIDEBAR_MIN_AREA_WIDTH
-    {
-        let width = SIDEBAR_WIDTH.min(area.width.saturating_sub(1));
-        let sidebar_rect = Rect { x: area.x, y: area.y, width, height: area.height };
-        let content_rect =
-            Rect { x: area.x + width, y: area.y, width: area.width - width, height: area.height };
-        (Some(sidebar_rect), content_rect)
-    } else {
-        (None, area)
-    };
-    if let Some(sidebar_area) = sidebar_area {
+    let areas = layout_areas(area, workspace);
+    if let Some(sidebar_area) = areas.sidebar {
         render_sidebar(frame, sidebar_area, &workspace.sidebar);
     }
-    let mut content_area = content_area;
     if let Some(summary) = &workspace.summary {
-        let card_height = render_summary_card(frame, content_area, summary);
-        if card_height >= content_area.height {
+        let card_height = render_summary_card(frame, areas.content, summary);
+        if card_height >= areas.content.height {
             return None;
         }
-        content_area = Rect {
-            x: content_area.x,
-            y: content_area.y + card_height,
-            width: content_area.width,
-            height: content_area.height - card_height,
-        };
     }
     if workspace.uses_side_by_side(area.width) {
-        render_side_by_side(frame, content_area, app, workspace)
+        render_side_by_side(frame, areas.body, app, workspace)
     } else {
-        render_unified(frame, content_area, app, workspace)
+        render_unified(frame, areas.body, app, workspace)
     }
 }
 
@@ -699,18 +725,14 @@ fn side_cell(
         })
     };
     let content_width = width.saturating_sub(SIDE_GUTTER_WIDTH);
+    let hscroll =
+        if side == Side::Left && !workspace.sync_horizontal_scroll { 0 } else { workspace.hscroll };
     let content = styled_text_spans(
         text,
         syntax,
         inline_spans,
         inline_kind,
-        TextStyle {
-            base_bg,
-            word_bg,
-            hscroll: workspace.hscroll,
-            content_width,
-            tab_width: app.config.tab_width,
-        },
+        TextStyle { base_bg, word_bg, hscroll, content_width, tab_width: app.config.tab_width },
     );
     spans.extend(content);
     clip_and_pad(spans, width, base_bg)

@@ -25,6 +25,7 @@ pub(crate) fn render_doctor_report(report: &DoctorReport, color: CliColor) -> St
     #[cfg(feature = "agents")]
     render_agents_and_mcp(&mut out, &report.agents, color);
     render_sandbox(&mut out, &report.sandbox, color);
+    render_git_tools(&mut out, &report.git_tools, color);
     render_plugins(&mut out, &report.plugins, color);
     render_grammars(&mut out, &report.grammars, color);
     if !report.log_files.is_empty() {
@@ -369,6 +370,51 @@ fn render_sandbox(out: &mut String, sandbox: &SandboxEntry, color: CliColor) {
     }
 }
 
+fn render_git_tools(out: &mut String, status: &crate::git_tools::GitToolsStatus, color: CliColor) {
+    write_section_header(out, "Git tools", None, color);
+    let row = |out: &mut String, name: &str, value: Option<&str>, expected: &str| {
+        let (icon, rendered) = match value {
+            Some(value) if value == expected => (ok_icon(color), color.green(value)),
+            Some(value) => (warn_icon(color), color.yellow(value)),
+            None => (muted_icon(color), color.dim("unset")),
+        };
+        writeln!(out, "  {icon} {}  {rendered}", label(name, color)).unwrap();
+    };
+    row(out, "diff.tool", status.diff_tool.as_deref(), "ee");
+    row(out, "difftool", status.difftool_cmd.as_deref(), crate::git_tools::GIT_DIFF_TOOL_CMD);
+    row(
+        out,
+        "diff trust",
+        status.difftool_trust_exit_code.map(|value| if value { "true" } else { "false" }),
+        "true",
+    );
+    row(out, "merge.tool", status.merge_tool.as_deref(), "ee");
+    row(out, "mergetool", status.mergetool_cmd.as_deref(), crate::git_tools::GIT_MERGE_TOOL_CMD);
+    row(
+        out,
+        "merge trust",
+        status.mergetool_trust_exit_code.map(|value| if value { "true" } else { "false" }),
+        "true",
+    );
+    if status.configured() {
+        writeln!(
+            out,
+            "  {} {}",
+            ok_icon(color),
+            color.dim("ready for `git difftool`, `git difftool --dir-diff`, and `git mergetool`")
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            out,
+            "  {} {}",
+            warn_icon(color),
+            color.dim("install with `ee config git-tools --install`")
+        )
+        .unwrap();
+    }
+}
+
 fn render_plugins(out: &mut String, plugins: &PluginsSection, color: CliColor) {
     let suffix =
         (!plugins.available.is_empty()).then(|| format!("({} available)", plugins.available.len()));
@@ -530,6 +576,14 @@ mod tests {
                 terminal_mode: Some("granted"),
                 agent_process_mode: Some("off"),
                 summary: String::from("seatbelt available (/usr/bin/sandbox-exec)"),
+            },
+            git_tools: crate::git_tools::GitToolsStatus {
+                diff_tool: Some(String::from("ee")),
+                merge_tool: Some(String::from("ee")),
+                difftool_cmd: Some(String::from(crate::git_tools::GIT_DIFF_TOOL_CMD)),
+                difftool_trust_exit_code: Some(true),
+                mergetool_cmd: Some(String::from(crate::git_tools::GIT_MERGE_TOOL_CMD)),
+                mergetool_trust_exit_code: Some(true),
             },
             plugins: PluginsSection {
                 available: vec![PluginListRow {

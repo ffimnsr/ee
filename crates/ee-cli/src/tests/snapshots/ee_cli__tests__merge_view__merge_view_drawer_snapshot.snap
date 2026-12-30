@@ -16,7 +16,7 @@ expression: grid
                             ~                             │~                             │~
                             ~                             │~                             │~
                             ~                             │~                             │~
-                             RESULT  sample.txt  ·  Conflict 1/1  [RESOLVED]  ours  (ours 1L · theirs 1L)  ·  layout 3+1
+                             RESULT  sample.txt   [1 Ours] [2 Theirs] [3 Both] [0 Base]  ·  Conflict 1/1  [RESOLVED]  ou
                                 1 │ top
                             >   2 │ ours
                                 3 │ bottom

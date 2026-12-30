@@ -253,25 +253,56 @@ impl App {
             self.backend.status_message = Some(String::from("diff: no changed files"));
             return;
         };
-        let Some((repo_root, uses_repo_path)) = self
-            .tabs
-            .focused_diff_workspace()
-            .map(|ws| (ws.repo_root.clone(), ws.target.uses_repo_path()))
+        self.load_sidebar_entry(entry);
+    }
+
+    /// Loads the sidebar entry at `index` (used by mouse clicks).
+    pub(crate) fn select_diff_sidebar_entry(&mut self, index: usize) -> bool {
+        let entry = {
+            let Some(ws) = self.tabs.focused_diff_workspace_mut() else {
+                return false;
+            };
+            let Some(entry) = ws.sidebar.entries.get(index).cloned() else {
+                return false;
+            };
+            ws.sidebar.selected = index;
+            entry
+        };
+        self.load_sidebar_entry(entry)
+    }
+
+    fn load_sidebar_entry(&mut self, entry: crate::ui::diff_sidebar::SidebarEntry) -> bool {
+        let Some((target, repo_root)) =
+            self.tabs.focused_diff_workspace().map(|ws| (ws.target.clone(), ws.repo_root.clone()))
         else {
-            return;
+            return false;
         };
-        if !uses_repo_path {
-            self.backend.status_message =
-                Some(String::from("diff: file navigation needs a repository target"));
-            return;
+        if target.uses_repo_path() {
+            let Some(root) = repo_root else {
+                self.backend.status_message = Some(String::from("diff: no repository context"));
+                return false;
+            };
+            let absolute = root.join(&entry.path);
+            self.load_diff_file_in_workspace(absolute, Some(entry.path.clone()));
+            self.backend.status_message = Some(format!("diff: {}", entry.path.display()));
+            return true;
         }
-        let Some(root) = repo_root else {
-            self.backend.status_message = Some(String::from("diff: no repository context"));
-            return;
-        };
-        let absolute = root.join(&entry.path);
-        self.load_diff_file_in_workspace(absolute, Some(entry.path.clone()));
-        self.backend.status_message = Some(format!("diff: {}", entry.path.display()));
+        if target.directory_pair().is_some() {
+            let Some((left, right)) = target.entry_paths(&entry.path) else {
+                return false;
+            };
+            let Some(work_path) = right.or(left) else {
+                self.backend.status_message =
+                    Some(String::from("diff: entry missing on both sides"));
+                return false;
+            };
+            self.load_diff_file_in_workspace(work_path, Some(entry.path.clone()));
+            self.backend.status_message = Some(format!("diff: {}", entry.path.display()));
+            return true;
+        }
+        self.backend.status_message =
+            Some(String::from("diff: file navigation needs a repository or directory target"));
+        false
     }
 
     fn diff_stage_selection(&mut self) {

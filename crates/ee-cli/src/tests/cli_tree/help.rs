@@ -4,12 +4,14 @@ use std::ffi::OsString;
 use clap::{CommandFactory, Parser};
 use xi_core_lib::runtime_loader::{RuntimeGrammarHealth, RuntimeHealthReport, RuntimeRoots};
 
-const ROOT_COMMANDS: [&str; 10] = [
+const ROOT_COMMANDS: [&str; 12] = [
     "agent",
     "ask",
     "trust",
     "secrets",
     "config",
+    "diff",
+    "merge",
     "runtime",
     "plugins",
     "file",
@@ -18,7 +20,7 @@ const ROOT_COMMANDS: [&str; 10] = [
 ];
 
 #[test]
-fn root_help_groups_all_ten_commands_with_usage_lines() {
+fn root_help_groups_all_twelve_commands_with_usage_lines() {
     let help = crate::Cli::command().render_help().to_string();
     for section in ["Agent & AI:", "Editor & Workspace:", "Diagnostics & Shell:"] {
         assert!(help.contains(section), "missing grouped section {section}: {help}");
@@ -57,7 +59,7 @@ fn root_help_groups_all_ten_commands_with_usage_lines() {
 }
 
 #[test]
-fn completions_cover_all_ten_commands_without_do_subcommand() {
+fn completions_cover_all_twelve_commands_without_do_subcommand() {
     for shell in [clap_complete::Shell::Bash, clap_complete::Shell::Zsh, clap_complete::Shell::Fish]
     {
         let mut cmd = crate::Cli::command();

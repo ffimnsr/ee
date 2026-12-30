@@ -126,6 +126,7 @@ pub(crate) struct DoctorReport {
     #[cfg(feature = "agents")]
     pub(crate) agents: AgentsSection,
     pub(crate) sandbox: SandboxEntry,
+    pub(crate) git_tools: crate::git_tools::GitToolsStatus,
     pub(crate) plugins: PluginsSection,
     pub(crate) grammars: Vec<AvailableGrammar>,
     pub(crate) log_files: Vec<LogFileEntry>,
@@ -238,6 +239,7 @@ fn collect_doctor_report(config_path: Option<&PathBuf>) -> DoctorReport {
         problems.push(format!("runtime grammar config failed: {error}"));
     }
     let grammars = available_grammars();
+    let git_tools = crate::git_tools::GitToolsStatus::detect();
 
     // Only surface log files that actually exist on disk.
     let log_files = logs::discover_log_paths()
@@ -254,6 +256,7 @@ fn collect_doctor_report(config_path: Option<&PathBuf>) -> DoctorReport {
         #[cfg(feature = "agents")]
         agents,
         sandbox,
+        git_tools,
         plugins,
         grammars,
         log_files,
@@ -381,6 +384,7 @@ pub(crate) fn cmd_doctor(config_path: Option<&PathBuf>, json: bool) {
             "ok": report.problems.is_empty(),
             "config_report": plain_report,
             "terminal_sandbox": report.sandbox.summary,
+            "git_tools_configured": report.git_tools.configured(),
             "plugins": report.plugins.available,
             "grammars": report.grammars,
             "problems": report.problems,

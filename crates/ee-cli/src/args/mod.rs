@@ -7,6 +7,7 @@ use clap_complete::Shell;
 use crate::LONG_VERSION;
 
 mod agent;
+mod diff_merge;
 mod editor;
 mod harness;
 mod mcp;
@@ -14,6 +15,7 @@ mod memory;
 mod trust;
 
 pub(crate) use agent::*;
+pub(crate) use diff_merge::*;
 pub(crate) use editor::*;
 pub(crate) use harness::*;
 pub(crate) use mcp::*;
@@ -39,6 +41,8 @@ Agent & AI:
 
 Editor & Workspace:
   config       Inspect and edit ee config files
+  diff         Show working-tree, staged, revision, or file diffs
+  merge        Resolve three-way merge conflicts
   runtime      Show runtime grammar and query resolution for a file or language
   plugins      List installed plugins from configured plugin directories
   file         Run file utility commands
@@ -117,6 +121,10 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: ConfigCommands,
     },
+    /// Show working-tree, staged, revision, range, or file diffs
+    Diff(DiffArgs),
+    /// Resolve three-way merge conflicts in a live result buffer
+    Merge(MergeArgs),
     /// Show runtime grammar and query resolution for a file or language
     Runtime {
         /// File to resolve through runtime language detection

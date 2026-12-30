@@ -236,6 +236,26 @@
         }
       ]
     },
+    "diff": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DiffToml"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "merge": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MergeToml"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "plugins": {
       "description": "Per-plugin enablement and configuration tables.",
       "type": "object",
@@ -2049,6 +2069,108 @@
       "properties": {
         "enabled": {
           "description": "Whether the ee MCP proxy starts with agents mode.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiffToml": {
+      "description": "Raw `[diff]` settings for the interactive diff viewer.",
+      "type": "object",
+      "properties": {
+        "layout": {
+          "description": "Preferred layout: `\"auto\"`, `\"side_by_side\"`, or `\"unified\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "algorithm": {
+          "description": "Line alignment algorithm: `\"histogram\"`, `\"patience\"`, or `\"myers\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context_lines": {
+          "description": "Unchanged context lines shown around hunks.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "inline_diff": {
+          "description": "Compute bounded intra-line word/char spans for modified pairs.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "whitespace": {
+          "description": "Whitespace comparison mode: `\"exact\"`, `\"ignore_changes\"`, or `\"ignore_all\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sync_horizontal_scroll": {
+          "description": "Scroll both panes horizontally together.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sidebar_open": {
+          "description": "Open the changed-files sidebar by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "max_file_bytes": {
+          "description": "Maximum file size (bytes) rendered as a diff before showing a summary card.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "MergeToml": {
+      "description": "Raw `[merge]` settings for the three-way merge workspace.",
+      "type": "object",
+      "properties": {
+        "layout": {
+          "description": "Initial layout: `\"3+1\"`, `\"2+1\"`, or `\"inline\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "show_base": {
+          "description": "Show the BASE reference pane when available.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "auto_advance_conflict": {
+          "description": "Move to the next unresolved conflict after each resolution pick.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "guard_conflict_markers": {
+          "description": "Block saves when stray conflict markers remain in the result.",
           "type": [
             "boolean",
             "null"

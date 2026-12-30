@@ -99,6 +99,8 @@ fn cli_allows_utility_names_as_file_paths() {
         "trust",
         "secrets",
         "config",
+        "diff",
+        "merge",
         "runtime",
         "plugins",
         "file",

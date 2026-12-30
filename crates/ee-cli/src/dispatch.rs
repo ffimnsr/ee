@@ -3,10 +3,13 @@
 use std::io;
 
 use crate::args::{
-    Cli, Commands, ConfigCommands, FileCommands, PluginCommands, RuntimeCommands, SchemaCommands,
+    Cli, Commands, ConfigCommands, DiffArgs, FileCommands, MergeArgs, PluginCommands,
+    RuntimeCommands, SchemaCommands,
 };
 use crate::config;
-use crate::config_cmd::{cmd_config_get, cmd_config_init, cmd_config_set, cmd_config_show};
+use crate::config_cmd::{
+    cmd_config_get, cmd_config_git_tools, cmd_config_init, cmd_config_set, cmd_config_show,
+};
 use crate::doctor::cmd_doctor;
 use crate::file_cmd::{cmd_file_head, cmd_file_line_check, cmd_file_tail};
 use crate::plugins_cmd::{cmd_plugins_list, cmd_plugins_schema, cmd_plugins_validate};
@@ -17,12 +20,16 @@ use crate::schema_cmd::{cmd_completions, cmd_schema_check, cmd_schema_generate, 
 use crate::secrets_cmd::cmd_secrets;
 
 /// Result of handling parsed CLI commands before editor startup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DispatchOutcome {
     /// The command completed (or reported an error) without opening the editor.
     Exit,
     /// Continue into editor startup and optionally open the agents TUI.
     LaunchEditor { open_agent_shell: bool },
+    /// Launch the standalone `ee diff` TUI.
+    Diff(DiffArgs),
+    /// Launch the standalone `ee merge` TUI.
+    Merge(MergeArgs),
 }
 
 /// Dispatch one parsed subcommand, returning whether the caller should launch
@@ -112,9 +119,12 @@ pub(crate) fn run(cli: &Cli, command: Option<Commands>) -> io::Result<DispatchOu
                     SchemaCommands::Generate { output } => cmd_schema_generate(&output),
                     SchemaCommands::Check { schema } => cmd_schema_check(&schema),
                 },
+                ConfigCommands::GitTools(args) => cmd_config_git_tools(args),
             }
             Ok(DispatchOutcome::Exit)
         }
+        Some(Commands::Diff(args)) => Ok(DispatchOutcome::Diff(args)),
+        Some(Commands::Merge(args)) => Ok(DispatchOutcome::Merge(args)),
         Some(Commands::Runtime { file, language, injection_language, command }) => {
             match command {
                 None => {

@@ -117,6 +117,7 @@ enum TurnChangesRequestKind {
     HoverSummary { session_id: String },
     OpenDialog { session_id: String, thread_index: usize },
     OpenPatch { session_id: String, thread_index: usize, path: String },
+    OpenFullDiff { session_id: String, thread_index: usize, path: String },
 }
 
 /// Per-pane turn diff state (summaries, pending queries, dialog, overlay).
@@ -431,7 +432,135 @@ impl App {
                     }
                 }
             }
+            TurnChangesRequestKind::OpenFullDiff { session_id, thread_index, path } => {
+                if self.agents.turn_changes.epoch(&session_id) != epoch {
+                    return;
+                }
+                if let Some(dialog) = self.agents.turn_changes.dialog.as_mut()
+                    && dialog.session_id == session_id
+                    && dialog.loading_patch.as_deref() == Some(path.as_str())
+                {
+                    dialog.loading_patch = None;
+                }
+                if self.agents.active_thread_index() != Some(thread_index) {
+                    return;
+                }
+                match result {
+                    Ok(response) => {
+                        let Some(file) = response.files.into_iter().find(|file| file.path == path)
+                        else {
+                            self.backend.status_message =
+                                Some(format!("diff unavailable: {path} is no longer in this turn"));
+                            return;
+                        };
+                        self.open_turn_diff_workspace(&session_id, file);
+                    }
+                    Err(error) => {
+                        self.backend.status_message = Some(format!("diff unavailable: {error}"));
+                    }
+                }
+            }
         }
+    }
+
+    /// Opens the selected `/changes` file in the full side-by-side diff view.
+    fn open_turn_changes_full_diff(&mut self) {
+        let (session_id, path, turn, thread_index, has_patch) =
+            if let Some(diff) = self.agents.turn_changes.diff.as_ref() {
+                let session_id = diff.session_id.clone();
+                let path = diff.path.clone();
+                let turn = self.agents.turn_changes.dialog.as_ref().map(|d| d.cache.turn);
+                (session_id, path, turn, self.agents.active_thread_index(), true)
+            } else if let Some(dialog) = self.agents.turn_changes.dialog.as_ref() {
+                let Some(file) = dialog.cache.response.files.get(dialog.selected) else {
+                    self.backend.status_message = Some(String::from("no changed file selected"));
+                    return;
+                };
+                (
+                    dialog.session_id.clone(),
+                    file.path.clone(),
+                    Some(dialog.cache.turn),
+                    self.agents.active_thread_index(),
+                    false,
+                )
+            } else {
+                return;
+            };
+        let Some(thread_index) = thread_index else {
+            self.backend.status_message = Some(String::from("agent session is no longer open"));
+            return;
+        };
+        let _ = has_patch;
+        if let Some(dialog) = self.agents.turn_changes.dialog.as_mut()
+            && dialog.session_id == session_id
+        {
+            if dialog.loading_patch.as_deref() == Some(path.as_str()) {
+                return;
+            }
+            dialog.loading_patch = Some(path.clone());
+        }
+        let epoch = self.agents.turn_changes.epoch(&session_id);
+        self.enqueue_turn_diff(
+            thread_index,
+            turn,
+            true,
+            Some(path.clone()),
+            TurnChangesRequestKind::OpenFullDiff { session_id, thread_index, path: path.clone() },
+            epoch,
+        );
+        self.backend.status_message = Some(format!("loading diff: {path}"));
+    }
+
+    fn open_turn_diff_workspace(&mut self, _session_id: &str, file: SessionTurnDiffFile) {
+        if file.binary {
+            self.backend.status_message =
+                Some(format!("diff unavailable: {} is binary", file.path));
+            return;
+        }
+        let protected = crate::policy::is_protected_relative_path(&file.path);
+        let (left_text, right_text) = if protected {
+            (String::new(), String::new())
+        } else {
+            let (left, right) = split_unified_patch(file.patch.as_deref().unwrap_or_default());
+            let secrets = self.agents_secret_values();
+            (
+                ee_agent_host::redact::redact_secret_values(&left, &secrets),
+                ee_agent_host::redact::redact_secret_values(&right, &secrets),
+            )
+        };
+        let title = std::path::Path::new(&file.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("diff")
+            .to_owned();
+        let mut notes = Vec::new();
+        if protected {
+            notes.push(String::from("protected path — content withheld"));
+        }
+        if file.patch_truncated {
+            notes.push(String::from("patch truncated"));
+        }
+        self.agents.turn_changes.diff = None;
+        self.agents.turn_changes.dialog = None;
+        if self.agents_focused() {
+            if self.agents_layout() == AgentPaneLayout::Full {
+                self.agents_toggle_focus();
+            } else {
+                self.return_to_editor();
+            }
+        }
+        let target = crate::diff_target::DiffTarget::TextPair {
+            title,
+            left: left_text,
+            right: right_text,
+            left_label: String::from("BEFORE"),
+            right_label: String::from("AFTER"),
+            note: (!notes.is_empty()).then(|| notes.join(" · ")),
+        };
+        let path = file.path.clone();
+        self.open_diff_workspace_target(target, None);
+        self.backend.status_message = Some(format!("diff: {path}"));
     }
 
     fn confirm_turn_changes_selection(&mut self) {
@@ -497,6 +626,9 @@ impl App {
         }
         if self.agents.turn_changes.diff.is_some() {
             match key.code {
+                KeyCode::Char('D') => {
+                    self.open_turn_changes_full_diff();
+                }
                 KeyCode::Esc | KeyCode::Char('q') => {
                     self.agents.turn_changes.diff = None;
                     self.backend.status_message = Some(String::from("diff closed"));
@@ -539,6 +671,7 @@ impl App {
                 }
             }
             KeyCode::Enter => self.confirm_turn_changes_selection(),
+            KeyCode::Char('D') => self.open_turn_changes_full_diff(),
             _ => {}
         }
         true
@@ -556,6 +689,37 @@ impl App {
         }
         false
     }
+}
+
+/// Splits a unified patch into reconstructed before/after text for the
+/// side-by-side diff view. Header lines and truncation markers are skipped.
+fn split_unified_patch(patch: &str) -> (String, String) {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut in_hunk = false;
+    for line in patch.lines() {
+        if line.starts_with("@@") {
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('+') {
+            right.push(rest.to_owned());
+        } else if let Some(rest) = line.strip_prefix('-') {
+            left.push(rest.to_owned());
+        } else if let Some(rest) = line.strip_prefix(' ') {
+            left.push(rest.to_owned());
+            right.push(rest.to_owned());
+        } else if line.starts_with('\\') {
+            continue;
+        } else if line.is_empty() {
+            left.push(String::new());
+            right.push(String::new());
+        }
+    }
+    (left.join("\n"), right.join("\n"))
 }
 
 impl TurnDiffOverlay {

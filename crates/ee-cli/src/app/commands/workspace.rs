@@ -183,7 +183,12 @@ impl App {
     pub(super) fn save_merge_buffer(&mut self) -> Result<SaveOutcome, String> {
         self.backend.flush_all_pending_edits().map_err(|err| format!("save failed: {err}"))?;
         match self.backend.save() {
-            Ok(()) => Ok(SaveOutcome::Saved),
+            Ok(()) => {
+                if let Some(ws) = self.tabs.focused_merge_workspace_mut() {
+                    ws.saved = true;
+                }
+                Ok(SaveOutcome::Saved)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
                 self.start_privileged_save_confirm()?;
                 Ok(SaveOutcome::AwaitingPrivilegeConfirm)

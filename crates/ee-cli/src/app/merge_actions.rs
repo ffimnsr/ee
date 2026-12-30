@@ -15,12 +15,12 @@ impl App {
     /// Executes `:Gmerge [path]`.
     pub(crate) fn execute_gmerge_command(&mut self, tail: &str) {
         let arg = tail.split_whitespace().next().map(str::to_owned);
-        self.open_merge_workspace_for(arg.as_deref());
+        let _ = self.open_merge_workspace_for(arg.as_deref());
     }
 
-    pub(crate) fn open_merge_workspace_for(&mut self, arg: Option<&str>) {
+    pub(crate) fn open_merge_workspace_for(&mut self, arg: Option<&str>) -> bool {
         if self.block_active_vlf_source_control("merge view") {
-            return;
+            return false;
         }
         let explicit = arg.map(|value| self.resolve_merge_cli_path(value));
         let active = self.backend.active().path.clone();
@@ -31,7 +31,7 @@ impl App {
                 Ok(None) => None,
                 Err(error) => {
                     self.backend.status_message = Some(format!("merge: {error}"));
-                    return;
+                    return false;
                 }
             },
             None => None,
@@ -39,7 +39,7 @@ impl App {
         .or_else(|| git::GitRepository::discover(&self.working_dir).ok().flatten());
         let Some(repository) = repository else {
             self.backend.status_message = Some(String::from("merge: not inside a Git repository"));
-            return;
+            return false;
         };
         let relative_path = if let Some(candidate) = &candidate {
             repository.relative_path_for(candidate).ok()
@@ -57,39 +57,54 @@ impl App {
                 None => {
                     self.backend.status_message =
                         Some(String::from("merge: no conflicted files found"));
-                    return;
+                    return false;
                 }
             },
         };
-        let absolute = repository.root().join(&relative);
         let session = match MergeSession::from_git_index(repository.root(), &relative) {
             Ok(session) => session,
             Err(error) => {
                 self.backend.status_message = Some(format!("merge: cannot load conflict: {error}"));
-                return;
+                return false;
             }
         };
         if session.conflicts.is_empty() {
             self.backend.status_message =
                 Some(format!("merge: no conflict markers or stages in {}", relative.display()));
-            return;
+            return false;
         }
-        let result_text = session.result_text();
-        if !absolute.exists() {
-            if let Some(parent) = absolute.parent() {
+        let absolute = repository.root().join(&relative);
+        let relative_display = relative.to_string_lossy().replace('\\', "/");
+        let file_name =
+            relative.file_name().and_then(|name| name.to_str()).unwrap_or("merge.txt").to_owned();
+        self.open_merge_session_workspace(session, absolute, relative_display, file_name, conflicts)
+    }
+
+    /// Opens a `MergeWorkspace` for an already-built session, writing the
+    /// result file when it does not exist yet.
+    pub(crate) fn open_merge_session_workspace(
+        &mut self,
+        session: MergeSession,
+        result_path: PathBuf,
+        relative_display: String,
+        title: String,
+        conflict_files: Vec<PathBuf>,
+    ) -> bool {
+        if !result_path.exists() {
+            if let Some(parent) = result_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if let Err(error) = std::fs::write(&absolute, &result_text) {
+            if let Err(error) = std::fs::write(&result_path, session.result_text()) {
                 self.backend.status_message = Some(format!("merge: cannot write result: {error}"));
-                return;
+                return false;
             }
         }
-        let result_id = match self.find_open_buffer_for_path(&absolute) {
+        let result_id = match self.find_open_buffer_for_path(&result_path) {
             Some(id) => {
                 let _ = self.backend.switch_to_id(id);
                 id
             }
-            None => match self.backend.open_buffer(Some(absolute.clone())) {
+            None => match self.backend.open_buffer(Some(result_path.clone())) {
                 Ok(id) => {
                     let _ = self.backend.switch_to_id(id);
                     id
@@ -97,25 +112,22 @@ impl App {
                 Err(error) => {
                     self.backend.status_message =
                         Some(format!("merge: cannot open result buffer: {error}"));
-                    return;
+                    return false;
                 }
             },
         };
         let _ = self.backend.sync_pending_events();
 
         let temp_dir = merge_temp_dir();
-        let file_name =
-            relative.file_name().and_then(|name| name.to_str()).unwrap_or("merge.txt").to_owned();
         let ours_buffer_id =
-            self.open_merge_side(&temp_dir, "ours", &file_name, session.stages.ours.as_ref());
+            self.open_merge_side(&temp_dir, "ours", &title, session.stages.ours.as_ref());
         let base_buffer_id =
-            self.open_merge_side(&temp_dir, "base", &file_name, session.stages.base.as_ref());
+            self.open_merge_side(&temp_dir, "base", &title, session.stages.base.as_ref());
         let theirs_buffer_id =
-            self.open_merge_side(&temp_dir, "theirs", &file_name, session.stages.theirs.as_ref());
+            self.open_merge_side(&temp_dir, "theirs", &title, session.stages.theirs.as_ref());
         let conflict_count = session.conflicts.len();
-        let relative_display = relative.to_string_lossy().replace('\\', "/");
-        let workspace = MergeWorkspace::new(MergeWorkspaceInit {
-            title: file_name,
+        let mut workspace = MergeWorkspace::new(MergeWorkspaceInit {
+            title,
             relative: relative_display.clone(),
             session,
             result_buffer_id: result_id,
@@ -123,14 +135,18 @@ impl App {
             base_buffer_id,
             theirs_buffer_id,
             reference_dir: Some(temp_dir),
-            conflict_files: conflicts,
+            conflict_files,
         });
+        workspace.apply_settings(self.config.merge.layout, self.config.merge.show_base);
+        let ending = workspace.session.result_line_ending.as_str();
+        let _ = self.backend.send_edit("normalize_line_endings", json!({ "line_ending": ending }));
         let viewport = self.tabs.new_merge_tab(result_id, self.viewport, workspace);
         self.viewport = viewport;
         self.mode = Mode::Merge;
         self.input_state.reset();
         self.backend.status_message =
             Some(format!("merge: {relative_display} ({conflict_count} conflicts)"));
+        true
     }
 
     fn resolve_merge_cli_path(&self, value: &str) -> PathBuf {
@@ -201,8 +217,10 @@ impl App {
             .iter()
             .find(|buf| buf.id == result_id)
             .map(|buf| buf.lines.clone());
-        if let (Some(ws), Some(lines)) = (self.tabs.focused_merge_workspace_mut(), lines) {
-            ws.sync_from_buffer(&lines);
+        if let (Some(ws), Some(lines)) = (self.tabs.focused_merge_workspace_mut(), lines)
+            && ws.sync_from_buffer(&lines)
+        {
+            ws.saved = false;
         }
     }
 
@@ -220,7 +238,11 @@ impl App {
                 "merge: {unresolved} unresolved conflict(s); resolve first or use :w!/:wq! to force"
             ));
         }
-        let stray = ws.session.stray_markers().len();
+        let stray = if self.config.merge.guard_conflict_markers {
+            ws.session.stray_markers().len()
+        } else {
+            0
+        };
         if stray > 0 {
             return Some(format!(
                 "merge: {stray} conflict marker line(s) remain; resolve first or use :w!/:wq! to force"
@@ -229,9 +251,15 @@ impl App {
         None
     }
 
-    /// Marks a merge quit as an abort when blocking conflicts remain.
+    /// Marks a merge quit as an abort when unresolved conflicts remain or the
+    /// result was never saved since the last edit.
     pub(crate) fn note_merge_quit(&mut self) {
-        if self.tabs.focused_kind() == TabKind::Merge && self.merge_save_block_message().is_some() {
+        if self.tabs.focused_kind() != TabKind::Merge {
+            return;
+        }
+        let blocked = self.merge_save_block_message().is_some();
+        let saved = self.tabs.focused_merge_workspace().is_some_and(|ws| ws.saved);
+        if blocked || !saved {
             self.exit_code = 1;
         }
     }
@@ -385,7 +413,7 @@ impl App {
         self.mode = Mode::Insert;
     }
 
-    fn resolve_merge_conflict(&mut self, resolution: ConflictResolution) {
+    pub(crate) fn resolve_merge_conflict(&mut self, resolution: ConflictResolution) {
         let resolved = {
             let Some(ws) = self.tabs.focused_merge_workspace_mut() else {
                 return;
@@ -409,7 +437,7 @@ impl App {
             return;
         }
         self.sync_merge_workspace_from_backend();
-        let summary = {
+        let mut summary = {
             let Some(ws) = self.tabs.focused_merge_workspace_mut() else {
                 return;
             };
@@ -425,6 +453,34 @@ impl App {
             (index + 1, total, label.unwrap_or("?"), done)
         };
         self.sync_merge_workspace_from_backend();
+        if self.config.merge.auto_advance_conflict && !summary.3 {
+            let next = self.tabs.focused_merge_workspace_mut().and_then(|ws| {
+                let total = ws.session.conflicts.len();
+                if total == 0 {
+                    return None;
+                }
+                let start = (index + 1) % total;
+                for offset in 0..total {
+                    let candidate = (start + offset) % total;
+                    let hunk = ws.session.conflicts.get(candidate)?;
+                    if !hunk.is_resolved() {
+                        ws.cursor_row = hunk.result_range.start;
+                        ws.selected_conflict = Some(candidate);
+                        return Some(candidate);
+                    }
+                }
+                None
+            });
+            if let Some(next) = next {
+                summary.0 = next + 1;
+                summary.2 = self
+                    .tabs
+                    .focused_merge_workspace()
+                    .and_then(|ws| ws.session.conflicts.get(next))
+                    .map(|hunk| hunk.resolution.label())
+                    .unwrap_or("?");
+            }
+        }
         self.ensure_merge_cursor_visible();
         self.backend.status_message = Some(if summary.3 {
             format!("merge: conflict {}/{} {} — all resolved", summary.0, summary.1, summary.2)

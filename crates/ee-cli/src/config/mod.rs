@@ -17,6 +17,7 @@ mod agent_servers;
 mod agents;
 mod agents_settings;
 mod constants;
+mod diff_merge;
 mod discovery;
 mod editor_settings;
 mod editorconfig;
@@ -40,9 +41,9 @@ mod workspace_memory;
 #[allow(unused_imports)]
 pub(super) use {
     agent_manage::*, agent_references::*, agent_servers::*, agents::*, agents_settings::*,
-    constants::*, discovery::*, editor_settings::*, editorconfig::*, init::*, lsp::*, mcp::*,
-    mcp_json::*, raw::*, rubber_duck::*, runtime_languages::*, secret_value::*, value::*,
-    web_context::*, web_context_merge::*, workspace_memory::*,
+    constants::*, diff_merge::*, discovery::*, editor_settings::*, editorconfig::*, init::*,
+    lsp::*, mcp::*, mcp_json::*, raw::*, rubber_duck::*, runtime_languages::*, secret_value::*,
+    value::*, web_context::*, web_context_merge::*, workspace_memory::*,
 };
 
 #[cfg(test)]

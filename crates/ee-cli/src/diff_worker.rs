@@ -4,6 +4,7 @@
 //! atomic counter so queued and in-flight results from older generations are
 //! dropped without touching UI state.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,14 +12,12 @@ use std::sync::mpsc;
 use std::thread;
 
 use ee_diff::{
-    AlignedDiff, BlobSource, DiffOptions, GitReadLimits, GitRepository, GitStatusEntry, LineEnding,
-    detect_line_ending, join_lines, split_text_lines,
+    AlignedDiff, BlobSource, DiffOptions, GitChangeKind, GitReadLimits, GitRepository,
+    GitStatusEntry, LineEnding, detect_line_ending, join_lines, split_text_lines,
 };
 
 use crate::diff_target::DiffTarget;
 
-/// Files larger than this show a summary card instead of an aligned diff.
-pub(crate) const DIFF_MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// Aligned output cap before showing a summary card.
 pub(crate) const DIFF_MAX_LINES: usize = 50_000;
 const STATUS_FILE_LIMIT: usize = 2048;
@@ -31,6 +30,8 @@ pub(crate) struct DiffLoadSpec {
     pub(crate) path: PathBuf,
     pub(crate) relative: Option<PathBuf>,
     pub(crate) options: DiffOptions,
+    /// Maximum file bytes rendered as a diff before showing a summary card.
+    pub(crate) max_file_bytes: u64,
     /// Live right-side buffer lines for editable worktree targets.
     pub(crate) right_override: Option<Vec<String>>,
 }
@@ -75,6 +76,7 @@ pub(crate) enum DiffWorkerResult {
 
 enum DiffTask {
     Status { repo_root: PathBuf },
+    DirStatus { left: PathBuf, right: PathBuf },
     File { spec: Box<DiffLoadSpec> },
     Align { left: Vec<String>, right: Vec<String>, options: DiffOptions },
 }
@@ -145,6 +147,23 @@ impl DiffWorker {
         generation
     }
 
+    /// Requests a directory-pair status walk; shares the status lane.
+    pub(crate) fn request_dir_status(&mut self, left: PathBuf, right: PathBuf) -> u64 {
+        let inner = self.inner();
+        inner.next_status_generation += 1;
+        let generation = inner.next_status_generation;
+        inner.status_generation.store(generation, Ordering::Relaxed);
+        let job = Job {
+            lane: Arc::clone(&inner.status_generation),
+            generation,
+            task: DiffTask::DirStatus { left, right },
+        };
+        if let Err(error) = inner.jobs.send(job) {
+            eprintln!("ee: warning: diff worker unavailable: {error}");
+        }
+        generation
+    }
+
     /// Requests a full diff file load; returns its generation.
     pub(crate) fn request_file(&mut self, spec: DiffLoadSpec) -> u64 {
         let inner = self.inner();
@@ -207,6 +226,10 @@ fn worker_loop(jobs: mpsc::Receiver<Job>, results: mpsc::Sender<DiffWorkerResult
                 generation: job.generation,
                 result: load_status(&repo_root),
             },
+            DiffTask::DirStatus { left, right } => DiffWorkerResult::Status {
+                generation: job.generation,
+                result: load_dir_status(&left, &right),
+            },
             DiffTask::File { spec } => DiffWorkerResult::File {
                 generation: job.generation,
                 result: Box::new(load_file(&spec)),
@@ -240,9 +263,114 @@ fn load_status(repo_root: &Path) -> Result<DiffStatusSnapshot, String> {
     })
 }
 
+/// Walks two directory trees and reports every changed relative path.
+///
+/// Symlinked files on the right (`git difftool --dir-diff`) are followed when
+/// reading, and `.git` directories are skipped. The walk is bounded by
+/// `STATUS_FILE_LIMIT` and marks `truncated` when more paths exist.
+fn load_dir_status(left: &Path, right: &Path) -> Result<DiffStatusSnapshot, String> {
+    let mut paths: BTreeMap<PathBuf, (bool, bool)> = BTreeMap::new();
+    collect_dir_paths(left, left, &mut paths, true)?;
+    collect_dir_paths(right, right, &mut paths, false)?;
+    let truncated = paths.len() > STATUS_FILE_LIMIT;
+    let mut entries = Vec::new();
+    for (relative, (in_left, in_right)) in paths.into_iter().take(STATUS_FILE_LIMIT) {
+        let left_path = left.join(&relative);
+        let right_path = right.join(&relative);
+        let left_bytes = in_left.then(|| std::fs::read(&left_path).ok()).flatten();
+        let right_bytes = in_right.then(|| std::fs::read(&right_path).ok()).flatten();
+        if in_left && in_right && left_bytes == right_bytes {
+            continue;
+        }
+        let left_text = left_bytes.as_deref().map(|bytes| {
+            let binary = bytes.iter().take(8192).any(|byte| *byte == 0);
+            (String::from_utf8_lossy(bytes).into_owned(), binary)
+        });
+        let right_text = right_bytes.as_deref().map(|bytes| {
+            let binary = bytes.iter().take(8192).any(|byte| *byte == 0);
+            (String::from_utf8_lossy(bytes).into_owned(), binary)
+        });
+        let binary = left_text.as_ref().is_some_and(|(_, binary)| *binary)
+            || right_text.as_ref().is_some_and(|(_, binary)| *binary);
+        let left_lines =
+            left_text.as_ref().map(|(text, _)| split_text_lines(text)).unwrap_or_default();
+        let right_lines =
+            right_text.as_ref().map(|(text, _)| split_text_lines(text)).unwrap_or_default();
+        let (unstaged, additions, deletions, untracked) = if !in_left {
+            (None, right_lines.len(), 0, true)
+        } else if !in_right {
+            (Some(GitChangeKind::Deleted), 0, left_lines.len(), false)
+        } else if binary {
+            (Some(GitChangeKind::Modified), 0, 0, false)
+        } else {
+            let diff = AlignedDiff::new(&left_lines, &right_lines, DiffOptions::default());
+            let mut additions = 0usize;
+            let mut deletions = 0usize;
+            for hunk in diff.hunks() {
+                additions += hunk.new_len;
+                deletions += hunk.old_len;
+            }
+            (Some(GitChangeKind::Modified), additions, deletions, false)
+        };
+        entries.push(GitStatusEntry {
+            path: relative,
+            staged: None,
+            unstaged,
+            untracked,
+            conflicted: false,
+            staged_additions: 0,
+            staged_deletions: 0,
+            unstaged_additions: additions,
+            unstaged_deletions: deletions,
+            binary,
+        });
+    }
+    let left_name = left.file_name().and_then(|name| name.to_str()).unwrap_or("left");
+    let right_name = right.file_name().and_then(|name| name.to_str()).unwrap_or("right");
+    Ok(DiffStatusSnapshot {
+        entries,
+        branch: Some(format!("{left_name} ⇔ {right_name}")),
+        detached: false,
+        truncated,
+    })
+}
+
+fn collect_dir_paths(
+    root: &Path,
+    dir: &Path,
+    paths: &mut BTreeMap<PathBuf, (bool, bool)>,
+    is_left: bool,
+) -> Result<(), String> {
+    let reader = std::fs::read_dir(dir)
+        .map_err(|error| format!("cannot read directory {}: {error}", dir.display()))?;
+    for entry in reader {
+        let entry = entry.map_err(|error| format!("directory walk failed: {error}"))?;
+        let name = entry.file_name();
+        if name == ".git" || name == ".git-hooks-disabled" {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = std::fs::metadata(&path) else { continue };
+        if metadata.is_dir() {
+            collect_dir_paths(root, &path, paths, is_left)?;
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(root) else { continue };
+        let slot = paths.entry(relative.to_path_buf()).or_insert((false, false));
+        if is_left {
+            slot.0 = true;
+        } else {
+            slot.1 = true;
+        }
+    }
+    Ok(())
+}
+
 enum SideInput {
     Blob(BlobSource),
     File(PathBuf),
+    Empty,
+    Text(String),
 }
 
 struct DecodedSide {
@@ -277,7 +405,11 @@ fn decode_side(bytes: Option<&[u8]>) -> DecodedSide {
     }
 }
 
-fn side_inputs(target: &DiffTarget, path: &Path) -> (SideInput, SideInput) {
+fn side_inputs(
+    target: &DiffTarget,
+    path: &Path,
+    relative: Option<&Path>,
+) -> (SideInput, SideInput) {
     match target {
         DiffTarget::WorkingTree | DiffTarget::AllChanges => {
             (SideInput::Blob(BlobSource::Head), SideInput::File(path.to_path_buf()))
@@ -303,6 +435,22 @@ fn side_inputs(target: &DiffTarget, path: &Path) -> (SideInput, SideInput) {
         DiffTarget::TwoFiles { left, right } => {
             (SideInput::File(left.clone()), SideInput::File(right.clone()))
         }
+        DiffTarget::Files { left, right, .. } => (
+            left.clone().map_or(SideInput::Empty, SideInput::File),
+            right.clone().map_or(SideInput::Empty, SideInput::File),
+        ),
+        DiffTarget::DirectoryPair { left, right, .. } => {
+            let rel = relative.unwrap_or(path);
+            let left_path = left.join(rel);
+            let right_path = right.join(rel);
+            (
+                if left_path.exists() { SideInput::File(left_path) } else { SideInput::Empty },
+                if right_path.exists() { SideInput::File(right_path) } else { SideInput::Empty },
+            )
+        }
+        DiffTarget::TextPair { left, right, .. } => {
+            (SideInput::Text(left.clone()), SideInput::Text(right.clone()))
+        }
     }
 }
 
@@ -317,6 +465,8 @@ fn read_side(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("cannot read {}: {error}", path.display())),
         },
+        SideInput::Empty => Ok(None),
+        SideInput::Text(text) => Ok(Some(text.as_bytes().to_vec())),
         SideInput::Blob(source) => {
             let git = git.ok_or_else(|| String::from("not a Git repository"))?;
             let path = relative.ok_or_else(|| String::from("path is outside the repository"))?;
@@ -332,7 +482,7 @@ fn load_file(spec: &DiffLoadSpec) -> Result<DiffFileSnapshot, String> {
         None => None,
     };
     let relative = spec.relative.as_deref();
-    let (left_input, right_input) = side_inputs(&spec.target, &spec.path);
+    let (left_input, right_input) = side_inputs(&spec.target, &spec.path, relative);
     let mut notes = Vec::new();
     let left_bytes = match &spec.target {
         DiffTarget::Commit { rev } => match read_side(&left_input, git.as_ref(), relative) {
@@ -347,9 +497,9 @@ fn load_file(spec: &DiffLoadSpec) -> Result<DiffFileSnapshot, String> {
     };
     let right_bytes = read_side(&right_input, git.as_ref(), relative)?;
 
-    let too_large =
-        left_bytes.as_ref().is_some_and(|bytes| bytes.len() as u64 > DIFF_MAX_FILE_BYTES)
-            || right_bytes.as_ref().is_some_and(|bytes| bytes.len() as u64 > DIFF_MAX_FILE_BYTES);
+    let max_file_bytes = spec.max_file_bytes.max(1);
+    let too_large = left_bytes.as_ref().is_some_and(|bytes| bytes.len() as u64 > max_file_bytes)
+        || right_bytes.as_ref().is_some_and(|bytes| bytes.len() as u64 > max_file_bytes);
     let left_present = left_bytes.is_some();
     let right_present = right_bytes.is_some();
     let mut left = decode_side(left_bytes.as_deref());
@@ -370,10 +520,12 @@ fn load_file(spec: &DiffLoadSpec) -> Result<DiffFileSnapshot, String> {
 
     let mut summary = None;
     if too_large {
-        summary = Some(format!(
-            "File exceeds the {} MiB diff limit — diff disabled",
-            DIFF_MAX_FILE_BYTES / (1024 * 1024)
-        ));
+        let label = if max_file_bytes.is_multiple_of(1024 * 1024) {
+            format!("{} MiB", max_file_bytes / (1024 * 1024))
+        } else {
+            format!("{max_file_bytes} bytes")
+        };
+        summary = Some(format!("File exceeds the {label} diff limit — diff disabled"));
     } else if too_many_lines {
         summary =
             Some(format!("File exceeds the {DIFF_MAX_LINES} line diff limit — diff disabled"));
@@ -408,8 +560,12 @@ fn load_file(spec: &DiffLoadSpec) -> Result<DiffFileSnapshot, String> {
     {
         notes.extend(repo_notes(root, relative, &spec.target, &spec.path));
     }
+    if let DiffTarget::TextPair { note: Some(note), .. } = &spec.target {
+        notes.push(note.clone());
+    }
 
-    let right_live = spec.target.right_is_live() && !limited && !binary && !non_utf8;
+    let right_live =
+        spec.target.right_is_live() && right_present && !limited && !binary && !non_utf8;
     let staging_enabled = spec.target.supports_staging()
         && spec.repo_root.is_some()
         && relative.is_some()
@@ -421,12 +577,15 @@ fn load_file(spec: &DiffLoadSpec) -> Result<DiffFileSnapshot, String> {
     } else {
         AlignedDiff::new(&left.lines, &right.lines, spec.options)
     };
-    let title = relative
-        .and_then(|path| path.file_name())
-        .or_else(|| spec.path.file_name())
-        .and_then(|name| name.to_str())
-        .unwrap_or("diff")
-        .to_owned();
+    let title = match &spec.target {
+        DiffTarget::Files { title, .. } | DiffTarget::TextPair { title, .. } => title.clone(),
+        _ => relative
+            .and_then(|path| path.file_name())
+            .or_else(|| spec.path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("diff")
+            .to_owned(),
+    };
     Ok(DiffFileSnapshot {
         title,
         left: DiffSideSnapshot {
@@ -524,9 +683,12 @@ fn repo_notes(
         DiffTarget::WorkingTree | DiffTarget::AllChanges | DiffTarget::RevRange { .. } => {
             worktree_mode(worktree_path)
         }
-        DiffTarget::MergeBase { .. } | DiffTarget::Commit { .. } | DiffTarget::TwoFiles { .. } => {
-            None
-        }
+        DiffTarget::MergeBase { .. }
+        | DiffTarget::Commit { .. }
+        | DiffTarget::TwoFiles { .. }
+        | DiffTarget::Files { .. }
+        | DiffTarget::DirectoryPair { .. }
+        | DiffTarget::TextPair { .. } => None,
     };
     if let (Some(head), Some(current)) = (head_mode, target_mode)
         && head != current

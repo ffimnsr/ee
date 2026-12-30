@@ -17,6 +17,7 @@ use super::agents_settings::{
     AgentsSettings, MAX_AGENT_MAX_CONCURRENT_PROMPTS, MAX_AGENT_REFERENCES, merge_agent_approval,
     merge_sandbox,
 };
+use super::diff_merge::{DiffSettings, MergeSettings};
 use super::discovery::ConfigLayerKind;
 use super::init::load_config;
 use super::lsp::LspSettings;
@@ -132,6 +133,10 @@ pub(crate) struct EditorSettings {
     pub agents: AgentsSettings,
     /// Effective shared MCP server configuration resolved from ee TOML layers.
     pub mcp: McpSettings,
+    /// Effective diff viewer settings from `[diff]`.
+    pub diff: DiffSettings,
+    /// Effective merge workspace settings from `[merge]`.
+    pub merge: MergeSettings,
     /// Effective per-plugin enablement and configuration from `[plugins.<name>]`.
     pub plugins: BTreeMap<String, PluginSettingsToml>,
 }
@@ -167,6 +172,8 @@ impl Default for EditorSettings {
             keymap: KeymapSettings::default(),
             agents: AgentsSettings::default(),
             mcp: McpSettings::default(),
+            diff: DiffSettings::default(),
+            merge: MergeSettings::default(),
             plugins: BTreeMap::new(),
         }
     }
@@ -384,6 +391,12 @@ impl EditorSettings {
         }
         if let Some(mcp) = &patch.mcp {
             self.merge_mcp_toml(mcp, kind);
+        }
+        if let Some(diff) = &patch.diff {
+            self.diff.merge_toml(diff);
+        }
+        if let Some(merge) = &patch.merge {
+            self.merge.merge_toml(merge);
         }
         for (name, patch) in &patch.plugins {
             let plugin = self.plugins.entry(name.clone()).or_default();

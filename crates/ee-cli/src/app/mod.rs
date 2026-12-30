@@ -41,6 +41,7 @@ mod agents;
 pub(crate) mod agents_mcp;
 mod commands;
 mod diff_actions;
+mod diff_merge_mouse;
 mod diff_view;
 mod dispatch;
 mod editing;

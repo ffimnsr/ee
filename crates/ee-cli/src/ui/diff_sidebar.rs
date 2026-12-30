@@ -10,6 +10,10 @@ use super::*;
 
 /// Sidebar column width when open.
 pub(crate) const SIDEBAR_WIDTH: u16 = 30;
+/// Smallest resized sidebar width.
+pub(crate) const SIDEBAR_MIN_WIDTH: u16 = 16;
+/// Largest resized sidebar width (also capped to half the editor width).
+pub(crate) const SIDEBAR_MAX_WIDTH: u16 = 60;
 /// Minimum content width required to show the sidebar next to diff panes.
 pub(crate) const SIDEBAR_MIN_AREA_WIDTH: u16 = 76;
 /// Idle interval before the sidebar requests a fresh status snapshot.
@@ -163,6 +167,66 @@ enum SidebarRow {
     Entry(usize),
 }
 
+fn sidebar_rows(sidebar: &DiffSidebar) -> Vec<SidebarRow> {
+    let mut rows = Vec::new();
+    let mut index = 0;
+    while index < sidebar.entries.len() {
+        let group = sidebar.entries[index].group;
+        let mut end = index;
+        while end < sidebar.entries.len() && sidebar.entries[end].group == group {
+            end += 1;
+        }
+        rows.push(SidebarRow::Group(group, end - index));
+        for entry_index in index..end {
+            rows.push(SidebarRow::Entry(entry_index));
+        }
+        index = end;
+    }
+    rows
+}
+
+fn sidebar_top_row(rows: &[SidebarRow], sidebar: &DiffSidebar, visible: usize) -> usize {
+    if rows.is_empty() || visible == 0 {
+        return 0;
+    }
+    let selected_row = rows
+        .iter()
+        .position(|row| matches!(row, SidebarRow::Entry(i) if *i == sidebar.selected))
+        .unwrap_or(0);
+    let max_top = rows.len().saturating_sub(visible);
+    selected_row.saturating_add(1).saturating_sub(visible).min(max_top)
+}
+
+/// Maps a terminal cell to a sidebar entry index, matching the rendered row
+/// layout (header row, group rows, scrolled visible window).
+pub(crate) fn sidebar_entry_at(
+    area: Rect,
+    sidebar: &DiffSidebar,
+    column: u16,
+    row: u16,
+) -> Option<usize> {
+    if area.width == 0 || area.height <= 1 {
+        return None;
+    }
+    if column < area.x || column >= area.right() || row < area.y || row >= area.bottom() {
+        return None;
+    }
+    if row == area.y {
+        return None;
+    }
+    let visible = area.height.saturating_sub(1) as usize;
+    let rows = sidebar_rows(sidebar);
+    if rows.is_empty() {
+        return None;
+    }
+    let top = sidebar_top_row(&rows, sidebar, visible);
+    let offset = (row - area.y - 1) as usize;
+    match rows.get(top + offset)? {
+        SidebarRow::Entry(index) => Some(*index),
+        SidebarRow::Group(_, _) => None,
+    }
+}
+
 /// Renders the sidebar into `area`.
 pub(crate) fn render_sidebar(frame: &mut ratatui::Frame<'_>, area: Rect, sidebar: &DiffSidebar) {
     if area.width == 0 || area.height == 0 {
@@ -184,21 +248,7 @@ pub(crate) fn render_sidebar(frame: &mut ratatui::Frame<'_>, area: Rect, sidebar
         theme::BG_DIFF_MOD,
     ));
 
-    let mut rows = Vec::new();
-    let mut index = 0;
-    while index < sidebar.entries.len() {
-        let group = sidebar.entries[index].group;
-        let mut end = index;
-        while end < sidebar.entries.len() && sidebar.entries[end].group == group {
-            end += 1;
-        }
-        rows.push(SidebarRow::Group(group, end - index));
-        for entry_index in index..end {
-            rows.push(SidebarRow::Entry(entry_index));
-        }
-        index = end;
-    }
-
+    let rows = sidebar_rows(sidebar);
     let visible = area.height.saturating_sub(1) as usize;
     if rows.is_empty() {
         let message = if sidebar.loading { " loading status..." } else { " no changes" };
@@ -211,12 +261,7 @@ pub(crate) fn render_sidebar(frame: &mut ratatui::Frame<'_>, area: Rect, sidebar
             theme::BG_APP,
         ));
     } else if visible > 0 {
-        let selected_row = rows
-            .iter()
-            .position(|row| matches!(row, SidebarRow::Entry(i) if *i == sidebar.selected))
-            .unwrap_or(0);
-        let max_top = rows.len().saturating_sub(visible);
-        let top = selected_row.saturating_add(1).saturating_sub(visible).min(max_top);
+        let top = sidebar_top_row(&rows, sidebar, visible);
         for row in rows.iter().skip(top).take(visible) {
             match row {
                 SidebarRow::Group(group, count) => {
@@ -282,6 +327,15 @@ pub(crate) fn render_sidebar(frame: &mut ratatui::Frame<'_>, area: Rect, sidebar
         }
     }
     frame.render_widget(Paragraph::new(lines).style(Style::default().bg(theme::BG_APP)), area);
+}
+
+/// Card height required to show `summary` at `width` columns.
+pub(crate) fn summary_card_height(width: u16, summary: &str) -> u16 {
+    if width == 0 {
+        return 0;
+    }
+    let inner = (width as usize).saturating_sub(4).max(10);
+    crate::text::wrap_text(summary, inner).len() as u16
 }
 
 /// Draws the summary card at the top of `area`; returns the card height.

@@ -188,7 +188,7 @@ cargo run -p ee-cli -- <path/to/file>
 
 ### Canonical command surface
 
-The root command surface has 10 commands grouped into three areas:
+The root command surface has 12 commands grouped into three areas:
 
 **Agent & AI**
 
@@ -204,6 +204,12 @@ The root command surface has 10 commands grouped into three areas:
 
 - `ee config init|show|get|set|validate|schema` — manage config layers, validate
   config files, and generate or check the config schema
+- `ee config git-tools [--print | --install [--global | --local]]` — print or
+  install the `git difftool` / `git mergetool` configuration for `ee`
+- `ee diff [OPTIONS] [PATH|REV]...` — open the native diff viewer for the
+  working tree, index, revisions, file pairs, or `git difftool` invocations
+- `ee merge [OPTIONS] [PATH]...` — resolve three-way conflicts in a live result
+  buffer, standalone or as a `git mergetool`
 - `ee runtime [--file FILE] [--language LANGUAGE] [--injection-language TEXT]` —
   show runtime resolution and manage grammar assets (`runtime languages`,
   `runtime fetch`, `runtime build`, `runtime install`)
@@ -237,14 +243,175 @@ ee config get --user lsp.servers.rust.command   # user layer only
 ee config set indent_size 4                     # user layer (default)
 ee config validate --config ~/.config/ee/config.toml
 ee config schema check
+ee config git-tools --print                      # Git difftool/mergetool snippet
+ee config git-tools --install --global          # install into ~/.gitconfig
 ee runtime languages --file path/to/file.rs
 ee runtime install python
+
+ee diff                                         # working-tree changes
+ee diff --staged                                # index vs HEAD
+ee diff HEAD~1..HEAD                            # commit range
+ee diff --no-index left.txt right.txt           # two files or directories
+ee merge                                        # auto-resolve repo conflicts
+ee merge path/to/conflicted.txt
 
 ee doctor [--json]
 ee completions bash
 ```
 
 Agent and MCP writes target the user config layer by default; `--local` selects the workspace `.ee.toml` instead. `config get` reads the effective merged config unless `--user`/`--global` or `--local` picks one layer, and `config set` defaults to the user layer. Use `--` before file names that collide with a command, for example `ee -- doctor`.
+
+## Git diff viewer and merge tool
+
+`ee` ships a native TUI Git diff viewer, interactive hunk/line staging,
+three-way merge tool, and first-class `git difftool` / `git mergetool` support.
+Reference panes (`HEAD`, `INDEX`, `OURS`, `BASE`, `THEIRS`) are read-only
+`xi-core-lib` views; editable target panes (worktree diff side and merge
+`RESULT`) are live buffers with Vim/ee motions, Insert/Visual modes, atomic
+undo/redo, tree-sitter syntax highlighting, and LSP diagnostics. Diff and merge
+alignment runs in the frontend-agnostic `crates/ee-diff` engine on a bounded
+worker thread.
+
+### Standalone CLI
+
+```sh
+ee diff                              # working tree (changed-files sidebar)
+ee diff --staged                     # or --cached: HEAD vs index
+ee diff HEAD~1..HEAD                 # revA..revB
+ee diff main...feature               # merge-base vs feature
+ee diff --no-index left.txt right.txt
+ee diff --no-index left-dir right-dir
+ee diff --unified file.rs             # force unified layout
+ee diff --side-by-side file.rs        # force side-by-side layout
+
+ee merge                             # first conflicted file in this repo
+ee merge path/to/conflicted.txt      # one file
+ee merge --base BASE --local LOCAL --remote REMOTE --output MERGED
+ee merge LOCAL REMOTE MERGED         # 3-arg mergetool form (no base)
+ee merge LOCAL BASE REMOTE MERGED    # 4-arg mergetool form
+```
+
+`ee diff --tool [--path MERGED] LOCAL REMOTE` is the `git difftool` entry
+point: it handles `/dev/null` for added/deleted files, read-only temp blobs vs
+an editable live worktree target, and directory pairs from
+`git difftool --dir-diff`. Exits `0` on normal quit, `1` on `:cq`, and `2` on
+usage errors or when stdin/stdout is not a TTY. `ee merge` exits `0` only after
+a resolved save, `1` on `:cq` or quit without a resolved save, and `2` on
+usage/non-TTY errors. `wq`/`w` refuse unresolved conflicts or stray conflict
+markers unless forced with `wq!`/`w!`.
+
+In-editor commands: `:diffview` (active file vs HEAD), `:Gdiff [--staged]
+[--raw] [REV]`, `:Gstatus` (changed-files sidebar), and `:Gmerge [PATH]`.
+Agents `/changes` opens the read-only diff overlay; pressing `D` from the
+dialog or overlay opens the selected file in the full side-by-side Diff View
+(protected paths stay withheld and secret values are redacted).
+
+### `git difftool` and `git mergetool` setup
+
+Install the Git configuration with one command:
+
+```sh
+ee config git-tools --install            # global (~/.gitconfig)
+ee config git-tools --install --local    # current repository config
+ee config git-tools --print              # inspect the snippet first
+```
+
+Equivalent `.gitconfig` snippet:
+
+```ini
+[diff]
+	tool = ee
+[difftool]
+	trustExitCode = true
+[difftool "ee"]
+	cmd = ee diff --tool --path "$MERGED" "$LOCAL" "$REMOTE"
+[merge]
+	tool = ee
+[mergetool "ee"]
+	cmd = ee merge --base "$BASE" --local "$LOCAL" --remote "$REMOTE" --output "$MERGED"
+	trustExitCode = true
+```
+
+`ee` must be on `PATH` for these commands. `git difftool` trusts tool exit
+status through the global `difftool.trustExitCode = true` key, while
+`git mergetool` uses `mergetool.ee.trustExitCode = true` so an unresolved
+`:cq` or quit-without-save aborts with exit `1`. `git difftool --dir-diff`
+(`-d`) compares the two directory trees and saves right-side edits through
+symlinks back into the worktree. `ee doctor` reports whether the Git tools are
+configured.
+
+### Keybindings
+
+Diff view (`TabKind::Diff` / `Mode::Diff`):
+
+| Key | Action |
+|---|---|
+| `j`/`k`, `↓`/`↑` | move cursor row |
+| `h`/`l`, `←`/`→` | horizontal scroll (synced when `diff.sync_horizontal_scroll = true`) |
+| `]c` / `[c` | next/previous hunk |
+| `]f` / `[f` | next/previous changed file in sidebar |
+| `za` / `zR` / `zM` | toggle fold / expand all folds / collapse all folds |
+| `v` | toggle side-by-side ↔ unified |
+| `V` | toggle Visual selection for line staging |
+| `w` | cycle whitespace comparison mode |
+| `H` | toggle intra-line word/char highlights |
+| `f` | toggle changed-files sidebar |
+| `s` / `u` | stage / unstage hunk or selected lines |
+| `S` / `U` | stage / unstage whole file |
+| `X` | revert change hunk(s) in the live worktree buffer (undoable with `u`) |
+| `T` | diff target picker |
+| `/` | search within the diff |
+| `i` | edit the live right/worktree pane in Insert mode |
+| `:` / `Esc` / `Ctrl-c` | command mode / cancel pending key / cancel |
+
+Merge view (`TabKind::Merge` / `Mode::Merge`):
+
+| Key | Action |
+|---|---|
+| `j`/`k`, `↓`/`↑` | move cursor |
+| `1` / `2` / `3` / `4` / `0` | resolve conflict: Ours / Theirs / Both (ours first) / Both (theirs first) / Base |
+| `co` / `ct` / `cb` / `cB` / `ca` | same resolution picks as `1`/`2`/`3`/`4`/`0` |
+| `r` | restore local conflict hunk |
+| `]x` / `[x` | next / previous conflict |
+| `i` | edit `RESULT` in Insert mode |
+| `u` / `Ctrl-r` | undo / redo |
+| `V` | cycle layout: `3+1` → `2+1` → inline |
+| `b` | toggle BASE pane (in `3+1`/`2+1`) |
+| `F` | toggle conflict file drawer |
+| `h`/`l`, `←`/`→` | horizontal scroll |
+| `:w` / `:wq` | save (blocked if unresolved conflicts or stray markers unless `!`) |
+| `:cq` | abort with exit code `1` |
+
+Mouse is supported in both views: sidebar file click, synced scroll wheel,
+fold-band click to expand, border drag resize, merge header conflict chips,
+and drawer file rows.
+
+### Diff and merge configuration
+
+```toml
+[diff]
+layout = "auto"              # auto | side_by_side | unified
+algorithm = "histogram"      # histogram | patience | myers
+context_lines = 3
+inline_diff = true
+whitespace = "exact"         # exact | ignore_changes | ignore_all
+sync_horizontal_scroll = true
+sidebar_open = true
+max_file_bytes = 5242880     # 5 MiB
+
+[merge]
+layout = "3+1"               # 3+1 | 2+1 | inline
+show_base = true
+auto_advance_conflict = false
+guard_conflict_markers = true
+```
+
+`auto` diff layout uses side-by-side at 110 columns or wider and unified below
+that; the merge file drawer hides below 78 columns. Files larger than
+`diff.max_file_bytes` or 50,000 lines render a summary card instead of a diff.
+Binary and non-UTF-8 files render a lossy read-only preview with staging
+disabled; intra-line word diffs are skipped on lines longer than 2048 bytes.
+See [wiki/config.md](wiki/config.md) for the full schema.
 
 ## Runtime assets
 

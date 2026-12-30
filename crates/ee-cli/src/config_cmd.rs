@@ -55,6 +55,22 @@ pub(crate) fn cmd_config_set(scope: config::ConfigScope, key: &str, value: &str)
     }
 }
 
+pub(crate) fn cmd_config_git_tools(args: crate::args::GitToolsArgs) {
+    if args.install {
+        let scope = if args.local {
+            crate::git_tools::GitToolsScope::Local
+        } else {
+            crate::git_tools::GitToolsScope::Global
+        };
+        match crate::git_tools::install_git_tools(scope) {
+            Ok(message) => println!("{message}"),
+            Err(err) => exit_cli_error(&err),
+        }
+        return;
+    }
+    print!("{}", crate::git_tools::git_tools_config_snippet());
+}
+
 #[cfg(feature = "agents")]
 pub(crate) fn cmd_config_setup_agent(user: bool, advanced: bool) {
     if let Err(error) = agent_setup::run(user, advanced) {

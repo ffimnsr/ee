@@ -61,6 +61,7 @@ mod cli_error;
 mod clipboard;
 mod config;
 mod config_cmd;
+mod diff_cli;
 mod diff_target;
 mod diff_worker;
 mod dispatch;
@@ -70,6 +71,7 @@ mod entry;
 mod file_cmd;
 mod folds;
 mod git;
+mod git_tools;
 #[cfg(feature = "agents")]
 mod harness_adopt_cmd;
 #[cfg(feature = "agents")]
@@ -88,6 +90,7 @@ mod mcp_resolver;
 #[cfg(feature = "agents")]
 mod mcp_setup;
 mod mcp_trust;
+mod merge_cli;
 mod mode_vocabulary;
 pub mod perf;
 mod picker;

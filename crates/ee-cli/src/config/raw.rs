@@ -83,6 +83,8 @@ pub(crate) struct EeToml {
     pub keymap: Option<KeymapToml>,
     pub agents: Option<AgentsToml>,
     pub mcp: Option<McpToml>,
+    pub diff: Option<DiffToml>,
+    pub merge: Option<MergeToml>,
     /// Per-plugin enablement and configuration tables.
     #[serde(default)]
     pub plugins: BTreeMap<String, PluginSettingsToml>,
@@ -681,6 +683,42 @@ pub(crate) struct McpServerToml {
     pub headers: BTreeMap<String, String>,
     /// Request timeout in milliseconds; defaults to 30 000.
     pub timeout_ms: Option<u64>,
+}
+
+/// Raw `[diff]` settings for the interactive diff viewer.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DiffToml {
+    /// Preferred layout: `"auto"`, `"side_by_side"`, or `"unified"`.
+    pub layout: Option<String>,
+    /// Line alignment algorithm: `"histogram"`, `"patience"`, or `"myers"`.
+    pub algorithm: Option<String>,
+    /// Unchanged context lines shown around hunks.
+    pub context_lines: Option<usize>,
+    /// Compute bounded intra-line word/char spans for modified pairs.
+    pub inline_diff: Option<bool>,
+    /// Whitespace comparison mode: `"exact"`, `"ignore_changes"`, or `"ignore_all"`.
+    pub whitespace: Option<String>,
+    /// Scroll both panes horizontally together.
+    pub sync_horizontal_scroll: Option<bool>,
+    /// Open the changed-files sidebar by default.
+    pub sidebar_open: Option<bool>,
+    /// Maximum file size (bytes) rendered as a diff before showing a summary card.
+    pub max_file_bytes: Option<u64>,
+}
+
+/// Raw `[merge]` settings for the three-way merge workspace.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MergeToml {
+    /// Initial layout: `"3+1"`, `"2+1"`, or `"inline"`.
+    pub layout: Option<String>,
+    /// Show the BASE reference pane when available.
+    pub show_base: Option<bool>,
+    /// Move to the next unresolved conflict after each resolution pick.
+    pub auto_advance_conflict: Option<bool>,
+    /// Block saves when stray conflict markers remain in the result.
+    pub guard_conflict_markers: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

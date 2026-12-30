@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use ee_diff::MergeSession;
+use ee_diff::{ConflictResolution, MergeSession};
 
 use super::diff_common::{
     TextStyle, clip_and_pad, full_width_line, line_text_from_buffer, styled_text_spans,
@@ -15,6 +15,8 @@ use super::*;
 use crate::buffer::BufferId;
 
 pub(crate) const MERGE_DRAWER_WIDTH: u16 = 28;
+/// Largest resized conflict drawer width (also capped to half the editor).
+pub(crate) const MERGE_DRAWER_MAX_WIDTH: u16 = 60;
 pub(crate) const MERGE_DRAWER_MIN_WIDTH: u16 = 78;
 const MERGE_LINE_GUTTER: usize = 8;
 
@@ -62,6 +64,8 @@ pub(crate) struct MergeWorkspace {
     pub(crate) layout: MergeLayout,
     pub(crate) show_base: bool,
     pub(crate) drawer_open: bool,
+    pub(crate) drawer_width: u16,
+    pub(crate) drawer_drag: bool,
     pub(crate) conflict_files: Vec<PathBuf>,
     pub(crate) cursor_row: usize,
     pub(crate) vscroll: usize,
@@ -69,6 +73,8 @@ pub(crate) struct MergeWorkspace {
     pub(crate) pending_key: Option<char>,
     pub(crate) result_fingerprint: u64,
     pub(crate) selected_conflict: Option<usize>,
+    /// Whether the result buffer was saved since the last result edit.
+    pub(crate) saved: bool,
 }
 
 impl Drop for MergeWorkspace {
@@ -128,6 +134,8 @@ impl MergeWorkspace {
             layout: MergeLayout::ThreePlusOne,
             show_base: has_base,
             drawer_open: false,
+            drawer_width: MERGE_DRAWER_WIDTH,
+            drawer_drag: false,
             conflict_files,
             cursor_row,
             vscroll: 0,
@@ -135,7 +143,22 @@ impl MergeWorkspace {
             pending_key: None,
             result_fingerprint: fingerprint,
             selected_conflict,
+            saved: false,
         }
+    }
+
+    /// Applies resolved `[merge]` startup preferences.
+    pub(crate) fn apply_settings(
+        &mut self,
+        layout: crate::config::MergeLayoutSetting,
+        show_base: bool,
+    ) {
+        self.layout = match layout {
+            crate::config::MergeLayoutSetting::ThreePlusOne => MergeLayout::ThreePlusOne,
+            crate::config::MergeLayoutSetting::TwoPlusOne => MergeLayout::TwoPlusOne,
+            crate::config::MergeLayoutSetting::Inline => MergeLayout::Inline,
+        };
+        self.show_base = show_base && self.session.stages.base.is_some();
     }
 
     pub(crate) fn move_cursor(&mut self, delta: isize) {
@@ -217,6 +240,115 @@ impl MergeWorkspace {
     }
 }
 
+/// Drawer and content rects for `area`, shared by render and mouse hit tests.
+pub(crate) fn drawer_and_content(area: Rect, workspace: &MergeWorkspace) -> (Option<Rect>, Rect) {
+    if workspace.drawer_open && area.width >= MERGE_DRAWER_MIN_WIDTH {
+        let width = workspace.drawer_width.min(area.width.saturating_sub(1));
+        let drawer = Rect { x: area.x, y: area.y, width, height: area.height };
+        let content =
+            Rect { x: area.x + width, y: area.y, width: area.width - width, height: area.height };
+        (Some(drawer), content)
+    } else {
+        (None, area)
+    }
+}
+
+/// Result header row for a content area (the conflict banner / lens header).
+pub(crate) fn result_header_row(content: Rect, workspace: &MergeWorkspace) -> Rect {
+    let y = match workspace.layout {
+        MergeLayout::Inline => content.y,
+        MergeLayout::ThreePlusOne | MergeLayout::TwoPlusOne => {
+            if content.height < 3 {
+                content.y
+            } else {
+                let bottom_height = ((content.height as u32 * 45 / 100) as u16)
+                    .max(4)
+                    .min(content.height.saturating_sub(3));
+                content.y + content.height.saturating_sub(bottom_height)
+            }
+        }
+    };
+    Rect { x: content.x, y, width: content.width, height: 1 }
+}
+
+const CONFLICT_CHIPS: [(&str, ConflictResolution); 4] = [
+    (" [1 Ours]", ConflictResolution::Ours),
+    (" [2 Theirs]", ConflictResolution::Theirs),
+    (" [3 Both]", ConflictResolution::BothOursFirst),
+    (" [0 Base]", ConflictResolution::Base),
+];
+
+fn conflict_chip_suffix() -> String {
+    CONFLICT_CHIPS.iter().map(|(label, _)| *label).collect()
+}
+
+fn header_lead(workspace: &MergeWorkspace) -> String {
+    match workspace.layout {
+        MergeLayout::Inline => format!(" CONFLICT LENS  {}  ", workspace.relative),
+        MergeLayout::ThreePlusOne | MergeLayout::TwoPlusOne => {
+            format!(" RESULT  {}  ", workspace.relative)
+        }
+    }
+}
+
+fn header_tail(workspace: &MergeWorkspace) -> String {
+    match workspace.layout {
+        MergeLayout::Inline => {
+            format!("  ·  layout {} (V cycles)  ·  ]x/[x next conflict", workspace.layout.label())
+        }
+        MergeLayout::ThreePlusOne | MergeLayout::TwoPlusOne => {
+            let conflict_part = match workspace.current_conflict() {
+                Some(index) => workspace.conflict_banner_text(index),
+                None => String::from("no conflicts"),
+            };
+            format!("  ·  {conflict_part}  ·  layout {} (V)", workspace.layout.label())
+        }
+    }
+}
+
+fn content_header_text(workspace: &MergeWorkspace) -> String {
+    format!("{}{}{}", header_lead(workspace), conflict_chip_suffix(), header_tail(workspace))
+}
+
+/// Clickable conflict banner chip rectangles in the header row.
+pub(crate) fn header_chip_rects(
+    content: Rect,
+    workspace: &MergeWorkspace,
+) -> Vec<(ConflictResolution, Rect)> {
+    let header = result_header_row(content, workspace);
+    if header.width == 0 {
+        return Vec::new();
+    }
+    let mut offset = UnicodeWidthStr::width(header_lead(workspace).as_str());
+    CONFLICT_CHIPS
+        .iter()
+        .map(|(label, resolution)| {
+            let width = UnicodeWidthStr::width(*label);
+            let start = header.x.saturating_add(offset.min(u16::MAX as usize) as u16);
+            let rect = Rect {
+                x: start,
+                y: header.y,
+                width: width.min(u16::MAX as usize) as u16,
+                height: 1,
+            };
+            offset += width;
+            (*resolution, rect)
+        })
+        .collect()
+}
+
+/// Maps a click on the header conflict banner chips to a resolution pick.
+pub(crate) fn header_chip_at(
+    content: Rect,
+    workspace: &MergeWorkspace,
+    column: u16,
+    row: u16,
+) -> Option<ConflictResolution> {
+    header_chip_rects(content, workspace).into_iter().find_map(|(resolution, rect)| {
+        rect.contains(ratatui::layout::Position { x: column, y: row }).then_some(resolution)
+    })
+}
+
 /// Render the merge workspace into `area`, returning the cursor position when
 /// the result buffer is in Insert mode.
 pub(crate) fn render(
@@ -229,17 +361,7 @@ pub(crate) fn render(
         return None;
     }
     frame.render_widget(Block::default().style(Style::default().bg(theme::BG_APP)), area);
-    let (drawer_area, content_area) = if workspace.drawer_open
-        && area.width >= MERGE_DRAWER_MIN_WIDTH
-    {
-        let width = MERGE_DRAWER_WIDTH.min(area.width.saturating_sub(1));
-        let drawer = Rect { x: area.x, y: area.y, width, height: area.height };
-        let content =
-            Rect { x: area.x + width, y: area.y, width: area.width - width, height: area.height };
-        (Some(drawer), content)
-    } else {
-        (None, area)
-    };
+    let (drawer_area, content_area) = drawer_and_content(area, workspace);
     if let Some(drawer) = drawer_area {
         render_conflict_drawer(frame, drawer, workspace);
     }
@@ -475,11 +597,7 @@ fn render_conflict_lens(
     workspace: &MergeWorkspace,
 ) -> Option<(u16, u16)> {
     let width = area.width as usize;
-    let header = format!(
-        " CONFLICT LENS  {}  ·  layout {} (V cycles)  ·  ]x/[x next conflict",
-        workspace.relative,
-        workspace.layout.label()
-    );
+    let header = content_header_text(workspace);
     let header_line = full_width_line(
         vec![Span::styled(header, Style::default().fg(theme::FG_TEXT).bg(theme::BG_MERGE_RESULT))],
         width,
@@ -500,18 +618,6 @@ fn render_conflict_lens(
         Rect { x: area.x, y: area.y, width: area.width, height: 1 },
     );
     cursor
-}
-
-fn result_header_text(workspace: &MergeWorkspace) -> String {
-    let conflict_part = match workspace.current_conflict() {
-        Some(index) => workspace.conflict_banner_text(index),
-        None => String::from("no conflicts"),
-    };
-    format!(
-        " RESULT  {}  ·  {conflict_part}  ·  layout {} (V)",
-        workspace.relative,
-        workspace.layout.label()
-    )
 }
 
 fn render_result_pane(
@@ -538,7 +644,7 @@ fn render_result_pane(
     };
     let header = full_width_line(
         vec![Span::styled(
-            result_header_text(workspace),
+            content_header_text(workspace),
             Style::default().fg(theme::FG_TEXT).bg(header_bg),
         )],
         width,

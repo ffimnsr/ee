@@ -3,8 +3,6 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ee_diff::DiffOptions;
-
 use super::*;
 use crate::buffer::BufferId;
 use crate::diff_target::DiffTarget;
@@ -38,14 +36,20 @@ impl App {
         } else {
             active_id
         };
+        let options = self.config.diff.options();
+        let layout = self.config.diff.layout;
+        let sidebar_open =
+            self.config.diff.sidebar_open && DiffWorkspace::default_sidebar_open(&target);
         let workspace = DiffWorkspace::new_loading(DiffWorkspaceInit {
             target: target.clone(),
             path: work_path,
             relative,
             repo_root,
             right_buffer_id,
-            options: DiffOptions::default(),
-            sidebar_open: DiffWorkspace::default_sidebar_open(&target),
+            options,
+            sidebar_open,
+            side_by_side: !matches!(layout, crate::config::DiffLayoutSetting::Unified),
+            sync_horizontal_scroll: self.config.diff.sync_horizontal_scroll,
         });
         let viewport = self.tabs.new_diff_tab(right_buffer_id, self.viewport, workspace);
         self.viewport = viewport;
@@ -86,7 +90,9 @@ impl App {
             ws.summary = None;
             ws.notes.clear();
             ws.visual_anchor = None;
-            if let Some(relative) = &relative {
+            if let Some(relative) = &relative
+                && ws.sidebar.selected_entry().is_none_or(|entry| entry.path != *relative)
+            {
                 ws.sidebar.select_path(relative);
             }
         }
@@ -94,7 +100,7 @@ impl App {
     }
 
     /// Submits the worker file job for the focused workspace's current target.
-    fn submit_diff_file_load(&mut self) {
+    pub(crate) fn submit_diff_file_load(&mut self) {
         let Some((target, path, relative, repo_root)) =
             self.tabs.focused_diff_workspace().map(|ws| {
                 (ws.target.clone(), ws.path.clone(), ws.relative.clone(), ws.repo_root.clone())
@@ -106,10 +112,11 @@ impl App {
             if target.right_is_live() { self.live_right_lines(&path) } else { None };
         let spec = DiffLoadSpec {
             target,
-            repo_root: repo_root.clone(),
+            repo_root,
             path,
             relative,
             options: self.tabs.focused_diff_workspace().map(|ws| ws.options).unwrap_or_default(),
+            max_file_bytes: self.config.diff.max_file_bytes,
             right_override,
         };
         let generation = self.diff_worker.request_file(spec);
@@ -117,13 +124,24 @@ impl App {
             ws.load_generation = generation;
             ws.align_in_flight = false;
         }
-        if let Some(root) = repo_root {
-            self.request_diff_status(root);
-        }
+        self.request_focused_diff_status();
     }
 
-    fn request_diff_status(&mut self, repo_root: PathBuf) {
-        let generation = self.diff_worker.request_status(repo_root);
+    /// Requests a fresh status snapshot for the focused diff workspace.
+    pub(crate) fn request_focused_diff_status(&mut self) {
+        let Some((target, repo_root)) =
+            self.tabs.focused_diff_workspace().map(|ws| (ws.target.clone(), ws.repo_root.clone()))
+        else {
+            return;
+        };
+        let generation = if let Some((left, right)) = target.directory_pair() {
+            Some(self.diff_worker.request_dir_status(left.to_path_buf(), right.to_path_buf()))
+        } else if let Some(root) = repo_root {
+            Some(self.diff_worker.request_status(root))
+        } else {
+            None
+        };
+        let Some(generation) = generation else { return };
         if let Some(ws) = self.tabs.focused_diff_workspace_mut() {
             ws.status_generation = generation;
             ws.status_in_flight = true;
@@ -143,16 +161,17 @@ impl App {
             return;
         }
         self.pump_diff_worker_results();
-        let (repo_root, status_in_flight, sidebar_stale) = match self.tabs.focused_diff_workspace()
-        {
-            Some(ws) => (ws.repo_root.clone(), ws.status_in_flight, ws.sidebar.needs_refresh(now)),
-            None => (None, true, false),
-        };
-        if !status_in_flight
-            && sidebar_stale
-            && let Some(root) = repo_root
-        {
-            self.request_diff_status(root);
+        let (has_status_source, status_in_flight, sidebar_stale) =
+            match self.tabs.focused_diff_workspace() {
+                Some(ws) => (
+                    ws.repo_root.is_some() || ws.target.directory_pair().is_some(),
+                    ws.status_in_flight,
+                    ws.sidebar.needs_refresh(now),
+                ),
+                None => (false, true, false),
+            };
+        if !status_in_flight && sidebar_stale && has_status_source {
+            self.request_focused_diff_status();
         }
         self.pump_diff_realign(now);
         self.ensure_diff_cursor_visible();
@@ -407,6 +426,21 @@ impl App {
         target: &DiffTarget,
         path: Option<PathBuf>,
     ) -> Result<(PathBuf, Option<PathBuf>, Option<PathBuf>), String> {
+        if let DiffTarget::Files { left, right, .. } = target {
+            let work_path = right.clone().or_else(|| left.clone()).unwrap_or_default();
+            let repo_root = work_path
+                .parent()
+                .and_then(|parent| git::GitRepository::discover(parent).ok().flatten())
+                .map(|repository| repository.root().to_path_buf());
+            return Ok((work_path, None, repo_root));
+        }
+        if let DiffTarget::DirectoryPair { left, right, .. } = target {
+            let (work_path, relative) = resolve_directory_pair_path(left, right, path)?;
+            return Ok((work_path, Some(relative), None));
+        }
+        if let DiffTarget::TextPair { title, .. } = target {
+            return Ok((PathBuf::from(title), None, None));
+        }
         if let DiffTarget::TwoFiles { left, right } = target {
             let left = self.absolutize_diff_path(left);
             let right = self.absolutize_diff_path(right);
@@ -515,6 +549,86 @@ impl App {
         let _ = self.backend.sync_pending_events();
         let _ = self.backend.sync_pending_events_for_whole_document();
     }
+}
+
+/// Resolves the selected file inside a directory-pair target. Symlinks on the
+/// right (`git difftool --dir-diff`) are followed so the right buffer edits
+/// write back to the worktree.
+fn resolve_directory_pair_path(
+    left: &Path,
+    right: &Path,
+    explicit: Option<PathBuf>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let explicit_relative = explicit.and_then(|path| {
+        if path == left || path == right || path.is_dir() {
+            return None;
+        }
+        path.strip_prefix(right)
+            .or_else(|_| path.strip_prefix(left))
+            .map(Path::to_path_buf)
+            .ok()
+            .or_else(|| (!path.is_absolute()).then_some(path))
+    });
+    let relative = match explicit_relative {
+        Some(relative) => relative,
+        None => first_directory_pair_relative(left, right)?,
+    };
+    let right_path = right.join(&relative);
+    let left_path = left.join(&relative);
+    let work_path = if right_path.exists() {
+        crate::diff_target::resolve_symlink(&right_path)
+    } else if left_path.exists() {
+        left_path
+    } else {
+        right_path
+    };
+    Ok((work_path, relative))
+}
+
+fn first_directory_pair_relative(left: &Path, right: &Path) -> Result<PathBuf, String> {
+    let mut names = std::collections::BTreeMap::new();
+    for (root, is_left) in [(left, true), (right, false)] {
+        collect_pair_names(root, root, is_left, &mut names)?;
+    }
+    for (relative, (in_left, in_right)) in names {
+        let left_bytes = in_left.then(|| std::fs::read(left.join(&relative)).ok()).flatten();
+        let right_bytes = in_right.then(|| std::fs::read(right.join(&relative)).ok()).flatten();
+        if left_bytes != right_bytes {
+            return Ok(relative);
+        }
+    }
+    Err(String::from("diff: directories are identical"))
+}
+
+fn collect_pair_names(
+    root: &Path,
+    dir: &Path,
+    is_left: bool,
+    names: &mut std::collections::BTreeMap<PathBuf, (bool, bool)>,
+) -> Result<(), String> {
+    let reader = std::fs::read_dir(dir)
+        .map_err(|error| format!("diff: cannot read directory {}: {error}", dir.display()))?;
+    for entry in reader {
+        let entry = entry.map_err(|error| format!("diff: directory walk failed: {error}"))?;
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = std::fs::metadata(&path) else { continue };
+        if metadata.is_dir() {
+            collect_pair_names(root, &path, is_left, names)?;
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(root) else { continue };
+        let slot = names.entry(relative.to_path_buf()).or_insert((false, false));
+        if is_left {
+            slot.0 = true;
+        } else {
+            slot.1 = true;
+        }
+    }
+    Ok(())
 }
 
 fn diff_temp_dir() -> PathBuf {
