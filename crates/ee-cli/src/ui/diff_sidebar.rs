@@ -23,6 +23,7 @@ pub(crate) const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SidebarGroup {
     Conflicts,
+    Changed,
     Staged,
     Unstaged,
     Untracked,
@@ -32,6 +33,7 @@ impl SidebarGroup {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             SidebarGroup::Conflicts => "Conflicts",
+            SidebarGroup::Changed => "Changed",
             SidebarGroup::Staged => "Staged",
             SidebarGroup::Unstaged => "Unstaged",
             SidebarGroup::Untracked => "Untracked",
@@ -70,49 +72,62 @@ impl DiffSidebar {
 
     /// Rebuilds entries from a worker status snapshot, keeping the selection
     /// anchored to the same `(group, path)` when it still exists.
-    pub(crate) fn apply_snapshot(&mut self, snapshot: &DiffStatusSnapshot) {
+    pub(crate) fn apply_snapshot(&mut self, snapshot: &DiffStatusSnapshot, revision_diff: bool) {
         let previous = self.selected_entry().map(|entry| (entry.group, entry.path.clone()));
         let mut entries = Vec::new();
-        for entry in &snapshot.entries {
-            if entry.conflicted {
+        if revision_diff {
+            for entry in &snapshot.entries {
                 entries.push(SidebarEntry {
-                    group: SidebarGroup::Conflicts,
+                    group: SidebarGroup::Changed,
                     path: entry.path.clone(),
-                    status: 'U',
-                    additions: 0,
-                    deletions: 0,
+                    status: entry.primary_kind().badge(),
+                    additions: entry.total_additions(),
+                    deletions: entry.total_deletions(),
                     binary: entry.binary,
                 });
             }
-            if let Some(kind) = entry.staged {
-                entries.push(SidebarEntry {
-                    group: SidebarGroup::Staged,
-                    path: entry.path.clone(),
-                    status: kind.badge(),
-                    additions: entry.staged_additions,
-                    deletions: entry.staged_deletions,
-                    binary: entry.binary,
-                });
-            }
-            if let Some(kind) = entry.unstaged {
-                entries.push(SidebarEntry {
-                    group: SidebarGroup::Unstaged,
-                    path: entry.path.clone(),
-                    status: kind.badge(),
-                    additions: entry.unstaged_additions,
-                    deletions: entry.unstaged_deletions,
-                    binary: entry.binary,
-                });
-            }
-            if entry.untracked {
-                entries.push(SidebarEntry {
-                    group: SidebarGroup::Untracked,
-                    path: entry.path.clone(),
-                    status: '?',
-                    additions: entry.unstaged_additions,
-                    deletions: 0,
-                    binary: entry.binary,
-                });
+        } else {
+            for entry in &snapshot.entries {
+                if entry.conflicted {
+                    entries.push(SidebarEntry {
+                        group: SidebarGroup::Conflicts,
+                        path: entry.path.clone(),
+                        status: 'U',
+                        additions: 0,
+                        deletions: 0,
+                        binary: entry.binary,
+                    });
+                }
+                if let Some(kind) = entry.staged {
+                    entries.push(SidebarEntry {
+                        group: SidebarGroup::Staged,
+                        path: entry.path.clone(),
+                        status: kind.badge(),
+                        additions: entry.staged_additions,
+                        deletions: entry.staged_deletions,
+                        binary: entry.binary,
+                    });
+                }
+                if let Some(kind) = entry.unstaged {
+                    entries.push(SidebarEntry {
+                        group: SidebarGroup::Unstaged,
+                        path: entry.path.clone(),
+                        status: kind.badge(),
+                        additions: entry.unstaged_additions,
+                        deletions: entry.unstaged_deletions,
+                        binary: entry.binary,
+                    });
+                }
+                if entry.untracked {
+                    entries.push(SidebarEntry {
+                        group: SidebarGroup::Untracked,
+                        path: entry.path.clone(),
+                        status: '?',
+                        additions: entry.unstaged_additions,
+                        deletions: 0,
+                        binary: entry.binary,
+                    });
+                }
             }
         }
         entries.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| a.path.cmp(&b.path)));

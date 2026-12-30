@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use git2::{Diff, DiffOptions, Patch, Repository, Status, StatusOptions};
 
-use crate::repo::{GitReadLimits, GitRepository};
+use crate::repo::{BlobSource, GitReadLimits, GitRepository};
 
 /// Coarse change kind shown as a one-character badge in diff surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +165,106 @@ impl GitRepository {
             total_file_count,
             truncated: total_file_count > limits.max_status_files,
         })
+    }
+
+    /// Diff-style entries between two revision sources for the diff sidebar.
+    ///
+    /// Supports `Rev`, `MergeBase`, `Empty`, and `Head` trees, plus
+    /// `Worktree` on the right side for revision-to-worktree comparisons.
+    pub fn revision_entries(
+        &self,
+        left: &BlobSource,
+        right: &BlobSource,
+        limits: GitReadLimits,
+    ) -> Result<GitStatusSummary, git2::Error> {
+        let repository = self.open()?;
+        let left_tree = source_tree(&repository, left)?;
+        if matches!(right, BlobSource::Worktree) {
+            let mut options = DiffOptions::new();
+            options.include_untracked(true);
+            let diff = repository
+                .diff_tree_to_workdir_with_index(left_tree.as_ref(), Some(&mut options))?;
+            return revision_summary(&repository, &diff, limits);
+        }
+        let right_tree = source_tree(&repository, right)?;
+        let diff = repository.diff_tree_to_tree(left_tree.as_ref(), right_tree.as_ref(), None)?;
+        revision_summary(&repository, &diff, limits)
+    }
+}
+
+fn source_tree<'a>(
+    repository: &'a Repository,
+    source: &BlobSource,
+) -> Result<Option<git2::Tree<'a>>, git2::Error> {
+    match source {
+        BlobSource::Empty => Ok(None),
+        BlobSource::Head => Ok(repository.head().ok().and_then(|head| head.peel_to_tree().ok())),
+        BlobSource::Rev(rev) => {
+            let object = repository.revparse_single(rev)?;
+            Ok(Some(object.peel_to_tree()?))
+        }
+        BlobSource::MergeBase { left, right } => {
+            let left_commit = repository.revparse_single(left)?.peel_to_commit()?;
+            let right_commit = repository.revparse_single(right)?.peel_to_commit()?;
+            let base = repository.merge_base(left_commit.id(), right_commit.id())?;
+            Ok(Some(repository.find_commit(base)?.tree()?))
+        }
+        BlobSource::Index | BlobSource::Worktree => {
+            Err(git2::Error::from_str("unsupported revision status source"))
+        }
+    }
+}
+
+fn revision_summary(
+    repository: &Repository,
+    diff: &Diff<'_>,
+    limits: GitReadLimits,
+) -> Result<GitStatusSummary, git2::Error> {
+    let total_file_count = diff.deltas().len();
+    let mut entries = Vec::new();
+    for index in 0..total_file_count.min(limits.max_status_files) {
+        let Some(delta) = diff.get_delta(index) else { continue };
+        let Some(path) = delta.new_file().path().or_else(|| delta.old_file().path()) else {
+            continue;
+        };
+        let mut stats = FileStats { binary: delta.flags().is_binary(), ..FileStats::default() };
+        if !stats.binary
+            && let Some(patch) = Patch::from_diff(diff, index)?
+        {
+            let (_, additions, deletions) = patch.line_stats()?;
+            stats.additions = additions;
+            stats.deletions = deletions;
+        }
+        entries.push(GitStatusEntry {
+            path: path.to_path_buf(),
+            staged: None,
+            unstaged: Some(revision_delta_kind(delta.status())),
+            untracked: false,
+            conflicted: false,
+            staged_additions: 0,
+            staged_deletions: 0,
+            unstaged_additions: stats.additions,
+            unstaged_deletions: stats.deletions,
+            binary: stats.binary,
+        });
+    }
+    Ok(GitStatusSummary {
+        branch: crate::repo::branch_from_repository(repository)?,
+        detached: repository.head_detached()?,
+        entries,
+        total_file_count,
+        truncated: total_file_count > limits.max_status_files,
+    })
+}
+
+fn revision_delta_kind(status: git2::Delta) -> GitChangeKind {
+    match status {
+        git2::Delta::Added | git2::Delta::Untracked => GitChangeKind::Added,
+        git2::Delta::Deleted => GitChangeKind::Deleted,
+        git2::Delta::Renamed => GitChangeKind::Renamed,
+        git2::Delta::Typechange => GitChangeKind::TypeChanged,
+        git2::Delta::Conflicted => GitChangeKind::Conflicted,
+        _ => GitChangeKind::Modified,
     }
 }
 

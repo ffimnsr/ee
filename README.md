@@ -299,8 +299,10 @@ point: it handles `/dev/null` for added/deleted files, read-only temp blobs vs
 an editable live worktree target, and directory pairs from
 `git difftool --dir-diff`. Directory and deleted-file path arguments are
 recognized as paths before revision parsing, so `ee diff .` works without
-escapes or `--no-index`. Exits `0` on normal quit, `1` on `:cq`, and `2` on
-usage errors or when stdin/stdout is not a TTY (errors print one
+escapes or `--no-index`. The **Changed** sidebar lists every file in a commit,
+branch range, merge-base, or directory comparison; click a file or press
+`]f` / `[f` to select and load it. Exits `0` on normal quit, `1` on `:cq`, and
+`2` on usage errors or when stdin/stdout is not a TTY (errors print one
 `error: ee diff (...)` line). `ee merge` exits `0` only after
 a resolved save, `1` on `:cq` or quit without a resolved save, and `2` on
 usage/non-TTY errors. `wq`/`w` refuse unresolved conflicts or stray conflict

@@ -134,10 +134,12 @@ impl App {
         else {
             return;
         };
-        let generation = if let Some((left, right)) = target.directory_pair() {
-            Some(self.diff_worker.request_dir_status(left.to_path_buf(), right.to_path_buf()))
+        let dir_pair =
+            target.directory_pair().map(|(left, right)| (left.to_path_buf(), right.to_path_buf()));
+        let generation = if let Some((left, right)) = dir_pair {
+            Some(self.diff_worker.request_dir_status(left, right))
         } else if let Some(root) = repo_root {
-            Some(self.diff_worker.request_status(root))
+            Some(self.diff_worker.request_target_status(root, target))
         } else {
             None
         };
@@ -334,8 +336,15 @@ impl App {
         }
         match result {
             Ok(snapshot) => {
+                let revision_diff = self
+                    .tabs
+                    .focused_diff_workspace()
+                    .is_some_and(|ws| ws.target.is_revision_diff());
                 if let Some(ws) = self.tabs.focused_diff_workspace_mut() {
-                    ws.sidebar.apply_snapshot(&snapshot);
+                    ws.sidebar.apply_snapshot(&snapshot, revision_diff);
+                    if let Some(relative) = ws.relative.clone() {
+                        ws.sidebar.select_path(&relative);
+                    }
                     ws.status_in_flight = false;
                 }
             }

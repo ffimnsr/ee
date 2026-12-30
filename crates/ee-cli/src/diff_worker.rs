@@ -75,7 +75,7 @@ pub(crate) enum DiffWorkerResult {
 }
 
 enum DiffTask {
-    Status { repo_root: PathBuf },
+    TargetStatus { repo_root: PathBuf, target: DiffTarget },
     DirStatus { left: PathBuf, right: PathBuf },
     File { spec: Box<DiffLoadSpec> },
     Align { left: Vec<String>, right: Vec<String>, options: DiffOptions },
@@ -132,6 +132,13 @@ impl DiffWorker {
 
     /// Requests a repository status snapshot; returns its generation.
     pub(crate) fn request_status(&mut self, repo_root: PathBuf) -> u64 {
+        self.request_target_status(repo_root, DiffTarget::WorkingTree)
+    }
+
+    /// Requests a status snapshot appropriate for `target` (working tree,
+    /// revision range, merge-base, commit, or directory pair); returns its
+    /// generation.
+    pub(crate) fn request_target_status(&mut self, repo_root: PathBuf, target: DiffTarget) -> u64 {
         let inner = self.inner();
         inner.next_status_generation += 1;
         let generation = inner.next_status_generation;
@@ -139,7 +146,7 @@ impl DiffWorker {
         let job = Job {
             lane: Arc::clone(&inner.status_generation),
             generation,
-            task: DiffTask::Status { repo_root },
+            task: DiffTask::TargetStatus { repo_root, target },
         };
         if let Err(error) = inner.jobs.send(job) {
             eprintln!("ee: warning: diff worker unavailable: {error}");
@@ -222,9 +229,9 @@ fn worker_loop(jobs: mpsc::Receiver<Job>, results: mpsc::Sender<DiffWorkerResult
             continue;
         }
         let result = match job.task {
-            DiffTask::Status { repo_root } => DiffWorkerResult::Status {
+            DiffTask::TargetStatus { repo_root, target } => DiffWorkerResult::Status {
                 generation: job.generation,
-                result: load_status(&repo_root),
+                result: load_target_status(&repo_root, &target),
             },
             DiffTask::DirStatus { left, right } => DiffWorkerResult::Status {
                 generation: job.generation,
@@ -259,6 +266,59 @@ fn load_status(repo_root: &Path) -> Result<DiffStatusSnapshot, String> {
         entries: summary.entries,
         branch: summary.branch,
         detached: summary.detached,
+        truncated: summary.truncated,
+    })
+}
+
+fn load_target_status(repo_root: &Path, target: &DiffTarget) -> Result<DiffStatusSnapshot, String> {
+    let git = GitRepository::discover(repo_root)
+        .map_err(|error| format!("Git repository error ({})", error.message()))?
+        .ok_or_else(|| String::from("not a Git repository"))?;
+    let limits = GitReadLimits { max_status_files: STATUS_FILE_LIMIT, ..GitReadLimits::default() };
+    let (summary, label) = match target {
+        DiffTarget::RevRange { left, right } => {
+            let left_source = BlobSource::Rev(left.clone());
+            let right_source = match right {
+                Some(right) => BlobSource::Rev(right.clone()),
+                None => BlobSource::Worktree,
+            };
+            let summary = git
+                .revision_entries(&left_source, &right_source, limits)
+                .map_err(|error| format!("git diff failed ({})", error.message()))?;
+            (summary, Some(target.label()))
+        }
+        DiffTarget::MergeBase { branch, head } => {
+            let left_source = BlobSource::MergeBase { left: branch.clone(), right: head.clone() };
+            let right_source = BlobSource::Rev(head.clone());
+            let summary = git
+                .revision_entries(&left_source, &right_source, limits)
+                .map_err(|error| format!("git diff failed ({})", error.message()))?;
+            (summary, Some(target.label()))
+        }
+        DiffTarget::Commit { rev } => {
+            let parent_source = BlobSource::Rev(format!("{rev}^"));
+            let right_source = BlobSource::Rev(rev.clone());
+            let summary = match git.revision_entries(&parent_source, &right_source, limits) {
+                Ok(summary) => summary,
+                Err(error)
+                    if matches!(
+                        error.code(),
+                        git2::ErrorCode::NotFound | git2::ErrorCode::InvalidSpec
+                    ) =>
+                {
+                    git.revision_entries(&BlobSource::Empty, &right_source, limits)
+                        .map_err(|error| format!("git diff failed ({})", error.message()))?
+                }
+                Err(error) => return Err(format!("git diff failed ({})", error.message())),
+            };
+            (summary, Some(target.label()))
+        }
+        _ => return load_status(repo_root),
+    };
+    Ok(DiffStatusSnapshot {
+        entries: summary.entries,
+        branch: label,
+        detached: false,
         truncated: summary.truncated,
     })
 }

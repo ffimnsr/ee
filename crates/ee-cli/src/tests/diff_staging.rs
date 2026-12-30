@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -437,6 +437,85 @@ fn diff_commands_rev_ranges_staged_and_target_picker() {
     assert_eq!(ws.target, DiffTarget::Commit { rev: head });
     assert!(ws.diff.left_lines().iter().any(|line| line == "two"));
     assert!(ws.diff.right_lines().iter().any(|line| line == "TWO"));
+    assert!(
+        ws.sidebar.entries.iter().any(
+            |entry| entry.group == SidebarGroup::Changed && entry.path == Path::new("file.txt")
+        ),
+        "commit sidebar entries: {:?}",
+        ws.sidebar.entries
+    );
+}
+
+#[test]
+fn diff_range_sidebar_lists_revision_files_and_navigates() {
+    let temp = tempfile::tempdir().expect("temp repo");
+    init_test_git_repo(temp.path());
+    fs::write(temp.path().join("a.txt"), "a1\na2\n").expect("write a");
+    fs::write(temp.path().join("b.txt"), "b1\nb2\n").expect("write b");
+    run_git(temp.path(), &["add", "a.txt", "b.txt"]);
+    run_git(temp.path(), &["commit", "-m", "base"]);
+    fs::write(temp.path().join("a.txt"), "a1\nA2\n").expect("modify a");
+    fs::write(temp.path().join("b.txt"), "b1\nB2\n").expect("modify b");
+    fs::write(temp.path().join("c.txt"), "c1\n").expect("add c");
+    run_git(temp.path(), &["add", "a.txt", "b.txt", "c.txt"]);
+    run_git(temp.path(), &["commit", "-m", "second"]);
+
+    let path = temp.path().join("a.txt");
+    let mut app = open_app(&path);
+    run_ex(&mut app, "Gdiff HEAD~1..HEAD");
+    wait_diff_ready(&mut app);
+    wait_diff_until(&mut app, "revision sidebar entries", |app| {
+        app.tabs.focused_diff_workspace().is_some_and(|ws| {
+            ws.sidebar.entries.iter().any(|entry| entry.group == SidebarGroup::Changed)
+                && !ws.status_in_flight
+        })
+    });
+    {
+        let ws = app.tabs.focused_diff_workspace().expect("workspace");
+        assert_eq!(ws.sidebar.branch.as_deref(), Some("HEAD~1..HEAD"));
+        let entries = &ws.sidebar.entries;
+        assert_eq!(entries.len(), 3, "entries: {entries:?}");
+        assert!(
+            entries.iter().any(|entry| entry.group == SidebarGroup::Changed
+                && entry.path == Path::new("a.txt")
+                && entry.status == 'M'
+                && entry.additions == 1
+                && entry.deletions == 1),
+            "a entry: {entries:?}"
+        );
+        assert!(
+            entries.iter().any(|entry| entry.group == SidebarGroup::Changed
+                && entry.path == Path::new("c.txt")
+                && entry.status == 'A'
+                && entry.additions == 1
+                && entry.deletions == 0),
+            "c entry: {entries:?}"
+        );
+        assert_eq!(
+            ws.sidebar.selected_entry().map(|entry| entry.path.clone()),
+            Some(PathBuf::from("a.txt"))
+        );
+    }
+
+    press_prefix(&mut app, ']', 'f');
+    wait_diff_until(&mut app, "revision sidebar selects b.txt", |app| {
+        app.tabs.focused_diff_workspace().is_some_and(|ws| {
+            !ws.loading
+                && ws.relative.as_deref() == Some(Path::new("b.txt"))
+                && ws.sidebar.selected_entry().map(|entry| entry.path.as_path())
+                    == Some(Path::new("b.txt"))
+                && !ws.status_in_flight
+        })
+    });
+    let ws = app.tabs.focused_diff_workspace().expect("workspace");
+    assert!(ws.diff.right_lines().iter().any(|line| line == "B2"), "b.txt should render");
+
+    press_prefix(&mut app, '[', 'f');
+    wait_diff_until(&mut app, "revision sidebar selects a.txt", |app| {
+        app.tabs
+            .focused_diff_workspace()
+            .is_some_and(|ws| !ws.loading && ws.relative.as_deref() == Some(Path::new("a.txt")))
+    });
 }
 
 #[test]

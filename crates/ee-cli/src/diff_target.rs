@@ -129,6 +129,15 @@ impl DiffTarget {
         )
     }
 
+    /// Whether the sidebar lists files changed between two revisions rather
+    /// than working-tree status groups.
+    pub(crate) fn is_revision_diff(&self) -> bool {
+        matches!(
+            self,
+            DiffTarget::RevRange { .. } | DiffTarget::MergeBase { .. } | DiffTarget::Commit { .. }
+        )
+    }
+
     /// Returns `(left_dir, right_dir)` for directory-pair targets.
     pub(crate) fn directory_pair(&self) -> Option<(&Path, &Path)> {
         match self {

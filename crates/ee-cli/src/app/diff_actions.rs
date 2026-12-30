@@ -574,7 +574,11 @@ impl App {
 
     fn request_diff_status_again(&mut self, repo_root: PathBuf) {
         // Force an immediate refresh even when a refresh is already in flight.
-        let generation = self.diff_worker.request_status(repo_root);
+        let target = self.tabs.focused_diff_workspace().map(|ws| ws.target.clone());
+        let generation = match target {
+            Some(target) => self.diff_worker.request_target_status(repo_root, target),
+            None => self.diff_worker.request_status(repo_root),
+        };
         if let Some(ws) = self.tabs.focused_diff_workspace_mut() {
             ws.status_generation = generation;
             ws.status_in_flight = true;
