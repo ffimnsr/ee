@@ -351,3 +351,90 @@ Scope: read-only file caching, MCP-over-ACP concurrency, off-UI bridge read/sear
 - [x] Bridge disk reads, workspace searches, and git reads execute off the editor UI thread without stalling UI ticks, and concurrent identical reads coalesce via singleflight.
 - [x] Orchestrator `ToolResultCache` caches only allowlisted pure read tools, clears on `SideEffectClass::Execute`, invalidates overlapping canonical paths on `SideEffectClass::Write`, respects byte + entry caps, and drops at turn end.
 - [x] No modified file exceeds 1,000 LOC; `cargo fmt --all -- --check`, clippy with `-D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, and targeted quiet mem-guarded tests pass.
+
+---
+
+# Git diff viewer and 3-way merge tool
+
+Status: planned
+Scope: native TUI Git diff viewer, interactive hunk/line staging, 3-way merge tool built on top of `ee` (`xi-core-lib` + `ee-cli`), shared pure-Rust `ee-diff` crate, and first-class `git difftool` / `git mergetool` integration.
+
+## Locked decisions
+
+- Build diff/merge panes natively on top of `ee` (`xi-core-lib` views): editable target panes (`WORKTREE` right pane, `RESULT` bottom merge pane) are real `xi-core-lib` buffers with full Vim/ee motions, Insert/Visual modes, atomic undo/redo, tree-sitter syntax highlighting, and LSP diagnostics; reference panes (`HEAD`, `INDEX`, `OURS`, `BASE`, `THEIRS`) are read-only `xi-core-lib` views with frontend-resolved language IDs so tree-sitter stays strictly backend-owned per `RULE.md`.
+- Extract pure diff, 3-way merge, conflict-marker parsing, and `git2` staging/index operations into a frontend-agnostic workspace crate `crates/ee-diff` (zero `ratatui`/`crossterm` dependencies) so `ee-cli` and `ee-web-frontend` can share the engine.
+- Must work cleanly as both `git difftool` (single-file and `--dir-diff` / `-d` directory-pair modes) and `git mergetool` (`trustExitCode = true`: exit `0` only on resolved save, exit `1` on `:cq` / unresolved abort).
+- Pure `git2` index-blob patching for file/hunk/line staging and unstaging (no shelling out to `git apply --cached`); hunk revert edits the live `xi-core-lib` buffer so `u` cleanly undoes it.
+- Keep existing `WindowLayout` invariants untouched by hosting diff/merge workspaces as `TabKind::{Editor, Diff, Merge}` in `TabManager`.
+- Split `crates/ee-cli/src/git.rs` (currently 898 LOC) before adding new Git/diff/merge behavior so every file stays well under 1,000 LOC.
+
+## Architecture and invariants
+
+- **Crate boundary (`RULE.md`)**:
+  - `crates/ee-diff`: 2-way aligned diff engine (`similar` Histogram/Patience/Myers, virtual filler rows, context folds, bounded intra-line word/char spans), 3-way merge engine (`git2` stage 1/2/3 loader + diff3/zdiff3/standard marker fallback, conflict hunk graph, live `result_range` anchor updates), and `git2` repository/tree/index/hunk-staging operations.
+  - `crates/xi-core-lib`: authoritative document text, revisions, undo/redo, backend tree-sitter syntax scopes, LSP diagnostics, and save semantics for all diff/merge buffer views.
+  - `crates/ee-cli`: `TabKind::{Diff, Merge}`, `Mode::{Diff, Merge}`, synchronized virtual scroll (`vscroll` + optional `hscroll`), responsive layouts (wide side-by-side / `3+1` merge, medium `2+1`, narrow unified / inline conflict lens), theme diff/merge tokens blended under backend syntax foregrounds, CLI subcommands (`ee diff`, `ee merge`, `ee config git-tools`), and off-UI diff/git worker thread.
+- **Git difftool & mergetool contract**:
+  - `git difftool`: `ee diff --tool --path "$MERGED" "$LOCAL" "$REMOTE"` handles `/dev/null` (add/delete), temp read-only blobs vs writable worktree files, `--path` language/title resolution, `--dir-diff` directory-tree walks (following symlinks on `$REMOTE`), exit `0` on normal quit and `1` on `:cq` abort.
+  - `git mergetool`: `ee merge --base "$BASE" --local "$LOCAL" --remote "$REMOTE" --output "$MERGED"` (plus 4-arg and 3-arg positional forms) handles missing/empty `$BASE` (add/add), delete/modify conflicts, preserves line endings and file mode on `$MERGED`, blocks `:w`/`:wq` when unresolved conflicts or stray conflict markers remain (unless `:wq!`), exits `0` on resolved save and `1` on `:cq` / quit-without-save.
+  - Non-TTY guard: fail fast with exit code `2` and actionable stderr message if invoked interactively without a terminal.
+- **Performance & safety**:
+  - Run `git2` reads and diff alignment on a bounded background worker thread with generation cancellation so UI ticks never block.
+  - Guard files exceeding `diff.max_file_bytes` (default 5 MiB) or `CONSTRAINED_GIT_REFRESH_MAX_LINES` (50,000 lines) with an explicit summary card; skip intra-line word diff on lines `> 2048` bytes.
+  - Handle binary files, renames, mode changes, submodules, non-UTF-8 files (fail closed to read-only lossy preview, disable hunk staging), external disk modifications, and protected/secret path redaction when launched from Agents `/changes`.
+
+## Work plan
+
+### Phase 0 — `git.rs` split and `crates/ee-diff` pure engine
+
+- [ ] P0.1 Split `crates/ee-cli/src/git.rs` (898 LOC) into cohesive submodules or migrate pure repository/status/diff helpers into new workspace crate `crates/ee-diff` without changing existing gutter sign, blame, or `:gdiff` behavior.
+- [ ] P0.2 Implement 2-way `AlignedDiff` engine in `crates/ee-diff`: `Histogram`/`Patience`/`Myers` selection, `WhitespaceMode`, `AlignedRow::{Pair, LeftOnly, RightOnly, ContextFold}`, `AlignedHunk`, and bounded intra-line word/char `InlineSpan` calculation (skip lines `> 2048` bytes).
+- [ ] P0.3 Implement 3-way `MergeSession` model in `crates/ee-diff`: `git2` index stage 1/2/3 (`BASE`/`OURS`/`THEIRS`) loader, fallback parser for standard + `diff3`/`zdiff3` conflict markers, `ConflictHunk` resolution (`Ours`, `Theirs`, `BothOursFirst`, `BothTheirsFirst`, `Base`, `Custom`), live `result_range` line-delta tracking, and stray conflict-marker scanner.
+- [ ] P0.4 Add comprehensive unit tests in `crates/ee-diff` covering aligned filler rows, context fold expansion, inline word spans, CRLF/LF preservation, empty files, add/add, delete/modify, diff3/zdiff3 markers, and anchor shifts after manual edits.
+
+### Phase 1 — Interactive 2-way Diff Viewer MVP (`ee-cli`)
+
+- [ ] P1.1 Introduce `TabKind::{Editor, Diff, Merge}` in `crates/ee-cli/src/window.rs` (preserving existing `WindowLayout` behavior) and `Mode::{Diff, Merge}` (`DIF`/`MRG`) in `crates/ee-cli/src/app/state.rs`.
+- [ ] P1.2 Add calibrated diff/merge background tokens to `crates/ee-cli/src/theme.rs` (`BG_DIFF_ADD`, `BG_DIFF_ADD_WORD`, `BG_DIFF_DEL`, `BG_DIFF_DEL_WORD`, `BG_DIFF_MOD`, `BG_DIFF_FILLER`, `BG_DIFF_FOLD`, `BG_MERGE_*`) with contrast tests against `BG_APP` and syntax foregrounds.
+- [ ] P1.3 Implement `DiffWorkspace` backed by read-only `xi-core-lib` left view + live editable `xi-core-lib` right view (both syntax-highlighted via backend tree-sitter), synchronized virtual scroll (`vscroll`/`hscroll`), side-by-side (`≥ 110` cols) and unified (`v` toggle or `< 110` cols) renderers in `crates/ee-cli/src/ui/diff_view.rs`.
+- [ ] P1.4 Wire diff navigation & editing keys (`j`/`k`, `]c`/`[c`, `za`/`zR`/`zM`, `v`, `w`, `H`, `/`, `i` to drop into `ee` Insert mode on right pane with live debounced re-diff) and add `insta` render snapshot tests.
+
+### Phase 2 — File Tree Sidebar, Ref Picker, and Pure-`git2` Hunk/Line Staging
+
+- [ ] P2.1 Implement pure-`git2` staging/unstaging operations in `crates/ee-diff`: stage/unstage whole file, stage/unstage single hunk, and stage/unstage Visual-selected line ranges by patching index blobs in memory and updating `git2::IndexEntry` (preserving executable mode; no `git apply` subprocess).
+- [ ] P2.2 Add collapsible Changed Files sidebar (`Conflicts`, `Staged`, `Unstaged`, `Untracked` groups with status badges and `+N/-M` stats), `]f`/`[f`/`f` navigation, `s`/`u`/`S`/`U` staging, and undoable `X` hunk revert on the live right buffer.
+- [ ] P2.3 Add off-UI background worker for `git2` status/blob reads and diff alignment with generation-based cancellation, plus large-file/binary/rename/mode/CRLF summary handling.
+- [ ] P2.4 Add Diff Target / Ref Picker overlay (`T`: Working Tree, Staged, All Changes, `HEAD~1..HEAD`, branch merge-base `main...HEAD`, commit log picker, two files) and wire `:Gdiff [rev]`, `:Gdiff --staged`, `:Gdiff --raw`, and `:Gstatus`.
+- [ ] P2.5 Add integration tests with temporary Git repositories verifying file/hunk/line staging, unstaging, undoable revert, renames, binary deltas, and non-blocking worker refresh.
+
+### Phase 3 — 3-Way Git Merge Tool (`ee-cli`)
+
+- [ ] P3.1 Implement `MergeWorkspace` backed by read-only `xi-core-lib` reference views (`OURS`, `BASE`, `THEIRS`) and live editable `xi-core-lib` `RESULT` buffer (preserving tree-sitter highlighting, LSP diagnostics, and native undo/redo).
+- [ ] P3.2 Implement `crates/ee-cli/src/ui/merge_view.rs` with synchronized 3-top + 1-bottom (`3+1`), compact 2-top + 1-bottom (`2+1`, `b` toggles `BASE`), and narrow Inline Conflict Lens (`V` cycles) layouts, conflict lens banners, resolved badges, and collapsible conflict-file drawer (`F`).
+- [ ] P3.3 Wire conflict navigation & resolution hotkeys (`]x`/`[x`, `1`/`co` Ours, `2`/`ct` Theirs, `3`/`cb` Both O+T, `4`/`cB` Both T+O, `0`/`ca` Base, `r` Reset, `i` manual edit in `RESULT`, `u`/`Ctrl-r` atomic undo/redo).
+- [ ] P3.4 Implement save/abort guards (`:w`/`:wq` blocks when unresolved conflicts or stray `<<<<<<<`/`=======`/`>>>>>>>` markers remain unless `:wq!`; `:cq` aborts without writing) and `:Gmerge [path]` in-editor command.
+- [ ] P3.5 Add unit and render tests covering 3-way conflict resolution, atomic undo of picks, manual edit anchor tracking, missing `$BASE` (add/add), delete/modify conflicts, and unresolved save guard.
+
+### Phase 4 — Standalone CLI (`ee diff`, `ee merge`) & `git difftool` / `git mergetool` Integration
+
+- [ ] P4.1 Add `ee diff` subcommand in `crates/ee-cli/src/args/` and `crates/ee-cli/src/entry.rs`: working tree, `--staged`/`--cached`, `<rev>` / `<revA>..<revB>` / `<revA>...<revB>`, `--no-index <LEFT> <RIGHT>`, `--tool [--path <MERGED>] <LOCAL> <REMOTE>`, `--unified`/`--side-by-side`, and non-TTY guard.
+- [ ] P4.2 Support `git difftool` single-file edge cases (`/dev/null` added/deleted files, temp read-only blobs vs live worktree target, `--path "$MERGED"` title & language detection) and `git difftool --dir-diff` (`-d`) directory-pair walks (following symlinks on `$REMOTE` so edits save back to the worktree).
+- [ ] P4.3 Add `ee merge` subcommand in `crates/ee-cli/src/args/` and `crates/ee-cli/src/entry.rs`: repo conflict auto-discovery (`ee merge`), single-file (`ee merge <FILE>`), explicit flags (`--base`, `--local`, `--remote`, `--output`), 4-arg and 3-arg positional mergetool forms, and strict `trustExitCode` exit codes (`0` on resolved save, `1` on `:cq` / quit-without-save, `2` on non-TTY/usage error).
+- [ ] P4.4 Add `ee config git-tools [--print | --install [--global | --local]]` helper to print or configure `[diff] tool = ee`, `[difftool "ee"]`, `[merge] tool = ee`, and `[mergetool "ee"]` (`trustExitCode = true`) in Git config, plus `ee doctor` visibility.
+- [ ] P4.5 Add end-to-end integration tests running real `git difftool`, `git difftool --dir-diff`, and `git mergetool` flows (using scripted/headless TUI driver in temp repos) verifying exit codes `0`/`1`, resolved `$MERGED` output, preserved permissions/line endings, and untouched worktree on `:cq` abort.
+
+### Phase 5 — Config Schema, Mouse, Agent `/changes` Bridge, and Verification
+
+- [ ] P5.1 Add `[diff]` and `[merge]` config sections under `crates/ee-cli/src/config/` (`layout`, `algorithm`, `context_lines`, `inline_diff`, `whitespace`, `sync_horizontal_scroll`, `sidebar_open`, `max_file_bytes`, `show_base`, `auto_advance_conflict`, `guard_conflict_markers`); regenerate `schemas/ee-config.schema.json` and pass `checked_in_config_schema_is_current`.
+- [ ] P5.2 Add mouse support (sidebar file click, synced scroll wheel, conflict banner chip clicks, fold-band click-to-expand, border drag resize) and narrow-terminal breakpoint tests.
+- [ ] P5.3 Wire `/changes` → `D` handoff in `crates/ee-cli/src/ui/turn_changes.rs` so Agents TUI turn diffs can open in full side-by-side Diff View while preserving `is_protected_relative_path` and secret redaction.
+- [ ] P5.4 Update docs (`README.md` CLI/Git difftool & mergetool setup guide, keybindings, config reference) and run final quality gates (`cargo fmt --all -- --check`, clippy `-D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, targeted quiet mem-guarded tests).
+
+## Validation and acceptance
+
+- [ ] `ee diff` works standalone for working tree, `--staged`, commit/branch ranges, `--no-index` files/directories, and in-editor via `:Gdiff` / `:Gstatus` with synced side-by-side and unified layouts, backend tree-sitter syntax highlighting, and intra-line word diffs.
+- [ ] Pure-`git2` file, hunk, and Visual-line staging/unstaging and undoable hunk revert match Git index state accurately without shelling out to `git`.
+- [ ] `ee merge` and `:Gmerge` load `OURS`/`BASE`/`THEIRS` from Git index stages (or marker fallback), render `3+1`/`2+1`/Inline layouts over a live editable `xi-core-lib` `RESULT` buffer with LSP diagnostics and atomic undoable resolution picks, and block accidental saves with unresolved conflicts or stray markers.
+- [ ] Configuring Git with `diff.tool = ee` and `merge.tool = ee` (`trustExitCode = true`) works cleanly for `git difftool`, `git difftool --dir-diff`, and `git mergetool` — including `/dev/null` add/delete, missing `$BASE`, delete/modify, exit `0` on resolved save, and exit `1` on `:cq` abort.
+- [ ] `ee config git-tools --print` and `--install` configure Git cleanly; `[diff]`/`[merge]` config schema is current (`checked_in_config_schema_is_current`).
+- [ ] No modified or created file exceeds 1,000 LOC; `crates/ee-diff` remains frontend-agnostic per `RULE.md`; `cargo fmt --all -- --check`, clippy with `-D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`, and mem-guarded quiet tests pass.
