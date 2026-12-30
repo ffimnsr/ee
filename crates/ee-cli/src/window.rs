@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use ratatui::layout::Rect;
 
-use crate::app::Viewport;
+use crate::app::{Mode, Viewport};
 use crate::buffer::BufferId;
+use crate::ui::diff_view::DiffWorkspace;
 
 pub(crate) type WindowId = u32;
 
@@ -279,19 +280,57 @@ impl WindowLayout {
 // Tab page and tab manager
 // ---------------------------------------------------------------------------
 
+/// What kind of surface a tab hosts. Editor tabs keep the regular
+/// `WindowLayout`; Diff/Merge tabs keep their layout untouched and host a
+/// workspace alongside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TabKind {
+    #[default]
+    Editor,
+    Diff,
+    Merge,
+}
+
 /// One tab page: owns a `WindowLayout` plus the saved viewport of its active
 /// window.  When this tab is the active one `App.viewport` is the live value;
 /// `saved_viewport` is only up-to-date while the tab is inactive.
 #[derive(Debug)]
 pub(crate) struct TabPage {
+    pub(crate) kind: TabKind,
     pub(crate) windows: WindowLayout,
     /// Viewport preserved when this tab is not focused.
     pub(crate) saved_viewport: Viewport,
+    pub(crate) diff_workspace: Option<Box<DiffWorkspace>>,
+}
+
+impl TabKind {
+    /// Maps a workspace mode to its tab kind. Editor modes map to `Editor`.
+    pub(crate) fn from_mode(mode: Mode) -> Self {
+        match mode {
+            Mode::Diff => TabKind::Diff,
+            Mode::Merge => TabKind::Merge,
+            _ => TabKind::Editor,
+        }
+    }
 }
 
 impl TabPage {
     fn new(buffer_id: BufferId) -> Self {
-        Self { windows: WindowLayout::new(buffer_id), saved_viewport: Viewport::default() }
+        Self {
+            kind: TabKind::Editor,
+            windows: WindowLayout::new(buffer_id),
+            saved_viewport: Viewport::default(),
+            diff_workspace: None,
+        }
+    }
+
+    fn new_diff(buffer_id: BufferId, workspace: DiffWorkspace) -> Self {
+        Self {
+            kind: TabKind::from_mode(Mode::Diff),
+            windows: WindowLayout::new(buffer_id),
+            saved_viewport: Viewport::default(),
+            diff_workspace: Some(Box::new(workspace)),
+        }
     }
 }
 
@@ -322,6 +361,35 @@ impl TabManager {
 
     pub(crate) fn focused_windows_mut(&mut self) -> &mut WindowLayout {
         &mut self.tabs[self.focused].windows
+    }
+
+    /// Kind of the focused tab.
+    pub(crate) fn focused_kind(&self) -> TabKind {
+        self.tabs[self.focused].kind
+    }
+
+    /// Borrow the focused tab's diff workspace, if it hosts one.
+    pub(crate) fn focused_diff_workspace(&self) -> Option<&DiffWorkspace> {
+        self.tabs[self.focused].diff_workspace.as_deref()
+    }
+
+    /// Mutably borrow the focused tab's diff workspace, if it hosts one.
+    pub(crate) fn focused_diff_workspace_mut(&mut self) -> Option<&mut DiffWorkspace> {
+        self.tabs[self.focused].diff_workspace.as_deref_mut()
+    }
+
+    /// Open a new focused Diff tab hosting `workspace`.
+    pub(crate) fn new_diff_tab(
+        &mut self,
+        buffer_id: BufferId,
+        active_viewport: Viewport,
+        workspace: DiffWorkspace,
+    ) -> Viewport {
+        self.tabs[self.focused].saved_viewport = active_viewport;
+        let page = TabPage::new_diff(buffer_id, workspace);
+        self.focused += 1;
+        self.tabs.insert(self.focused, page);
+        Viewport::default()
     }
 
     /// Open a new tab showing `buffer_id`.  Saves `active_viewport` into the

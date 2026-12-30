@@ -12,6 +12,7 @@ members = [
   "crates/ee-agent-remote",
   "crates/ee-chat-completions",
   "crates/ee-cli",
+  "crates/ee-diff",
   "crates/ee-mcp",
   "crates/ee-paths",
   "crates/ee-plugin-api",
@@ -219,6 +220,7 @@ ee-agent-orchestrator = { package = "ee-agent-orchestrator", path = "crates/ee-a
 ee-agent-protocol = { package = "ee-agent-protocol", path = "crates/ee-agent-protocol", version = "0.11.27" }
 ee-agent-remote = { package = "ee-agent-remote", path = "crates/ee-agent-remote", version = "0.11.27" }
 ee-chat-completions = { package = "ee-chat-completions", path = "crates/ee-chat-completions", version = "0.11.27" }
+ee-diff = { package = "ee-diff", path = "crates/ee-diff", version = "0.11.27" }
 ee-mcp = { package = "ee-mcp", path = "crates/ee-mcp", version = "0.11.27" }
 ee-paths = { package = "ee-paths", path = "crates/ee-paths", version = "0.11.27" }
 ee-plugin-api = { package = "ee-plugin-api", path = "crates/ee-plugin-api", version = "0.11.27" }

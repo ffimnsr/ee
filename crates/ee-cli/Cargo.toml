@@ -62,6 +62,7 @@ ee-agent-harnessing = { path = "../ee-agent-harnessing", optional = true }
 ee-agent-orchestrator = { workspace = true, optional = true }
 ee-agent-protocol.workspace = true
 ee-agent-remote = { workspace = true, optional = true }
+ee-diff.workspace = true
 ee-mcp = { workspace = true, optional = true }
 ee-plugin-api.workspace = true
 ee-plugin-runtime.workspace = true

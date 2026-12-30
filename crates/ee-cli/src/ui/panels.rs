@@ -9,13 +9,18 @@ pub(super) fn render_tab_bar(frame: &mut ratatui::Frame<'_>, area: Rect, app: &A
         .flat_map(|(i, tab)| {
             // Derive a display name from the focused window's buffer title.
             let buf_id = tab.windows.focused_window().buffer_id;
-            let label = app
+            let base_label = app
                 .backend
                 .all_bufs()
                 .iter()
                 .find(|b| b.id == buf_id)
                 .map(|b| b.title())
                 .unwrap_or_else(|| format!("[{}]", i + 1));
+            let label = match tab.kind {
+                crate::window::TabKind::Editor => base_label,
+                crate::window::TabKind::Diff => format!("DIFF {base_label}"),
+                crate::window::TabKind::Merge => format!("MERGE {base_label}"),
+            };
             let style = if i == focused_idx {
                 Style::default().fg(theme::BG_APP).bg(theme::FG_KEY).add_modifier(Modifier::BOLD)
             } else {

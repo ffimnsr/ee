@@ -44,6 +44,10 @@ pub(crate) enum Mode {
     PrivilegeConfirm,
     /// Focused agents pane input (feature `agents`; unreachable without it).
     Agent,
+    /// Interactive two-way diff viewer focus.
+    Diff,
+    /// Three-way merge tool focus.
+    Merge,
 }
 
 impl Mode {
@@ -64,6 +68,8 @@ impl Mode {
             Mode::SubstituteConfirm => "SUB",
             Mode::PrivilegeConfirm => "SUD",
             Mode::Agent => "AGT",
+            Mode::Diff => "DIF",
+            Mode::Merge => "MRG",
         }
     }
 

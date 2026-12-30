@@ -95,6 +95,8 @@ impl App {
             Mode::SubstituteConfirm | Mode::PrivilegeConfirm => {}
             // Agents pane keys are intercepted before `handle_default`.
             Mode::Agent => {}
+            // Diff/merge keys are intercepted before `handle_default`.
+            Mode::Diff | Mode::Merge => {}
         }
     }
     pub(super) fn handle_paste(&mut self, text: String) {
@@ -187,7 +189,11 @@ impl App {
                 let _ = self.backend.send_edit("collapse_selections", json!([]));
             }
         }
-        self.mode = Mode::Normal;
+        self.mode = match self.tabs.focused_kind() {
+            TabKind::Editor => Mode::Normal,
+            TabKind::Diff => Mode::Diff,
+            TabKind::Merge => Mode::Merge,
+        };
         self.command_buffer.clear();
         self.swift_motion = None;
         // A pending `Ctrl-o` one-shot completes when the normal-mode command

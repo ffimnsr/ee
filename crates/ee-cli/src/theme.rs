@@ -21,6 +21,24 @@ pub(crate) mod ui {
     pub(crate) const BG_PICKER_RESULTS: Color = Color::Rgb(14, 16, 22);
     pub(crate) const BG_PICKER_ROW_ALT: Color = Color::Rgb(18, 20, 28);
 
+    // Diff viewer backgrounds: subtle tints over BG_APP so backend syntax
+    // foregrounds remain readable.
+    pub(crate) const BG_DIFF_ADD: Color = Color::Rgb(27, 43, 35);
+    pub(crate) const BG_DIFF_ADD_WORD: Color = Color::Rgb(33, 58, 44);
+    pub(crate) const BG_DIFF_DEL: Color = Color::Rgb(49, 29, 35);
+    pub(crate) const BG_DIFF_DEL_WORD: Color = Color::Rgb(69, 37, 45);
+    pub(crate) const BG_DIFF_MOD: Color = Color::Rgb(45, 42, 29);
+    pub(crate) const BG_DIFF_FILLER: Color = Color::Rgb(27, 29, 37);
+    pub(crate) const BG_DIFF_FOLD: Color = Color::Rgb(34, 38, 51);
+
+    // Merge panes and conflict banners.
+    pub(crate) const BG_MERGE_OURS: Color = Color::Rgb(27, 38, 55);
+    pub(crate) const BG_MERGE_BASE: Color = Color::Rgb(42, 36, 49);
+    pub(crate) const BG_MERGE_THEIRS: Color = Color::Rgb(51, 34, 41);
+    pub(crate) const BG_MERGE_CONFLICT: Color = Color::Rgb(62, 32, 35);
+    pub(crate) const BG_MERGE_RESOLVED: Color = Color::Rgb(28, 47, 38);
+    pub(crate) const BG_MERGE_RESULT: Color = Color::Rgb(26, 37, 32);
+
     pub(crate) const BORDER_MUTED: Color = Color::Rgb(88, 91, 112);
     pub(crate) const BORDER_PICKER: Color = Color::Rgb(94, 196, 214);
     pub(crate) const BORDER_PICKER_QUERY: Color = Color::Rgb(59, 66, 86);
@@ -58,6 +76,94 @@ pub(crate) mod ui {
     pub(crate) const FG_PICKER_EMPTY: Color = Color::Rgb(112, 121, 144);
     pub(crate) const FG_PICKER_INDEX: Color = Color::Rgb(92, 102, 124);
     pub(crate) const FG_PICKER_FOOTER: Color = Color::Rgb(121, 130, 151);
+
+    #[cfg(test)]
+    mod diff_contrast_tests {
+        use super::*;
+        use crate::theme::syntax;
+
+        fn contrast_ratio(foreground: Color, background: Color) -> f64 {
+            let lighter = relative_luminance(foreground);
+            let darker = relative_luminance(background);
+            (lighter.max(darker) + 0.05) / (lighter.min(darker) + 0.05)
+        }
+
+        fn relative_luminance(color: Color) -> f64 {
+            let Color::Rgb(red, green, blue) = color else {
+                panic!("diff/merge colors must be RGB");
+            };
+            let channel = |value: u8| {
+                let value = f64::from(value) / 255.0;
+                if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
+        }
+
+        fn diff_merge_backgrounds() -> [(&'static str, Color); 13] {
+            [
+                ("BG_DIFF_ADD", BG_DIFF_ADD),
+                ("BG_DIFF_ADD_WORD", BG_DIFF_ADD_WORD),
+                ("BG_DIFF_DEL", BG_DIFF_DEL),
+                ("BG_DIFF_DEL_WORD", BG_DIFF_DEL_WORD),
+                ("BG_DIFF_MOD", BG_DIFF_MOD),
+                ("BG_DIFF_FILLER", BG_DIFF_FILLER),
+                ("BG_DIFF_FOLD", BG_DIFF_FOLD),
+                ("BG_MERGE_OURS", BG_MERGE_OURS),
+                ("BG_MERGE_BASE", BG_MERGE_BASE),
+                ("BG_MERGE_THEIRS", BG_MERGE_THEIRS),
+                ("BG_MERGE_CONFLICT", BG_MERGE_CONFLICT),
+                ("BG_MERGE_RESOLVED", BG_MERGE_RESOLVED),
+                ("BG_MERGE_RESULT", BG_MERGE_RESULT),
+            ]
+        }
+
+        fn syntax_foregrounds() -> [(&'static str, Color); 11] {
+            [
+                ("comment", syntax::FG_COMMENT),
+                ("string", syntax::FG_STRING),
+                ("number", syntax::FG_NUMBER),
+                ("keyword", syntax::FG_KEYWORD),
+                ("function", syntax::FG_FUNCTION),
+                ("type", syntax::FG_TYPE),
+                ("variable", syntax::FG_VARIABLE),
+                ("tag", syntax::FG_TAG_OPERATOR),
+                ("punctuation", syntax::FG_PUNCTUATION),
+                ("invalid", syntax::FG_INVALID),
+                ("heading", syntax::FG_HEADING),
+            ]
+        }
+
+        #[test]
+        fn diff_and_merge_backgrounds_are_distinct_and_readable() {
+            for (name, color) in diff_merge_backgrounds() {
+                assert_ne!(color, BG_APP, "{name} must not equal BG_APP");
+                assert!(
+                    contrast_ratio(color, BG_APP) >= 1.04,
+                    "{name} tint is too subtle against BG_APP: {}",
+                    contrast_ratio(color, BG_APP)
+                );
+                assert!(
+                    contrast_ratio(FG_TEXT, color) >= 7.0,
+                    "{name} loses primary text contrast: {}",
+                    contrast_ratio(FG_TEXT, color)
+                );
+                for (syntax_name, foreground) in syntax_foregrounds() {
+                    assert!(
+                        contrast_ratio(foreground, color) >= 2.4,
+                        "{name} loses {syntax_name} syntax contrast: {}",
+                        contrast_ratio(foreground, color)
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn word_diff_backgrounds_stand_above_line_backgrounds() {
+            assert!(contrast_ratio(BG_DIFF_ADD, BG_DIFF_ADD_WORD) >= 1.15);
+            assert!(contrast_ratio(BG_DIFF_DEL, BG_DIFF_DEL_WORD) >= 1.15);
+            assert!(contrast_ratio(BG_DIFF_ADD, BG_DIFF_DEL) >= 1.04);
+        }
+    }
 
     #[cfg(all(test, feature = "agents"))]
     mod tests {

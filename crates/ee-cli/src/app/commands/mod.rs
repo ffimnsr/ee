@@ -172,6 +172,8 @@ const COMMAND_SPECS: &[CommandSpec] = &[
     command_spec("changed_file_picker", "changed_file_picker", "changed_file_picker"),
     command_spec("gblame", "gblame", "gblame"),
     command_spec("gdiff", "gdiff", "gdiff"),
+    command_spec("gdiffview", "diffview", "diffview"),
+    command_spec("diffview", "diffview", "diffview"),
     command_spec("ghunkdiff", "ghunkdiff", "ghunkdiff"),
     command_spec("goto", "goto", "g"),
     command_spec("goto_column", "goto_column", "goto_column"),

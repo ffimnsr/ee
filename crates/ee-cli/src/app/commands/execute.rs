@@ -340,6 +340,11 @@ impl App {
                 self.enter_normal_mode();
                 return;
             }
+            "diffview" => {
+                self.open_diff_workspace();
+                self.enter_normal_mode();
+                return;
+            }
             "ghunkdiff" => {
                 self.open_git_diff_view(true);
                 self.enter_normal_mode();

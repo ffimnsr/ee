@@ -460,6 +460,8 @@ pub(crate) fn mode_hint_description(mode: Mode) -> &'static str {
         Mode::SubstituteConfirm => "substitute confirm",
         Mode::PrivilegeConfirm => "privileged save confirm",
         Mode::Agent => "agents pane",
+        Mode::Diff => "diff viewer",
+        Mode::Merge => "merge tool",
     }
 }
 

@@ -140,6 +140,17 @@ impl App {
             return;
         }
 
+        if self.tabs.focused_kind() == TabKind::Diff {
+            if self.mode == Mode::Search {
+                self.handle_diff_search_key(key);
+                return;
+            }
+            if self.mode == Mode::Diff {
+                self.handle_diff_key(key);
+                return;
+            }
+        }
+
         if self.handle_swift_motion_key(key) {
             return;
         }

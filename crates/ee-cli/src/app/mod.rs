@@ -22,7 +22,7 @@ pub(crate) use crate::picker::PickerState;
 pub(crate) use crate::quickfix::{QfEntry, QfList};
 pub(crate) use crate::registers::{BlockInsert, LastChange, RegisterName, RegisterStore};
 pub(crate) use crate::text::{byte_col_to_display_col, previous_char_boundary};
-pub(crate) use crate::window::{SplitDir, TabManager, ViewDirection};
+pub(crate) use crate::window::{SplitDir, TabKind, TabManager, ViewDirection};
 
 #[cfg(feature = "agents")]
 mod agent_bridge;
@@ -40,6 +40,7 @@ mod agents;
 #[cfg(feature = "agents")]
 pub(crate) mod agents_mcp;
 mod commands;
+mod diff_view;
 mod dispatch;
 mod editing;
 mod fold_navigation;

@@ -506,6 +506,8 @@ pub(crate) fn format_binding_mode(mode: Mode) -> &'static str {
         Mode::SubstituteConfirm => "substitute_confirm",
         Mode::PrivilegeConfirm => "privilege_confirm",
         Mode::Agent => "agent",
+        Mode::Diff => "diff",
+        Mode::Merge => "merge",
     }
 }
 
@@ -819,7 +821,9 @@ pub(crate) fn format_mode_spec(mode: Mode) -> &'static str {
         | Mode::LocationList
         | Mode::SubstituteConfirm
         | Mode::PrivilegeConfirm
-        | Mode::Agent => "normal",
+        | Mode::Agent
+        | Mode::Diff
+        | Mode::Merge => "normal",
     }
 }
 
@@ -849,6 +853,8 @@ pub(crate) fn parse_mode_spec(spec: &str) -> Option<Mode> {
         "command_line" | "command" => Some(Mode::CommandLine),
         "search" => Some(Mode::Search),
         "substitute_confirm" | "substitute" => Some(Mode::SubstituteConfirm),
+        "diff" => Some(Mode::Diff),
+        "merge" => Some(Mode::Merge),
         _ => None,
     }
 }

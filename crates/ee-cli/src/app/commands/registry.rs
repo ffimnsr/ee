@@ -328,6 +328,7 @@ impl App {
             }
             "gblame" => (Cow::Borrowed("show git blame metadata for current line"), None),
             "gdiff" => (Cow::Borrowed("open git diff for current buffer in scratch view"), None),
+            "diffview" => (Cow::Borrowed("open interactive side-by-side git diff view"), None),
             "ghunkdiff" => (Cow::Borrowed("open git diff for current hunk in scratch view"), None),
             "expandtab" => {
                 (Cow::Borrowed("convert tabs to spaces in selection or addressed lines"), None)

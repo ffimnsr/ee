@@ -1,0 +1,18 @@
+[package]
+name = "ee-diff"
+version = "0.11.27"
+license = "Apache-2.0"
+authors = ["Edward Fitz Abucay <gh:ffimnsr>"]
+description = "Pure Rust aligned diff, three-way merge, and Git repository engine shared by ee frontends."
+categories = ["development-tools"]
+repository = "https://github.com/ffimnsr/ee"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+git2.workspace = true
+similar.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -564,6 +564,7 @@ fn run_app(
         // Apply backend responses from just-handled input before drawing, after
         // dropping stale repeated arrow motion from the same input tick.
         app.backend.drain_events()?;
+        app.pump_diff_workspace();
         // Complete deferred saves after format/code-action results settled.
         app.pump_format_on_save();
         // Surface any clipboard failure the worker reported this frame.
@@ -591,15 +592,17 @@ fn run_app(
         if app.config.wrap_lines {
             app.sync_backend_viewport_size();
         }
-        app.scroll_into_view(editor_height, editor_width);
-        let active = app.backend.active();
-        let viewport_range = app.folds.line_range_for_rendered_rows(
-            active.id,
-            app.viewport.top_line,
-            editor_height,
-            active.line_count(),
-        );
-        app.backend.notify_scroll(viewport_range.0, viewport_range.1)?;
+        if app.tabs.focused_kind() != crate::app::TabKind::Diff {
+            app.scroll_into_view(editor_height, editor_width);
+            let active = app.backend.active();
+            let viewport_range = app.folds.line_range_for_rendered_rows(
+                active.id,
+                app.viewport.top_line,
+                editor_height,
+                active.line_count(),
+            );
+            app.backend.notify_scroll(viewport_range.0, viewport_range.1)?;
+        }
 
         terminal.draw(|frame| ui(frame, app))?;
         app.render_metrics.record_render();

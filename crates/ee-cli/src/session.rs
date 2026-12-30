@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, Mode, Viewport};
-use crate::window::{SplitDir, TabPage, Window, WindowLayout};
+use crate::window::{SplitDir, TabKind, TabPage, Window, WindowLayout};
 
 const SESSION_VERSION: u32 = 1;
 const JUMP_LIST_MAX: usize = 100;
@@ -218,12 +218,14 @@ impl SessionState {
             }
             let active_viewport: Viewport = tab.active_viewport.into();
             restored_tabs.push(TabPage {
+                kind: TabKind::Editor,
                 windows: WindowLayout::from_parts(
                     windows,
                     focused_window.unwrap_or(0),
                     tab.split_dir.into(),
                 ),
                 saved_viewport: active_viewport,
+                diff_workspace: None,
             });
             if tab_idx == self.focused_tab {
                 focused_tab = Some(restored_tabs.len() - 1);

@@ -1648,6 +1648,7 @@ dependencies = [
  "ee-agent-protocol",
  "ee-agent-remote",
  "ee-chat-completions",
+ "ee-diff",
  "ee-mcp",
  "ee-plugin-api",
  "ee-plugin-runtime",
@@ -1690,6 +1691,16 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "ee-diff"
+version = "0.11.27"
+dependencies = [
+ "chrono",
+ "git2",
+ "similar 3.2.0",
+ "tempfile",
 ]
 
 [[package]]

@@ -387,17 +387,17 @@ Scope: native TUI Git diff viewer, interactive hunk/line staging, 3-way merge to
 
 ### Phase 0 — `git.rs` split and `crates/ee-diff` pure engine
 
-- [ ] P0.1 Split `crates/ee-cli/src/git.rs` (898 LOC) into cohesive submodules or migrate pure repository/status/diff helpers into new workspace crate `crates/ee-diff` without changing existing gutter sign, blame, or `:gdiff` behavior.
-- [ ] P0.2 Implement 2-way `AlignedDiff` engine in `crates/ee-diff`: `Histogram`/`Patience`/`Myers` selection, `WhitespaceMode`, `AlignedRow::{Pair, LeftOnly, RightOnly, ContextFold}`, `AlignedHunk`, and bounded intra-line word/char `InlineSpan` calculation (skip lines `> 2048` bytes).
-- [ ] P0.3 Implement 3-way `MergeSession` model in `crates/ee-diff`: `git2` index stage 1/2/3 (`BASE`/`OURS`/`THEIRS`) loader, fallback parser for standard + `diff3`/`zdiff3` conflict markers, `ConflictHunk` resolution (`Ours`, `Theirs`, `BothOursFirst`, `BothTheirsFirst`, `Base`, `Custom`), live `result_range` line-delta tracking, and stray conflict-marker scanner.
-- [ ] P0.4 Add comprehensive unit tests in `crates/ee-diff` covering aligned filler rows, context fold expansion, inline word spans, CRLF/LF preservation, empty files, add/add, delete/modify, diff3/zdiff3 markers, and anchor shifts after manual edits.
+- [x] P0.1 Split `crates/ee-cli/src/git.rs` (898 LOC) into cohesive submodules or migrate pure repository/status/diff helpers into new workspace crate `crates/ee-diff` without changing existing gutter sign, blame, or `:gdiff` behavior.
+- [x] P0.2 Implement 2-way `AlignedDiff` engine in `crates/ee-diff`: `Histogram`/`Patience`/`Myers` selection, `WhitespaceMode`, `AlignedRow::{Pair, LeftOnly, RightOnly, ContextFold}`, `AlignedHunk`, and bounded intra-line word/char `InlineSpan` calculation (skip lines `> 2048` bytes).
+- [x] P0.3 Implement 3-way `MergeSession` model in `crates/ee-diff`: `git2` index stage 1/2/3 (`BASE`/`OURS`/`THEIRS`) loader, fallback parser for standard + `diff3`/`zdiff3` conflict markers, `ConflictHunk` resolution (`Ours`, `Theirs`, `BothOursFirst`, `BothTheirsFirst`, `Base`, `Custom`), live `result_range` line-delta tracking, and stray conflict-marker scanner.
+- [x] P0.4 Add comprehensive unit tests in `crates/ee-diff` covering aligned filler rows, context fold expansion, inline word spans, CRLF/LF preservation, empty files, add/add, delete/modify, diff3/zdiff3 markers, and anchor shifts after manual edits.
 
 ### Phase 1 — Interactive 2-way Diff Viewer MVP (`ee-cli`)
 
-- [ ] P1.1 Introduce `TabKind::{Editor, Diff, Merge}` in `crates/ee-cli/src/window.rs` (preserving existing `WindowLayout` behavior) and `Mode::{Diff, Merge}` (`DIF`/`MRG`) in `crates/ee-cli/src/app/state.rs`.
-- [ ] P1.2 Add calibrated diff/merge background tokens to `crates/ee-cli/src/theme.rs` (`BG_DIFF_ADD`, `BG_DIFF_ADD_WORD`, `BG_DIFF_DEL`, `BG_DIFF_DEL_WORD`, `BG_DIFF_MOD`, `BG_DIFF_FILLER`, `BG_DIFF_FOLD`, `BG_MERGE_*`) with contrast tests against `BG_APP` and syntax foregrounds.
-- [ ] P1.3 Implement `DiffWorkspace` backed by read-only `xi-core-lib` left view + live editable `xi-core-lib` right view (both syntax-highlighted via backend tree-sitter), synchronized virtual scroll (`vscroll`/`hscroll`), side-by-side (`≥ 110` cols) and unified (`v` toggle or `< 110` cols) renderers in `crates/ee-cli/src/ui/diff_view.rs`.
-- [ ] P1.4 Wire diff navigation & editing keys (`j`/`k`, `]c`/`[c`, `za`/`zR`/`zM`, `v`, `w`, `H`, `/`, `i` to drop into `ee` Insert mode on right pane with live debounced re-diff) and add `insta` render snapshot tests.
+- [x] P1.1 Introduce `TabKind::{Editor, Diff, Merge}` in `crates/ee-cli/src/window.rs` (preserving existing `WindowLayout` behavior) and `Mode::{Diff, Merge}` (`DIF`/`MRG`) in `crates/ee-cli/src/app/state.rs`.
+- [x] P1.2 Add calibrated diff/merge background tokens to `crates/ee-cli/src/theme.rs` (`BG_DIFF_ADD`, `BG_DIFF_ADD_WORD`, `BG_DIFF_DEL`, `BG_DIFF_DEL_WORD`, `BG_DIFF_MOD`, `BG_DIFF_FILLER`, `BG_DIFF_FOLD`, `BG_MERGE_*`) with contrast tests against `BG_APP` and syntax foregrounds.
+- [x] P1.3 Implement `DiffWorkspace` backed by read-only `xi-core-lib` left view + live editable `xi-core-lib` right view (both syntax-highlighted via backend tree-sitter), synchronized virtual scroll (`vscroll`/`hscroll`), side-by-side (`≥ 110` cols) and unified (`v` toggle or `< 110` cols) renderers in `crates/ee-cli/src/ui/diff_view.rs`.
+- [x] P1.4 Wire diff navigation & editing keys (`j`/`k`, `]c`/`[c`, `za`/`zR`/`zM`, `v`, `w`, `H`, `/`, `i` to drop into `ee` Insert mode on right pane with live debounced re-diff) and add `insta` render snapshot tests.
 
 ### Phase 2 — File Tree Sidebar, Ref Picker, and Pure-`git2` Hunk/Line Staging
 

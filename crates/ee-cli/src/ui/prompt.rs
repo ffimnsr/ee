@@ -39,7 +39,9 @@ pub(super) fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
         | Mode::Quickfix
         | Mode::LocationList
         | Mode::OperatorPending
-        | Mode::Agent => Line::default(),
+        | Mode::Agent
+        | Mode::Diff
+        | Mode::Merge => Line::default(),
         Mode::CommandLine => {
             Line::from(vec![Span::raw(":"), Span::raw(app.command_buffer.as_str())])
         }

@@ -277,25 +277,37 @@ pub(crate) fn ui(frame: &mut ratatui::Frame<'_>, app: &App) {
         render_tab_bar(frame, tab_area, app);
     }
 
-    // Render each window in the focused tab.
+    // Render each window in the focused tab, or the diff workspace when the
+    // focused tab hosts one.
     let mut focused_cursor = None;
-    for (win_id, buf_id, win_rect, is_focused) in
-        app.tabs.focused_windows().layout_for_area(root.editor_area)
-    {
-        let Some(buf) = app.backend.all_bufs().iter().find(|b| b.id == buf_id) else {
-            continue;
-        };
-        let vp = app.tabs.focused_windows().viewport_for_window(win_id, app.viewport);
-        let editor = window_chunks(app, win_rect, buf.line_count());
-        let buffer_area = buffer_content_area(editor[1]);
+    if let Some(workspace) = app.tabs.focused_diff_workspace() {
+        if !cursor_hidden_by_agents(app)
+            && let Some((x, y)) = diff_view::render(frame, root.editor_area, app, workspace)
+        {
+            focused_cursor = Some((x, y));
+            frame.set_cursor_position(Position { x, y });
+        }
+    } else if app.tabs.focused_kind() == crate::window::TabKind::Merge {
+        diff_view::render_merge_placeholder(frame, root.editor_area);
+    } else {
+        for (win_id, buf_id, win_rect, is_focused) in
+            app.tabs.focused_windows().layout_for_area(root.editor_area)
+        {
+            let Some(buf) = app.backend.all_bufs().iter().find(|b| b.id == buf_id) else {
+                continue;
+            };
+            let vp = app.tabs.focused_windows().viewport_for_window(win_id, app.viewport);
+            let editor = window_chunks(app, win_rect, buf.line_count());
+            let buffer_area = buffer_content_area(editor[1]);
 
-        render_gutter(frame, editor[0], buf, vp, app);
-        render_buffer(frame, editor[1], buf, vp, app);
+            render_gutter(frame, editor[0], buf, vp, app);
+            render_buffer(frame, editor[1], buf, vp, app);
 
-        if is_focused && !cursor_hidden_by_agents(app) {
-            let cursor = cursor_position_for(buf, vp, app, buffer_area, root.prompt_area);
-            focused_cursor = Some((cursor.x, cursor.y));
-            frame.set_cursor_position(cursor);
+            if is_focused && !cursor_hidden_by_agents(app) {
+                let cursor = cursor_position_for(buf, vp, app, buffer_area, root.prompt_area);
+                focused_cursor = Some((cursor.x, cursor.y));
+                frame.set_cursor_position(cursor);
+            }
         }
     }
 
@@ -388,6 +400,7 @@ mod agents_selection;
 mod agents_transcript;
 mod annotations;
 mod composer;
+pub(crate) mod diff_view;
 mod indent_guides;
 pub(crate) mod markdown;
 mod panels;

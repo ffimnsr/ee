@@ -155,6 +155,8 @@ impl App {
                 Mode::SubstituteConfirm => 12,
                 Mode::Agent => 13,
                 Mode::PrivilegeConfirm => 14,
+                Mode::Diff => 15,
+                Mode::Merge => 16,
             }
         };
 
