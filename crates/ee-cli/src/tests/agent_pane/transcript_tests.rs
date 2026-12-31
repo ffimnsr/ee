@@ -107,11 +107,17 @@ fn assistant_chunks_with_reused_message_ids_stay_in_their_turn() {
 
     type_text(&mut app, "first question");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    wait_until(&mut app, "first reply", |app| app.agents.threads[0].message_pairs().len() == 2);
+    wait_until(&mut app, "first reply", |app| {
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0].message_pairs().len() == 2
+    });
 
     type_text(&mut app, "second question");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    wait_until(&mut app, "second reply", |app| app.agents.threads[0].message_pairs().len() == 4);
+    wait_until(&mut app, "second reply", |app| {
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0].message_pairs().len() == 4
+    });
 
     assert_eq!(
         app.agents.threads[0].message_pairs(),
@@ -145,7 +151,8 @@ fn streamed_assistant_chunks_render_in_order_with_thoughts() {
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
     wait_until(&mut app, "chunks merged in order", |app| {
-        app.agents.threads[0].message_pairs().len() == 3
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0].message_pairs().len() == 3
     });
     assert!(app.agents.show_thoughts, "thought streaming must be visible by default");
     let pairs = app.agents.threads[0].message_pairs();

@@ -1,6 +1,6 @@
 [package]
 name = "ee-diff"
-version = "0.11.28"
+version = "0.11.29"
 license = "Apache-2.0"
 authors = ["Edward Fitz Abucay <gh:ffimnsr>"]
 description = "Pure Rust aligned diff, three-way merge, and Git repository engine shared by ee frontends."
