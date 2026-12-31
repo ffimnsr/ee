@@ -498,6 +498,7 @@ fn vlf_tail_jump_lands_cursor_when_tail_window_update_arrives() {
     // The tail window lands through the unified update channel.
     let ops = (0..40)
         .map(|idx| CoreUpdateOp {
+            first_line_number: None,
             blob: false,
             op: CoreUpdateKind::Insert,
             n: 1,
@@ -573,6 +574,7 @@ fn vlf_shrunk_window_requests_missing_viewport_lines() {
     // Land a window far below the viewport the UI will ask for.
     let ops = (500..540)
         .map(|idx| CoreUpdateOp {
+            first_line_number: None,
             blob: false,
             op: CoreUpdateKind::Insert,
             n: 1,
@@ -615,6 +617,7 @@ fn vlf_shrunk_window_requests_missing_viewport_lines() {
             update: CoreUpdate {
                 blob: None,
                 ops: vec![CoreUpdateOp {
+                    first_line_number: None,
                     blob: false,
                     op: CoreUpdateKind::Copy,
                     n: 10_000,
@@ -786,6 +789,7 @@ fn vlf_pending_tail_jump_chases_the_moving_tail_until_exact() {
 fn vlf_test_insert_ops(lines: std::ops::Range<usize>) -> Vec<CoreUpdateOp> {
     lines
         .map(|idx| CoreUpdateOp {
+            first_line_number: None,
             blob: false,
             op: CoreUpdateKind::Insert,
             n: 1,
@@ -800,7 +804,13 @@ fn vlf_test_insert_ops(lines: std::ops::Range<usize>) -> Vec<CoreUpdateOp> {
 }
 
 fn vlf_test_copy_op(n: usize) -> CoreUpdateOp {
-    CoreUpdateOp { blob: false, op: CoreUpdateKind::Copy, n, lines: Vec::new() }
+    CoreUpdateOp {
+        first_line_number: None,
+        blob: false,
+        op: CoreUpdateKind::Copy,
+        n,
+        lines: Vec::new(),
+    }
 }
 
 fn vlf_test_update(ops: Vec<CoreUpdateOp>, count: u64, exact: bool) -> BackendEvent {

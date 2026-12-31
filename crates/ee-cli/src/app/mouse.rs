@@ -80,12 +80,18 @@ impl App {
         }
         match m.kind {
             MouseEventKind::ScrollUp => {
-                self.backend.cancel_vlf_tail_jump();
-                let _ = self.backend.send_edit("scroll_up", json!([]));
+                if self.backend.is_vlf {
+                    self.handle_vlf_navigation("move_up", 3);
+                } else {
+                    let _ = self.backend.send_edit("scroll_up", json!([]));
+                }
             }
             MouseEventKind::ScrollDown => {
-                self.backend.cancel_vlf_tail_jump();
-                let _ = self.backend.send_edit("scroll_down", json!([]));
+                if self.backend.is_vlf {
+                    self.handle_vlf_navigation("move_down", 3);
+                } else {
+                    let _ = self.backend.send_edit("scroll_down", json!([]));
+                }
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 let Some((row, col)) = crate::ui::hit_test_buffer_cell(area, self, m.column, m.row)

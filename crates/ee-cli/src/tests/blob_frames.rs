@@ -53,6 +53,7 @@ fn frame_of(rows: &[&str]) -> Vec<u8> {
 /// One insert op for `rows`; `blob` says whether the rows come from the frame.
 fn insert_op(rows: Vec<Row>, blob: bool) -> CoreUpdateOp {
     CoreUpdateOp {
+        first_line_number: None,
         op: CoreUpdateKind::Insert,
         n: rows.len(),
         lines: rows
@@ -152,6 +153,7 @@ fn blob_op_replaces_text_and_a_text_row_overrides_the_frame() {
 
     let mut update = CoreUpdate {
         ops: vec![CoreUpdateOp {
+            first_line_number: None,
             op: CoreUpdateKind::Update,
             n: 2,
             lines: vec![
@@ -180,6 +182,7 @@ fn cursor_only_ops_keep_cached_text() {
 
     buf.apply_update(CoreUpdate {
         ops: vec![CoreUpdateOp {
+            first_line_number: None,
             op: CoreUpdateKind::Update,
             n: 2,
             lines: vec![CoreLine { cursor: vec![1], ..Default::default() }, CoreLine::default()],
@@ -282,6 +285,7 @@ fn vlf_window_applies_blob_rows() {
 
     let mut update = CoreUpdate {
         ops: vec![CoreUpdateOp {
+            first_line_number: None,
             op: CoreUpdateKind::Insert,
             n: 2,
             lines: vec![

@@ -93,6 +93,7 @@ fn insert_update(lines: &[&str]) -> CoreUpdate {
     CoreUpdate {
         blob: None,
         ops: vec![CoreUpdateOp {
+            first_line_number: None,
             blob: false,
             op: CoreUpdateKind::Insert,
             n: lines.len(),
@@ -156,6 +157,7 @@ fn rejected_update_keeps_the_cached_lines() {
     let rejected = buf.apply_update(CoreUpdate {
         blob: None,
         ops: vec![CoreUpdateOp {
+            first_line_number: None,
             blob: false,
             op: CoreUpdateKind::Insert,
             n: 1,
@@ -233,8 +235,15 @@ fn apply_update_merges_copy_update_insert_and_invalidate() {
                 payloads: None,
             }],
             ops: vec![
-                CoreUpdateOp { blob: false, op: CoreUpdateKind::Copy, n: 1, lines: Vec::new() },
                 CoreUpdateOp {
+                    first_line_number: None,
+                    blob: false,
+                    op: CoreUpdateKind::Copy,
+                    n: 1,
+                    lines: Vec::new(),
+                },
+                CoreUpdateOp {
+                    first_line_number: None,
                     blob: false,
                     op: CoreUpdateKind::Update,
                     n: 1,
@@ -246,6 +255,7 @@ fn apply_update_merges_copy_update_insert_and_invalidate() {
                     }],
                 },
                 CoreUpdateOp {
+                    first_line_number: None,
                     blob: false,
                     op: CoreUpdateKind::Insert,
                     n: 1,
@@ -257,6 +267,7 @@ fn apply_update_merges_copy_update_insert_and_invalidate() {
                     }],
                 },
                 CoreUpdateOp {
+                    first_line_number: None,
                     blob: false,
                     op: CoreUpdateKind::Invalidate,
                     n: 2,
@@ -327,6 +338,7 @@ fn update_op_without_spans_keeps_cached_spans() {
             annotations: Vec::new(),
             scopes: Vec::new(),
             ops: vec![CoreUpdateOp {
+                first_line_number: None,
                 blob: false,
                 op: CoreUpdateKind::Update,
                 n: 1,
@@ -394,6 +406,7 @@ fn pristine_external_reload_update_clears_changed_flag_for_trailing_blank_line_r
                 annotations: Vec::new(),
                 scopes: Vec::new(),
                 ops: vec![CoreUpdateOp {
+                    first_line_number: None,
                     blob: false,
                     op: CoreUpdateKind::Copy,
                     n: 2,
@@ -436,6 +449,7 @@ fn stale_view_updates_are_ignored() {
                 annotations: Vec::new(),
                 scopes: Vec::new(),
                 ops: vec![CoreUpdateOp {
+                    first_line_number: None,
                     blob: false,
                     op: CoreUpdateKind::Skip,
                     n: 2,
@@ -468,6 +482,7 @@ fn core_update_keeps_invalid_lines_lazy() {
                 scopes: Vec::new(),
                 ops: vec![
                     CoreUpdateOp {
+                        first_line_number: None,
                         blob: false,
                         op: CoreUpdateKind::Insert,
                         n: 1,
@@ -479,6 +494,7 @@ fn core_update_keeps_invalid_lines_lazy() {
                         }],
                     },
                     CoreUpdateOp {
+                        first_line_number: None,
                         blob: false,
                         op: CoreUpdateKind::Invalidate,
                         n: 100_000,

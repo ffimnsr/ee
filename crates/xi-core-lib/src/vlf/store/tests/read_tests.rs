@@ -310,3 +310,49 @@ fn viewport_first_line_lookup_resolves_within_scanned_prefix() {
         other => panic!("unexpected result {:?}", other),
     }
 }
+
+#[test]
+fn line_to_byte_backward_cursor_matches_forward_across_pages() {
+    for newline in ["\n", "\r\n"] {
+        let mut content = Vec::new();
+        let mut expected_offsets = Vec::new();
+        let total_lines = 400u32;
+        for i in 0..total_lines {
+            expected_offsets.push(content.len() as u64);
+            content.extend_from_slice(format!("row_{:05}{}", i, newline).as_bytes());
+        }
+        let (store, _f) = store_from(&content);
+        store.scan_all().unwrap();
+
+        // Prime the cursor at the last line, then step backward across page
+        // boundaries (1 line at a time, then larger jumps) down to line 0.
+        let last = total_lines as u64 - 1;
+        assert_eq!(
+            store.line_to_byte(LogicalLine(last)),
+            LineLookup::Exact(ByteOffset(expected_offsets[last as usize]))
+        );
+
+        for line in (0..last).rev() {
+            assert_eq!(
+                store.line_to_byte(LogicalLine(line)),
+                LineLookup::Exact(ByteOffset(expected_offsets[line as usize])),
+                "backward step mismatch for newline={newline:?} line={line}"
+            );
+        }
+
+        // Jump back to the tail and step backward by 37 lines at a time.
+        let mut cursor = last;
+        assert_eq!(
+            store.line_to_byte(LogicalLine(cursor)),
+            LineLookup::Exact(ByteOffset(expected_offsets[cursor as usize]))
+        );
+        while cursor > 0 {
+            cursor = cursor.saturating_sub(37);
+            assert_eq!(
+                store.line_to_byte(LogicalLine(cursor)),
+                LineLookup::Exact(ByteOffset(expected_offsets[cursor as usize])),
+                "backward jump mismatch for newline={newline:?} line={cursor}"
+            );
+        }
+    }
+}

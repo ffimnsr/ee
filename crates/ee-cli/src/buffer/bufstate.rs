@@ -114,7 +114,6 @@ impl BufState {
             return Ok(ApplyUpdateStats { rebuild_lines: Duration::ZERO });
         };
         self.vlf_cache_start_line = start;
-        self.last_scroll = Some((start, end));
         self.long_line_metrics.clear();
         if self.pending_vlf_tail_jump {
             // Only a window that reaches the document tail is the sentinel's own

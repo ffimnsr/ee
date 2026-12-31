@@ -44,17 +44,14 @@ impl VlfStore {
         }
         let mut i = 0usize;
         let mut state = self.crlf_state.get();
-        while i < bytes.len() {
-            if bytes[i] != b'\r' {
-                i += 1;
-                continue;
-            }
-            let Some(&next) = bytes.get(i + 1) else {
+        while let Some(rel) = memchr::memchr(b'\r', &bytes[i..]) {
+            let pos = i + rel;
+            let Some(&next) = bytes.get(pos + 1) else {
                 break; // trailing `\r`: judge on the next window
             };
             if next == b'\n' {
                 state = CrlfState::CrlfOnly;
-                i += 2;
+                i = pos + 2;
             } else {
                 state = CrlfState::LoneCr;
                 break;

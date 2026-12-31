@@ -71,6 +71,12 @@ pub use crate::transport::{
 /// the `Peer` trait object.
 pub struct RawPeer<W: WriteTransport>(Arc<RpcState<W>>);
 
+impl<W: WriteTransport> std::fmt::Debug for RawPeer<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RawPeer").finish_non_exhaustive()
+    }
+}
+
 /// The `Peer` trait represents the interface for the other side of the RPC
 /// channel. It is intended to be used behind a pointer, a trait object.
 pub trait Peer: Send + 'static {
@@ -250,6 +256,7 @@ struct RpcState<W: WriteTransport> {
     idle_queue: Mutex<VecDeque<usize>>,
     timers: Mutex<BinaryHeap<Timer>>,
     needs_exit: AtomicBool,
+    shutdown_requested: AtomicBool,
     /// Count of non-response messages queued for the main loop.
     rx_pending: AtomicUsize,
     /// Notified when idle tokens or timers are added, waking the main loop.
@@ -281,6 +288,7 @@ impl<W: WriteTransport> RpcLoop<W> {
             idle_queue: Mutex::new(VecDeque::new()),
             timers: Mutex::new(BinaryHeap::new()),
             needs_exit: AtomicBool::new(false),
+            shutdown_requested: AtomicBool::new(false),
             rx_pending: AtomicUsize::new(0),
             idle_notify: tokio::sync::Notify::new(),
             request_semaphore: tokio::sync::Semaphore::new(max_in_flight),
@@ -311,6 +319,9 @@ impl<W: WriteTransport> RpcLoop<W> {
                 .expect("failed to build tokio runtime");
 
             rt.block_on(async {
+                if peer.is_shutdown_requested() {
+                    return ReadError::Disconnect;
+                }
                 peer.reset_needs_exit();
                 let ctx = RpcCtx::new(Box::new(peer.clone()));
                 let (msg_tx, mut msg_rx) =
@@ -321,7 +332,7 @@ impl<W: WriteTransport> RpcLoop<W> {
                     let mut stream = rf();
                     let mut reader = MessageReader::default();
                     loop {
-                        if peer_reader.needs_exit() {
+                        if peer_reader.needs_exit() || peer_reader.is_shutdown_requested() {
                             trace!(target: "xi_rpc", "read loop exit");
                             break;
                         }
@@ -390,6 +401,9 @@ impl<W: WriteTransport> RpcLoop<W> {
                 });
 
                 let exit = loop {
+                    if peer.is_shutdown_requested() {
+                        break ReadError::Disconnect;
+                    }
                     let _guard = PanicGuard(&peer);
 
                     // Drain all expired timers.
@@ -800,6 +814,18 @@ impl<W: WriteTransport> RawPeer<W> {
             callback.invoke(Err(clone_error(&err)));
         }
         self.0.needs_exit.store(true, Ordering::Release);
+    }
+
+    /// Signal the RPC loop to exit promptly without draining stale queued
+    /// notifications, waking it if idle.
+    pub fn request_shutdown(&self) {
+        self.0.shutdown_requested.store(true, Ordering::Release);
+        self.disconnect();
+        self.0.idle_notify.notify_one();
+    }
+
+    fn is_shutdown_requested(&self) -> bool {
+        self.0.shutdown_requested.load(Ordering::Acquire)
     }
 
     fn needs_exit(&self) -> bool {

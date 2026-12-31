@@ -66,7 +66,6 @@ pub(crate) mod ui {
     pub(crate) const FG_INDENT_GUIDE: Color = Color::Rgb(56, 62, 80);
     pub(crate) const FG_FOLD: Color = Color::Rgb(100, 130, 160);
     pub(crate) const FG_GUTTER_DIM: Color = Color::Rgb(90, 100, 125);
-    pub(crate) const FG_LOADING: Color = Color::Rgb(90, 95, 115);
     pub(crate) const FG_EMPTY: Color = Color::DarkGray;
     pub(crate) const FG_PICKER_TITLE: Color = Color::Rgb(232, 236, 241);
     pub(crate) const FG_PICKER_SUBTLE: Color = Color::Rgb(116, 126, 147);

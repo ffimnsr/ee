@@ -290,16 +290,25 @@ pub(crate) fn vlf_window_from_ops(
             // real one) — stop there so a stale copy cannot balloon the
             // bounded window.
             CoreUpdateKind::Copy | CoreUpdateKind::Update => {
-                for k in 0..op.n {
-                    let idx = source_index.saturating_add(k);
-                    let pos = rows
-                        .last()
-                        .and_then(|(ln, _)| *ln)
-                        .map(|prev| prev.saturating_add(1))
-                        .unwrap_or_else(|| old_start.saturating_add(idx));
-                    let Some(rel) = pos.checked_sub(old_start) else { break };
-                    let Some(slot) = old.get(rel) else { break };
-                    rows.push((Some(pos), slot.clone()));
+                // `copy`/`update` ops carry a 1-based `ln` for the first copied
+                // logical line. Intersect `[copy_start, copy_start + op.n)`
+                // with the previous bounded window so copies preceding an
+                // insert or starting before `old_start` keep every overlapping
+                // cached row in O(overlap) instead of breaking early or
+                // doubling `old_start + source_index`.
+                let copy_start = op
+                    .first_line_number
+                    .and_then(|ln| ln.checked_sub(1))
+                    .or_else(|| {
+                        rows.last().and_then(|(ln, _)| *ln).map(|prev| prev.saturating_add(1))
+                    })
+                    .unwrap_or_else(|| old_start.saturating_add(source_index));
+                let copy_end = copy_start.saturating_add(op.n);
+                let old_end = old_start.saturating_add(old.len());
+                let overlap_start = copy_start.max(old_start);
+                let overlap_end = copy_end.min(old_end);
+                for pos in overlap_start..overlap_end {
+                    rows.push((Some(pos), old[pos - old_start].clone()));
                 }
                 source_index = source_index.saturating_add(op.n);
             }
@@ -363,6 +372,7 @@ pub(crate) struct BufferManager {
     /// Receive side of events coming from the xi-core reader thread.
     pub(crate) backend_rx: std_mpsc::Receiver<BackendEvent>,
     core_thread: Option<JoinHandle<()>>,
+    core_peer: Option<xi_rpc::RawPeer<ChannelWriter>>,
     reader_thread: Option<JoinHandle<()>>,
     reader_shutdown: Arc<AtomicBool>,
     /// All open buffers.
@@ -418,20 +428,23 @@ impl std::ops::DerefMut for BufferManager {
 
 impl Drop for BufferManager {
     fn drop(&mut self) {
-        for view_id in self.bufs.iter().map(|buf| buf.view_id.clone()) {
-            let _ = send_rpc_notification(&self.tx, "close_view", json!({ "view_id": view_id }));
+        // Signal xi-core's RPC loop to exit immediately without draining stale
+        // queued scroll/render notifications, drop the input channel so the
+        // reader task sees EOF right away, and join core before reader so the
+        // reader wakes immediately on channel disconnect instead of sleeping.
+        if let Some(peer) = self.core_peer.take() {
+            peer.request_shutdown();
         }
-
         self.reader_shutdown.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
-        }
 
         let (dummy_tx, _dummy_rx) = mpsc::channel::<String>(1);
         let core_tx = std::mem::replace(&mut self.tx, dummy_tx);
         drop(core_tx);
 
         if let Some(handle) = self.core_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.reader_thread.take() {
             let _ = handle.join();
         }
     }

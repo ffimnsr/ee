@@ -215,6 +215,7 @@ impl BufferManager {
             tx: internal_tx,
             backend_rx,
             core_thread: None,
+            core_peer: None,
             reader_thread: None,
             reader_shutdown: Arc::new(AtomicBool::new(false)),
             bufs: vec![buf],

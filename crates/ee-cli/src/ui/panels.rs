@@ -225,19 +225,17 @@ pub(super) fn render_buffer(
     };
 
     if buf.line_count() == 0 && top == 0 {
-        let label = if buf.pending_line_request
+        if buf.pending_line_request
             || buf
                 .path
                 .as_ref()
                 .and_then(|path| std::fs::metadata(path).ok())
                 .is_some_and(|metadata| metadata.len() > 0)
         {
-            "Loading..."
-        } else {
-            "empty buffer"
-        };
+            return;
+        }
         let text = vec![Line::from(Span::styled(
-            label,
+            "empty buffer",
             Style::default().fg(theme::FG_EMPTY).add_modifier(Modifier::ITALIC),
         ))];
         frame.render_widget(
@@ -264,8 +262,6 @@ pub(super) fn render_buffer(
             li += 1;
         }
     }
-    // Style for lines not yet loaded in VLF mode.
-    let loading_style = Style::default().fg(theme::FG_LOADING).add_modifier(Modifier::ITALIC);
 
     // Indent guides (config-gated): one plan per pass, consulted per row.  The
     // plan follows the fold-aware rendered rows (a fold can jump the last
@@ -290,12 +286,16 @@ pub(super) fn render_buffer(
             let is_cursor = log_idx == cursor_line;
             let bg = if is_cursor && app.config.cursor_line { cursor_line_bg } else { buf_bg };
 
-            // In VLF mode, a `None` return means the page is not yet loaded.
-            // Render a non-blocking "Loading…" row instead of an empty placeholder.
+            // Unloaded VLF rows render blank while the window fills so the
+            // editor never flashes distracting placeholder text during scroll.
             let line_opt = buf.get_line(log_idx);
             if buf.is_vlf && line_opt.is_none() {
-                let loading_text = "  Loading…";
-                let mut l = Line::from(Span::styled(loading_text, loading_style));
+                let spans = if is_cursor && app.config.cursor_line {
+                    pad_spans_to_width(Vec::new(), viewport_width, Style::default().bg(bg))
+                } else {
+                    Vec::new()
+                };
+                let mut l = Line::from(spans);
                 if is_cursor && app.config.cursor_line {
                     l = l.style(Style::default().bg(bg));
                 }

@@ -50,9 +50,10 @@ impl BufferManager {
         let (from_core_tx, from_core_rx) = std_mpsc::channel::<Frame>();
         let (backend_tx, backend_rx) = std_mpsc::channel::<BackendEvent>();
 
+        let mut rpc_loop = RpcLoop::new(ChannelWriter { tx: from_core_tx });
+        let core_peer = rpc_loop.get_raw_peer();
         let core_thread = thread::spawn(move || {
             let mut core = XiCore::new();
-            let mut rpc_loop = RpcLoop::new(ChannelWriter { tx: from_core_tx });
             let _ = rpc_loop.mainloop(|| ChannelReader { rx: to_core_rx }, &mut core);
         });
 
@@ -169,6 +170,7 @@ impl BufferManager {
             tx: to_core_tx,
             backend_rx,
             core_thread: Some(core_thread),
+            core_peer: Some(core_peer),
             reader_thread: Some(reader_thread),
             reader_shutdown,
             bufs: vec![buf],

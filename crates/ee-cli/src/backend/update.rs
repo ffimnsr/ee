@@ -76,6 +76,9 @@ pub(crate) struct CoreUpdateOp {
     pub(crate) n: usize,
     #[serde(default)]
     pub(crate) lines: Vec<CoreLine>,
+    /// 1-based starting logical line number sent by xi-core on `copy`/`update` ops.
+    #[serde(default, rename = "ln")]
+    pub(crate) first_line_number: Option<usize>,
     /// Set when this op's rows take their text from the update's binary text frame:
     /// a row without `text` consumes the next frame row, in order.
     #[serde(default)]

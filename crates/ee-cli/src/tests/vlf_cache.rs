@@ -118,6 +118,7 @@ fn vlf_update(ops: Vec<CoreUpdateOp>, count: u64, exact: bool) -> CoreUpdate {
 
 fn inserted(text: &str, ln: usize) -> CoreUpdateOp {
     CoreUpdateOp {
+        first_line_number: None,
         blob: false,
         op: CoreUpdateKind::Insert,
         n: 1,
@@ -132,6 +133,7 @@ fn inserted(text: &str, ln: usize) -> CoreUpdateOp {
 
 fn inserted_row(text: &str, ln: Option<usize>) -> CoreUpdateOp {
     CoreUpdateOp {
+        first_line_number: None,
         blob: false,
         op: CoreUpdateKind::Insert,
         n: 1,
@@ -212,6 +214,7 @@ fn rejected_vlf_update_keeps_the_window() {
 
     let rejected = buf.apply_update(vlf_update(
         vec![CoreUpdateOp {
+            first_line_number: None,
             blob: false,
             op: CoreUpdateKind::Insert,
             n: 1,
@@ -405,7 +408,13 @@ fn vlf_copy_only_update_keeps_window_and_cursor() {
     })];
 
     buf.apply_update(vlf_update(
-        vec![CoreUpdateOp { blob: false, op: CoreUpdateKind::Copy, n: 1, lines: Vec::new() }],
+        vec![CoreUpdateOp {
+            first_line_number: None,
+            blob: false,
+            op: CoreUpdateKind::Copy,
+            n: 1,
+            lines: Vec::new(),
+        }],
         1_000,
         false,
     ))
@@ -453,7 +462,13 @@ fn vlf_mixed_insert_copy_window_keeps_copied_rows() {
         vec![
             inserted("line 8", 8),
             inserted("line 9", 9),
-            CoreUpdateOp { blob: false, op: CoreUpdateKind::Copy, n: 3, lines: Vec::new() },
+            CoreUpdateOp {
+                first_line_number: None,
+                blob: false,
+                op: CoreUpdateKind::Copy,
+                n: 3,
+                lines: Vec::new(),
+            },
         ],
         100,
         true,
@@ -491,7 +506,13 @@ fn vlf_window_trims_to_insert_span_with_overscan() {
 
     // Fresh render at 10_000..10_040 plus a copy re-assert over the overlap.
     let mut ops: Vec<CoreUpdateOp> = (10_000..10_040).map(|ln| inserted("new", ln)).collect();
-    ops.push(CoreUpdateOp { blob: false, op: CoreUpdateKind::Copy, n: 2_000, lines: Vec::new() });
+    ops.push(CoreUpdateOp {
+        first_line_number: None,
+        blob: false,
+        op: CoreUpdateKind::Copy,
+        n: 2_000,
+        lines: Vec::new(),
+    });
     buf.apply_update(vlf_update(ops, 20_000, true)).unwrap();
 
     assert_eq!(buf.vlf_cache_start_line, 10_000, "window anchors at the render span");
@@ -826,6 +847,7 @@ fn apply_update_large_cache_insert_does_not_clone_non_copy_range() {
             ops: vec![
                 // Copy entire existing cache — must not scan non-copy lines.
                 CoreUpdateOp {
+                    first_line_number: None,
                     blob: false,
                     op: CoreUpdateKind::Copy,
                     n: large_line_count,
@@ -833,6 +855,7 @@ fn apply_update_large_cache_insert_does_not_clone_non_copy_range() {
                 },
                 // Append one new line.
                 CoreUpdateOp {
+                    first_line_number: None,
                     blob: false,
                     op: CoreUpdateKind::Insert,
                     n: 1,
@@ -877,6 +900,7 @@ fn invalidate_op_large_count_does_not_allocate_text() {
             annotations: Vec::new(),
             scopes: Vec::new(),
             ops: vec![CoreUpdateOp {
+                first_line_number: None,
                 blob: false,
                 op: CoreUpdateKind::Invalidate,
                 n: 100_000,

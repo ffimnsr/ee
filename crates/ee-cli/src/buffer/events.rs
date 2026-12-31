@@ -116,8 +116,8 @@ impl BufferManager {
             )
         };
         // A tail jump just landed: the sentinel only renders the slop rows at
-        // the true end, so preload the page above the tail (the viewport the
-        // jump cursor sits at) on the next update.
+        // the true end, so preload the viewport around the landed cursor.
+        // (`entry.rs` widens the cache with 1-page overscan on the next frame.)
         if tail_jump_cleared && let Some(height) = self.bufs[idx].vlf_tail_jump_viewport.take() {
             let cursor = self.bufs[idx].cursor_line;
             let last = cursor.saturating_add(1);
@@ -192,8 +192,9 @@ impl BufferManager {
             let mut missing: Vec<(usize, usize)> = Vec::new();
             {
                 let buf = &self.bufs[idx];
+                let clamped_last = last.min(buf.line_count());
                 let mut gap_start: Option<usize> = None;
-                for li in first..last {
+                for li in first..clamped_last {
                     let covered = matches!(buf.line_slot(li), Some(LineSlot::Known(_)));
                     match (covered, gap_start) {
                         (false, None) => gap_start = Some(li),
@@ -205,7 +206,7 @@ impl BufferManager {
                     }
                 }
                 if let Some(start) = gap_start {
-                    missing.push((start, last));
+                    missing.push((start, clamped_last));
                 }
             }
             if !missing.is_empty() {

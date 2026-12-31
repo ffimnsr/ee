@@ -530,22 +530,18 @@ fn trailing_incomplete_bytes(bytes: &[u8]) -> usize {
 /// Analyse raw page bytes and return:
 /// `(newline_count, utf16_len, first_line_prefix_len, last_line_suffix_len)`.
 ///
-/// Counts `\n` as line endings.  Accounts for CRLF seam flags so split
-/// `\r\n` pairs are not double-counted.
-fn analyse_bytes(
-    bytes: &[u8],
-    starts_with_lf_of_crlf: bool,
-    ends_with_cr_before_lf: bool,
-) -> (u64, u64, u64, u64) {
+/// Counts line endings (`\n`, `\r\n`, and lone `\r`). When a `\r\n` pair is
+/// split across a page boundary, the preceding page sets
+/// `ends_with_cr_before_lf = true` and defers its trailing `\r` so the next
+/// page counts the leading `\n` once — matching `line_to_byte` / `byte_to_line`,
+/// where the following line starts at byte `offset('\n') + 1`.
+fn analyse_bytes(bytes: &[u8], ends_with_cr_before_lf: bool) -> (u64, u64, u64, u64) {
     let byte_len = bytes.len() as u64;
     let mut newline_count: u64 = 0;
     let mut first_nl: Option<usize> = None;
     let mut last_nl: Option<usize> = None;
 
-    // Skip the leading \n if it is the LF of a split \r\n.
-    let start_offset = if starts_with_lf_of_crlf && bytes.first() == Some(&b'\n') { 1 } else { 0 };
-
-    let mut i = start_offset;
+    let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\n' {

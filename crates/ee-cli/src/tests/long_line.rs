@@ -26,6 +26,7 @@ fn cursor_only_update_preserves_line_buffers_without_cloning() {
         scopes: Vec::new(),
         ops: vec![CoreUpdateOp {
             blob: false,
+            first_line_number: None,
             op: CoreUpdateKind::Insert,
             n: 1,
             lines: vec![CoreLine {
@@ -52,6 +53,7 @@ fn cursor_only_update_preserves_line_buffers_without_cloning() {
         scopes: Vec::new(),
         ops: vec![CoreUpdateOp {
             blob: false,
+            first_line_number: None,
             op: CoreUpdateKind::Update,
             n: 1,
             lines: vec![CoreLine {
@@ -88,6 +90,7 @@ fn cursor_only_update_preserves_line_buffers_without_cloning() {
         scopes: Vec::new(),
         ops: vec![CoreUpdateOp {
             blob: false,
+            first_line_number: None,
             op: CoreUpdateKind::Update,
             n: 1,
             lines: vec![CoreLine {
@@ -114,6 +117,7 @@ fn vlf_window_update_keeps_lines_mirror_empty() {
         vlf_total_lines: Some(VlfTotalLines { count: 2, exact: true, index_progress: 1.0 }),
         ops: vec![CoreUpdateOp {
             blob: false,
+            first_line_number: None,
             op: CoreUpdateKind::Insert,
             n: 1,
             lines: vec![CoreLine {
@@ -280,5 +284,179 @@ fn long_line_left_right_roundtrip_and_direction_reversal_stays_fast() {
         elapsed < Duration::from_secs(2),
         "75 left/right roundtrips on 1 MB line took {:?}, expected < 2s",
         elapsed
+    );
+}
+
+#[test]
+fn vlf_window_copy_before_insert_keeps_overlapping_rows() {
+    let old_start = 500_010;
+    let old: Vec<LineSlot> = (0..30)
+        .map(|i| {
+            let line = old_start + i;
+            LineSlot::Known(CachedLine {
+                text: format!("line-{line}"),
+                cursors: Vec::new(),
+                syntax_spans: Vec::new(),
+                logical_line: Some(line),
+            })
+        })
+        .collect();
+
+    // Core sends a Copy spanning 500_000..500_030 (ln = 500_001, 1-based)
+    // followed by an Insert at 500_030..500_035. The overlapping cached tail
+    // 500_010..500_030 must be preserved instead of dropped as Invalid.
+    let ops = vec![
+        CoreUpdateOp {
+            blob: false,
+            first_line_number: Some(500_001),
+            op: CoreUpdateKind::Copy,
+            n: 30,
+            lines: Vec::new(),
+        },
+        CoreUpdateOp {
+            blob: false,
+            first_line_number: Some(500_031),
+            op: CoreUpdateKind::Insert,
+            n: 5,
+            lines: (500_030..500_035)
+                .map(|line| CoreLine {
+                    text: Some(format!("fresh-{line}")),
+                    cursor: Vec::new(),
+                    spans: None,
+                    logical_line: Some(line),
+                })
+                .collect(),
+        },
+    ];
+
+    let (start, end, slots) = crate::buffer::vlf_window_from_ops(ops, &old, old_start, &[], None)
+        .unwrap()
+        .expect("insert op should produce a VLF window");
+
+    assert_eq!(start, 500_010);
+    assert_eq!(end, 500_035);
+    assert_eq!(slots.len(), 25);
+    for line in 500_010..500_030 {
+        let slot = &slots[line - start];
+        match slot {
+            LineSlot::Known(cached) => assert_eq!(cached.text, format!("line-{line}")),
+            LineSlot::Invalid => panic!("expected copied row {line} to remain Known"),
+        }
+    }
+    for line in 500_030..500_035 {
+        let slot = &slots[line - start];
+        match slot {
+            LineSlot::Known(cached) => assert_eq!(cached.text, format!("fresh-{line}")),
+            LineSlot::Invalid => panic!("expected inserted row {line} to be Known"),
+        }
+    }
+}
+
+#[test]
+fn vlf_apply_window_preserves_viewport_scroll_dedupe_key() {
+    let mut buf = test_buf_state();
+    buf.is_vlf = true;
+    buf.last_scroll = Some((100, 180));
+
+    buf.apply_update(CoreUpdate {
+        blob: None,
+        pristine: true,
+        annotations: Vec::new(),
+        scopes: Vec::new(),
+        vlf_total_lines: Some(VlfTotalLines { count: 1_000, exact: true, index_progress: 1.0 }),
+        ops: vec![CoreUpdateOp {
+            blob: false,
+            first_line_number: Some(121),
+            op: CoreUpdateKind::Insert,
+            n: 2,
+            lines: vec![
+                CoreLine {
+                    text: Some(String::from("row-120")),
+                    cursor: Vec::new(),
+                    spans: None,
+                    logical_line: Some(120),
+                },
+                CoreLine {
+                    text: Some(String::from("row-121")),
+                    cursor: Vec::new(),
+                    spans: None,
+                    logical_line: Some(121),
+                },
+            ],
+        }],
+    })
+    .unwrap();
+
+    assert_eq!(
+        buf.last_scroll,
+        Some((100, 180)),
+        "apply_vlf_update_window must not overwrite the viewport scroll dedupe key"
+    );
+}
+
+#[test]
+fn editor_render_never_shows_loading_placeholder_in_vlf_or_initial_open() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).expect("terminal");
+
+    // 1. Initial non-empty file before first core update arrives.
+    let mut app = App::from_path(None).unwrap();
+    app.backend.path = Some(std::path::PathBuf::from("big.txt"));
+    app.backend.line_cache.clear();
+    app.backend.lines.clear();
+    terminal.draw(|frame| ui(frame, &app)).unwrap();
+    let initial_screen: String =
+        terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(
+        !initial_screen.contains("Loading"),
+        "editor mode must not render Loading placeholder on initial open: {initial_screen:?}"
+    );
+
+    // 2. VLF buffer with unloaded rows outside the cached window.
+    app.backend.is_vlf = true;
+    app.backend.vlf_approx_line_count = 500_000;
+    app.backend.vlf_line_count_exact = true;
+    app.backend.vlf_cache_start_line = 499_900;
+    app.backend.line_cache = vec![LineSlot::Invalid; 10];
+    app.viewport.top_line = 499_800;
+    app.backend.cursor_line = 499_800;
+    terminal.draw(|frame| ui(frame, &app)).unwrap();
+    let vlf_screen: String =
+        terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(
+        !vlf_screen.contains("Loading"),
+        "editor mode must not render Loading placeholder on unloaded VLF rows: {vlf_screen:?}"
+    );
+}
+
+#[test]
+fn vlf_buffer_manager_drop_exits_promptly_under_queued_scrolls() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vlf_exit.txt");
+    // ~11.5 MiB CRLF file so core opens it in VLF mode.
+    let row = "0123456789abcdefghij\r\n";
+    let total_lines = 550_000usize;
+    let mut bytes = Vec::with_capacity(row.len() * total_lines);
+    for _ in 0..total_lines {
+        bytes.extend_from_slice(row.as_bytes());
+    }
+    std::fs::write(&path, &bytes).expect("write VLF fixture");
+
+    let mut app = App::from_path(Some(path)).expect("open VLF file");
+    app.backend.pump_until(|buf| buf.is_vlf && !buf.line_cache.is_empty()).unwrap();
+    assert!(app.backend.is_vlf, "fixture must open in VLF mode");
+
+    // Queue a burst of backward scrolls near the tail, then drop immediately.
+    for i in 0..100usize {
+        let top = 500_000usize.saturating_sub(i * 40);
+        app.backend.notify_scroll(top, top + 80).unwrap();
+    }
+
+    let started = Instant::now();
+    drop(app);
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "dropping VLF BufferManager under queued scrolls took {elapsed:?}, expected < 1s"
     );
 }

@@ -670,7 +670,31 @@ fn run_app(
                 editor_height,
                 active.line_count(),
             );
-            app.backend.notify_scroll(viewport_range.0, viewport_range.1)?;
+            if active.is_vlf {
+                if !active.pending_vlf_tail_jump {
+                    let total = active.line_count();
+                    let guard_margin = (editor_height / 2).max(1);
+                    let guard_start = viewport_range.0.saturating_sub(guard_margin);
+                    let guard_end = viewport_range.1.saturating_add(guard_margin).min(total);
+                    let window_covers_guard = active.last_scroll.is_some()
+                        && (guard_start..guard_end).all(|li| {
+                            matches!(active.line_slot(li), Some(crate::backend::LineSlot::Known(_)))
+                        });
+                    if !window_covers_guard {
+                        let overscan = editor_height.max(1);
+                        let fetch_start = viewport_range.0.saturating_sub(overscan);
+                        let fetch_end =
+                            viewport_range.1.saturating_add(overscan).min(total).max(fetch_start);
+                        let prev_scroll = active.last_scroll;
+                        app.backend.notify_scroll(fetch_start, fetch_end)?;
+                        if prev_scroll != app.backend.active().last_scroll {
+                            app.backend.drain_events_waiting(BACKEND_REPLY_WAIT_AFTER_INPUT)?;
+                        }
+                    }
+                }
+            } else {
+                app.backend.notify_scroll(viewport_range.0, viewport_range.1)?;
+            }
         }
 
         terminal.draw(|frame| ui(frame, app))?;

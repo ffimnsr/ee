@@ -48,7 +48,7 @@ impl VlfStore {
         // ---- Count newlines + UTF-16 length ----------------------------------
 
         let (newline_count, utf16_len, first_line_prefix_len, last_line_suffix_len) =
-            analyse_bytes(bytes, starts_with_lf_of_crlf, ends_with_cr_before_lf);
+            analyse_bytes(bytes, ends_with_cr_before_lf);
 
         // ---- Decoded range (seam-adjusted) -----------------------------------
 
@@ -329,7 +329,7 @@ impl BackgroundScanner {
             // ---- Byte analysis ----------------------------------------------
 
             let (newline_count, utf16_len, first_line_prefix_len, last_line_suffix_len) =
-                analyse_bytes(&bytes, starts_with_lf_of_crlf, ends_with_cr_before_lf);
+                analyse_bytes(&bytes, ends_with_cr_before_lf);
 
             // ---- Decoded range (seam-adjusted) ------------------------------
 

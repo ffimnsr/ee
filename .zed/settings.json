@@ -13,6 +13,15 @@
       ],
       "env": {},
     },
+    "computer-use": {
+      "enabled": true,
+      "remote": false,
+      "command": "computer-use-linux",
+      "args": [
+        "mcp",
+      ],
+      "env": {},
+    },
   },
   "context_server_timeout": 60,
 }

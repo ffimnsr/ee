@@ -75,34 +75,32 @@ fn no_rope_conversion_method_exists() {
 }
 #[test]
 fn analyse_bytes_counts_newlines() {
-    let (nl, _, _, _) = analyse_bytes(b"a\nb\nc", false, false);
+    let (nl, _, _, _) = analyse_bytes(b"a\nb\nc", false);
     assert_eq!(nl, 2);
 }
 
 #[test]
 fn analyse_bytes_crlf_counted_once() {
-    let (nl, _, _, _) = analyse_bytes(b"a\r\nb\r\n", false, false);
+    let (nl, _, _, _) = analyse_bytes(b"a\r\nb\r\n", false);
     assert_eq!(nl, 2);
 }
 
 #[test]
-fn analyse_bytes_skips_leading_lf_when_seam() {
-    // starts_with_lf_of_crlf=true means the leading \n must not count.
-    let (nl, _, _, _) = analyse_bytes(b"\nb\n", true, false);
-    assert_eq!(nl, 1);
-}
-
-#[test]
-fn analyse_bytes_skips_trailing_cr_when_seam() {
-    let (nl, _, _, _) = analyse_bytes(b"a\nb\r", false, true);
-    assert_eq!(nl, 1); // only the \n counts; the \r is deferred
+fn analyse_bytes_counts_split_crlf_once_across_seam() {
+    // Trailing `\r` before next page's `\n` is deferred on page 0 and counted
+    // on page 1's leading `\n`, so `a\nb\r` + `\nb\n` totals 3 newlines.
+    let (nl_page0, _, _, _) = analyse_bytes(b"a\nb\r", true);
+    let (nl_page1, _, _, _) = analyse_bytes(b"\nb\n", false);
+    assert_eq!(nl_page0, 1);
+    assert_eq!(nl_page1, 2);
+    assert_eq!(nl_page0 + nl_page1, 3);
 }
 
 #[test]
 fn analyse_bytes_prefix_suffix_lengths() {
     // "hello\nworld\nfoo"
     let b = b"hello\nworld\nfoo";
-    let (_, _, prefix, suffix) = analyse_bytes(b, false, false);
+    let (_, _, prefix, suffix) = analyse_bytes(b, false);
     assert_eq!(prefix, 6); // "hello\n"
     assert_eq!(suffix, 3); // "foo"
 }
@@ -110,7 +108,7 @@ fn analyse_bytes_prefix_suffix_lengths() {
 #[test]
 fn analyse_bytes_no_newlines() {
     let b = b"hello";
-    let (nl, _, prefix, suffix) = analyse_bytes(b, false, false);
+    let (nl, _, prefix, suffix) = analyse_bytes(b, false);
     assert_eq!(nl, 0);
     assert_eq!(prefix, 5);
     assert_eq!(suffix, 5);

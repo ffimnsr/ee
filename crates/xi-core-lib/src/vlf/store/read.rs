@@ -130,7 +130,7 @@ impl VlfStore {
         let pb = self.pager.read_at(fr, token).ok()?;
         let bytes = pb.as_bytes();
         let count_end = (offset - fr.start.0).min(bytes.len() as u64) as usize;
-        let nl_count = bytes[..count_end].iter().filter(|&&b| b == b'\n').count() as u64;
+        let nl_count = bytecount::count(&bytes[..count_end], b'\n') as u64;
         Some(LogicalLine(acc_lines + nl_count))
     }
 
@@ -159,6 +159,13 @@ impl VlfStore {
             let ahead = line.saturating_sub(cursor_line);
             if ahead > 0 && ahead <= 4096 {
                 if let Some(found) = self.count_forward_from(cursor_byte, ahead) {
+                    *self.base_line_cursor.borrow_mut() = Some((line, found.0));
+                    return LineLookup::Exact(found);
+                }
+            }
+            let behind = cursor_line.saturating_sub(line);
+            if behind > 0 && behind <= 4096 {
+                if let Some(found) = self.count_backward_from(cursor_byte, behind) {
                     *self.base_line_cursor.borrow_mut() = Some((line, found.0));
                     return LineLookup::Exact(found);
                 }
@@ -200,20 +207,16 @@ impl VlfStore {
                 // `\r` invalidates the unedited overlay fast path beyond this
                 // point.
                 self.mark_crlf_state(bytes);
-                let mut nl = 0u64;
-                for (i, &b) in bytes.iter().enumerate() {
-                    if b == b'\n' {
-                        nl += 1;
-                        if nl == line_within_page {
-                            let found = ByteOffset(fr.start.0 + i as u64 + 1);
-                            // Update the resume cursor on this early return:
-                            // the trailing cursor write below is unreachable
-                            // here, and without it every lookup re-scans the
-                            // page from byte 0 (O(page) per rendered line).
-                            *self.base_line_cursor.borrow_mut() = Some((line, found.0));
-                            return LineLookup::Exact(found);
-                        }
-                    }
+                if let Some(i) =
+                    memchr::memchr_iter(b'\n', bytes).nth((line_within_page - 1) as usize)
+                {
+                    let found = ByteOffset(fr.start.0 + i as u64 + 1);
+                    // Update the resume cursor on this early return:
+                    // the trailing cursor write below is unreachable
+                    // here, and without it every lookup re-scans the
+                    // page from byte 0 (O(page) per rendered line).
+                    *self.base_line_cursor.borrow_mut() = Some((line, found.0));
+                    return LineLookup::Exact(found);
                 }
                 // Descriptor claimed more newlines than bytes contain.
                 LineLookup::OutOfRange
@@ -243,18 +246,18 @@ impl VlfStore {
             let pb = self.pager.read_at(fr, token).ok()?;
             let bytes = pb.as_bytes();
             let rel = (pos - fr.start.0) as usize;
-            for (i, &b) in bytes.iter().enumerate().skip(rel) {
-                if b == b'\n' {
-                    remaining -= 1;
-                    if remaining == 0 {
-                        let found = ByteOffset(fr.start.0 + i as u64 + 1);
-                        // Only the resume-point-to-end slice is fresh evidence:
-                        // earlier bytes were already judged by prior lookups.
-                        // (Marking `bytes[..i + 1]` made every lookup O(position
-                        // in page) — multi-hundred-KB scans per rendered line.)
-                        self.mark_crlf_state(&bytes[rel..i + 1]);
-                        return Some(found);
-                    }
+            let slice = &bytes[rel..];
+            for offset in memchr::memchr_iter(b'\n', slice) {
+                remaining -= 1;
+                if remaining == 0 {
+                    let i = rel + offset;
+                    let found = ByteOffset(fr.start.0 + i as u64 + 1);
+                    // Only the resume-point-to-end slice is fresh evidence:
+                    // earlier bytes were already judged by prior lookups.
+                    // (Marking `bytes[..i + 1]` made every lookup O(position
+                    // in page) — multi-hundred-KB scans per rendered line.)
+                    self.mark_crlf_state(&bytes[rel..i + 1]);
+                    return Some(found);
                 }
             }
             // Page crossed with the target still ahead: judge the whole page
@@ -265,5 +268,55 @@ impl VlfStore {
             pos = fr.end.0;
         }
         None
+    }
+
+    /// Count `behind` line starts backward from `start_byte` (which is itself
+    /// the start byte of `cursor_line`, right after the previous `\n`),
+    /// returning the start byte of `cursor_line - behind`.
+    fn count_backward_from(&self, start_byte: u64, behind: u64) -> Option<ByteOffset> {
+        if start_byte == 0 || behind == 0 {
+            return None;
+        }
+        // `start_byte` sits immediately after the `\n` ending `cursor_line - 1`.
+        // Walking `behind` lines back means finding the `(behind + 1)`-th `\n`
+        // before `start_byte` (whose following byte is the target line start),
+        // or hitting byte 0 once we have crossed `behind` newlines.
+        let mut pos = start_byte;
+        let mut need_newlines = behind + 1;
+        while pos > 0 {
+            let query_byte = pos - 1;
+            let fr = {
+                let index = self.index.borrow();
+                let page = index.page_at_byte(query_byte)?;
+                if page.scan_state != crate::vlf::page_index::ScanState::Scanned {
+                    return None;
+                }
+                page.file_range
+            };
+            let token = self.pager.current_generation();
+            let pb = self.pager.read_at(fr, token).ok()?;
+            let bytes = pb.as_bytes();
+            let end_rel = (pos - fr.start.0).min(bytes.len() as u64) as usize;
+            let slice = &bytes[..end_rel];
+            if pos == start_byte && slice.last() != Some(&b'\n') {
+                return None;
+            }
+            for offset in memchr::memrchr_iter(b'\n', slice) {
+                need_newlines -= 1;
+                if need_newlines == 0 {
+                    let found = fr.start.0 + offset as u64 + 1;
+                    self.mark_crlf_state(&bytes[offset..end_rel]);
+                    return Some(ByteOffset(found));
+                }
+            }
+            self.mark_crlf_state(slice);
+            pos = fr.start.0;
+        }
+        if need_newlines == 1 {
+            // Reached byte 0 after crossing `behind` newlines -> line 0 starts at byte 0.
+            Some(ByteOffset(0))
+        } else {
+            None
+        }
     }
 }
