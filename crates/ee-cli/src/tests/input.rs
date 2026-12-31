@@ -97,16 +97,25 @@ fn input_loop_coalesces_page_repeat_and_mouse_scroll_bursts() {
 
 #[test]
 fn input_loop_coalesces_normal_hjkl_pure_burst_but_preserves_mixed_keys() {
-    let j = Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-    let k = Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
-    let d = Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    let j_press = Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+    let j_repeat = Event::Key(KeyEvent::new_with_kind(
+        KeyCode::Char('j'),
+        KeyModifiers::NONE,
+        KeyEventKind::Repeat,
+    ));
+    let k_press = Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    let d_press = Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
 
-    // Pure normal-mode burst collapses to the final direction.
-    let pure = vec![j.clone(), j.clone(), j.clone(), k.clone()];
-    assert_eq!(crate::coalesce_input_events_for_mode(pure, true), vec![k]);
+    // Deliberate `Press` taps (e.g. `jjjj`) must never be dropped.
+    let deliberate = vec![j_press.clone(); 5];
+    assert_eq!(crate::coalesce_input_events_for_mode(deliberate.clone(), true), deliberate);
+
+    // Pure normal-mode `Repeat` burst collapses to the final direction.
+    let pure = vec![j_repeat.clone(), j_repeat.clone(), k_press.clone()];
+    assert_eq!(crate::coalesce_input_events_for_mode(pure, true), vec![k_press]);
 
     // Mixed batch containing a non-motion key must stay intact.
-    let mixed = vec![j.clone(), j.clone(), j.clone(), d.clone()];
+    let mixed = vec![j_repeat.clone(), j_repeat, d_press];
     assert_eq!(crate::coalesce_input_events_for_mode(mixed.clone(), true), mixed);
 }
 

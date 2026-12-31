@@ -148,16 +148,19 @@ pub(crate) fn coalesce_input_events_for_mode(
 ) -> Vec<Event> {
     let events = coalesce_mouse_scroll_events(events);
     // Only include `h/j/k/l` when every key event in the batch is a pure
-    // motion key, so mixed sequences like `jjjdiw` never lose context.
+    // motion key AND at least one explicit `KeyEventKind::Repeat` is present.
+    // Deliberate `Press` runs (e.g. `jjjj` or scripted `b"j".repeat(n)`) must
+    // never be dropped.
     let include_hjkl = coalesce_hjkl
         && events.iter().all(|ev| match ev {
             Event::Key(key) => is_nav_motion_key(key) || is_hjkl_motion_key(key),
             _ => true,
-        });
+        })
+        && events.iter().any(|ev| is_repeated_motion(ev, true));
 
-    if !events.iter().any(|ev| is_repeated_motion(ev, include_hjkl))
-        && !has_motion_press_burst(&events, include_hjkl)
-    {
+    let has_nav_burst = events.iter().any(|ev| is_repeated_motion(ev, false))
+        || has_motion_press_burst(&events, false);
+    if !include_hjkl && !has_nav_burst {
         return events;
     }
 
