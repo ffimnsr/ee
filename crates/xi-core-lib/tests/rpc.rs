@@ -158,7 +158,9 @@ fn test_invalidate() {
     }
 
     // Dump the last vector of ops.
-    // Verify that there is an "update" op in case of a cursor motion.
+    // Verify that cursor motion from line 1 to line 18 emits `update` ops only
+    // for the old cursor (line 1) and new cursor (line 18), while untouched
+    // line 19 stays `copy` now that prior `update` ops restore CURSOR_VALID.
     assert_eq!(
         last_ops
             .iter()
@@ -167,7 +169,7 @@ fn test_invalidate() {
                 (op_in["op"].as_str().unwrap(), op_in["n"].as_u64().unwrap())
             })
             .collect::<Vec<_>>(),
-        [("copy", 1), ("update", 1), ("copy", 5), ("copy", 11), ("update", 2)]
+        [("copy", 1), ("update", 1), ("copy", 5), ("copy", 11), ("update", 1), ("copy", 1)]
     );
 }
 
