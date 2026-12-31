@@ -209,7 +209,8 @@ fn each_agent_response_opens_its_own_response_group() {
     type_text(&mut app, "go");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     wait_until(&mut app, "both responses land", |app| {
-        app.agents.threads[0].message_pairs().len() >= 4
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0].message_pairs().len() >= 5
     });
 
     let thread = &app.agents.threads[0];

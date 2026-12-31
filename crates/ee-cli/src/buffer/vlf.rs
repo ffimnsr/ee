@@ -103,11 +103,6 @@ impl BufferManager {
         self.drain_events_waiting_counted(Duration::ZERO)
     }
 
-    #[cfg(test)]
-    pub(crate) fn drain_events_waiting(&mut self, wait: Duration) -> io::Result<()> {
-        self.drain_events_waiting_counted(wait).map(|_| ())
-    }
-
     pub(crate) fn drain_events_waiting_counted(&mut self, wait: Duration) -> io::Result<usize> {
         const TRAILING_SCROLL_GRACE: Duration = Duration::from_micros(300);
 

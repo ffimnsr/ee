@@ -113,6 +113,57 @@
 - add `scripts/language-catalog/sync.sh` + `generate.py` pipeline emitting `references/language-catalog.json` and checked-in Rust catalogs
 - add runtime catalog validation tests for git-pinned grammar sources and detection data
 
+## 0.11.28 - 2026-12-31
+
+### Features
+
+- parallelize MCP-over-ACP and add ephemeral bridge file cache (`6a2d61f1`)
+- add off-UI bridge read worker and turn-scoped read cache (`dde9be78`)
+- add outer fresh-context Ralph loop and /ralph slash command (`87493dff`)
+- add headless ee agent ralph subcommand (`85102417`)
+- add staged pressure compaction for root and subagent turns (`6d78540c`)
+- add ee-diff engine and interactive two-way diff viewer (`e26c2430`)
+- add diff staging, ref picker, and three-way merge workspace (`7e98feff`)
+- add standalone diff and merge CLI with Git tool integration (`24a1b9b1`)
+
+
+### Fixes
+
+- unblock search on rope leaf boundaries and duplicate plugin paths (`67058c8a`)
+- group failed edit attempts per loop iteration (`d747858a`)
+- auto-allow expired approval prompts with countdown (`4e624ca3`)
+- move LSP status items into right-edge hover panel (`a030a538`)
+- route formatter and progress statuses into hover panel (`1631800c`)
+- eliminate agent-mode context bloat, duplicate logging, and replay bugs (`78a81a28`)
+- eliminate context bloat, duplicate planes, and cache invalidation (`6bd45ab7`)
+- prevent cache churn, duplicate reminders, and transcript bloat (`ea75a4e1`)
+- close inner-loop gaps across resume, guided turns, and mid-turn compaction (`6905dc02`)
+- disable stop gate in host approval dispatch test (`492ad8c5`)
+- update chat area clock to local (`b5f2f174`)
+- update assertion due to change in StopGate (`0fca2192`)
+- treat existing paths and directories as paths in ee diff (`883081fb`)
+- render diff lines past the default 256-line request window (`11ac249d`)
+- populate diff sidebar with revision range changed files (`0b072e70`)
+- preserve diff layout while switching sidebar files (`f489293a`)
+- eliminate VLF scroll flicker, editor loading placeholders, and slow VLF exit (`28fa4983`)
+- restrict h/j/k/l coalescing to explicit repeat event (`17752fcb`)
+- update expected ops (`bee88774`)
+
+
+### Documentation
+
+- add agent harness improvements and ephemeral read cache plan to ISSUES.md (`73272047`)
+- add git diff viewer and 3-way merge tool plan to ISSUES.md (`20c8c5ed`)
+
+
+### Maintenance
+
+- trim core render, runtime-loader, lsp, and rpc hot paths (`4537d700`)
+- update wiki submodule (`8eaf0ae2`)
+- eliminate cursor movement lag on long lines and VLF buffers (`ec835346`)
+- optimize editor redraw loop, rope updates, gutter, VLF motions, and render pipeline (`b9a171b5`)
+
+
 ## 0.11.27 - 2026-12-21
 
 ### Features

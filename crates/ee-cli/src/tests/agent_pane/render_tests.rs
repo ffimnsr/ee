@@ -134,10 +134,11 @@ fn agent_transcript_keeps_paragraph_gap_and_trims_trailing_blanks() {
     type_text(&mut app, "question");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     wait_until(&mut app, "multiline response lands", |app| {
-        app.agents.threads[0]
-            .message_pairs()
-            .iter()
-            .any(|(_, text)| text == "first line\n\nsecond line\n\n")
+        app.agents.threads[0].state == ThreadUiState::Ready
+            && app.agents.threads[0]
+                .message_pairs()
+                .iter()
+                .any(|(_, text)| text == "first line\n\nsecond line\n\n")
     });
 
     let backend = TestBackend::new(80, 20);
