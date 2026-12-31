@@ -142,7 +142,10 @@ pub(crate) use args::{
 #[cfg(test)]
 pub(crate) use doctor::doctor_report;
 #[cfg(test)]
-pub(crate) use entry::{build_startup_app, coalesce_input_events, resolve_startup_launch};
+pub(crate) use entry::{
+    build_startup_app, coalesce_input_events, coalesce_input_events_for_mode,
+    resolve_startup_launch,
+};
 #[cfg(test)]
 pub(crate) use file_cmd::{count_file_line_feeds, read_file_head, read_file_tail};
 #[cfg(test)]

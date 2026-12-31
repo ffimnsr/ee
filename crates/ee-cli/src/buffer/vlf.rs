@@ -96,10 +96,19 @@ impl BufferManager {
             .apply_local_vlf_replace_range(start_line, start_col, end_line, end_col, text)
     }
     pub(crate) fn drain_events(&mut self) -> io::Result<()> {
-        self.drain_events_waiting(Duration::ZERO)
+        self.drain_events_waiting_counted(Duration::ZERO).map(|_| ())
     }
 
+    pub(crate) fn drain_events_counted(&mut self) -> io::Result<usize> {
+        self.drain_events_waiting_counted(Duration::ZERO)
+    }
+
+    #[cfg(test)]
     pub(crate) fn drain_events_waiting(&mut self, wait: Duration) -> io::Result<()> {
+        self.drain_events_waiting_counted(wait).map(|_| ())
+    }
+
+    pub(crate) fn drain_events_waiting_counted(&mut self, wait: Duration) -> io::Result<usize> {
         const TRAILING_SCROLL_GRACE: Duration = Duration::from_micros(300);
 
         let mut events = Vec::new();
@@ -174,9 +183,11 @@ impl BufferManager {
             }
         }
 
-        for event in coalesce_backend_events(events) {
+        let coalesced = coalesce_backend_events(events);
+        let count = coalesced.len();
+        for event in coalesced {
             self.apply_event_to_buffer(event)?;
         }
-        Ok(())
+        Ok(count)
     }
 }

@@ -257,6 +257,25 @@ impl App {
             return;
         }
 
+        // Consume the target character for `f`/`F`/`t`/`T` before normal-mode
+        // key lookup so bound letters (e.g. `fi`, `fg`, `fx`) search for that
+        // character instead of triggering the letter's normal-mode command.
+        if self.mode != Mode::OperatorPending
+            && let Some(find) = self.input_state.pending_find.take()
+        {
+            if let KeyCode::Char(ch) = key.code {
+                let count = self.input_state.count();
+                self.input_state.reset();
+                for _ in 0..count {
+                    self.jump_to_char(ch, find.forward, find.inclusive);
+                }
+            } else {
+                self.input_state.reset();
+            }
+            self.finish_one_shot_normal(false);
+            return;
+        }
+
         if self.handle_key_sequence(key) {
             return;
         }

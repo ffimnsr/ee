@@ -18,164 +18,128 @@
 
 use std::io;
 
-use crate::backend::update::{decode_spans, scope_table, take_op_rows, validate_blob_ops};
-use crate::backend::{CoreSyntaxSpan, CoreUpdateKind, CoreUpdateOp, LineSlot, checked_advance};
+use crate::backend::update::{
+    decode_spans, row_text, scope_table, take_op_rows, validate_blob_ops,
+};
+use crate::backend::{
+    CoreSyntaxSpan, CoreUpdateKind, CoreUpdateOp, LineSlot, checked_advance, normalize_line_text,
+};
 
 use super::{line_text_for_slot, vlf_window_from_ops};
 
-/// Fast path for cursor/metadata-only rope updates that preserve every line's
-/// text and cache length.
-///
-/// Validates the entire op stream and decodes any span updates before mutating
-/// `line_cache` so a rejected payload leaves the buffer untouched. Returns
-/// `Ok(true)` when applied in place (line texts did not change), `Ok(false)`
-/// when the caller should run the general [`rope_update`] path, or `Err` on a
-/// malformed payload.
-pub(crate) fn try_rope_update_in_place(
-    line_cache: &mut [LineSlot],
-    ops: &[CoreUpdateOp],
-    scopes: &[String],
-    blob: Option<&[u8]>,
-) -> io::Result<bool> {
-    if blob.is_some() || ops.iter().any(|op| op.blob) {
-        return Ok(false);
-    }
-
-    let mut total_n = 0usize;
-    let mut has_update = false;
-    for op in ops {
-        match op.op {
-            CoreUpdateKind::Copy => {
-                let Some(next) = total_n.checked_add(op.n) else {
-                    return Ok(false);
-                };
-                if next > line_cache.len() {
-                    return Ok(false);
-                }
-                total_n = next;
-            }
-            CoreUpdateKind::Update => {
-                if op.lines.len() != op.n {
-                    return Ok(false);
-                }
-                let Some(next) = total_n.checked_add(op.n) else {
-                    return Ok(false);
-                };
-                if next > line_cache.len() {
-                    return Ok(false);
-                }
-                for (offset, line) in op.lines.iter().enumerate() {
-                    if line.text.is_some()
-                        || !matches!(line_cache[total_n + offset], LineSlot::Known(_))
-                    {
-                        return Ok(false);
-                    }
-                }
-                total_n = next;
-                has_update = true;
-            }
-            CoreUpdateKind::Insert | CoreUpdateKind::Skip | CoreUpdateKind::Invalidate => {
-                return Ok(false);
-            }
-        }
-    }
-
-    if total_n != line_cache.len() {
-        return Ok(false);
-    }
-
-    let decoded_spans: Vec<Option<Vec<CoreSyntaxSpan>>> = if has_update {
-        let scopes = scope_table(scopes);
-        let mut decoded = Vec::new();
-        let mut idx = 0usize;
-        for op in ops {
-            match op.op {
-                CoreUpdateKind::Copy => idx += op.n,
-                CoreUpdateKind::Update => {
-                    for line in &op.lines {
-                        let line_len = match &line_cache[idx] {
-                            LineSlot::Known(cached) => cached.text.len(),
-                            LineSlot::Invalid => unreachable!("validated above"),
-                        };
-                        let spans = match &line.spans {
-                            Some(flat) => Some(decode_spans(flat, &scopes, line_len)?),
-                            None => None,
-                        };
-                        decoded.push(spans);
-                        idx += 1;
-                    }
-                }
-                CoreUpdateKind::Insert | CoreUpdateKind::Skip | CoreUpdateKind::Invalidate => {
-                    unreachable!("validated above")
-                }
-            }
-        }
-        decoded
-    } else {
-        Vec::new()
-    };
-
-    let mut idx = 0usize;
-    let mut decoded_iter = decoded_spans.into_iter();
-    for op in ops {
-        match op.op {
-            CoreUpdateKind::Copy => {
-                for slot in &mut line_cache[idx..idx + op.n] {
-                    if let LineSlot::Known(cached) = slot
-                        && !cached.cursors.is_empty()
-                    {
-                        cached.cursors.clear();
-                    }
-                }
-                idx += op.n;
-            }
-            CoreUpdateKind::Update => {
-                for line in &op.lines {
-                    let LineSlot::Known(cached) = &mut line_cache[idx] else {
-                        unreachable!("validated above");
-                    };
-                    cached.cursors.clone_from(&line.cursor);
-                    if let Some(spans) = decoded_iter.next().flatten() {
-                        cached.syntax_spans = spans;
-                    }
-                    if line.logical_line.is_some() {
-                        cached.logical_line = line.logical_line;
-                    }
-                    idx += 1;
-                }
-            }
-            CoreUpdateKind::Insert | CoreUpdateKind::Skip | CoreUpdateKind::Invalidate => {
-                unreachable!("validated above")
-            }
-        }
-    }
-
-    Ok(true)
+/// Outcome of applying a rope `update` payload onto `(line_cache, lines)`.
+pub(crate) struct RopeUpdateOutcome {
+    /// `true` when any line text or line count changed (invalidating per-line
+    /// display-column metric caches).
+    pub(crate) text_changed: bool,
+    /// First authoritative `(line_index, cursor_col)` reported by an `insert`
+    /// or `update` op in this payload, avoiding a full-buffer cursor scan.
+    pub(crate) first_cursor: Option<(usize, usize)>,
 }
 
-/// Applies one payload's rope ops onto `previous`, producing the next line cache.
+enum ValidatedUpdateRow {
+    PatchKnown {
+        text: Option<String>,
+        cursors: Vec<usize>,
+        spans: Option<Vec<CoreSyntaxSpan>>,
+        logical_line: Option<usize>,
+    },
+    ReplaceInvalid(LineSlot),
+}
+
+enum ValidatedOp {
+    Copy { src: usize, n: usize },
+    Invalidate { n: usize },
+    Insert { dst: usize, slots: Vec<LineSlot> },
+    Update { src: usize, rows: Vec<ValidatedUpdateRow> },
+}
+
+fn is_single_empty_line(line_cache: &[LineSlot]) -> bool {
+    matches!(line_cache, [LineSlot::Known(line)] if line.text.is_empty())
+}
+
+fn apply_validated_update_row(
+    slot: &mut LineSlot,
+    line_text: Option<&mut String>,
+    row: ValidatedUpdateRow,
+) {
+    match row {
+        ValidatedUpdateRow::PatchKnown { text, cursors, spans, logical_line } => {
+            let LineSlot::Known(cached) = slot else {
+                unreachable!("validated against known slot");
+            };
+            if let Some(new_text) = text {
+                if let Some(mirror) = line_text {
+                    mirror.clone_from(&new_text);
+                }
+                cached.text = new_text;
+            }
+            cached.cursors = cursors;
+            if let Some(spans) = spans {
+                cached.syntax_spans = spans;
+            }
+            if logical_line.is_some() {
+                cached.logical_line = logical_line;
+            }
+        }
+        ValidatedUpdateRow::ReplaceInvalid(new_slot) => {
+            if let Some(mirror) = line_text {
+                *mirror = line_text_for_slot(&new_slot);
+            }
+            *slot = new_slot;
+        }
+    }
+}
+
+/// Validates and applies a rope `update` payload onto `line_cache` and `lines`
+/// without cloning untouched rows.
 ///
-/// `blob` is the payload's binary text frame, when it carried one. Its rows are
-/// validated and handed out positionally before anything is built, so a malformed
-/// frame rejects the whole payload instead of mixing rows.
-///
-/// `copy` ops clear cached cursor data: content is unchanged from the core's
-/// perspective while cursor positions may have moved, and only `insert`/`update`
-/// ops carry authoritative cursor positions.
-pub(crate) fn rope_update(
+/// All ops, blob frames, UTF-8 rows, and span scope ids are validated before
+/// mutating either vector so a malformed payload leaves both untouched.
+/// Same-length edits (`Copy` + `Update`/`Skip+Insert` + `Copy`) patch slots in
+/// place with zero vector reallocations; line insertions/deletions move
+/// untouched `LineSlot`s and `String`s out of the previous vectors instead of
+/// cloning them.
+pub(crate) fn apply_rope_update(
+    line_cache: &mut Vec<LineSlot>,
+    lines: &mut Vec<String>,
     ops: Vec<CoreUpdateOp>,
-    previous: &[LineSlot],
     scopes: &[String],
     blob: Option<&[u8]>,
-) -> io::Result<Vec<LineSlot>> {
+) -> io::Result<RopeUpdateOutcome> {
     let mut frame_rows = validate_blob_ops(&ops, blob)?;
     let scopes = scope_table(scopes);
-    let mut next_cache = Vec::new();
-    let mut source_index = 0;
+
+    let prev_len = line_cache.len();
+    let mut validated = Vec::with_capacity(ops.len());
+    let mut src = 0usize;
+    let mut dst = 0usize;
+    let mut in_place = true;
+    let mut text_changed = false;
+    let mut first_cursor: Option<(usize, usize)> = None;
 
     for op in ops {
         let mut op_rows = take_op_rows(&mut frame_rows, &op).into_iter();
         match op.op {
+            CoreUpdateKind::Copy => {
+                let end = checked_advance(src, op.n, prev_len, "copy")?;
+                if src != dst {
+                    in_place = false;
+                }
+                validated.push(ValidatedOp::Copy { src, n: op.n });
+                src = end;
+                dst += op.n;
+            }
+            CoreUpdateKind::Skip => {
+                src = checked_advance(src, op.n, prev_len, "skip")?;
+                text_changed = true;
+            }
+            CoreUpdateKind::Invalidate => {
+                in_place = false;
+                text_changed = true;
+                validated.push(ValidatedOp::Invalidate { n: op.n });
+                dst += op.n;
+            }
             CoreUpdateKind::Insert => {
                 if op.lines.len() != op.n {
                     return Err(io::Error::new(
@@ -187,29 +151,21 @@ pub(crate) fn rope_update(
                         ),
                     ));
                 }
-                for line in op.lines {
+                let mut slots = Vec::with_capacity(op.n);
+                for (offset, line) in op.lines.into_iter().enumerate() {
                     let bytes = op_rows.next().flatten();
-                    next_cache.push(LineSlot::from_core_line(line, &scopes, bytes)?);
-                }
-            }
-            CoreUpdateKind::Skip => {
-                source_index = checked_advance(source_index, op.n, previous.len(), "skip")?;
-            }
-            CoreUpdateKind::Invalidate => {
-                next_cache.extend(std::iter::repeat_n(LineSlot::Invalid, op.n));
-            }
-            CoreUpdateKind::Copy => {
-                let end = checked_advance(source_index, op.n, previous.len(), "copy")?;
-                for slot in previous[source_index..end].iter().cloned() {
-                    match slot {
-                        LineSlot::Known(mut line) => {
-                            line.cursors.clear();
-                            next_cache.push(LineSlot::Known(line));
-                        }
-                        invalid => next_cache.push(invalid),
+                    let slot = LineSlot::from_core_line(line, &scopes, bytes)?;
+                    if first_cursor.is_none()
+                        && let LineSlot::Known(cached) = &slot
+                        && let Some(&col) = cached.cursors.first()
+                    {
+                        first_cursor = Some((dst + offset, col));
                     }
+                    slots.push(slot);
                 }
-                source_index = end;
+                text_changed = true;
+                validated.push(ValidatedOp::Insert { dst, slots });
+                dst += op.n;
             }
             CoreUpdateKind::Update => {
                 if op.lines.len() != op.n {
@@ -222,17 +178,164 @@ pub(crate) fn rope_update(
                         ),
                     ));
                 }
-                let end = checked_advance(source_index, op.n, previous.len(), "update")?;
-                for (slot, line) in previous[source_index..end].iter().cloned().zip(op.lines) {
-                    let bytes = op_rows.next().flatten();
-                    next_cache.push(slot.merge(line, &scopes, bytes)?);
+                let end = checked_advance(src, op.n, prev_len, "update")?;
+                if src != dst {
+                    in_place = false;
                 }
-                source_index = end;
+                let mut rows = Vec::with_capacity(op.n);
+                for (offset, line) in op.lines.into_iter().enumerate() {
+                    let bytes = op_rows.next().flatten();
+                    let row = match &line_cache[src + offset] {
+                        LineSlot::Known(cached) => {
+                            let crate::backend::update::CoreLine {
+                                text,
+                                cursor,
+                                spans,
+                                logical_line,
+                            } = line;
+                            let raw_text = row_text(text, bytes, "update")?;
+                            let normalized = raw_text.map(|t| normalize_line_text(Some(t)));
+                            let line_len =
+                                normalized.as_deref().map_or(cached.text.len(), str::len);
+                            let decoded_spans = match spans {
+                                Some(flat) => Some(decode_spans(&flat, &scopes, line_len)?),
+                                None => None,
+                            };
+                            if normalized.is_some() {
+                                text_changed = true;
+                            }
+                            if first_cursor.is_none()
+                                && let Some(&col) = cursor.first()
+                            {
+                                first_cursor = Some((dst + offset, col));
+                            }
+                            ValidatedUpdateRow::PatchKnown {
+                                text: normalized,
+                                cursors: cursor,
+                                spans: decoded_spans,
+                                logical_line,
+                            }
+                        }
+                        LineSlot::Invalid => {
+                            let slot = LineSlot::Invalid.merge(line, &scopes, bytes)?;
+                            text_changed = true;
+                            if first_cursor.is_none()
+                                && let LineSlot::Known(cached) = &slot
+                                && let Some(&col) = cached.cursors.first()
+                            {
+                                first_cursor = Some((dst + offset, col));
+                            }
+                            ValidatedUpdateRow::ReplaceInvalid(slot)
+                        }
+                    };
+                    rows.push(row);
+                }
+                validated.push(ValidatedOp::Update { src, rows });
+                src = end;
+                dst += op.n;
             }
         }
     }
 
-    Ok(next_cache)
+    in_place = in_place && dst == prev_len;
+
+    if in_place {
+        let lines_aligned = lines.len() == line_cache.len();
+        for op in validated {
+            match op {
+                ValidatedOp::Copy { src, n } => {
+                    for slot in &mut line_cache[src..src + n] {
+                        if let LineSlot::Known(cached) = slot
+                            && !cached.cursors.is_empty()
+                        {
+                            cached.cursors.clear();
+                        }
+                    }
+                }
+                ValidatedOp::Insert { dst, slots } => {
+                    for (offset, slot) in slots.into_iter().enumerate() {
+                        if lines_aligned {
+                            lines[dst + offset] = line_text_for_slot(&slot);
+                        }
+                        line_cache[dst + offset] = slot;
+                    }
+                }
+                ValidatedOp::Update { src, rows } => {
+                    for (offset, row) in rows.into_iter().enumerate() {
+                        let mirror =
+                            if lines_aligned { Some(&mut lines[src + offset]) } else { None };
+                        apply_validated_update_row(&mut line_cache[src + offset], mirror, row);
+                    }
+                }
+                ValidatedOp::Invalidate { .. } => unreachable!("invalidate disables in_place"),
+            }
+        }
+        if is_single_empty_line(line_cache) {
+            lines.clear();
+        } else if !lines_aligned {
+            *lines = line_texts_for_cache(line_cache);
+        }
+        return Ok(RopeUpdateOutcome { text_changed, first_cursor });
+    }
+
+    let mut old_cache = std::mem::take(line_cache);
+    let mut old_lines = std::mem::take(lines);
+    let old_lines_aligned = old_lines.len() == old_cache.len();
+    let mut next_cache = Vec::with_capacity(dst);
+    let mut next_lines = Vec::with_capacity(dst);
+
+    for op in validated {
+        match op {
+            ValidatedOp::Copy { src, n } => {
+                for i in src..src + n {
+                    let mut slot = std::mem::replace(&mut old_cache[i], LineSlot::Invalid);
+                    if let LineSlot::Known(cached) = &mut slot
+                        && !cached.cursors.is_empty()
+                    {
+                        cached.cursors.clear();
+                    }
+                    let text = if old_lines_aligned {
+                        std::mem::take(&mut old_lines[i])
+                    } else {
+                        line_text_for_slot(&slot)
+                    };
+                    next_cache.push(slot);
+                    next_lines.push(text);
+                }
+            }
+            ValidatedOp::Invalidate { n } => {
+                next_cache.extend(std::iter::repeat_n(LineSlot::Invalid, n));
+                next_lines.extend(std::iter::repeat_with(String::new).take(n));
+            }
+            ValidatedOp::Insert { slots, .. } => {
+                for slot in slots {
+                    next_lines.push(line_text_for_slot(&slot));
+                    next_cache.push(slot);
+                }
+            }
+            ValidatedOp::Update { src, rows } => {
+                for (offset, row) in rows.into_iter().enumerate() {
+                    let i = src + offset;
+                    let mut slot = std::mem::replace(&mut old_cache[i], LineSlot::Invalid);
+                    let mut text = if old_lines_aligned {
+                        std::mem::take(&mut old_lines[i])
+                    } else {
+                        line_text_for_slot(&slot)
+                    };
+                    apply_validated_update_row(&mut slot, Some(&mut text), row);
+                    next_cache.push(slot);
+                    next_lines.push(text);
+                }
+            }
+        }
+    }
+
+    if is_single_empty_line(&next_cache) {
+        next_lines.clear();
+    }
+    *line_cache = next_cache;
+    *lines = next_lines;
+    Ok(RopeUpdateOutcome { text_changed, first_cursor })
 }
 
 /// Flattens a line cache into the per-index text vector the frontend renders from.
@@ -241,7 +344,7 @@ pub(crate) fn rope_update(
 /// "empty document" shape the renderer and the scroll math already treat as
 /// zero-height, and materializing one empty string there shifted every row.
 pub(crate) fn line_texts_for_cache(line_cache: &[LineSlot]) -> Vec<String> {
-    if matches!(line_cache, [LineSlot::Known(line)] if line.text.is_empty()) {
+    if is_single_empty_line(line_cache) {
         return Vec::new();
     }
     line_cache.iter().map(line_text_for_slot).collect()

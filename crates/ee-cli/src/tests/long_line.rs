@@ -460,3 +460,261 @@ fn vlf_buffer_manager_drop_exits_promptly_under_queued_scrolls() {
         "dropping VLF BufferManager under queued scrolls took {elapsed:?}, expected < 1s"
     );
 }
+
+#[test]
+fn rope_edits_and_line_inserts_preserve_untouched_line_allocations() {
+    let mut buf = test_buf_state();
+    let big_line = "a".repeat(120_000);
+    buf.apply_update(CoreUpdate {
+        blob: None,
+        pristine: true,
+        vlf_total_lines: None,
+        annotations: Vec::new(),
+        scopes: Vec::new(),
+        ops: vec![CoreUpdateOp {
+            blob: false,
+            first_line_number: None,
+            op: CoreUpdateKind::Insert,
+            n: 3,
+            lines: vec![
+                CoreLine {
+                    text: Some(big_line),
+                    cursor: Vec::new(),
+                    spans: None,
+                    logical_line: Some(0),
+                },
+                CoreLine {
+                    text: Some(String::from("middle")),
+                    cursor: vec![0],
+                    spans: None,
+                    logical_line: Some(1),
+                },
+                CoreLine {
+                    text: Some(String::from("tail")),
+                    cursor: Vec::new(),
+                    spans: None,
+                    logical_line: Some(2),
+                },
+            ],
+        }],
+    })
+    .unwrap();
+
+    let cache0_ptr = match &buf.line_cache[0] {
+        LineSlot::Known(l) => l.text.as_ptr(),
+        LineSlot::Invalid => panic!("expected known line 0"),
+    };
+    let lines0_ptr = buf.lines[0].as_ptr();
+
+    // 1. Same-length single-line edit (Copy + Skip + Insert + Copy) mutates in place.
+    buf.apply_update(CoreUpdate {
+        blob: None,
+        pristine: false,
+        vlf_total_lines: None,
+        annotations: Vec::new(),
+        scopes: Vec::new(),
+        ops: vec![
+            CoreUpdateOp {
+                blob: false,
+                first_line_number: None,
+                op: CoreUpdateKind::Copy,
+                n: 1,
+                lines: Vec::new(),
+            },
+            CoreUpdateOp {
+                blob: false,
+                first_line_number: None,
+                op: CoreUpdateKind::Skip,
+                n: 1,
+                lines: Vec::new(),
+            },
+            CoreUpdateOp {
+                blob: false,
+                first_line_number: None,
+                op: CoreUpdateKind::Insert,
+                n: 1,
+                lines: vec![CoreLine {
+                    text: Some(String::from("middle-edited")),
+                    cursor: vec![13],
+                    spans: None,
+                    logical_line: Some(1),
+                }],
+            },
+            CoreUpdateOp {
+                blob: false,
+                first_line_number: None,
+                op: CoreUpdateKind::Copy,
+                n: 1,
+                lines: Vec::new(),
+            },
+        ],
+    })
+    .unwrap();
+
+    assert_eq!(buf.lines[1], "middle-edited");
+    assert_eq!((buf.cursor_line, buf.cursor_col), (1, 13));
+    assert_eq!(buf.lines[0].as_ptr(), lines0_ptr, "untouched lines[0] must not reallocate");
+    match &buf.line_cache[0] {
+        LineSlot::Known(l) => {
+            assert_eq!(l.text.as_ptr(), cache0_ptr, "untouched line_cache[0] must not reallocate")
+        }
+        LineSlot::Invalid => panic!("expected known line 0"),
+    }
+
+    // 2. Line insertion (Copy + Insert + Copy) moves untouched strings without cloning.
+    buf.apply_update(CoreUpdate {
+        blob: None,
+        pristine: false,
+        vlf_total_lines: None,
+        annotations: Vec::new(),
+        scopes: Vec::new(),
+        ops: vec![
+            CoreUpdateOp {
+                blob: false,
+                first_line_number: None,
+                op: CoreUpdateKind::Copy,
+                n: 1,
+                lines: Vec::new(),
+            },
+            CoreUpdateOp {
+                blob: false,
+                first_line_number: None,
+                op: CoreUpdateKind::Insert,
+                n: 1,
+                lines: vec![CoreLine {
+                    text: Some(String::from("inserted")),
+                    cursor: vec![8],
+                    spans: None,
+                    logical_line: Some(1),
+                }],
+            },
+            CoreUpdateOp {
+                blob: false,
+                first_line_number: None,
+                op: CoreUpdateKind::Copy,
+                n: 2,
+                lines: Vec::new(),
+            },
+        ],
+    })
+    .unwrap();
+
+    assert_eq!(buf.lines.len(), 4);
+    assert_eq!(buf.lines[1], "inserted");
+    assert_eq!((buf.cursor_line, buf.cursor_col), (1, 8));
+    assert_eq!(buf.lines[0].as_ptr(), lines0_ptr, "line insert must move lines[0] without cloning");
+    match &buf.line_cache[0] {
+        LineSlot::Known(l) => assert_eq!(
+            l.text.as_ptr(),
+            cache0_ptr,
+            "line insert must move line_cache[0] without cloning"
+        ),
+        LineSlot::Invalid => panic!("expected known line 0"),
+    }
+}
+
+#[test]
+fn visual_selection_and_status_column_align_on_tabs_and_utf8() {
+    let mut app = App::from_path(None).unwrap();
+    app.config.tab_width = 4;
+    // '\t' (1B -> 4 cols) + '界' (3B -> 2 cols) + "abc" (3B -> 3 cols).
+    // Byte offset 4 ('a') sits at display column 6 (1-based Col 7).
+    let text = String::from("\t界abc");
+    app.backend.line_cache = vec![LineSlot::Known(CachedLine {
+        text: text.clone(),
+        cursors: vec![4],
+        syntax_spans: Vec::new(),
+        logical_line: Some(0),
+    })];
+    app.backend.lines = vec![text];
+    app.backend.cursor_line = 0;
+    app.backend.cursor_col = 4;
+    app.mode = crate::app::Mode::Visual;
+    app.visual_anchor = Some((0, 1)); // '界' starts at display col 4
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 10)).expect("terminal");
+    terminal.draw(|frame| ui(frame, &app)).unwrap();
+
+    let buf = terminal.backend().buffer();
+    let status_y = buf.area.height - 2;
+    let status: String = (0..buf.area.width).map(|x| buf[(x, status_y)].symbol()).collect();
+    assert!(
+        status.contains("Ln 1, Col 7"),
+        "statusline must report 1-based display column (Col 7), got {status:?}"
+    );
+
+    // Find 'a' cell on row 0 and confirm it has selection background.
+    let a_cell = (0..buf.area.width)
+        .map(|x| &buf[(x, 0)])
+        .find(|cell| cell.symbol() == "a")
+        .expect("rendered 'a' cell");
+    assert_eq!(
+        a_cell.bg,
+        crate::theme::ui::BG_SELECTION,
+        "visual selection must cover display column of 'a' after tab + wide char"
+    );
+}
+
+#[test]
+fn vlf_word_char_and_batched_delete_motions_work_in_cached_window() {
+    use std::sync::mpsc;
+
+    let (tx, rx) = mpsc::channel();
+    let (_backend_tx, backend_rx) = mpsc::channel();
+    let mut app = App::from_path(None).unwrap();
+    app.backend = crate::buffer::BufferManager::test_new(tx, backend_rx, String::from("view-id-1"));
+    app.backend.is_vlf = true;
+    app.backend.vlf_approx_line_count = 2;
+    app.backend.vlf_line_count_exact = true;
+    app.backend.line_cache = vec![
+        LineSlot::Known(CachedLine {
+            text: String::from("  alpha beta gamma"),
+            cursors: Vec::new(),
+            syntax_spans: Vec::new(),
+            logical_line: Some(0),
+        }),
+        LineSlot::Known(CachedLine {
+            text: String::from("delta epsilon"),
+            cursors: Vec::new(),
+            syntax_spans: Vec::new(),
+            logical_line: Some(1),
+        }),
+    ];
+    app.backend.lines.clear();
+    app.backend.cursor_line = 0;
+    app.backend.cursor_col = 0;
+
+    // `^` jumps to first non-whitespace ('a' at col 2).
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Char('^'), KeyModifiers::NONE)));
+    assert_eq!((app.backend.cursor_line, app.backend.cursor_col), (0, 2));
+
+    // `w` jumps to "beta" (col 8), `e` jumps to 'a' of "beta" (col 11), `b` back to 'b' (col 8).
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE)));
+    assert_eq!((app.backend.cursor_line, app.backend.cursor_col), (0, 8));
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE)));
+    assert_eq!((app.backend.cursor_line, app.backend.cursor_col), (0, 11));
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE)));
+    assert_eq!((app.backend.cursor_line, app.backend.cursor_col), (0, 8));
+
+    // `f` + `g` jumps to 'g' of "gamma" (col 13).
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE)));
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE)));
+    assert_eq!((app.backend.cursor_line, app.backend.cursor_col), (0, 13));
+
+    // `3x` sends ONE batched vlf_replace_range removing 3 chars ("gam").
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE)));
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)));
+    assert_eq!(app.backend.get_line(0), Some("  alpha beta ma"));
+
+    let first: serde_json::Value =
+        serde_json::from_str(&rx.recv_timeout(Duration::from_secs(1)).unwrap()).unwrap();
+    assert_eq!(first["params"]["method"], "vlf_replace_range");
+    assert_eq!(first["params"]["params"]["start_col"], 13);
+    assert_eq!(first["params"]["params"]["end_col"], 16);
+    assert_eq!(first["params"]["params"]["text"], "");
+
+    // Next message is the single viewport refresh, not a second delete RPC.
+    let second: serde_json::Value =
+        serde_json::from_str(&rx.recv_timeout(Duration::from_secs(1)).unwrap()).unwrap();
+    assert_eq!(second["params"]["method"], "scroll");
+}

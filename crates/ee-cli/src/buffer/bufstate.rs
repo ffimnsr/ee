@@ -34,47 +34,26 @@ impl BufState {
         }
         let CoreUpdate { ops, pristine, annotations, vlf_total_lines: _, scopes, blob, .. } =
             update;
-        if apply::try_rope_update_in_place(&mut self.line_cache, &ops, &scopes, blob.as_deref())? {
-            let expected_lines_len = if matches!(
-                self.line_cache.as_slice(),
-                [LineSlot::Known(line)] if line.text.is_empty()
-            ) {
-                0
-            } else {
-                self.line_cache.len()
-            };
-            if self.lines.len() != expected_lines_len {
-                self.lines = apply::line_texts_for_cache(&self.line_cache);
-                self.long_line_metrics.clear();
-            }
-            self.pristine = pristine;
-            self.annotations = annotations;
+        let outcome = apply::apply_rope_update(
+            &mut self.line_cache,
+            &mut self.lines,
+            ops,
+            &scopes,
+            blob.as_deref(),
+        )?;
+        if outcome.text_changed {
+            self.long_line_metrics.clear();
+        }
+        self.pristine = pristine;
+        self.annotations = annotations;
+        if let Some((line_index, cursor_col)) = outcome.first_cursor {
+            self.cursor_line = line_index;
+            self.cursor_col = cursor_col;
+            self.clamp_cursor();
+        } else {
             self.sync_cursor_from_cache();
-            return Ok(ApplyUpdateStats { rebuild_lines: Duration::ZERO });
         }
-
-        // A rejected op must leave the buffer exactly as it was. The cache is
-        // taken here, so returning early with it emptied would strand the buffer:
-        // following `copy`/`skip` ops would fail against an empty cache, no range
-        // would read as invalid, and the app would never re-request the rows. The
-        // shared op walk is pure, so only a successful pass is committed.
-        let previous = std::mem::take(&mut self.line_cache);
-
-        match apply::rope_update(ops, &previous, &scopes, blob.as_deref()) {
-            Ok(next_cache) => {
-                self.line_cache = next_cache;
-                self.lines = apply::line_texts_for_cache(&self.line_cache);
-                self.long_line_metrics.clear();
-                self.pristine = pristine;
-                self.annotations = annotations;
-                self.sync_cursor_from_cache();
-                Ok(ApplyUpdateStats { rebuild_lines: Duration::ZERO })
-            }
-            Err(err) => {
-                self.line_cache = previous;
-                Err(err)
-            }
-        }
+        Ok(ApplyUpdateStats { rebuild_lines: Duration::ZERO })
     }
 
     /// VLF window application: take the inserted line segments from the core

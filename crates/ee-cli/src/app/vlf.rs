@@ -52,6 +52,20 @@ impl App {
                 });
                 Some((line, target_col))
             }
+            "move_word_right" | "move_word_right_and_modify_selection" => {
+                self.backend.cancel_vlf_tail_jump();
+                for _ in 0..count.max(1) {
+                    self.vlf_move_word_start(true, false);
+                }
+                return true;
+            }
+            "move_word_left" | "move_word_left_and_modify_selection" => {
+                self.backend.cancel_vlf_tail_jump();
+                for _ in 0..count.max(1) {
+                    self.vlf_move_word_start(false, false);
+                }
+                return true;
+            }
             "move_to_left_end_of_line" => Some((line, 0)),
             "move_to_right_end_of_line" | "move_to_right_end_of_line_and_modify_selection" => {
                 Some((line, self.backend.get_line(line).map(str::len).unwrap_or(0)))
@@ -123,9 +137,8 @@ impl App {
 
         match method {
             "insert_newline" => {
-                for _ in 0..count.max(1) {
-                    let _ = self.send_vlf_replace_range_at_cursor("\n");
-                }
+                let text = "\n".repeat(count.max(1));
+                let _ = self.send_vlf_replace_range_at_cursor(&text);
                 true
             }
             "delete_forward" => self.try_vlf_delete_forward(count.max(1)),
@@ -166,54 +179,57 @@ impl App {
         if !self.backend.active().is_vlf {
             return false;
         }
+        let end_line = self.backend.cursor_line;
+        let end_col = self.backend.cursor_col;
+        let mut start_line = end_line;
+        let mut start_col = end_col;
         for _ in 0..count {
-            let line = self.backend.cursor_line;
-            let col = self.backend.cursor_col;
-            if col > 0 {
-                let Some(line_text) = self.backend.get_line(line) else { break };
-                let start_col = previous_char_boundary(line_text, col.saturating_sub(1));
-                let _ = self.apply_vlf_replace_range(line, start_col, line, col, "");
-                self.backend.cursor_line = line;
-                self.backend.cursor_col = start_col;
-                self.backend.clamp_cursor();
-            } else if line > 0 {
-                let prev_line = line - 1;
+            if start_col > 0 {
+                let Some(line_text) = self.backend.get_line(start_line) else { break };
+                start_col = previous_char_boundary(line_text, start_col.saturating_sub(1));
+            } else if start_line > 0 {
+                let prev_line = start_line - 1;
                 let Some(prev_text) = self.backend.get_line(prev_line) else { break };
-                let prev_len = prev_text.len();
-                let _ = self.apply_vlf_replace_range(prev_line, prev_len, line, 0, "");
-                self.backend.cursor_line = prev_line;
-                self.backend.cursor_col = prev_len;
-                self.backend.clamp_cursor();
+                start_line = prev_line;
+                start_col = prev_text.len();
             } else {
                 break;
             }
         }
-        self.refresh_vlf_viewport();
+        if (start_line, start_col) != (end_line, end_col) {
+            let _ = self.apply_vlf_replace_range(start_line, start_col, end_line, end_col, "");
+            self.backend.cursor_line = start_line;
+            self.backend.cursor_col = start_col;
+            self.backend.clamp_cursor();
+            self.refresh_vlf_viewport();
+        }
         true
     }
     pub(super) fn try_vlf_delete_forward(&mut self, count: usize) -> bool {
         if !self.backend.active().is_vlf {
             return false;
         }
+        let start_line = self.backend.cursor_line;
+        let start_col = self.backend.cursor_col;
+        let mut end_line = start_line;
+        let mut end_col = start_col;
+        let total_lines = self.backend.line_count();
         for _ in 0..count {
-            let line = self.backend.cursor_line;
-            let col = self.backend.cursor_col;
-            let Some(line_text) = self.backend.get_line(line) else { break };
-            if col < line_text.len() {
-                let start = previous_char_boundary(line_text, col);
-                let end = line_text[start..]
-                    .chars()
-                    .next()
-                    .map(|ch| start + ch.len_utf8())
-                    .unwrap_or(start);
-                let _ = self.apply_vlf_replace_range(line, start, line, end, "");
-            } else if line + 1 < self.backend.line_count() {
-                let _ = self.apply_vlf_replace_range(line, col, line + 1, 0, "");
+            let Some(line_text) = self.backend.get_line(end_line) else { break };
+            if end_col < line_text.len() {
+                let cur = previous_char_boundary(line_text, end_col);
+                end_col = line_text[cur..].chars().next().map_or(cur, |ch| cur + ch.len_utf8());
+            } else if end_line + 1 < total_lines && self.backend.get_line(end_line + 1).is_some() {
+                end_line += 1;
+                end_col = 0;
             } else {
                 break;
             }
         }
-        self.refresh_vlf_viewport();
+        if (start_line, start_col) != (end_line, end_col) {
+            let _ = self.apply_vlf_replace_range(start_line, start_col, end_line, end_col, "");
+            self.refresh_vlf_viewport();
+        }
         true
     }
     pub(super) fn advance_vlf_cursor_after_insert(&mut self, text: &str) {
@@ -256,5 +272,148 @@ impl App {
         self.backend.cursor_line = line;
         self.backend.cursor_col = col;
         self.backend.clamp_cursor();
+    }
+    pub(super) fn vlf_jump_to_char(
+        &mut self,
+        target: char,
+        forward: bool,
+        inclusive: bool,
+    ) -> bool {
+        self.backend.cancel_vlf_tail_jump();
+        let line = self.backend.cursor_line;
+        let Some(text) = self.backend.get_line(line) else {
+            return false;
+        };
+        let col = previous_char_boundary(text, self.backend.cursor_col);
+        let found = if forward {
+            crate::text::find_char_forward(text, col, target)
+                .map(|pos| if inclusive { pos } else { crate::text::prev_char_start(text, pos) })
+        } else {
+            crate::text::find_char_backward(text, col, target)
+                .map(|pos| if inclusive { pos } else { crate::text::next_char_start(text, pos) })
+        };
+        if let Some(new_col) = found {
+            self.backend.cursor_col = new_col;
+            self.backend.clamp_cursor();
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn vlf_move_word_start(&mut self, forward: bool, long_word: bool) {
+        self.backend.cancel_vlf_tail_jump();
+        let line = self.backend.cursor_line;
+        let col = self.backend.cursor_col;
+        if forward {
+            if let Some(text) = self.backend.get_line(line)
+                && let Some(next_col) = crate::text::next_word_start(text, col, long_word)
+            {
+                self.backend.cursor_col = next_col;
+                self.backend.clamp_cursor();
+                return;
+            }
+            let next_line = line + 1;
+            if next_line < self.backend.line_count()
+                && let Some(next_text) = self.backend.get_line(next_line)
+            {
+                let first_non_ws = next_text
+                    .char_indices()
+                    .find_map(|(idx, ch)| (!ch.is_whitespace()).then_some(idx))
+                    .unwrap_or(0);
+                self.backend.cursor_line = next_line;
+                self.backend.cursor_col = first_non_ws;
+                self.backend.clamp_cursor();
+            }
+        } else {
+            if let Some(text) = self.backend.get_line(line)
+                && let Some(prev_col) = crate::text::prev_word_start(text, col, long_word)
+            {
+                self.backend.cursor_col = prev_col;
+                self.backend.clamp_cursor();
+                return;
+            }
+            if line > 0
+                && let Some(prev_text) = self.backend.get_line(line - 1)
+            {
+                let target_col =
+                    crate::text::prev_word_start(prev_text, prev_text.len(), long_word)
+                        .unwrap_or(0);
+                self.backend.cursor_line = line - 1;
+                self.backend.cursor_col = target_col;
+                self.backend.clamp_cursor();
+            }
+        }
+    }
+    pub(super) fn vlf_move_word_end(&mut self, long_word: bool) {
+        self.backend.cancel_vlf_tail_jump();
+        let line = self.backend.cursor_line;
+        let col = self.backend.cursor_col;
+        if let Some(text) = self.backend.get_line(line) {
+            let start = crate::text::next_char_start(text, previous_char_boundary(text, col));
+            if let Some(end_col) = crate::text::next_word_end(text, start, long_word) {
+                self.backend.cursor_col = end_col;
+                self.backend.clamp_cursor();
+                return;
+            }
+        }
+        let next_line = line + 1;
+        if next_line < self.backend.line_count()
+            && let Some(next_text) = self.backend.get_line(next_line)
+        {
+            let target_col = crate::text::next_word_end(next_text, 0, long_word).unwrap_or(0);
+            self.backend.cursor_line = next_line;
+            self.backend.cursor_col = target_col;
+            self.backend.clamp_cursor();
+        }
+    }
+    pub(super) fn vlf_move_word_end_backward(&mut self, long_word: bool) {
+        self.backend.cancel_vlf_tail_jump();
+        let line = self.backend.cursor_line;
+        let col = self.backend.cursor_col;
+        if let Some(text) = self.backend.get_line(line) {
+            let cur = previous_char_boundary(text, col);
+            let mut idx = cur;
+            // Step left off the current word if inside one, then find the end
+            // of the preceding word.
+            if idx > 0 {
+                let is_word = |ch: char| {
+                    if long_word { !ch.is_whitespace() } else { ch.is_alphanumeric() || ch == '_' }
+                };
+                if text[idx..].chars().next().is_some_and(is_word) {
+                    while idx > 0 {
+                        let prev = crate::text::prev_char_start(text, idx);
+                        if text[prev..].chars().next().is_some_and(is_word) {
+                            idx = prev;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                while idx > 0 {
+                    let prev = crate::text::prev_char_start(text, idx);
+                    if text[prev..].chars().next().is_some_and(is_word) {
+                        self.backend.cursor_col = prev;
+                        self.backend.clamp_cursor();
+                        return;
+                    }
+                    idx = prev;
+                }
+            }
+        }
+        if line > 0
+            && let Some(prev_text) = self.backend.get_line(line - 1)
+        {
+            let is_word = |ch: char| {
+                if long_word { !ch.is_whitespace() } else { ch.is_alphanumeric() || ch == '_' }
+            };
+            let target_col = prev_text
+                .char_indices()
+                .rev()
+                .find_map(|(idx, ch)| is_word(ch).then_some(idx))
+                .unwrap_or(0);
+            self.backend.cursor_line = line - 1;
+            self.backend.cursor_col = target_col;
+            self.backend.clamp_cursor();
+        }
     }
 }

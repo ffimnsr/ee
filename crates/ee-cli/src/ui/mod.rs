@@ -423,6 +423,7 @@ mod panels;
 mod picker;
 mod prompt;
 mod render_agents;
+mod row_render;
 mod spans;
 mod status_hover;
 mod terminal_attach;

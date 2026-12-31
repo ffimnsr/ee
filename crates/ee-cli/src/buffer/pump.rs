@@ -263,8 +263,10 @@ impl BufferManager {
     }
 
     /// Check all buffers for filesystem changes since last open/save.
-    /// Sets `BufState::externally_modified` when a newer mtime is detected.
-    pub(crate) fn check_external_changes(&mut self) {
+    /// Sets `BufState::externally_modified` when a newer mtime is detected
+    /// and returns `true` if any buffer newly transitioned.
+    pub(crate) fn check_external_changes(&mut self) -> bool {
+        let mut changed = false;
         for buf in &mut self.bufs {
             let Some(path) = &buf.path else { continue };
             if buf.externally_modified {
@@ -275,8 +277,10 @@ impl BufferManager {
                 && current > stored
             {
                 buf.externally_modified = true;
+                changed = true;
             }
         }
+        changed
     }
 
     /// Reload the buffer identified by `id` from its backing file, discarding

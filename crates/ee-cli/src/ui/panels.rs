@@ -36,6 +36,20 @@ pub(super) fn render_tab_bar(frame: &mut ratatui::Frame<'_>, area: Rect, app: &A
     );
 }
 
+fn nearest_logical_line(buf: &BufState, row: usize, wrap_lines: bool) -> Option<usize> {
+    if let Some(logical) = buf.row_logical_line(row) {
+        return Some(logical);
+    }
+    if !wrap_lines || row == 0 {
+        return None;
+    }
+    let floor = if buf.is_vlf { buf.vlf_cache_start_line } else { row.saturating_sub(1024) };
+    if row <= floor {
+        return None;
+    }
+    (floor..row).rev().find_map(|idx| buf.row_logical_line(idx))
+}
+
 pub(super) fn render_gutter(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -66,9 +80,8 @@ pub(super) fn render_gutter(
     let mut lines: Vec<Line> = Vec::with_capacity(height);
     let mut li = top;
     // Byte offset of `li` in the mirrored text, advanced as the loop walks
-    // rows. Recomputing the prefix sum per row made the gutter quadratic in
-    // the cursor line number.
-    let mut line_byte_start = if buf.is_vlf {
+    // rows. Only needed when the sign column is enabled and diagnostics exist.
+    let mut line_byte_start = if !sign_col || buf.is_vlf || buf.diagnostics.is_empty() {
         None
     } else {
         Some(buf.lines.iter().take(top).map(|line| line.len() + 1).sum::<usize>())
@@ -77,16 +90,17 @@ pub(super) fn render_gutter(
     // Walk rows top-to-bottom carrying the last reported logical line forward.
     // The backend reports `ln` only on the first visual row of a logical line,
     // so a row without one after a known line is a wrapped continuation and
-    // gets a blank gutter (like vim).  Scanning the cache above the viewport
-    // covers a viewport that starts mid-wrap.
-    let mut carried_logical: Option<usize> =
-        (0..=top).rev().find_map(|row| buf.row_logical_line(row));
+    // gets a blank gutter (like vim).
+    let mut carried_logical: Option<usize> = nearest_logical_line(buf, top, app.config.wrap_lines);
     // Relative numbering measures logical-line distance: resolve the cursor's
-    // logical line once from the nearest preceding row with a reported line.
-    let cursor_logical = (0..=cursor_line)
-        .rev()
-        .find_map(|row| buf.row_logical_line(row).map(|n| n + 1))
-        .unwrap_or(cursor_line + 1);
+    // logical line once only when relative numbering is active.
+    let cursor_logical = match app.config.number_style {
+        NumberStyle::Relative | NumberStyle::RelativeAbsolute => {
+            nearest_logical_line(buf, cursor_line, app.config.wrap_lines)
+                .map_or(cursor_line + 1, |n| n + 1)
+        }
+        NumberStyle::None | NumberStyle::Absolute => cursor_line + 1,
+    };
     for _ in 0..height {
         if li >= line_count {
             lines.push(Line::from(Span::styled("~", tilde_style)));
@@ -280,231 +294,23 @@ pub(super) fn render_buffer(
         )
     });
 
+    let ctx = super::row_render::RowRenderContext {
+        app,
+        buf,
+        left,
+        viewport_width,
+        cursor_line,
+        cursor_line_bg,
+        buf_bg,
+        tab_width,
+        visual_sel,
+        search_regex,
+        guides,
+    };
+
     let text: Vec<Line> = visible
         .iter()
-        .map(|&log_idx| {
-            let is_cursor = log_idx == cursor_line;
-            let bg = if is_cursor && app.config.cursor_line { cursor_line_bg } else { buf_bg };
-
-            // Unloaded VLF rows render blank while the window fills so the
-            // editor never flashes distracting placeholder text during scroll.
-            let line_opt = buf.get_line(log_idx);
-            if buf.is_vlf && line_opt.is_none() {
-                let spans = if is_cursor && app.config.cursor_line {
-                    pad_spans_to_width(Vec::new(), viewport_width, Style::default().bg(bg))
-                } else {
-                    Vec::new()
-                };
-                let mut l = Line::from(spans);
-                if is_cursor && app.config.cursor_line {
-                    l = l.style(Style::default().bg(bg));
-                }
-                return l;
-            }
-
-            let line = line_opt.unwrap_or("");
-            let is_fold_header = app.folds.fold_at(buf.id, log_idx).is_some();
-            let guide_mask = guides.as_ref().map_or(0, |plan| plan.mask(log_idx));
-            let (byte_start, start_col, byte_end) =
-                buf.display_col_window(log_idx, left, viewport_width.saturating_add(1), tab_width);
-
-            let mut spans: Vec<Span<'static>> = if is_fold_header {
-                // Show fold marker line (abbreviated first line + fold indicator).
-                let preview: String = line.chars().take(40).collect();
-                vec![Span::styled(
-                    format!("{preview}  ··· (folded)",),
-                    Style::default().fg(theme::FG_FOLD).bg(bg).add_modifier(Modifier::ITALIC),
-                )]
-            } else {
-                let backend_syntax = match buf.line_slot(log_idx) {
-                    Some(LineSlot::Known(cached_line)) if !cached_line.syntax_spans.is_empty() => {
-                        Some(cached_line.syntax_spans.as_slice())
-                    }
-                    _ => None,
-                };
-
-                if let Some(syntax_spans) = backend_syntax {
-                    crate::highlight::Highlighter::scope_spans_in_range(
-                        line,
-                        syntax_spans,
-                        byte_start,
-                        byte_end,
-                    )
-                    .into_iter()
-                    .map(|s| {
-                        let style = if is_cursor && app.config.cursor_line {
-                            s.style.bg(bg)
-                        } else {
-                            s.style
-                        };
-                        Span::styled(s.content.into_owned(), style)
-                    })
-                    .collect()
-                } else {
-                    vec![Span::styled(
-                        line[byte_start..byte_end].to_owned(),
-                        Style::default().bg(bg),
-                    )]
-                }
-            };
-
-            // Tab stops and whitespace markers both work on absolute display
-            // columns, so they stay aligned when the line is scrolled
-            // horizontally.  With `list` on the marker pass expands tabs itself
-            // (`→` plus padding), so the two passes must not both run.
-            let mut continues_right = false;
-            if app.config.show_visible_whitespace && !is_fold_header {
-                let lead_end_byte = line.len() - line.trim_start_matches([' ', '\t']).len();
-                let lead_end_col = if lead_end_byte <= byte_start {
-                    0
-                } else {
-                    buf.byte_col_to_display_col(log_idx, lead_end_byte, tab_width)
-                };
-                let trail_start_byte = line.trim_end_matches([' ', '\t']).len();
-                let trail_start_col = (trail_start_byte > 0
-                    && trail_start_byte < line.len()
-                    && trail_start_byte < byte_end)
-                    .then(|| buf.byte_col_to_display_col(log_idx, trail_start_byte, tab_width));
-                // Show the EOL marker only when the line end is inside the
-                // viewport with one cell to spare for the marker itself.
-                let eol = if byte_end < line.len() {
-                    continues_right = true;
-                    false
-                } else {
-                    let end_col = buf.byte_col_to_display_col(log_idx, line.len(), tab_width);
-                    continues_right = end_col > left + viewport_width;
-                    left <= end_col && end_col < left + viewport_width
-                };
-                spans = apply_visible_whitespace(
-                    spans,
-                    tab_width,
-                    WhitespaceLayout { start_col, lead_end_col, trail_start_col, eol },
-                );
-            } else {
-                spans = expand_tabs_in_spans(spans, tab_width, start_col);
-            }
-
-            if !is_fold_header {
-                spans = apply_core_annotations_for_buf(
-                    spans,
-                    buf,
-                    &LineAnnotationWindow { line, log_idx, byte_start, byte_end, left, tab_width },
-                );
-                if buf.is_vlf {
-                    spans = apply_vlf_search_ranges(
-                        spans,
-                        log_idx,
-                        &buf.vlf_search_ranges,
-                        left,
-                        tab_width,
-                    );
-                }
-            }
-
-            // Apply search match highlighting over the rendered spans.
-            if let (Some(re), Some(pattern)) =
-                (search_regex.as_ref(), app.search_pattern.as_deref())
-                && !is_fold_header
-                && !buf.is_vlf
-            {
-                spans = apply_search_highlights_regex(
-                    spans,
-                    buf,
-                    log_idx,
-                    &SearchHighlightParams {
-                        line,
-                        re,
-                        pattern_len: pattern.len(),
-                        byte_start,
-                        byte_end,
-                        left,
-                        tab_width,
-                    },
-                );
-            }
-
-            spans = sanitize_control_chars(spans);
-
-            // Apply color column highlight.
-            if let Some(cc) = app.config.color_column
-                && cc >= left
-            {
-                let screen_col = cc - left;
-                spans = apply_color_column(spans, screen_col);
-            }
-
-            // Apply visual-mode selection highlight (drawn last so it wins).
-            if let Some((al, ac, cl, cc)) = visual_sel {
-                let (sel_top_line, sel_top_col) =
-                    if al < cl || (al == cl && ac <= cc) { (al, ac) } else { (cl, cc) };
-                let (sel_bot_line, sel_bot_col) =
-                    if al < cl || (al == cl && ac <= cc) { (cl, cc) } else { (al, ac) };
-
-                let in_sel = log_idx >= sel_top_line && log_idx <= sel_bot_line;
-                if in_sel {
-                    let (col_start, col_end) = match app.mode {
-                        crate::app::Mode::VisualLine => (None, None),
-                        crate::app::Mode::VisualBlock => {
-                            let c1 = sel_top_col.min(sel_bot_col);
-                            let c2 = sel_top_col.max(sel_bot_col);
-                            (Some(c1), Some(c2))
-                        }
-                        _ => {
-                            // Characterwise: first line starts at anchor col,
-                            // last line ends at cursor col, middle lines full.
-                            let cs =
-                                if log_idx == sel_top_line { Some(sel_top_col) } else { Some(0) };
-                            let ce = if log_idx == sel_bot_line { Some(sel_bot_col) } else { None };
-                            (cs, ce)
-                        }
-                    };
-                    spans = apply_visual_highlight(spans, col_start, col_end, left, tab_width);
-                }
-            }
-
-            if let Some(swift_motion) = app.swift_motion.as_ref() {
-                let line_targets = swift_motion
-                    .targets
-                    .iter()
-                    .filter(|target| target.line == log_idx)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if !line_targets.is_empty() {
-                    spans = apply_swift_motion_targets(spans, &line_targets, left, tab_width);
-                }
-            }
-
-            // Indent guides go on top of every other style: they only rewrite
-            // the foreground of leading-whitespace cells, so backgrounds from
-            // the cursor line, selections, and annotations stay intact.
-            if guide_mask != 0 && !is_fold_header {
-                spans = indent_guides::overlay(
-                    spans,
-                    guide_mask,
-                    app.config.tab_width,
-                    left,
-                    app.config.show_visible_whitespace,
-                );
-            }
-
-            // Vim `extends`/`precedes`: with `list` on and wrapping off, mark the
-            // edge cells when the line continues off-screen.
-            if app.config.show_visible_whitespace && !app.config.wrap_lines && !is_fold_header {
-                let continues_left = left > 0;
-                if continues_left || continues_right {
-                    spans =
-                        apply_edge_markers(spans, viewport_width, continues_left, continues_right);
-                }
-            }
-
-            spans = pad_spans_to_width(spans, viewport_width, Style::default().bg(bg));
-
-            let mut l = Line::from(spans);
-            if is_cursor && app.config.cursor_line {
-                l = l.style(Style::default().bg(bg));
-            }
-            l
-        })
+        .map(|&log_idx| super::row_render::render_buffer_row(&ctx, log_idx))
         .collect();
 
     // Core already wraps cache rows at the reported editor width, so the
@@ -555,8 +361,13 @@ pub(super) fn render_status(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Ap
     } else {
         Span::raw("")
     };
+    let cursor_display_col = app.backend.active().byte_col_to_display_col(
+        app.backend.cursor_line,
+        app.backend.cursor_col,
+        app.config.tab_width,
+    );
     let position_text =
-        format!("  Ln {}, Col {} ", app.backend.cursor_line + 1, app.backend.cursor_col + 1);
+        format!("  Ln {}, Col {} ", app.backend.cursor_line + 1, cursor_display_col + 1);
     let position = Span::styled(
         position_text.as_str(),
         Style::default().fg(theme::FG_TAB_INACTIVE).bg(theme::BG_STATUS),

@@ -237,16 +237,12 @@ impl View {
         segment_syntax
     }
 
-    pub(super) fn send_update_for_plan(
-        &mut self,
-        context: RenderContext<'_>,
-        plan: &RenderPlan,
+    fn sync_viewport_and_annotations(
+        &self,
+        text: &dyn RenderSource,
         total_lines: usize,
-    ) {
-        let RenderContext { text, client, pristine, language_name, syntax_enabled } = context;
+    ) -> Vec<Value> {
         let rope = text.as_rope();
-
-        // every time current visible range changes, annotations are sent to frontend
         let start_off = match rope {
             Some(rope) => self.offset_of_line(rope, self.first_line),
             None => render_line_byte(text, self.first_line),
@@ -256,12 +252,8 @@ impl View {
             None => render_line_byte(text, self.first_line + self.height + 2),
         };
         // Drive the source's read-ahead window from the rendered range (the
-        // VLF pager + syntax semantic window; rope ignores it). A view parked
-        // on the last line can still resolve both offsets past EOF: offset
-        // lookups lag the index, and an approximate VLF total can overshoot the
-        // real line count, collapsing the window to `len..len`. That demotes
-        // the very pages being rendered out of viewport priority, so anchor the
-        // window on the document tail instead.
+        // VLF pager + syntax semantic window; rope ignores it). Anchor on the
+        // document tail if offset lookups overshoot EOF.
         if end_off > start_off {
             text.set_viewport(start_off, end_off);
         } else if self.first_line.saturating_add(1) >= total_lines && text.len_bytes() > 0 {
@@ -269,25 +261,162 @@ impl View {
             text.set_viewport(len - 1, len);
         }
         let visible_range = Interval::new(start_off, end_off);
-        let annotations = if let Some(rope) = rope {
+        if let Some(rope) = rope {
             let selection_annotations =
                 self.selection.get_annotations(visible_range, self, rope).to_json();
             let find_annotations =
                 self.find.iter().map(|f| f.get_annotations(visible_range, self, rope).to_json());
-
-            iter::once(selection_annotations).chain(find_annotations).collect::<Vec<_>>()
+            iter::once(selection_annotations).chain(find_annotations).collect()
         } else {
             Vec::new()
-        };
+        }
+    }
 
-        // A shadow whose line count differs from the plan (stale spans from a
-        // pre-store init render, a span-less shadow after a degenerate
-        // zero-height render, or an approximate height change while the VLF
-        // index builds) truncates the plan iterator at the shadow edge: lines
-        // beyond it never get Render segments and the frontend would be told
-        // `copy` forever. Re-seed like `set_dirty` to force a full-window
-        // render. Rope-backed views keep shadow == plan via
-        // `lc_shadow.edit`/`set_dirty` on edits, so this is a no-op there.
+    fn encode_cursor_update_segment(
+        &self,
+        text: &dyn RenderSource,
+        start_line: usize,
+        count: usize,
+        scopes: &mut ScopeTable,
+    ) -> (Vec<Value>, usize) {
+        let rope = text.as_rope();
+        let encoded_lines = if rope.is_none()
+            && let Some(cols) = self.facade_wrap_cols()
+        {
+            wrapped_facade_rows(text, start_line, count, cols)
+                .into_iter()
+                .map(|(l, logical)| {
+                    self.encode_line(
+                        LineEncodeInput {
+                            line: l,
+                            text: None,
+                            syntax_spans: &[],
+                            last_pos: text.len_bytes(),
+                            logical_line: logical,
+                        },
+                        scopes,
+                        None,
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            let mut running_logical = match rope {
+                Some(rope) => rope.line_of_offset(self.offset_of_line(rope, start_line)) + 1,
+                None => start_line + 1,
+            };
+            self.iter_render_lines(text, start_line)
+                .take(count)
+                .map(|line| {
+                    if let Some(n) = line.line_num {
+                        running_logical = n;
+                    }
+                    self.encode_line(
+                        LineEncodeInput {
+                            line,
+                            text: None,
+                            syntax_spans: &[],
+                            last_pos: text.len_bytes(),
+                            logical_line: running_logical,
+                        },
+                        scopes,
+                        None,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let span_rows = if rope.is_none() && self.facade_wrap_cols().is_some() {
+            encoded_lines.len()
+        } else {
+            count
+        };
+        (encoded_lines, span_rows)
+    }
+
+    fn encode_render_insert_segment(
+        &mut self,
+        context: &RenderContext<'_>,
+        start_line: usize,
+        count: usize,
+        scopes: &mut ScopeTable,
+        blob: Option<&mut TextBlob>,
+    ) -> (Vec<Value>, usize, bool) {
+        let text = context.text;
+        let rope = text.as_rope();
+        let mut op_blob = blob.map(|blob| OpBlob { blob, used: false });
+        let encoded_lines = if rope.is_none()
+            && let Some(cols) = self.facade_wrap_cols()
+        {
+            wrapped_facade_rows(text, start_line, count, cols)
+                .into_iter()
+                .map(|(l, logical)| {
+                    self.encode_line(
+                        LineEncodeInput {
+                            line: l,
+                            text: Some(text),
+                            syntax_spans: &[],
+                            last_pos: text.len_bytes(),
+                            logical_line: logical,
+                        },
+                        scopes,
+                        op_blob.as_mut(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            let mut running_logical = match rope {
+                Some(rope) => rope.line_of_offset(self.offset_of_line(rope, start_line)) + 1,
+                None => start_line + 1,
+            };
+            let syntax_spans = self.cached_syntax_spans_for_segment(
+                text,
+                start_line,
+                count,
+                context.language_name,
+                context.syntax_enabled,
+            );
+            self.iter_render_lines(text, start_line)
+                .take(count)
+                .zip(syntax_spans)
+                .map(|(line, syntax)| {
+                    if let Some(n) = line.line_num {
+                        running_logical = n;
+                    }
+                    self.encode_line(
+                        LineEncodeInput {
+                            line,
+                            text: Some(text),
+                            syntax_spans: &syntax,
+                            last_pos: text.len_bytes(),
+                            logical_line: running_logical,
+                        },
+                        scopes,
+                        op_blob.as_mut(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let span_rows = if rope.is_none() {
+            encoded_lines.len()
+        } else {
+            debug_assert_eq!(encoded_lines.len(), count);
+            count
+        };
+        let blob_used = op_blob.as_ref().is_some_and(|op_blob| op_blob.used);
+        (encoded_lines, span_rows, blob_used)
+    }
+
+    pub(super) fn send_update_for_plan(
+        &mut self,
+        context: RenderContext<'_>,
+        plan: &RenderPlan,
+        total_lines: usize,
+    ) {
+        let RenderContext { text, client, pristine, .. } = context;
+        let rope = text.as_rope();
+        let annotations = self.sync_viewport_and_annotations(text, total_lines);
+
+        // Re-seed when shadow height diverges from plan (pre-store init,
+        // zero-height render, or VLF approximate line-count drift).
         let shadow_lines = self.lc_shadow.spans().iter().map(|s| s.n).sum::<usize>();
         let plan_lines = plan.spans.iter().map(|(n, _)| *n).sum::<usize>();
         if shadow_lines != plan_lines {
@@ -307,7 +436,6 @@ impl View {
             return;
         }
 
-        // send updated find status only if there have been changes
         if self.find_changed != FindStatusChange::None {
             if let Some(rope) = rope {
                 let matches_only = self.find_changed == FindStatusChange::Matches;
@@ -317,7 +445,6 @@ impl View {
             self.find_changed = FindStatusChange::None;
         }
 
-        // send updated replace status if changed
         if self.replace_changed {
             if let Some(replace) = self.get_replace() {
                 client.replace_status(self.view_id, &json!(replace))
@@ -326,20 +453,10 @@ impl View {
 
         let mut b = line_cache_shadow::Builder::new();
         let mut ops = Vec::new();
-        let mut line_num = 0; // tracks old line cache
-        // Scope names interned while encoding this payload's lines; travels once
-        // on the `update` as the `scopes` table.
+        let mut line_num = 0;
         let mut scopes = ScopeTable::new();
-        // Binary text carrier: when the peer's transport carries raw frames, row
-        // text is appended here and referenced by slice; a peer without that
-        // capability keeps the per-line string carrier, and a row the source
-        // cannot serve (or one that would exceed the blob cap) falls back per row,
-        // so one update may mix carriers.
         let mut blob = if client.supports_binary_frames() { Some(TextBlob::new()) } else { None };
 
-        // Collected up front: the span cache below needs `&mut self` per segment,
-        // which iterating the shadow in place (an immutable borrow of `self`) would
-        // forbid. A plan has a handful of segments, so the copy is free in practice.
         let segments: Vec<PlanSegment> = self.lc_shadow.iter_with_plan(plan).collect();
         for seg in segments {
             match seg.tactic {
@@ -348,197 +465,48 @@ impl View {
                     b.add_span(seg.n, 0, 0);
                 }
                 RenderTactic::Preserve | RenderTactic::Render => {
-                    // Depending on the state of TEXT_VALID, SYNTAX_VALID and
-                    // CURSOR_VALID, perform one of the following actions:
-                    //
-                    //   - All the three are valid => send the "copy" op
-                    //     (+leading "skip" to catch up with "ln" to update);
-                    //
-                    //   - Text and syntax are valid, cursors are not => same,
-                    //     but send an "update" op instead of "copy" to move
-                    //     the cursors;
-                    //
-                    //   - Text or syntax are invalid:
-                    //     => send "invalidate" if RenderTactic is "Preserve";
-                    //     => send "skip"+"insert" (recreate the lines) if
-                    //        RenderTactic is "Render".
-                    if (seg.validity & line_cache_shadow::TEXT_VALID) != 0
-                        && (seg.validity & line_cache_shadow::SYNTAX_VALID) != 0
-                    {
+                    let text_and_syntax_valid = (seg.validity & line_cache_shadow::TEXT_VALID) != 0
+                        && (seg.validity & line_cache_shadow::SYNTAX_VALID) != 0;
+                    if text_and_syntax_valid {
                         let n_skip = seg.their_line_num - line_num;
                         if n_skip > 0 {
                             ops.push(UpdateOp::skip(n_skip));
                         }
-                        let line_offset = match rope {
-                            Some(rope) => self.offset_of_line(rope, seg.our_line_num),
-                            None => render_line_byte(text, seg.our_line_num),
-                        };
                         let logical_line = match rope {
-                            Some(rope) => rope.line_of_offset(line_offset),
-                            // No wrapping: visual line == logical line.
+                            Some(rope) => {
+                                rope.line_of_offset(self.offset_of_line(rope, seg.our_line_num))
+                            }
                             None => seg.our_line_num,
                         };
-                        // Wrapped VLF emits more rows than the segment's
-                        // logical count; the shadow tracks rows (frontend
-                        // cache units), keeping the plan/height drift
-                        // consistent for the reseed on the next repaint.
-                        let mut span_rows = seg.n;
-                        if (seg.validity & line_cache_shadow::CURSOR_VALID) != 0 {
-                            // ALL_VALID; copy lines as-is
+                        let span_rows = if (seg.validity & line_cache_shadow::CURSOR_VALID) != 0 {
                             ops.push(UpdateOp::copy(seg.n, logical_line + 1));
+                            seg.n
                         } else {
-                            // !CURSOR_VALID; update cursors. Text and syntax are
-                            // still valid (the branch above checked both), so the
-                            // frontend keeps the text and spans it already cached
-                            // for these rows: omitting both avoids re-serializing
-                            // long lines and re-walking syntax on every caret move.
-                            // `iter_lines` reports logical line numbers 1-based.
-                            let start_line = seg.our_line_num;
-                            let mut running_logical = match rope {
-                                Some(rope) => {
-                                    rope.line_of_offset(self.offset_of_line(rope, start_line)) + 1
-                                }
-                                None => start_line + 1,
-                            };
-
-                            let encoded_lines = if rope.is_none()
-                                && let Some(cols) = self.facade_wrap_cols()
-                            {
-                                wrapped_facade_rows(text, start_line, seg.n, cols)
-                                    .into_iter()
-                                    .map(|(l, logical)| {
-                                        self.encode_line(
-                                            LineEncodeInput {
-                                                line: l,
-                                                text: None,
-                                                syntax_spans: &[],
-                                                last_pos: text.len_bytes(),
-                                                logical_line: logical,
-                                            },
-                                            &mut scopes,
-                                            None,
-                                        )
-                                    })
-                                    .collect::<Vec<_>>()
-                            } else {
-                                self.iter_render_lines(text, start_line)
-                                    .take(seg.n)
-                                    .map(|line| {
-                                        if let Some(n) = line.line_num {
-                                            running_logical = n;
-                                        }
-                                        self.encode_line(
-                                            LineEncodeInput {
-                                                line,
-                                                text: None,
-                                                syntax_spans: &[],
-                                                last_pos: text.len_bytes(),
-                                                logical_line: running_logical,
-                                            },
-                                            &mut scopes,
-                                            None,
-                                        )
-                                    })
-                                    .collect::<Vec<_>>()
-                            };
-
+                            let (encoded_lines, rows) = self.encode_cursor_update_segment(
+                                text,
+                                seg.our_line_num,
+                                seg.n,
+                                &mut scopes,
+                            );
                             let logical_line_opt =
                                 if logical_line == 0 { None } else { Some(logical_line + 1) };
-                            // Wrapped VLF emits more rows than the segment's
-                            // logical count; the shadow tracks rows (frontend
-                            // cache units), keeping the plan/height drift
-                            // consistent for the reseed on the next repaint.
-                            if rope.is_none() && self.facade_wrap_cols().is_some() {
-                                span_rows = encoded_lines.len();
-                            }
                             ops.push(UpdateOp::update(encoded_lines, logical_line_opt, false));
-                        }
+                            rows
+                        };
                         b.add_span(span_rows, seg.our_line_num, line_cache_shadow::ALL_VALID);
                         line_num = seg.their_line_num + span_rows;
                     } else if seg.tactic == RenderTactic::Preserve {
                         ops.push(UpdateOp::invalidate(seg.n));
                         b.add_span(seg.n, 0, 0);
-                    } else if seg.tactic == RenderTactic::Render {
-                        let start_line = seg.our_line_num;
-                        let mut running_logical = match rope {
-                            Some(rope) => {
-                                rope.line_of_offset(self.offset_of_line(rope, seg.our_line_num)) + 1
-                            }
-                            None => seg.our_line_num + 1,
-                        };
-                        let mut op_blob = blob.as_mut().map(|blob| OpBlob { blob, used: false });
-                        let encoded_lines = if rope.is_none()
-                            && let Some(cols) = self.facade_wrap_cols()
-                        {
-                            // Wrapped VLF (Phase 4): the width pass emits one
-                            // row per visual segment of each logical line; the
-                            // span count (logical) differs from the row count,
-                            // so the shadow naturally drifts and the mismatch
-                            // seed re-renders the window on the next repaint.
-                            // Backend syntax stays on the VLF windowed path
-                            // (empty spans here), matching Phase 1 gating.
-                            wrapped_facade_rows(text, start_line, seg.n, cols)
-                                .into_iter()
-                                .map(|(l, logical)| {
-                                    self.encode_line(
-                                        LineEncodeInput {
-                                            line: l,
-                                            text: Some(text),
-                                            syntax_spans: &[],
-                                            last_pos: text.len_bytes(),
-                                            logical_line: logical,
-                                        },
-                                        &mut scopes,
-                                        op_blob.as_mut(),
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                        } else {
-                            // Served from the per-view span cache when this window was
-                            // already walked for this text; a scroll back to a window
-                            // the plan discarded is a lookup instead of a re-parse.
-                            let syntax_spans = self.cached_syntax_spans_for_segment(
-                                text,
-                                start_line,
+                    } else {
+                        let (encoded_lines, span_rows, blob_used) = self
+                            .encode_render_insert_segment(
+                                &context,
+                                seg.our_line_num,
                                 seg.n,
-                                language_name,
-                                syntax_enabled,
+                                &mut scopes,
+                                blob.as_mut(),
                             );
-                            self.iter_render_lines(text, start_line)
-                                .take(seg.n)
-                                .zip(syntax_spans)
-                                .map(|(line, syntax)| {
-                                    if let Some(n) = line.line_num {
-                                        running_logical = n;
-                                    }
-                                    self.encode_line(
-                                        LineEncodeInput {
-                                            line,
-                                            text: Some(text),
-                                            syntax_spans: &syntax,
-                                            last_pos: text.len_bytes(),
-                                            logical_line: running_logical,
-                                        },
-                                        &mut scopes,
-                                        op_blob.as_mut(),
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                        };
-                        // The shadow tracks rows (frontend cache units). VLF
-                        // rows can differ from the segment's logical count:
-                        // wrapped windows emit more rows than logical lines,
-                        // and an approximate total can overshoot the real line
-                        // count so a tail segment yields fewer rows than
-                        // planned. Both drifts reseed the window on the next
-                        // repaint. Rope-backed views must match exactly.
-                        let span_rows = if rope.is_none() {
-                            encoded_lines.len()
-                        } else {
-                            debug_assert_eq!(encoded_lines.len(), seg.n);
-                            seg.n
-                        };
-                        let blob_used = op_blob.as_ref().is_some_and(|op_blob| op_blob.used);
                         ops.push(UpdateOp::insert(encoded_lines, blob_used));
                         b.add_span(span_rows, seg.our_line_num, line_cache_shadow::ALL_VALID);
                     }

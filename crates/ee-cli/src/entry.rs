@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use clap::Parser;
 use clap::error::ErrorKind;
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseEventKind,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
@@ -36,34 +36,52 @@ use crate::workspace_trust;
 use crate::{INPUT_POLL_TIMEOUT, MAX_INPUT_EVENTS_PER_TICK};
 
 const ARROW_PRESS_BURST_THRESHOLD: usize = 3;
+const MOUSE_SCROLL_BURST_THRESHOLD: usize = 4;
+const MOUSE_SCROLL_BURST_KEEP: usize = 2;
 const BACKEND_REPLY_WAIT_AFTER_INPUT: Duration = Duration::from_millis(4);
+const IDLE_POLL_TIMEOUT: Duration = Duration::from_millis(50);
+const EXTERNAL_CHANGE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-fn is_repeated_arrow_motion(event: &Event) -> bool {
-    let Event::Key(key) = event else { return false };
-    key.kind == KeyEventKind::Repeat && is_arrow_motion_key(key)
+fn is_nav_motion_key(key: &KeyEvent) -> bool {
+    matches!(
+        key.code,
+        KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+    ) && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
 }
 
-fn is_arrow_motion_key(key: &KeyEvent) -> bool {
-    matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right)
+fn is_hjkl_motion_key(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('h' | 'j' | 'k' | 'l'))
         && !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
 }
 
-fn arrow_motion_code(event: &Event) -> Option<KeyCode> {
+fn is_repeated_motion(event: &Event, include_hjkl: bool) -> bool {
+    let Event::Key(key) = event else { return false };
+    key.kind == KeyEventKind::Repeat
+        && (is_nav_motion_key(key) || (include_hjkl && is_hjkl_motion_key(key)))
+}
+
+fn motion_code(event: &Event, include_hjkl: bool) -> Option<KeyCode> {
     let Event::Key(key) = event else { return None };
-    (matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) && is_arrow_motion_key(key))
+    let is_motion = is_nav_motion_key(key) || (include_hjkl && is_hjkl_motion_key(key));
+    (matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) && is_motion)
         .then_some(key.code)
 }
 
-/// Detect held-key arrow auto-repeat bursts on terminals that report repeats
+/// Detect held-key motion auto-repeat bursts on terminals that report repeats
 /// as `KeyEventKind::Press` (without Kitty `REPORT_EVENT_TYPES`). Short manual
 /// taps (`[Up, Down]` or `[Right, Right]`) stay intact.
-fn has_arrow_press_burst(events: &[Event]) -> bool {
+fn has_motion_press_burst(events: &[Event], include_hjkl: bool) -> bool {
     let mut last_code: Option<KeyCode> = None;
     let mut run = 0usize;
     for event in events {
-        match arrow_motion_code(event) {
+        match motion_code(event, include_hjkl) {
             Some(code) if Some(code) == last_code => {
                 run += 1;
                 if run >= ARROW_PRESS_BURST_THRESHOLD {
@@ -83,24 +101,119 @@ fn has_arrow_press_burst(events: &[Event]) -> bool {
     false
 }
 
+fn mouse_scroll_dir(event: &Event) -> Option<bool> {
+    let Event::Mouse(mouse) = event else { return None };
+    match mouse.kind {
+        MouseEventKind::ScrollUp => Some(true),
+        MouseEventKind::ScrollDown => Some(false),
+        _ => None,
+    }
+}
+
+/// Collapse trackpad/wheel scroll bursts (4+ scroll events in a single poll
+/// tick) down to at most `MOUSE_SCROLL_BURST_KEEP` events in the final
+/// direction so rapid wheel flicks stay responsive without queuing dozens of
+/// stale renders.
+fn coalesce_mouse_scroll_events(events: Vec<Event>) -> Vec<Event> {
+    let scroll_count = events.iter().filter(|ev| mouse_scroll_dir(ev).is_some()).count();
+    if scroll_count < MOUSE_SCROLL_BURST_THRESHOLD {
+        return events;
+    }
+    let last_dir = events.iter().rev().find_map(mouse_scroll_dir);
+    let mut kept_tail = 0usize;
+    let mut keep_flags = vec![true; events.len()];
+    for (idx, event) in events.iter().enumerate().rev() {
+        if let Some(dir) = mouse_scroll_dir(event) {
+            if Some(dir) == last_dir && kept_tail < MOUSE_SCROLL_BURST_KEEP {
+                kept_tail += 1;
+            } else {
+                keep_flags[idx] = false;
+            }
+        }
+    }
+    events.into_iter().zip(keep_flags).filter_map(|(ev, keep)| keep.then_some(ev)).collect()
+}
+
+#[cfg(test)]
 pub(crate) fn coalesce_input_events(events: Vec<Event>) -> Vec<Event> {
-    if !events.iter().any(is_repeated_arrow_motion) && !has_arrow_press_burst(&events) {
+    coalesce_input_events_for_mode(events, false)
+}
+
+/// Coalesce stale repeated navigation keys (arrows, PageUp/PageDown, and
+/// optionally Normal-mode `h/j/k/l` when the batch contains only motion keys)
+/// plus high-frequency mouse wheel bursts.
+pub(crate) fn coalesce_input_events_for_mode(
+    events: Vec<Event>,
+    coalesce_hjkl: bool,
+) -> Vec<Event> {
+    let events = coalesce_mouse_scroll_events(events);
+    // Only include `h/j/k/l` when every key event in the batch is a pure
+    // motion key, so mixed sequences like `jjjdiw` never lose context.
+    let include_hjkl = coalesce_hjkl
+        && events.iter().all(|ev| match ev {
+            Event::Key(key) => is_nav_motion_key(key) || is_hjkl_motion_key(key),
+            _ => true,
+        });
+
+    if !events.iter().any(|ev| is_repeated_motion(ev, include_hjkl))
+        && !has_motion_press_burst(&events, include_hjkl)
+    {
         return events;
     }
 
-    let last_arrow_motion = events
-        .iter()
-        .rposition(|event| matches!(event, Event::Key(key) if is_arrow_motion_key(key)));
+    let last_motion = events.iter().rposition(|event| {
+        matches!(
+            event,
+            Event::Key(key) if is_nav_motion_key(key) || (include_hjkl && is_hjkl_motion_key(key))
+        )
+    });
 
     events
         .into_iter()
         .enumerate()
         .filter_map(|(idx, event)| {
-            let is_stale_arrow = matches!(&event, Event::Key(key) if is_arrow_motion_key(key))
-                && Some(idx) != last_arrow_motion;
-            (!is_stale_arrow).then_some(event)
+            let is_stale_motion = matches!(
+                &event,
+                Event::Key(key) if is_nav_motion_key(key) || (include_hjkl && is_hjkl_motion_key(key))
+            ) && Some(idx) != last_motion;
+            (!is_stale_motion).then_some(event)
         })
         .collect()
+}
+
+fn can_coalesce_normal_hjkl(app: &App) -> bool {
+    app.mode == app::Mode::Normal
+        && app.macro_register.is_none()
+        && !app.quickfix_focused
+        && !app.location_list_focused
+        && app.input_state.pending_operator.is_none()
+        && app.input_state.pending_find.is_none()
+        && app.input_state.prefix.is_none()
+        && app.input_state.count_digits.is_empty()
+        && !app.input_state.awaiting_register
+        && !app.input_state.awaiting_register_insert
+        && !app.input_state.awaiting_mark_set
+        && app.input_state.awaiting_mark_jump.is_none()
+        && !app.input_state.awaiting_macro_record
+        && !app.input_state.awaiting_macro_replay
+        && !app.input_state.awaiting_window_cmd
+        && !app.input_state.awaiting_replace_char
+}
+
+fn has_live_background_ui(app: &App) -> bool {
+    if app.startup_deferred_work_pending
+        || app.picker.is_some()
+        || app.tabs.focused_kind() != crate::app::TabKind::Editor
+        || app.backend.active().pending_vlf_tail_jump
+        || app.backend.active().pending_line_request
+    {
+        return true;
+    }
+    #[cfg(feature = "agents")]
+    if app.agents_layout() != crate::app::AgentPaneLayout::Closed {
+        return true;
+    }
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -549,8 +662,17 @@ fn run_app(
         app.last_terminal_size = (size.width as usize, size.height as usize);
         app.sync_backend_viewport_size();
     }
+    let mut needs_redraw = true;
+    let mut last_drawn_size = (0u16, 0u16);
+    let mut last_toast_visible = false;
+    let mut last_status_message: Option<String> = None;
+    let mut last_key_hint_visible = false;
+    let mut last_external_check = Instant::now() - EXTERNAL_CHANGE_CHECK_INTERVAL;
+
     while !app.should_quit && !shutdown.load(Ordering::Relaxed) {
-        app.backend.drain_events()?;
+        if app.backend.drain_events_counted()? > 0 {
+            needs_redraw = true;
+        }
         app.handle_pending_ui_actions();
         // Pump agents host events into the pane state (feature `agents`).
         #[cfg(feature = "agents")]
@@ -565,24 +687,34 @@ fn run_app(
         if !app.startup_deferred_work_pending && app.input_idle_for(Duration::from_millis(250)) {
             app.refresh_source_control();
         }
-        // Periodically check for external file changes.
-        app.backend.check_external_changes();
-        // Warn the user when a backing file has been modified externally.
-        for buf in app.backend.all_bufs() {
-            if buf.externally_modified {
-                let title = buf.title();
-                app.backend.status_message = Some(format!(
-                    "'{title}' changed on disk — use :e! to reload or continue editing"
-                ));
-                // Only show one warning per frame; the flag stays set until reload.
-                break;
+        // Periodically check for external file changes (1 Hz instead of 60 Hz).
+        if last_external_check.elapsed() >= EXTERNAL_CHANGE_CHECK_INTERVAL {
+            last_external_check = Instant::now();
+            if app.backend.check_external_changes() {
+                needs_redraw = true;
+                for buf in app.backend.all_bufs() {
+                    if buf.externally_modified {
+                        let title = buf.title();
+                        app.backend.status_message = Some(format!(
+                            "'{title}' changed on disk — use :e! to reload or continue editing"
+                        ));
+                        // Only show one warning per check; the flag stays set until reload.
+                        break;
+                    }
+                }
             }
         }
         // Write crash-recovery artifacts every ~30 s for modified buffers.
         app.write_recovery_if_due();
 
         let edits_before = app.backend.sent_edit_count();
-        if event::poll(INPUT_POLL_TIMEOUT)? {
+        let poll_timeout =
+            if needs_redraw || has_live_background_ui(app) || app.toast_message().is_some() {
+                INPUT_POLL_TIMEOUT
+            } else {
+                IDLE_POLL_TIMEOUT
+            };
+        if event::poll(poll_timeout)? {
             let mut events = Vec::new();
             loop {
                 events.push(event::read()?);
@@ -594,8 +726,12 @@ fn run_app(
                     break;
                 }
             }
+            if !events.is_empty() {
+                needs_redraw = true;
+            }
 
-            for event in coalesce_input_events(events) {
+            let coalesce_hjkl = can_coalesce_normal_hjkl(app);
+            for event in coalesce_input_events_for_mode(events, coalesce_hjkl) {
                 match event {
                     // SIGWINCH arrives as Event::Resize from crossterm; force a
                     // full redraw and keep the backend wrap width and editable
@@ -619,16 +755,20 @@ fn run_app(
             let result = edit_agent_draft_externally(terminal, &request.draft);
             app.apply_agent_external_editor_result(request, result);
             terminal.clear()?;
+            needs_redraw = true;
         }
 
         // Apply backend responses from just-handled input before drawing. When
         // this tick dispatched edits to xi-core, wait briefly for the reply so
         // cursor motion lands in the same frame instead of waiting another poll
         // interval.
-        if app.backend.sent_edit_count() != edits_before {
-            app.backend.drain_events_waiting(BACKEND_REPLY_WAIT_AFTER_INPUT)?;
+        let drained_after = if app.backend.sent_edit_count() != edits_before {
+            app.backend.drain_events_waiting_counted(BACKEND_REPLY_WAIT_AFTER_INPUT)?
         } else {
-            app.backend.drain_events()?;
+            app.backend.drain_events_counted()?
+        };
+        if drained_after > 0 {
+            needs_redraw = true;
         }
         app.pump_diff_workspace();
         app.pump_merge_workspace();
@@ -638,12 +778,30 @@ fn run_app(
         app.poll_clipboard_status();
         app.sync_status_toast();
 
+        let size = terminal.size()?;
+        if (size.width, size.height) != last_drawn_size {
+            needs_redraw = true;
+        }
+        let toast_visible = app.toast_message().is_some();
+        let key_hint_visible = app.active_key_hint_entries().is_some();
+        if toast_visible != last_toast_visible
+            || key_hint_visible != last_key_hint_visible
+            || app.backend.status_message != last_status_message
+            || app.redraw_requested
+            || has_live_background_ui(app)
+        {
+            needs_redraw = true;
+        }
+
+        if !needs_redraw {
+            continue;
+        }
+
         if app.redraw_requested {
             terminal.clear()?;
             app.redraw_requested = false;
         }
 
-        let size = terminal.size()?;
         if size.width > 0 && size.height > 0 {
             app.last_terminal_size = (size.width as usize, size.height as usize);
         }
@@ -688,7 +846,8 @@ fn run_app(
                         let prev_scroll = active.last_scroll;
                         app.backend.notify_scroll(fetch_start, fetch_end)?;
                         if prev_scroll != app.backend.active().last_scroll {
-                            app.backend.drain_events_waiting(BACKEND_REPLY_WAIT_AFTER_INPUT)?;
+                            app.backend
+                                .drain_events_waiting_counted(BACKEND_REPLY_WAIT_AFTER_INPUT)?;
                         }
                     }
                 }
@@ -699,9 +858,16 @@ fn run_app(
 
         terminal.draw(|frame| ui(frame, app))?;
         app.render_metrics.record_render();
+        last_drawn_size = (size.width, size.height);
+        last_toast_visible = app.toast_message().is_some();
+        last_status_message = app.backend.status_message.clone();
+        last_key_hint_visible = app.active_key_hint_entries().is_some();
+        needs_redraw = false;
+
         if app.startup_deferred_work_pending {
             app.startup_deferred_work_pending = false;
             app.refresh_source_control();
+            needs_redraw = true;
         }
     }
 

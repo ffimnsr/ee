@@ -63,6 +63,53 @@ fn input_loop_preserves_short_arrow_double_tap() {
     assert_eq!(coalesced, vec![right.clone(), right]);
 }
 
+#[test]
+fn input_loop_coalesces_page_repeat_and_mouse_scroll_bursts() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+
+    let pgdn_rep = Event::Key(KeyEvent::new_with_kind(
+        KeyCode::PageDown,
+        KeyModifiers::NONE,
+        KeyEventKind::Repeat,
+    ));
+    let pgup = Event::Key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    assert_eq!(
+        crate::coalesce_input_events(vec![pgdn_rep.clone(), pgdn_rep, pgup.clone()]),
+        vec![pgup]
+    );
+
+    let wheel_up = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 10,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    });
+    let wheel_down = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 10,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    });
+    let burst =
+        vec![wheel_up.clone(), wheel_up.clone(), wheel_up.clone(), wheel_up, wheel_down.clone()];
+    assert_eq!(crate::coalesce_input_events(burst), vec![wheel_down]);
+}
+
+#[test]
+fn input_loop_coalesces_normal_hjkl_pure_burst_but_preserves_mixed_keys() {
+    let j = Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+    let k = Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    let d = Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+
+    // Pure normal-mode burst collapses to the final direction.
+    let pure = vec![j.clone(), j.clone(), j.clone(), k.clone()];
+    assert_eq!(crate::coalesce_input_events_for_mode(pure, true), vec![k]);
+
+    // Mixed batch containing a non-motion key must stay intact.
+    let mixed = vec![j.clone(), j.clone(), j.clone(), d.clone()];
+    assert_eq!(crate::coalesce_input_events_for_mode(mixed.clone(), true), mixed);
+}
+
 // ── Count / prefix ──────────────────────────────────────────────────────────────
 
 #[test]

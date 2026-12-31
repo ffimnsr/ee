@@ -171,6 +171,13 @@ impl App {
             .or_else(|| std::env::current_dir().ok().map(|cwd| cwd.join(path)))
     }
     pub(super) fn jump_to_char(&mut self, target: char, forward: bool, inclusive: bool) {
+        if self.backend.is_vlf {
+            if self.vlf_jump_to_char(target, forward, inclusive) {
+                self.last_repeatable_motion =
+                    Some(RepeatableMotion::CharFind { target, forward, inclusive });
+            }
+            return;
+        }
         if self.backend.find_char(target, forward, inclusive, self.mode.is_visual()).is_ok() {
             self.last_repeatable_motion =
                 Some(RepeatableMotion::CharFind { target, forward, inclusive });
@@ -180,12 +187,24 @@ impl App {
         let _ = self.backend.move_to_matching_bracket(self.mode.is_visual());
     }
     pub(super) fn move_word_start(&mut self, forward: bool, long_word: bool) {
+        if self.backend.is_vlf {
+            self.vlf_move_word_start(forward, long_word);
+            return;
+        }
         let _ = self.backend.move_word_start(forward, long_word, self.mode.is_visual());
     }
     pub(super) fn move_word_end(&mut self, long_word: bool) {
+        if self.backend.is_vlf {
+            self.vlf_move_word_end(long_word);
+            return;
+        }
         let _ = self.backend.move_word_end(long_word, self.mode.is_visual());
     }
     pub(super) fn move_word_end_backward(&mut self, long_word: bool) {
+        if self.backend.is_vlf {
+            self.vlf_move_word_end_backward(long_word);
+            return;
+        }
         let _ = self.backend.move_word_end_backward(long_word, self.mode.is_visual());
     }
     pub(super) fn goto_byte_from_count(&mut self) {
@@ -202,9 +221,28 @@ impl App {
             .char_indices()
             .find_map(|(idx, ch)| (!ch.is_whitespace()).then_some(idx))
             .unwrap_or(0);
-        self.goto_column(byte_col_to_display_col(line, target_byte, self.config.tab_width));
+        if self.backend.is_vlf {
+            self.backend.cancel_vlf_tail_jump();
+            self.backend.cursor_col = target_byte;
+            self.backend.clamp_cursor();
+            return;
+        }
+        self.goto_column(self.backend.active().byte_col_to_display_col(
+            self.backend.cursor_line,
+            target_byte,
+            self.config.tab_width,
+        ));
     }
     pub(super) fn goto_column(&mut self, display_col: usize) {
+        if self.backend.is_vlf {
+            self.backend.cancel_vlf_tail_jump();
+            let line = self.backend.cursor_line;
+            let target_byte =
+                self.backend.active().display_col_to_byte(line, display_col, self.config.tab_width);
+            self.backend.cursor_col = target_byte;
+            self.backend.clamp_cursor();
+            return;
+        }
         let _ = self.backend.goto_column(display_col, self.config.tab_width, self.mode.is_visual());
     }
     pub(super) fn goto_column_from_count(&mut self) {
