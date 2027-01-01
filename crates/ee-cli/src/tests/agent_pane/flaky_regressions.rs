@@ -385,10 +385,27 @@ pub(super) fn live_openrouter_pane_resume_reuses_completed_write() {
         "resumed provider completion",
         WAIT,
         &mut |app| {
+            // `TurnCompleted` arrives before `TurnEvidenceUpdated`, so wait for
+            // the post-resume terminal evidence update rather than reading the
+            // stale pre-resume `PausedRecoverable` summary.
             app.agents.threads[0].state == ThreadUiState::Ready
                 && scripted.request_bodies().len() == 5
+                && app.agents.threads[0].terminal_evidence.as_ref().is_some_and(|summary| {
+                    summary.terminal && summary.evidence_ids.len() > evidence_before_resume.len()
+                })
         },
-        &mut |_| format!("bodies={}", scripted.request_bodies().len()),
+        &mut |app| {
+            format!(
+                "bodies={} evidence={:?}",
+                scripted.request_bodies().len(),
+                app.agents.threads[0].terminal_evidence.as_ref().map(|s| (
+                    s.terminal,
+                    s.status,
+                    s.blocker,
+                    s.evidence_ids.len()
+                ))
+            )
+        },
     );
 
     let thread = &app.agents.threads[0];
