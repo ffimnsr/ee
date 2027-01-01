@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+# shellcheck source=.githooks/lib/githooks.sh
+. "$repo_root/.githooks/lib/githooks.sh"
+
+# One-shot hook builds: disable incremental so stale caches cannot rot into
+# rust-lld "undefined hidden symbol" link failures or unbounded target/ growth.
+export CARGO_INCREMENTAL=0
+# Use the sccache binary when installed; one-shot hook builds are the exact
+# workload it can reuse across branches and `cargo clean`.
+githooks_enable_sccache
+
+readonly ZERO_OID="0000000000000000000000000000000000000000"
+
+has_non_delete_refs() {
+    if [[ "${ATLAS_PRE_PUSH_FULL:-0}" == "1" ]]; then
+        return 0
+    fi
+    # When invoked directly without piped ref lines on stdin (e.g. manual run),
+    # run the test gate unconditionally.
+    if [[ -t 0 ]]; then
+        return 0
+    fi
+
+    local saw_any=0
+    local local_ref local_sha remote_ref remote_sha
+    while read -r local_ref local_sha remote_ref remote_sha; do
+        [[ -z "$local_ref" ]] && continue
+        saw_any=1
+        if [[ "$local_sha" != "$ZERO_OID" ]]; then
+            return 0
+        fi
+    done
+
+    # Empty stdin runs tests; stdin with only ref deletions skips them.
+    (( saw_any == 0 ))
+}
+
+main() {
+    if ! has_non_delete_refs; then
+        echo "[pre-push] ref deletion only; skipping workspace tests"
+        return 0
+    fi
+
+    githooks_run_workspace_tests "pre-push"
+    echo "[pre-push] complete"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

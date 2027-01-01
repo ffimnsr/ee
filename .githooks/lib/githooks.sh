@@ -110,3 +110,33 @@ githooks_state_when() {
     [ -f "${_file}" ] || return 1
     sed -n 's/^when=//p' "${_file}"
 }
+
+# Run the canonical workspace test suite unless the state file already records
+# a pass for the current tree. Wraps real cargo invocations in the memory guard
+# script when present while keeping shell-function stubs testable.
+githooks_run_workspace_tests() {
+    local _label _test_cmd _state_key _root _memguard
+    _label="${1:-githooks}"
+    _test_cmd="$(githooks_test_cmd)"
+    _state_key="$(githooks_compute_key)"
+
+    if githooks_state_matches "${_test_cmd}" "${_state_key}"; then
+        echo "[${_label}] tests skipped: workspace test suite already passed for this tree"
+        return 0
+    fi
+
+    echo "[${_label}] run workspace test suite (${_test_cmd})"
+    _root="$(git rev-parse --show-toplevel)"
+    _memguard="${_root}/scripts/run-tests-memguard.sh"
+    if [[ "$(type -t cargo 2>/dev/null || true)" == "file" && -x "${_memguard}" ]]; then
+        # Intentional word splitting: canonical command is stored as arguments.
+        # shellcheck disable=SC2086
+        "${_memguard}" ${_test_cmd}
+    else
+        # Intentional word splitting: canonical command is stored as arguments.
+        # shellcheck disable=SC2086
+        ${_test_cmd}
+    fi
+    githooks_record_pass "${_test_cmd}" "${_state_key}"
+    echo "[${_label}] tests passed; state recorded in target/.githooks-state"
+}

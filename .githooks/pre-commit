@@ -45,29 +45,11 @@ main() {
         cargo fmt --all --check
 
         echo "[pre-commit] lint (--workspace)"
-        cargo clippy --workspace --all-targets --all-features -- -D warnings
+        cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
         run_docs_check
-
-        # State-gated full workspace test: tests run once per tree change —
-        # either here or outside the commit via `mk ci` / record-tests-pass —
-        # then skip until test-relevant file contents change again. State
-        # lives in target/.githooks-state (gitignored).
-        test_cmd="$(githooks_test_cmd)"
-        state_key="$(githooks_compute_key)"
-        if githooks_state_matches "$test_cmd" "$state_key"; then
-            echo "[pre-commit] tests skipped: workspace test suite already passed for this tree"
-        else
-            echo "[pre-commit] run workspace test suite ($test_cmd)"
-            # Intentional word splitting: the canonical command is stored and
-            # executed as separate arguments.
-            # shellcheck disable=SC2086
-            $test_cmd
-            githooks_record_pass "$test_cmd" "$state_key"
-            echo "[pre-commit] tests passed; state recorded in target/.githooks-state"
-        fi
     else
-        echo "[pre-commit] no Rust changes staged; skipping cargo fmt/clippy/docs/test"
+        echo "[pre-commit] no Rust changes staged; skipping cargo fmt/clippy/docs"
     fi
 
     # atlas-hook start

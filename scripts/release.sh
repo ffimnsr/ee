@@ -7,6 +7,15 @@ readonly FUZZ_MANIFEST="fuzz/Cargo.toml"
 readonly REMOTE_NAME="origin"
 readonly CHANGELOG_FILE="CHANGELOG.md"
 
+RELEASE_STARTED=0
+RELEASE_COMMITTED=0
+RELEASE_TAGGED=0
+RELEASE_PUSHED=0
+RELEASE_SUCCEEDED=0
+RELEASE_ORIG_HEAD=""
+RELEASE_TAG_NAME=""
+RELEASE_CHANGELOG_EXISTED=0
+
 # Publish order for the release package.
 readonly PUBLISH_ORDER=(
   ee-cli
@@ -17,7 +26,10 @@ usage() {
 Usage: scripts/release.sh [options] [<version>]
 
 Bump all workspace crate versions, refresh the Cargo.lock workspace entries, run release quality gates,
-create release commit, create v-prefixed git tag, and optionally push commit/tag.
+build release binaries once, create release commit and v-prefixed git tag, push commit/tag, and install
+the latest release binaries to ~/.local/bin by default.
+
+If any step fails before pushing to origin, all bumped files, commit, and local tag are rolled back.
 
 Release version source of truth: crates/ee-cli/Cargo.toml
 Updated manifests: all workspace package Cargo.toml files, workspace dependencies in Cargo.toml,
@@ -29,14 +41,47 @@ Options:
   --patch      Increment patch version.
   --skip-push  Skip pushing release commit and tag to origin.
   --publish    Publish ee-cli to crates.io.
-  --no-verify  Bypass git hooks for the release commit (git commit --no-verify).
+  --no-verify  Skip tests, runtime verification, and git hooks (commit/push --no-verify).
   -h, --help   Show this help message.
 
 Examples:
   scripts/release.sh --patch
   scripts/release.sh --minor --skip-push
+  scripts/release.sh --patch --no-verify
   scripts/release.sh 0.2.0
 EOF
+}
+
+rollback_on_exit() {
+  local exit_code=$?
+
+  if (( !RELEASE_STARTED || RELEASE_SUCCEEDED )); then
+    return "$exit_code"
+  fi
+
+  if (( RELEASE_PUSHED )); then
+    printf 'warning: release failed after pushing %s to %s; keeping pushed commit and tag\n' \
+      "$RELEASE_TAG_NAME" "$REMOTE_NAME" >&2
+    return "$exit_code"
+  fi
+
+  printf 'release failed; rolling back version bump changes...\n' >&2
+
+  if (( RELEASE_TAGGED )) && [[ -n "$RELEASE_TAG_NAME" ]]; then
+    git tag -d "$RELEASE_TAG_NAME" >/dev/null 2>&1 || true
+  fi
+
+  if (( RELEASE_COMMITTED )) && [[ -n "$RELEASE_ORIG_HEAD" ]]; then
+    git reset --hard "$RELEASE_ORIG_HEAD" >/dev/null 2>&1 || true
+  else
+    git reset --mixed HEAD >/dev/null 2>&1 || true
+    git checkout -- . >/dev/null 2>&1 || true
+    if (( !RELEASE_CHANGELOG_EXISTED )); then
+      rm -f "$CHANGELOG_FILE"
+    fi
+  fi
+
+  return "$exit_code"
 }
 
 die() {
@@ -396,6 +441,35 @@ publish_workspace() {
   done
 }
 
+build_release_binaries() {
+  cargo build --release --locked \
+    -p ee-cli -p ee-agent-openrouter -p ee-agent-opencode -p ee-xi-lsp-lib \
+    --bin ee --bin ee-agent-openrouter --bin ee-agent-opencode --bin xi-lsp-plugin
+}
+
+install_local_release() {
+  local bin_dir="${EE_RELEASE_BIN_DIR:-$HOME/.local/bin}"
+  local default_langs
+
+  default_langs="$(grep -Ev '^[[:space:]]*(#|$)' scripts/runtime-default-languages.txt | paste -sd, -)"
+
+  printf 'Installing release binaries to %s...\n' "$bin_dir"
+  install -d -m 0755 "$bin_dir"
+  install -m 0755 \
+    target/release/ee \
+    target/release/ee-agent-openrouter \
+    target/release/ee-agent-opencode \
+    "$bin_dir/"
+
+  bash scripts/install-tree-sitter-runtime.sh \
+    --ee-bin target/release/ee \
+    --clean-grammars \
+    --languages "$default_langs"
+  bash scripts/install-plugins.sh \
+    --force \
+    --binary-path target/release/xi-lsp-plugin
+}
+
 ensure_tag_absent() {
   local tag_name="$1"
 
@@ -460,12 +534,20 @@ main() {
   need_cmd cargo
   need_cmd date
   need_cmd git
+  need_cmd install
   need_cmd mktemp
   need_cmd bash
 
   local repo_root
   repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "must be run inside a git repository"
   cd "$repo_root"
+
+  # Reuse the hook sccache/test-state helpers so release builds and hooks share
+  # cached compilation objects and never run the workspace test suite twice.
+  # shellcheck source=.githooks/lib/githooks.sh
+  . "$repo_root/.githooks/lib/githooks.sh"
+  export CARGO_INCREMENTAL=0
+  githooks_enable_sccache
 
   ensure_clean_worktree
 
@@ -494,6 +576,16 @@ main() {
   previous_tag="$(previous_release_tag)"
   release_date="$(date +%Y-%m-%d)"
 
+  RELEASE_ORIG_HEAD="$(git rev-parse HEAD)"
+  RELEASE_TAG_NAME="$tag_name"
+  if [[ -f "$CHANGELOG_FILE" ]]; then
+    RELEASE_CHANGELOG_EXISTED=1
+  fi
+  trap rollback_on_exit EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  RELEASE_STARTED=1
+
   update_workspace_manifest_versions "$version"
   update_root_workspace_dependency_versions "$version"
   update_fuzz_manifest_versions "$version"
@@ -503,11 +595,8 @@ main() {
   # full `cargo generate-lockfile` re-resolves every third-party dependency to
   # its newest compatible version and silently drops the pinned releases; the
   # lockfile stays authoritative everywhere else (CI, release workflow,
-  # pre-commit hook), so every build gate below runs with --locked.
+  # hooks), so every build gate below runs with --locked.
   cargo update --workspace
-  bash scripts/build-runtime.sh --release --force --source-root target/release-runtime-sources --output-root target/release-runtime
-
-  cargo check --workspace --all-targets --quiet --locked
 
   git add Cargo.lock Cargo.toml "$CHANGELOG_FILE"
   [[ -f "$FUZZ_MANIFEST" ]] && git add "$FUZZ_MANIFEST"
@@ -516,20 +605,52 @@ main() {
   if (( no_verify )); then
     commit_args+=(--no-verify)
   fi
+  # pre-commit runs format, lint (clippy), and docs once (no tests).
   git commit "${commit_args[@]}"
+  RELEASE_COMMITTED=1
+
+  if (( !no_verify )); then
+    # Run the state-gated workspace test suite once before building/pushing;
+    # recording the pass in target/.githooks-state ensures pre-push skips a
+    # duplicate run when pushing below.
+    githooks_run_workspace_tests "release"
+  fi
+
+  # Build the user-facing release binaries once; both runtime verification and
+  # the default ~/.local/bin install reuse these exact binaries.
+  build_release_binaries
+
+  if (( !no_verify )); then
+    bash scripts/build-runtime.sh \
+      --ee-bin target/release/ee \
+      --force \
+      --source-root target/release-runtime-sources \
+      --output-root target/release-runtime
+  fi
 
   git tag -a "$tag_name" -m "release: $tag_name"
+  RELEASE_TAGGED=1
 
   if (( run_push )); then
-    git push "$REMOTE_NAME" HEAD
-    git push "$REMOTE_NAME" "$tag_name"
+    local push_args=()
+    if (( no_verify )); then
+      push_args+=(--no-verify)
+    fi
+    # Push branch and tag together in one invocation so pre-push runs at most once.
+    git push "${push_args[@]}" "$REMOTE_NAME" HEAD "$tag_name"
+    RELEASE_PUSHED=1
   fi
+
+  install_local_release
 
   if (( run_publish )); then
     publish_workspace
   fi
 
+  RELEASE_SUCCEEDED=1
   printf 'Released %s -> %s (%s)\n' "$old_version" "$version" "$tag_name"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

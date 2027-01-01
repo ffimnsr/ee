@@ -1214,14 +1214,17 @@ cargo test --quiet -p ee-cli agent_bridge
 
 ### Git hooks
 
-Hooks live in `.githooks/` and install with `mk install-githooks`, which sets the local `core.hooksPath` to `.githooks`. Nothing is copied, so edits and pulls take effect on the next commit; `mk uninstall-githooks` unsets the config again. The hook runs on every staged Rust change:
+Hooks live in `.githooks/` and install with `mk install-githooks`, which sets the local `core.hooksPath` to `.githooks`. Nothing is copied, so edits and pulls take effect on the next commit or push; `mk uninstall-githooks` unsets the config again.
+
+**`pre-commit`** runs on every staged Rust change (format, lint, and docs only — no tests):
 
 - `cargo fmt --all --check`
-- `cargo clippy --workspace --all-targets --all-features -- -D warnings` (the stable toolchain is the default, so no separate `+stable` pass is needed)
-- rustdoc over the full workspace (`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked`, the exact CI docs command), so documentation problems surface before CI — including broken links in crates this commit does not touch
-- the full workspace test suite, state-gated: it runs once per test-relevant tree change, then skips until file contents under `crates/` (plus `Cargo.toml` and `Cargo.lock`) change again. The state lives in `target/.githooks-state` (gitignored, so it is never committed; `cargo clean` wipes it and forces a fresh run)
+- `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+- rustdoc over the full workspace (`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked`), so documentation problems surface before CI — including broken links in crates this commit does not touch
 
-To run the whole gate outside a commit — before pushing, for example — and record the passed test run so the next pre-commit skips it:
+**`pre-push`** runs the full workspace test suite, state-gated: it runs once per test-relevant tree change, then skips until file contents under `crates/` (plus `Cargo.toml` and `Cargo.lock`) change again. The state lives in `target/.githooks-state` (gitignored, so it is never committed; `cargo clean` wipes it and forces a fresh run). Ref-deletion pushes skip tests automatically.
+
+To run the whole gate outside a commit or push and record the passed test run so the next `pre-push` skips it:
 
 ```sh
 mk ci

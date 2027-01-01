@@ -32,7 +32,7 @@ tasks:
       - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
       - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" cargo test --quiet --workspace --all-features --locked
       - ./.githooks/record-tests-pass
-    description: Full CI-equivalent gate (format, lint, docs, tests); records the test pass so the pre-commit hook skips its own run.
+    description: Full CI-equivalent gate (format, lint, docs, tests); records the test pass so the pre-push hook skips its own run.
   docs-check:
     commands:
       - RUSTC_WRAPPER="$PWD/scripts/sccache-rustc.sh" RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
@@ -85,7 +85,7 @@ tasks:
   install-githooks:
     commands:
       - git config --local core.hooksPath .githooks
-      - chmod +x .githooks/pre-commit .githooks/record-tests-pass
+      - chmod +x .githooks/pre-commit .githooks/pre-push .githooks/record-tests-pass
     description: Point this clone's local core.hooksPath at the .githooks directory.
   logs:
     commands:
