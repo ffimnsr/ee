@@ -333,7 +333,9 @@ async fn pty_wait_for_exit_reports_exit_code_and_resolves_on_kill() {
 #[test]
 fn pty_attach_seed_and_screen_watch_follow_revision_and_exact_owner() {
     let harness = TestTerminals::new();
-    let terminal_id = open_program(&harness, "s-attach", Some("agent"), "/bin/sh", &[]);
+    // Use a silent process so asynchronous shell prompt / SIGWINCH output
+    // cannot race with the exact resize revision assertions below.
+    let terminal_id = open_program(&harness, "s-attach", Some("agent"), "/bin/sleep", &["30"]);
     let pty_owner = owner("agent", "s-attach");
     let mut attach = harness.attach_owned(&pty_owner, &terminal_id).expect("attach seed");
     assert_eq!(attach.summary.terminal_id, terminal_id);
