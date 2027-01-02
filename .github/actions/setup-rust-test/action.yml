@@ -1,0 +1,35 @@
+name: Setup Rust test environment
+description: Install Rust toolchain, mold linker, sccache, Cargo cache, and parallel cargo jobs.
+
+inputs:
+  cache-key:
+    description: Job-scoped rust-cache shared key.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@1.100.1
+
+    - name: Set up mold linker
+      if: runner.os == 'Linux'
+      uses: rui314/setup-mold@v1
+      with:
+        make-default: false
+
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@v0.0.9
+      with:
+        # Pinned: the GHA cache namespace is keyed to the sccache version
+        # (`sccache-v<version>`), so floating it silently resets every cache.
+        version: v0.20.1
+
+    - name: Cache Rust artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        cache-on-failure: "true"
+
+    - name: Configure cargo jobs
+      uses: ./.github/actions/cargo-jobs
