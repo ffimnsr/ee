@@ -18,8 +18,13 @@ permissions:
   contents: read
 
 jobs:
+  # Release commits (`release: vX.Y.Z`) push a matching `v*` tag in the same
+  # invocation, which runs `.github/workflows/release.yml` (format, clippy,
+  # rustdoc, bench, and tests). Skip CI on those pushes so both workflows do
+  # not run and race for sccache/GHA cache concurrently.
   lint:
     name: Lint check
+    if: "${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -58,6 +63,7 @@ jobs:
 
   docs:
     name: Documentation check
+    if: "${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -91,6 +97,7 @@ jobs:
 
   format:
     name: Format check
+    if: "${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -110,6 +117,7 @@ jobs:
 
   catalog:
     name: Catalog reproducibility
+    if: "${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -131,6 +139,7 @@ jobs:
 
   build:
     name: Build
+    if: "${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -182,6 +191,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }})
+    if: "${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v') }}"
     runs-on: ${{ matrix.os }}
     # Serialize behind Build so sccache can serve the shared dev-profile
     # dependency objects instead of both jobs compiling them concurrently.
@@ -250,6 +260,7 @@ jobs:
 
   test-all-features:
     name: Test (all features)
+    if: "${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # Runs on every push and pull request. Clippy and rustdoc compile
