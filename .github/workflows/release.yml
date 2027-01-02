@@ -25,14 +25,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify release inputs
+  verify-inputs:
+    name: "Verify: Format & Release Inputs"
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      RUSTC_WRAPPER: sccache
-      SCCACHE_GHA_ENABLED: "true"
-      CARGO_INCREMENTAL: "0"
+    timeout-minutes: 15
+    outputs:
+      ci_green: ${{ steps.ci_status.outputs.ci_green }}
 
     steps:
       - name: Checkout
@@ -43,25 +41,10 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
         with:
-          components: clippy, rustfmt
+          components: rustfmt
 
-      - name: Set up mold linker
-        uses: rui314/setup-mold@v1
-        with:
-          make-default: false
-
-      - name: Set up sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
-        with:
-          # Pinned: the GHA cache namespace is keyed to the sccache version
-          # (`sccache-v<version>`), so floating it silently resets every cache.
-          version: v0.20.1
-
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ee-rust-${{ github.job }}-${{ runner.os }}
-          cache-on-failure: "true"
+      - name: Check formatting
+        run: cargo fmt --all --check
 
       - name: Resolve matching CI run
         id: ci_status
@@ -79,25 +62,6 @@ jobs:
           else
             echo "ci_green=false" >> "${GITHUB_OUTPUT}"
           fi
-
-      - name: Configure cargo jobs
-        uses: ./.github/actions/cargo-jobs
-
-      - name: Run quality gates
-        run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
-          cargo bench --workspace --no-run --locked --features ee-cli/vendored
-
-      - name: Run test suite when CI result is unavailable
-        if: github.ref_type != 'tag' || steps.ci_status.outputs.ci_green != 'true'
-        run: |
-          cargo test --workspace --locked --features ee-cli/vendored
-
-      - name: Skip duplicate tests after green CI
-        if: github.ref_type == 'tag' && steps.ci_status.outputs.ci_green == 'true'
-        run: echo "Skipping cargo test because commit already passed ci.yml."
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v4.1.0
@@ -137,6 +101,172 @@ jobs:
             install.sh
             install.sh.sha256
             install.sh.sigstore.json
+
+  verify-lint:
+    name: "Verify: Clippy"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - name: Set up mold linker
+        uses: rui314/setup-mold@v1
+        with:
+          make-default: false
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ee-rust-lint-${{ runner.os }}
+          cache-on-failure: "true"
+          cache-targets: "false"
+
+      - name: Configure cargo jobs
+        uses: ./.github/actions/cargo-jobs
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  verify-docs:
+    name: "Verify: Docs"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+
+      - name: Set up mold linker
+        uses: rui314/setup-mold@v1
+        with:
+          make-default: false
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ee-rust-docs-${{ runner.os }}
+          cache-on-failure: "true"
+          cache-targets: "false"
+
+      - name: Configure cargo jobs
+        uses: ./.github/actions/cargo-jobs
+
+      - name: Check documentation
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
+
+  verify-bench:
+    name: "Verify: Bench Build"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Rust test environment
+        uses: ./.github/actions/setup-rust-test
+        with:
+          cache-key: ee-rust-${{ github.job }}-${{ runner.os }}
+
+      - name: Build benchmarks
+        run: cargo bench --workspace --no-run --locked --features ee-cli/vendored
+
+  verify-build:
+    name: "Verify: Warm Build"
+    needs: verify-inputs
+    if: github.ref_type != 'tag' || needs.verify-inputs.outputs.ci_green != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Rust test environment
+        uses: ./.github/actions/setup-rust-test
+        with:
+          cache-key: ee-rust-build-${{ runner.os }}
+
+      - name: Build workspace
+        run: cargo build --workspace --locked --features ee-cli/vendored
+
+  verify-tests:
+    name: "Verify: Test Gates"
+    needs:
+      - verify-inputs
+      - verify-build
+    if: github.ref_type != 'tag' || needs.verify-inputs.outputs.ci_green != 'true'
+    uses: ./.github/workflows/test-gates.yml
+
+  verify:
+    name: Verify release gates
+    needs:
+      - verify-inputs
+      - verify-lint
+      - verify-docs
+      - verify-bench
+      - verify-build
+      - verify-tests
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enforce verification gates
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for gate in \
+            "verify-inputs:${{ needs.verify-inputs.result }}" \
+            "verify-lint:${{ needs.verify-lint.result }}" \
+            "verify-docs:${{ needs.verify-docs.result }}" \
+            "verify-bench:${{ needs.verify-bench.result }}"; do
+            name="${gate%%:*}"
+            result="${gate#*:}"
+            if [[ "${result}" != "success" ]]; then
+              echo "Gate ${name} failed (result=${result})" >&2
+              exit 1
+            fi
+          done
+
+          ci_green="${{ needs.verify-inputs.outputs.ci_green }}"
+          for gate in \
+            "verify-build:${{ needs.verify-build.result }}" \
+            "verify-tests:${{ needs.verify-tests.result }}"; do
+            name="${gate%%:*}"
+            result="${gate#*:}"
+            if [[ "${result}" == "success" ]]; then
+              continue
+            fi
+            if [[ "${ci_green}" == "true" && "${result}" == "skipped" ]]; then
+              echo "Skipped ${name} because commit already passed ci.yml."
+              continue
+            fi
+            echo "Gate ${name} failed (result=${result}, ci_green=${ci_green})" >&2
+            exit 1
+          done
 
   build:
     name: Build ${{ matrix.target }}

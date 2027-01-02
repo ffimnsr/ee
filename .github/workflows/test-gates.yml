@@ -1,0 +1,180 @@
+name: Test Gates
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-core:
+    name: "Test: Core & Editor Crates"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Rust test environment
+        uses: ./.github/actions/setup-rust-test
+        with:
+          cache-key: ee-rust-${{ github.job }}-${{ runner.os }}
+
+      # Uses `--workspace --exclude ...` so any newly added crate automatically
+      # runs here unless assigned to another gate.
+      - name: Run core and editor crate tests
+        run: |
+          cargo test --quiet --workspace --all-features --locked \
+            --exclude ee-cli \
+            --exclude ee-plugin-api \
+            --exclude ee-plugin-derive \
+            --exclude ee-plugin-derive-ui \
+            --exclude ee-plugin-example-wasm \
+            --exclude ee-plugin-runtime \
+            --exclude ee-plugin-sdk \
+            --exclude ee-agent-acp-server \
+            --exclude ee-agent-harnessing \
+            --exclude ee-agent-host \
+            --exclude ee-agent-memory \
+            --exclude ee-agent-opencode \
+            --exclude ee-agent-openrouter \
+            --exclude ee-agent-orchestrator \
+            --exclude ee-agent-protocol \
+            --exclude ee-agent-remote \
+            --exclude ee-chat-completions \
+            --exclude ee-mcp
+
+  test-plugins:
+    name: "Test: Plugins"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Rust test environment
+        uses: ./.github/actions/setup-rust-test
+        with:
+          cache-key: ee-rust-${{ github.job }}-${{ runner.os }}
+
+      - name: Run plugin crate tests
+        run: |
+          cargo test --quiet --all-features --locked \
+            -p ee-plugin-api \
+            -p ee-plugin-derive \
+            -p ee-plugin-derive-ui \
+            -p ee-plugin-example-wasm \
+            -p ee-plugin-runtime \
+            -p ee-plugin-sdk
+
+  test-agents:
+    name: "Test: Agents & MCP"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Rust test environment
+        uses: ./.github/actions/setup-rust-test
+        with:
+          cache-key: ee-rust-${{ github.job }}-${{ runner.os }}
+
+      - name: Run agent and MCP crate tests
+        run: |
+          cargo test --quiet --all-features --locked \
+            -p ee-agent-acp-server \
+            -p ee-agent-harnessing \
+            -p ee-agent-host \
+            -p ee-agent-memory \
+            -p ee-agent-opencode \
+            -p ee-agent-openrouter \
+            -p ee-agent-orchestrator \
+            -p ee-agent-protocol \
+            -p ee-agent-remote \
+            -p ee-chat-completions \
+            -p ee-mcp
+
+      - name: Run deterministic LLM harness baseline gate
+        run: cargo test --quiet -p ee-agent-orchestrator --features test-utils --locked evaluation
+
+      - name: Run OpenRouter ACP host-transport integration gate
+        run: cargo test --quiet -p ee-agent-host --test orchestrated_replay --features vendored --locked
+
+  test-cli-lib:
+    name: "Test: CLI Unit & Doc Suite"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Rust test environment
+        uses: ./.github/actions/setup-rust-test
+        with:
+          cache-key: ee-rust-${{ github.job }}-${{ runner.os }}
+
+      - name: Run CLI library tests
+        run: cargo test --quiet -p ee-cli --lib --all-features --locked
+
+      - name: Run CLI doc tests
+        run: cargo test --quiet -p ee-cli --doc --all-features --locked
+
+  test-cli-integration:
+    name: "Test: CLI Integration & Regression Gates"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Rust test environment
+        uses: ./.github/actions/setup-rust-test
+        with:
+          cache-key: ee-rust-${{ github.job }}-${{ runner.os }}
+
+      - name: Run CLI integration and PTY tests
+        run: cargo test --quiet -p ee-cli --test '*' --all-features --locked
+
+      - name: Run secrets-store regression gate
+        run: |
+          cargo test --quiet -p ee-cli --locked --features vendored secrets
+          cargo test --quiet -p ee-cli --locked --all-features secrets
+
+      - name: Run agent-pane live fixture gate
+        run: |
+          cargo test --quiet -p ee-cli --features agents,vendored --locked fixture_matrix_reduces_live_host_evidence_before_completion
+          cargo test --quiet -p ee-cli --features agents,vendored --locked live_openrouter_pane_write_collects_post_write_evidence
