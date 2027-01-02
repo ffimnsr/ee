@@ -285,6 +285,9 @@ impl From<TerminalError> for AgentError {
 ///
 /// For PTY children `pid` is the session leader created by `setsid`; job-control
 /// children may live in different process groups inside that same session.
+/// On Linux, processes are frozen with `SIGSTOP` before scanning `/proc` so a
+/// child (such as `bwrap --new-session`) cannot call `clone`/`setsid` between
+/// the scan and `SIGKILL` and escape into a separate session.
 #[cfg(unix)]
 pub(super) fn kill_process_session(pid: u32) {
     let Ok(root) = i32::try_from(pid) else {
@@ -294,16 +297,74 @@ pub(super) fn kill_process_session(pid: u32) {
         return;
     }
     #[cfg(target_os = "linux")]
-    let targets = linux_session_processes(root);
+    kill_linux_process_tree(root);
     #[cfg(not(target_os = "linux"))]
-    let targets = vec![root];
-
-    // Signal the process group and every discovered session member. SIGKILL
-    // guarantees cleanup even when a shell ignores termination after SIGINT.
     unsafe {
-        libc::kill(-root, libc::SIGKILL);
-        for target in targets {
-            if target > 0 {
+        let own_pgid = libc::getpgrp();
+        if root != own_pgid {
+            libc::kill(-root, libc::SIGKILL);
+        }
+        libc::kill(root, libc::SIGKILL);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn kill_linux_process_tree(root: i32) {
+    use std::collections::HashSet;
+
+    const TREE_FREEZE_PASSES: usize = 4;
+
+    let own_pid = i32::try_from(std::process::id()).unwrap_or(0);
+    let own_pgid = unsafe { libc::getpgrp() };
+    if root == own_pid {
+        return;
+    }
+
+    // Freeze `root` before discovering descendants so any in-flight `clone()`
+    // completes with `PPID == root` intact instead of reparenting a `setsid()`
+    // child (like `bwrap`'s inner init) to PID 1 before we see it.
+    unsafe {
+        if root != own_pgid {
+            libc::kill(-root, libc::SIGSTOP);
+        }
+        libc::kill(root, libc::SIGSTOP);
+    }
+    wait_linux_process_stopped(root);
+
+    let mut frozen = HashSet::from([root]);
+    let mut pgids = HashSet::new();
+    if root != own_pgid {
+        pgids.insert(root);
+    }
+    for _ in 0..TREE_FREEZE_PASSES {
+        let discovered = linux_session_processes(root);
+        let mut newly_frozen = Vec::new();
+        for (target, pgid) in discovered {
+            if pgid > 0 && pgid != own_pgid {
+                pgids.insert(pgid);
+            }
+            if target > 0 && target != own_pid && frozen.insert(target) {
+                newly_frozen.push(target);
+                unsafe {
+                    libc::kill(target, libc::SIGSTOP);
+                }
+            }
+        }
+        if newly_frozen.is_empty() {
+            break;
+        }
+        for target in newly_frozen {
+            wait_linux_process_stopped(target);
+        }
+    }
+
+    // SIGKILL unconditionally wakes SIGSTOP'd processes and terminates them.
+    unsafe {
+        for pgid in pgids {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+        for target in frozen {
+            if target > 0 && target != own_pid {
                 libc::kill(target, libc::SIGKILL);
             }
         }
@@ -311,13 +372,38 @@ pub(super) fn kill_process_session(pid: u32) {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_session_processes(root: i32) -> Vec<i32> {
+fn wait_linux_process_stopped(pid: i32) {
+    use std::time::{Duration, Instant};
+
+    const STOP_WAIT_BUDGET: Duration = Duration::from_millis(5);
+    const STOP_POLL_INTERVAL: Duration = Duration::from_micros(100);
+
+    let deadline = Instant::now() + STOP_WAIT_BUDGET;
+    loop {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return;
+        };
+        let Some(state) =
+            stat.rsplit_once(')').and_then(|(_, tail)| tail.split_whitespace().next())
+        else {
+            return;
+        };
+        if matches!(state, "T" | "t" | "Z" | "X") || Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(STOP_POLL_INTERVAL);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_session_processes(root: i32) -> Vec<(i32, i32)> {
     use std::collections::{HashMap, HashSet, VecDeque};
 
     let Ok(entries) = std::fs::read_dir("/proc") else {
-        return vec![root];
+        return vec![(root, root)];
     };
     let mut parents = HashMap::new();
+    let mut pgids = HashMap::new();
     let mut sessions = HashMap::new();
     for entry in entries.flatten() {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -339,10 +425,14 @@ fn linux_session_processes(root: i32) -> Vec<i32> {
         let Some(ppid) = fields.get(1).and_then(|value| value.parse::<i32>().ok()) else {
             continue;
         };
+        let Some(pgid) = fields.get(2).and_then(|value| value.parse::<i32>().ok()) else {
+            continue;
+        };
         let Some(session) = fields.get(3).and_then(|value| value.parse::<i32>().ok()) else {
             continue;
         };
         parents.insert(pid, ppid);
+        pgids.insert(pid, pgid);
         sessions.insert(pid, session);
     }
 
@@ -358,7 +448,7 @@ fn linux_session_processes(root: i32) -> Vec<i32> {
             }
         }
     }
-    selected.into_iter().collect()
+    selected.into_iter().map(|pid| (pid, pgids.get(&pid).copied().unwrap_or(0))).collect()
 }
 
 #[cfg(not(unix))]

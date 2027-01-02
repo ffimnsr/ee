@@ -16,8 +16,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
@@ -32,6 +33,10 @@ const MAX_SHELLS_PER_KEY: usize = 4;
 const SHELL_READ_CHUNK: usize = 4096;
 /// Marker prefix; the full marker includes a unique command id and nonce.
 const MARKER_PREFIX: &str = "__EE_PTY_";
+/// Upper bound on waiting for shell stdout/stderr reader threads to see EOF
+/// during teardown. Normal kills wake in <1 ms; this prevents a detached
+/// grandchild holding inherited pipe fds from hanging editor shutdown forever.
+const READER_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Shared bounded output buffer for one command.
 type ShellOutput = Arc<Mutex<BoundedOutput>>;
@@ -75,14 +80,31 @@ impl ShellCore {
     }
 }
 
+/// Signals the shared reader-completion counter even if a reader thread unwinds.
+struct ReaderDoneGuard {
+    done: Arc<(Mutex<usize>, Condvar)>,
+}
+
+impl Drop for ReaderDoneGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.done;
+        let mut remaining = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *remaining = remaining.saturating_sub(1);
+        if *remaining == 0 {
+            cvar.notify_all();
+        }
+    }
+}
+
 /// One reusable shell process.
 pub(crate) struct PersistentShell {
     pid: u32,
     killed: AtomicBool,
     child: Mutex<Child>,
-    stdin: Mutex<ChildStdin>,
+    stdin: Mutex<Option<ChildStdin>>,
     core: Arc<Mutex<ShellCore>>,
     readers: Mutex<Vec<thread::JoinHandle<()>>>,
+    reader_done: Arc<(Mutex<usize>, Condvar)>,
 }
 
 impl std::fmt::Debug for PersistentShell {
@@ -174,13 +196,19 @@ impl PersistentShell {
             .take()
             .ok_or_else(|| AgentError::Io(String::from("persistent terminal stdin unavailable")))?;
         let core = Arc::new(Mutex::new(ShellCore::new()));
+        let expected_readers = usize::from(stdout.is_some()) + usize::from(stderr.is_some());
+        let reader_done = Arc::new((Mutex::new(expected_readers), Condvar::new()));
         let mut readers = Vec::new();
         if let Some(stdout) = stdout {
             let core = core.clone();
+            let guard = ReaderDoneGuard { done: reader_done.clone() };
             readers.push(
                 thread::Builder::new()
                     .name(String::from("ee-agent-shell-stdout"))
-                    .spawn(move || read_stdout(stdout, core))
+                    .spawn(move || {
+                        let _guard = guard;
+                        read_stdout(stdout, core);
+                    })
                     .map_err(|error| {
                         AgentError::Io(format!("terminal reader spawn failed: {error}"))
                     })?,
@@ -188,10 +216,14 @@ impl PersistentShell {
         }
         if let Some(stderr) = stderr {
             let core = core.clone();
+            let guard = ReaderDoneGuard { done: reader_done.clone() };
             readers.push(
                 thread::Builder::new()
                     .name(String::from("ee-agent-shell-stderr"))
-                    .spawn(move || read_stderr(stderr, core))
+                    .spawn(move || {
+                        let _guard = guard;
+                        read_stderr(stderr, core);
+                    })
                     .map_err(|error| {
                         AgentError::Io(format!("terminal reader spawn failed: {error}"))
                     })?,
@@ -201,9 +233,10 @@ impl PersistentShell {
             pid,
             killed: AtomicBool::new(false),
             child: Mutex::new(child),
-            stdin: Mutex::new(stdin),
+            stdin: Mutex::new(Some(stdin)),
             core,
             readers: Mutex::new(readers),
+            reader_done,
         }))
     }
 
@@ -278,11 +311,16 @@ impl PersistentShell {
         script.push_str(&marker);
         script.push_str("%s\\n' \"$__ee_status\"\n");
 
-        let write = self
-            .stdin
-            .lock()
-            .expect("persistent shell stdin poisoned")
-            .write_all(script.as_bytes());
+        let write = {
+            let mut stdin = self.stdin.lock().expect("persistent shell stdin poisoned");
+            match stdin.as_mut() {
+                Some(stdin) => stdin.write_all(script.as_bytes()),
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "persistent terminal stdin closed",
+                )),
+            }
+        };
         if let Err(error) = write {
             let mut core = self.core.lock().expect("persistent shell poisoned");
             core.active = None;
@@ -307,6 +345,9 @@ impl PersistentShell {
         if self.killed.swap(true, Ordering::AcqRel) {
             return;
         }
+        // Close stdin before teardown so any shell process sees EOF instead of
+        // waiting on stdin while still holding stdout/stderr open.
+        let _ = self.stdin.lock().expect("persistent shell stdin poisoned").take();
         super::terminal::kill_process_session(self.pid);
         let mut child = self.child.lock().expect("persistent shell child poisoned");
         let _ = child.kill();
@@ -322,8 +363,39 @@ impl PersistentShell {
     }
 
     fn join_readers(&self) {
-        for reader in self.readers.lock().expect("shell readers poisoned").drain(..) {
-            let _ = reader.join();
+        let handles: Vec<_> =
+            self.readers.lock().expect("shell readers poisoned").drain(..).collect();
+        if handles.is_empty() {
+            return;
+        }
+        let (lock, cvar) = &*self.reader_done;
+        let deadline = Instant::now() + READER_JOIN_TIMEOUT;
+        let mut remaining = lock.lock().expect("shell reader state poisoned");
+        while *remaining > 0 {
+            let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (guard, timeout) =
+                cvar.wait_timeout(remaining, wait).expect("shell reader state poisoned");
+            remaining = guard;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+        let all_done = *remaining == 0;
+        drop(remaining);
+        if all_done {
+            for reader in handles {
+                let _ = reader.join();
+            }
+        } else {
+            // An escaped descendant still holds stdout/stderr open; join any
+            // finished reader and detach blocked ones rather than hanging exit.
+            for reader in handles {
+                if reader.is_finished() {
+                    let _ = reader.join();
+                }
+            }
         }
     }
 }
@@ -574,310 +646,5 @@ fn longest_suffix_prefix(bytes: &[u8], marker: &[u8]) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ee_agent_protocol::{EnvVariable, SessionId};
-
-    fn request(session: &str, cwd: Option<PathBuf>) -> CreateTerminalRequest {
-        let mut request = CreateTerminalRequest::new(SessionId::new(session), "true");
-        request.cwd = cwd;
-        request.env = Vec::new();
-        request
-    }
-
-    fn wait_for(handle: &PersistentCommandHandle) -> TerminalExitStatus {
-        for _ in 0..200 {
-            if let Some(status) = handle.exit_status() {
-                return status;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("command never completed");
-    }
-
-    #[test]
-    fn shell_keeps_cwd_across_commands_without_an_explicit_cwd() {
-        let pool = PersistentShellPool::default();
-        let start = std::env::current_dir().expect("cwd");
-        let parent = start.parent().expect("parent cwd").to_path_buf();
-        let request = request("s1", None);
-        let first =
-            pool.submit(&request, "cd ..", 1024, None).expect("submit").expect("shell available");
-        let _ = wait_for(&first.0);
-        let second =
-            pool.submit(&request, "pwd", 1024, None).expect("submit").expect("shell available");
-        let status = wait_for(&second.0);
-        assert_eq!(status.exit_code, Some(0));
-        let output = second.1.lock().expect("output").as_string();
-        assert_eq!(output.trim(), parent.display().to_string(), "cwd persisted: {output:?}");
-    }
-
-    #[test]
-    fn shell_captures_exit_code_and_output() {
-        let pool = PersistentShellPool::default();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let request = request("s2", Some(dir.path().to_path_buf()));
-        let (handle, output) = pool
-            .submit(&request, "printf marker-output; sh -c 'exit 7'", 1024, None)
-            .expect("submit")
-            .expect("shell available");
-        let status = wait_for(&handle);
-        assert_eq!(status.exit_code, Some(7));
-        assert!(output.lock().expect("output").as_string().contains("marker-output"));
-    }
-
-    #[test]
-    fn env_is_exported_for_later_commands() {
-        let pool = PersistentShellPool::default();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut request = request("s3", Some(dir.path().to_path_buf()));
-        request.env = vec![EnvVariable::new("EE_PTY_TEST", "yes")];
-        let (handle, _) = pool
-            .submit(&request, "test \"$EE_PTY_TEST\" = yes", 1024, None)
-            .expect("submit")
-            .expect("shell available");
-        assert_eq!(wait_for(&handle).exit_code, Some(0));
-    }
-
-    #[test]
-    fn sandboxed_shell_keeps_host_home_and_xdg_out_of_commands() {
-        if !ee_sandbox::cached_probe().available {
-            return;
-        }
-        let pool = PersistentShellPool::default();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let spec = ee_sandbox::SandboxSpec::new(dir.path(), dir.path()).expect("sandbox spec");
-        let mut request = request("s-env", Some(dir.path().to_path_buf()));
-        request.env = vec![
-            EnvVariable::new("HOME", "/host/home"),
-            EnvVariable::new("GNUPGHOME", "/host/gnupg"),
-            EnvVariable::new("XDG_CONFIG_HOME", "/host/config"),
-            EnvVariable::new("EE_SANDBOX_TEST", "yes"),
-        ];
-        let (handle, output) = pool
-            .submit(
-                &request,
-                "printf '%s|%s|%s|%s' \"$HOME\" \"$GNUPGHOME\" \"$XDG_CONFIG_HOME\" \"$EE_SANDBOX_TEST\"",
-                4096,
-                Some(&spec),
-            )
-            .expect("submit")
-            .expect("sandboxed shell available");
-        assert_eq!(wait_for(&handle).exit_code, Some(0));
-        let output = output.lock().expect("output").as_string();
-        assert!(!output.contains("/host/"), "host env leaked into sandbox: {output:?}");
-        assert!(output.ends_with("|yes"), "request env missing: {output:?}");
-        #[cfg(target_os = "linux")]
-        assert_eq!(output, "/tmp|/tmp/.gnupg|/tmp/.config|yes");
-    }
-
-    #[test]
-    fn kill_reports_signal_and_stops_command() {
-        let pool = PersistentShellPool::default();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let request = request("s4", Some(dir.path().to_path_buf()));
-        let (handle, _) = pool
-            .submit(&request, "sleep 30", 1024, None)
-            .expect("submit")
-            .expect("shell available");
-        handle.kill();
-        let status = wait_for(&handle);
-        assert_eq!(status.signal.as_deref(), Some("9"));
-    }
-
-    #[test]
-    fn pool_is_bounded_per_key() {
-        let pool = PersistentShellPool::default();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let request = request("s5", Some(dir.path().to_path_buf()));
-        let mut handles = Vec::new();
-        for _ in 0..MAX_SHELLS_PER_KEY {
-            let (handle, _) = pool
-                .submit(&request, "sleep 5", 1024, None)
-                .expect("submit")
-                .expect("shell available");
-            handles.push(handle);
-        }
-        assert!(pool.submit(&request, "true", 1024, None).expect("submit").is_none());
-        for handle in handles {
-            handle.kill();
-        }
-    }
-
-    #[test]
-    fn invalid_env_names_are_rejected_before_the_shell_script_runs() {
-        let pool = PersistentShellPool::default();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut request = request("s6", Some(dir.path().to_path_buf()));
-        request.env = vec![EnvVariable::new("EVIL;touch pwned", "1")];
-        let error = pool.submit(&request, "true", 1024, None).expect_err("rejected");
-        assert!(error.to_string().contains("valid shell identifier"), "{error}");
-        assert!(!dir.path().join("pwned").exists());
-    }
-
-    fn process_alive(pid: u32) -> bool {
-        let Ok(pid) = i32::try_from(pid) else {
-            return false;
-        };
-        if pid <= 0 {
-            return false;
-        }
-        let result = unsafe { libc::kill(pid, 0) };
-        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-
-    fn wait_process_gone(pid: u32) {
-        for _ in 0..500 {
-            if !process_alive(pid) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("process {pid} still alive");
-    }
-
-    #[cfg(target_os = "linux")]
-    fn descendant_pids(root: u32) -> Vec<u32> {
-        use std::collections::{HashMap, HashSet, VecDeque};
-        let mut parents = HashMap::new();
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return Vec::new();
-        };
-        for entry in entries.flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok())
-            else {
-                continue;
-            };
-            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
-                continue;
-            };
-            let Some((_, tail)) = stat.rsplit_once(')') else {
-                continue;
-            };
-            let mut fields = tail.split_whitespace();
-            let Some(ppid) = fields.nth(1).and_then(|value| value.parse::<i32>().ok()) else {
-                continue;
-            };
-            parents.insert(pid, ppid);
-        }
-        let mut seen = HashSet::from([i32::try_from(root).unwrap_or(0)]);
-        let mut queue = VecDeque::from([i32::try_from(root).unwrap_or(0)]);
-        let mut descendants = Vec::new();
-        while let Some(parent) = queue.pop_front() {
-            for (&pid, &ppid) in &parents {
-                if ppid == parent && seen.insert(pid) {
-                    descendants.push(pid as u32);
-                    queue.push_back(pid);
-                }
-            }
-        }
-        descendants
-    }
-
-    #[test]
-    fn dropping_last_shell_handle_kills_and_reaps_shell() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let shell = PersistentShell::spawn(dir.path(), &[], None).expect("spawn shell");
-        let pid = shell.pid;
-        let handle = shell.submit("sleep 30\n", None, &[], 1024).expect("submit");
-        assert!(process_alive(pid), "shell should be running");
-
-        drop(handle);
-        drop(shell);
-
-        wait_process_gone(pid);
-    }
-
-    #[test]
-    fn dropping_pool_kills_and_reaps_shell_and_descendants() {
-        let pool = PersistentShellPool::default();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let request = request("s-drop", Some(dir.path().to_path_buf()));
-        let (handle, _) = pool
-            .submit(&request, "sleep 30 & echo $! > child.pid; wait", 1024, None)
-            .expect("submit")
-            .expect("shell available");
-        let mut child_pid = None;
-        for _ in 0..200 {
-            if let Ok(text) = std::fs::read_to_string(dir.path().join("child.pid"))
-                && let Ok(pid) = text.trim().parse::<u32>()
-            {
-                child_pid = Some(pid);
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let child_pid = child_pid.expect("background child pid file");
-        let pids = pool.shell_pids();
-        assert_eq!(pids.len(), 1, "one persistent shell");
-        let shell_pid = pids[0];
-        assert!(process_alive(shell_pid), "shell should be running");
-        assert!(process_alive(child_pid), "background descendant should be running");
-
-        drop(handle);
-        drop(pool);
-
-        wait_process_gone(shell_pid);
-        wait_process_gone(child_pid);
-    }
-
-    #[test]
-    fn dropping_sandboxed_pool_reaps_bwrap_shell_and_descendants() {
-        if !ee_sandbox::cached_probe().available {
-            return;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let spec = ee_sandbox::SandboxSpec::new(dir.path(), dir.path()).expect("sandbox spec");
-        let pool = PersistentShellPool::default();
-        let request = request("s-drop-sandbox-shell", Some(dir.path().to_path_buf()));
-        let (handle, _) = pool
-            .submit(&request, "sleep 30", 1024, Some(&spec))
-            .expect("submit")
-            .expect("sandboxed shell available");
-        let pids = pool.shell_pids();
-        assert_eq!(pids.len(), 1, "one sandboxed shell");
-        let bwrap_pid = pids[0];
-        assert!(process_alive(bwrap_pid), "bwrap wrapper should be running");
-        #[cfg(target_os = "linux")]
-        let descendants = {
-            let mut found = Vec::new();
-            for _ in 0..200 {
-                found = descendant_pids(bwrap_pid);
-                if !found.is_empty() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            assert!(!found.is_empty(), "sandbox should contain child processes");
-            for pid in &found {
-                assert!(process_alive(*pid), "sandboxed descendant {pid} should be running");
-            }
-            found
-        };
-        #[cfg(not(target_os = "linux"))]
-        let descendants: Vec<u32> = Vec::new();
-
-        drop(handle);
-        drop(pool);
-
-        wait_process_gone(bwrap_pid);
-        for pid in descendants {
-            wait_process_gone(pid);
-        }
-    }
-
-    #[test]
-    fn limited_sandboxes_use_the_bounded_per_command_path() {
-        let pool = PersistentShellPool::default();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let request = request("s7", Some(dir.path().to_path_buf()));
-        let spec = ee_sandbox::SandboxSpec::new(dir.path(), dir.path())
-            .expect("sandbox spec")
-            .with_limits(ee_sandbox::ProcessLimits {
-                wall_seconds: Some(1),
-                ..ee_sandbox::ProcessLimits::default()
-            });
-        let submitted = pool.submit(&request, "true", 1024, Some(&spec)).expect("submit");
-        assert!(submitted.is_none(), "a bounded command must not reuse the persistent shell");
-    }
-}
+#[path = "persistent_shell_tests.rs"]
+mod tests;
